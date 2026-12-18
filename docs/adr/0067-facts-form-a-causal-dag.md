@@ -30,13 +30,15 @@ happen ("nobody acknowledged within 15 minutes").
 
 Without one rule fixed before those kinds exist, each would name its
 causes its own way, and `explain`, the audit, `verify` and the fuzzers
-would learn a new shape per kind. The vocabulary already drifts: the word
-"cause" has five uses today. The `Cause` enum (`sample`, `config`,
+would learn a new shape per kind. The vocabulary already drifts: seven
+names speak of causes today. The `Cause` enum (`sample`, `config`,
 `series_dropped`) says which kind of record decided an alert transition;
-`closed_by` says what closed an episode; `Recorded.cause` is the LSN of a
-decision's sample; `QuarantineCause` is the readable copy of the sample a
-check raised on; and the answers' `cause` key carries the first two as
-words. The answers of the shard explorer also use `"role"` for a fact's
+`closed_by` says what closed an episode; the answers' `cause` key carries
+those two as words; `Recorded.cause` is the LSN of a decision's sample;
+and three types are the audit's readable copies of a cause:
+`QuarantineCause` (the sample a check raised on), `DecidingSample` (the
+sample that decided a transition) and `DropCause` (the drop that closed
+an alert). The answers of the shard explorer also use `"role"` for a fact's
 relation to an episode (`"cause"` or `"context"`).
 
 Two facts of the code constrain the choice:
@@ -115,18 +117,30 @@ A fact whose signature is empty is a **root**. Which kinds are roots is
 not a closed list; a sample is one, and each kind declares its own
 signatures, empty ones included.
 
-### 3. The tuple is a trigger plus context
+### 3. A derived fact's tuple is a trigger plus context; a reported fact's is context only
 
-- The **trigger** is the fact whose application produced the effect. It is
-  always in the same record as the effect (a sample and its decisions are
-  one unit, ADR 0049; a tick and the escalations it decides are one unit
-  likewise). So today's `BACK`, u16, *is* the trigger, unchanged.
-- The **context** is the earlier facts, known at decision time, that put
-  the aggregate in the state from which the trigger could act (the
-  notification an escalation awaited, the override in force).
+A fact is either derived or reported (Decision 8), and the two shapes
+differ in their first role:
 
-Because context LSNs are already in the log when the aggregate decides,
-they are part of the decided event and so of what replay compares.
+- A **derived** fact is decided by an aggregate while it applies another
+  fact. Its tuple is a **trigger**, then context. The trigger is the fact
+  whose application produced the effect, always in the same record as
+  the effect (a sample and its decisions are one unit, ADR 0049; a tick
+  and the escalations it decides are one unit likewise). So today's
+  `BACK`, u16, *is* the trigger, unchanged.
+- A **reported** fact is submitted through the ingest port. It has no
+  trigger: it is itself the fact being applied, and nothing in its record
+  produced it. Its signature has context roles only (`Delivered`: the
+  notification it delivered).
+- The **context** is the earlier facts, known at decision or submission
+  time, that put the aggregate in the state from which the effect could
+  happen (the notification an escalation awaited, the override in force,
+  the notification a delivery reports).
+
+A signature table says, per tag, whether its first role is a trigger;
+for a reported kind none is. Because context LSNs are already in the log
+when the aggregate decides, they are part of the decided event and so of
+what replay compares.
 
 ### 4. Roles: positions on the wire, names everywhere else
 
@@ -139,12 +153,19 @@ never indexes.
 
 The word for a position is "role". The explorer answers' existing
 `"role"` field (ADR 0045: `"cause"` or `"context"`, why a fact joined an
-episode) is renamed `"relation"` when those answers next change. The five
-current uses of "cause" become one vocabulary: a fact's **cause** is its
-signature and roles; the `Cause` enum and `closed_by` are signature tags
-(code names kept); `Recorded.cause` and `BACK` are the trigger;
-`QuarantineCause` is the audit-style readable copy of a trigger; the
-answers' `cause` key carries the signature tag.
+episode) is renamed `"relation"` when those answers next change. The seven
+current names become one vocabulary, all code names kept: a fact's
+**cause** is its signature and roles; the `Cause` enum and `closed_by`
+are signature tags; `Recorded.cause` and `BACK` are the trigger;
+`QuarantineCause`, `DecidingSample` and `DropCause` are the audit's
+readable copies of a cited fact (Decision 9).
+
+In answers, the `cause` key stays what it is today, the signature tag, a
+word. A kind's cited LSNs go under a separate key, `causes`: a list in
+the signature's order (the trigger first, where the fact is derived),
+each item with its role name. One key never has two shapes, so a reader
+of today's answers keeps working when the first kind with context
+arrives.
 
 ### 5. What is not a cause
 
@@ -187,10 +208,13 @@ nothing.
 
 1. **Entry alone** (what a `.col` item or one decoded entry can check):
    the tag is known for this kind; the arity matches; every reference is a
-   distance back of at least 1; context lies further back than the
-   trigger; no trailing bytes.
-2. **Record**: the trigger lands on an entry of the required kind in the
-   same unit (`CanonicalOrder` holds this today).
+   distance back of at least 1; no trailing bytes. For a derived fact,
+   every context reference lies further back than the trigger. For a
+   reported fact there is no trigger, and every reference must lie
+   before the effect's own record, since nothing in its record caused it.
+2. **Record**: a derived fact's trigger lands on an entry of the
+   required kind in the same unit (`CanonicalOrder` holds this today). A
+   reported fact has no record-level check.
 3. **Log**: each context reference lands on the start of an entry of the
    required kind: by construction at the write (the LSN comes from the
    aggregate's state), by the decision ledger on replay, and by
@@ -209,8 +233,8 @@ found.
   the ledger compares it. For that, `apply` receives each fact with its
   LSN, the aggregate's state holds the LSNs it will cite, and so snapshots
   carry them (a snapshot format change for each kind that needs it).
-- A **reported** fact is admitted through the ingest port with causes the
-  reporter claims (`Delivered` naming its notification, an acknowledgement
+- A **reported** fact is admitted through the ingest port with no
+  trigger and context the reporter claims (`Delivered` naming its notification, an acknowledgement
   naming its alert). Replay cannot recompute a claim; `ingest` validates
   it at admission and replay validates it again. A claim may name only a
   fact the aggregate still holds open (a pending notification, an open
@@ -229,7 +253,9 @@ holds a standalone readable copy of the cited fact: labels, time and value
 for a sample, T for a tick. A role whose kind is audited needs no copy:
 the audit is never deleted, so the reference resolves inside it. One hop
 only, so an entry's size never depends on the depth of its history. This
-is what the audit does today for a decision's sample, generalised.
+is what the audit does today, generalised: `DecidingSample` copies the
+sample that decided a transition, `QuarantineCause` the sample a check
+raised on, `DropCause` the drop that closed an alert.
 
 ### 10. Derived decisions without an entry become entries
 
@@ -288,33 +314,32 @@ test (now asserting each edge's signature) apply as they already do.
 ### An answer, for illustration
 
 How `explain` shows an escalation's cause (names illustrative until the
-kind exists):
+kind exists; `tick` is the trigger, the first role, because an
+escalation is derived):
 
 ```json
 {
   "lsn": 9120,
   "fact": "escalated",
-  "cause": {
-    "signature": "timeout",
-    "trigger": {
+  "cause": "timeout",
+  "causes": [
+    {
       "role": "tick",
       "lsn": 9104,
       "beyond_retention": false
     },
-    "context": [
-      {
-        "role": "awaited_since",
-        "lsn": 5388,
-        "beyond_retention": true
-      }
-    ],
-    "claims": [
-      {
-        "derived": true,
-        "claim": "no acknowledgement between LSN 5388 and LSN 9104"
-      }
-    ]
-  }
+    {
+      "role": "awaited_since",
+      "lsn": 5388,
+      "beyond_retention": true
+    }
+  ],
+  "claims": [
+    {
+      "derived": true,
+      "claim": "no acknowledgement between LSN 5388 and LSN 9104"
+    }
+  ]
 }
 ```
 
@@ -329,8 +354,9 @@ from the audit and never stored (ADR 0018).
   and the fuzzers learn it once. A new kind adds rows to its signature
   table, not a new encoding.
 - Nothing changes in the code today. `BACK`, `Recorded.cause`, the
-  `Cause` enum, `closed_by` and `QuarantineCause` keep their names and
-  bytes; the glossary states which part of a cause each one is. The
+  `Cause` enum, `closed_by`, `QuarantineCause`, `DecidingSample` and
+  `DropCause` keep their names and bytes, and the answers' `cause` key
+  keeps its shape; the glossary states which part of a cause each one is. The
   answers' `"role"` field is renamed `"relation"` when those answers next
   change.
 - Each kind with context changes the snapshot format (its state holds the

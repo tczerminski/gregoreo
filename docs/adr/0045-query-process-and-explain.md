@@ -9,7 +9,12 @@
   check's alert is `firing`, its `quarantined` marker beside the check's
   name, not "FROZEN"); amended 2026-12-18: the check page is one column at
   every width, and every page's headed sections are ruled 32 px apart
-  ("The page's layout"). The text below is amended in place.
+  ("The page's layout"). The text below is amended in place. Amended
+  2026-12-18 by [0067](0067-facts-form-a-causal-dag.md) (planned; the
+  text below not yet changed): the answers' `"role"` field is renamed
+  `"relation"` when those answers next change, because a role is a
+  position of a fact's cause, and a fact's cited LSNs go under a key
+  `causes` beside the `cause` tag.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still

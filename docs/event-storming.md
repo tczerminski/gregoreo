@@ -24,9 +24,12 @@ on-call schedules, overrides and escalation policies (ADR 0059), and
 aggregating shards (ADR 0020's amendment of 2026-12-17).
 
 Behind the arrows, the facts form a causal graph (ADR 0067): every fact
-names the earlier facts that caused it, a trigger in the same
-record (today `BACK`, a decision's sample) and, for kinds that need them,
-context roles further back (an escalation's `awaited_since`). A sample is
+names the earlier facts that caused it. A derived fact (decided while
+another fact was applied) cites a trigger in the same record (today
+`BACK`, a decision's sample) and, for kinds that need them, context roles
+further back (an escalation's `awaited_since`); a reported fact
+(submitted through the ingest port, such as a planned `Delivered`) has no
+trigger, only context roles (the notification it delivered). A sample is
 a root. Evidence (a debounce window), the definition in force and actors
 are not edges. Today only a decision's edge to its sample is recorded;
 a config's announcements and a drop's closings become entries, and so
