@@ -3,6 +3,14 @@
    has the palette and its contrast ratios). No inline styles anywhere: the
    page's CSP allows this file only.
 
+   The palette is application/svg_parts.py's, token for token: `--link` is
+   LINK there, with the same value, and tests/test_palette.py holds the two
+   equal. Its values are derived in OKLCH, not picked (svg_parts.py shows
+   each token's lightness, chroma and hue; docs/adr/0061). A state is
+   filled where it is settled (ok, firing, quarantined), hatched where it
+   is on its way (pending, resolving: the hatch in its destination's hue),
+   and a muted outline where it is past (a closed episode).
+
    Laid out for a phone first (375 px, nothing fixed wider), and wider from
    720 px: the rows' columns, the wide chart instead of the phone's. The page
    is as wide as the screen, less a gutter that grows with it; its groups of
@@ -10,18 +18,21 @@
    as fit, with no breakpoint deciding how many. */
 
 :root {
-  --bg: #0b1020;
+  --background: #0b1020;
   --panel: #131a33;
-  --line: #1f2a48;
-  --text: #c8d3f5;
-  --muted: #7a88b8;
-  --red: #ff6b8b;
-  --green: #9ece6a;
-  --yellow: #e0af68;
-  --orange: #ff9e64;
-  --info: #7aa2f7;
-  --link: #7dcfff;
-  --grey: #3b4670;
+  --grid: #212a48;
+  --muted: #7988b8;
+  --text: #c7d3f5;
+  --green: #98c06d;
+  --red: #f290a0;
+  --yellow: #dda652;
+  --problem: #ee9a68;
+  --info: #8ab0fe;
+  --link: #5bbdf3;
+  --problem-ground: #2c1c13;
+  --problem-border: #623e29;
+  --quarantined-ground: #291e10;
+  --quarantined-border: #5a4320;
 }
 
 * { box-sizing: border-box; }
@@ -29,7 +40,7 @@
 body {
   margin: 0;
   padding: 12px 16px;
-  background: var(--bg);
+  background: var(--background);
   color: var(--text);
   font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace;
 }
@@ -39,7 +50,7 @@ a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; 
 a:hover, a:focus { text-decoration-thickness: 2px; }
 a.home { text-decoration: none; color: var(--text); display: inline-flex; gap: 6px; align-items: center; }
 a#problem-count.none { color: var(--muted); }
-a#problem-count.problem { color: var(--orange); }
+a#problem-count.problem { color: var(--problem); }
 a:focus-visible, button:focus-visible, svg.chart:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
 /* The top of a page has a hierarchy: the header bar, then the path, which is
@@ -50,14 +61,30 @@ a:focus-visible, button:focus-visible, svg.chart:focus-visible { outline: 2px so
    a phone has no room for both: kept on one, they ran 20 px past it. */
 h1 { font-size: inherit; margin: 0; display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 h1 time { color: var(--text); }
+/* A section's heading in the text's colour, a little heavier and larger:
+   muted, normal weight and 12 px, it did not stand out from the rows under
+   it on a long page of one column. A card's h2 keeps the quiet one. */
 h2 {
-  font-size: 12px;
-  font-weight: normal;
-  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
   letter-spacing: .08em;
   text-transform: uppercase;
   margin: 16px 0 6px;
 }
+/* A headed section after the page's first opens with a rule, 32 px under
+   the one above it, on every page: with the h2's top margin alone as the
+   spacing (16 px), sections ran into each other. `flow-root` keeps a
+   section's own margins inside its box (its h2's above, its last line's
+   below), so the gap is this one margin: the status page's "no open
+   alerts" line let its 13 px bottom margin out of its section, onto the
+   16 px h2 margin in the column beside it, 29 px instead of 16. */
+main section:has(> h2) {
+  display: flow-root;
+  margin-top: 32px;
+  border-top: 1px solid var(--grid);
+}
+main > section:first-of-type { margin-top: 0; border-top: 0; }
 
 /* The header bar: padded above and below (`padding-block` only, so its left
    edge stays the page's) and ruled off from it; the wordmark beside the
@@ -70,12 +97,12 @@ h2 {
   align-items: center;
   flex-wrap: wrap;
   padding-block: 12px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--grid);
 }
 .home b { font-size: 16px; }
 .top .sub, #lsn { color: var(--muted); }
 .sub, .none, i { color: var(--muted); }
-/* Yellow is quarantine and frozen only: notes are information. */
+/* Yellow is a quarantine only: notes are information. */
 .note { color: var(--info); }
 
 ul, ol { list-style: none; margin: 0; padding: 0; }
@@ -109,26 +136,46 @@ svg.i {
   align-items: center;
   padding: 0 6px;
   border-radius: 3px;
-  color: var(--bg);
+  color: var(--background);
   background: var(--muted);
   font-weight: bold;
   white-space: nowrap;
 }
 .badge.st-ok { background: var(--green); }
 .badge.st-firing { background: var(--red); }
-.badge.st-frozen { background: var(--yellow); }
-.badge.st-resolved { background: var(--grey); color: var(--text); }
+.badge.st-quarantined { background: var(--yellow); }
+/* On its way: a frame of 45° stripes in the destination's hue, the word on a
+   dark chip inside it (the page's colour, as a hatched strip segment's
+   word): text laid on stripes has no contrast to speak of. The frame is
+   the border box, the chip the padding box. */
+.badge.st-pending, .badge.st-resolving { border: 3px solid transparent; padding: 0 4px; }
+.badge.st-pending {
+  color: var(--red);
+  background:
+    linear-gradient(var(--background), var(--background)) padding-box,
+    repeating-linear-gradient(45deg, var(--red) 0 2px, var(--background) 2px 4px) border-box;
+}
+.badge.st-resolving {
+  color: var(--green);
+  background:
+    linear-gradient(var(--background), var(--background)) padding-box,
+    repeating-linear-gradient(45deg, var(--green) 0 2px, var(--background) 2px 4px) border-box;
+}
+/* Past: a closed episode is no state that lasts, so it has no fill and no
+   hue, only a muted outline (green said "all is well", which a closing by a
+   removal or a dropped series is not). */
+.badge.st-closed { background: none; border: 1px solid var(--muted); color: var(--muted); padding: 0 5px; }
 .badge.st-removed, .badge.st-dead { background: var(--panel); color: var(--muted); }
 
 .g.st-firing, .g.st-pending { color: var(--red); }
 .g.st-ok, .g.st-resolving { color: var(--green); }
-.g.frozen { color: var(--yellow); }
-.g.problem, svg.i.problem { color: var(--orange); }
+.g.st-quarantined { color: var(--yellow); }
+.g.problem, svg.i.problem { color: var(--problem); }
 .g.muted { color: var(--muted); }
 
 .reader.ok { color: var(--green); }
 .reader.behind { color: var(--info); }
-.reader .problem { color: var(--orange); margin-right: 8px; }
+.reader .problem { color: var(--problem); margin-right: 8px; }
 
 time { white-space: nowrap; color: var(--muted); }
 /* A list's pager (page_parts.py, `pager`): its parts side by side, wrapped
@@ -158,6 +205,14 @@ a.act, .card a { white-space: nowrap; }
 /* A grid item is as wide as its content by default (min-width: auto): a long
    line in a <pre> would widen its column past the screen. */
 .column { min-width: 0; }
+/* The check page takes no `.columns`: its sections stand in one column at
+   every width, in the order written, as the status page's lists do. Two
+   columns (series, episodes beside definitions, facts) left about half a
+   wide screen empty beside the shorter column: 50, 49 and 49% of the
+   sections' area at 1440, 1920 and 2560 px on a 67-series check, against
+   0% in one column, for a page 5018 px tall instead of 4860 at 1440.
+   Paging (at most 50 rows a list, page_parts.py, `PAGE_ROWS`) keeps each
+   list bounded. */
 /* How long an alert fired: a line of its own under its time, unwrapped
    (the cell is two lines, not four), except in the open alerts' since
    column on a wide screen, which gives way to the name (below). */
@@ -170,22 +225,24 @@ a.act, .card a { white-space: nowrap; }
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 12px;
   align-items: baseline;
-  background: #2a1c22;
-  border: 1px solid #5a2b38;
-  border-left: 4px solid var(--orange);
+  background: var(--problem-ground);
+  border: 1px solid var(--problem-border);
+  border-left: 4px solid var(--problem);
   border-radius: 4px;
   padding: 8px 12px;
 }
-.banner .what { font-weight: bold; color: var(--orange); }
+.banner .what { font-weight: bold; color: var(--problem); }
 .banner .impact b { font-size: 16px; }
 .banner .err { color: var(--muted); grid-column: 1 / -1; overflow-wrap: anywhere; }
 /* On a phone the since line has its own row: beside the impact it had 79 px
    for "since 03:12:48 UTC+01:00 wall" (198 px). */
 .banner .since { grid-column: 1 / -1; }
-.banner.frozen { background: #2a2618; border-color: #5a4c28; border-left-color: var(--yellow); }
-.banner.frozen .what { color: var(--yellow); }
-/* Muted text on the frozen banner's yellow-brown ground is 4.35:1, under AA. */
-.banner.frozen time, .banner.frozen .err { color: var(--text); }
+.banner.quarantined {
+  background: var(--quarantined-ground);
+  border-color: var(--quarantined-border);
+  border-left-color: var(--yellow);
+}
+.banner.quarantined .what { color: var(--yellow); }
 
 /* Rows: a check, an open alert, a series, an episode. On a phone a row is
    its name and its state, the rest below. */
@@ -195,7 +252,7 @@ a.act, .card a { white-space: nowrap; }
   gap: 2px 12px;
   align-items: center;
   padding: 6px 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--grid);
 }
 .rows .row .name { overflow-wrap: anywhere; }
 .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
@@ -208,18 +265,18 @@ a.act, .card a { white-space: nowrap; }
 /* A row's strip fills its cell, one band tall: stretched (its own
    preserveAspectRatio), it carries no glyph to distort (row_strips.py). */
 svg.strip.lane { display: block; width: 100%; height: 16px; }
-.flap { color: var(--orange); }
+.flap { color: var(--problem); }
 .told.yes { color: var(--green); }
-.told.no { color: var(--orange); font-weight: bold; }
-.rows .row[data-state="frozen"] .name a { color: var(--yellow); }
+.told.no { color: var(--problem); font-weight: bold; }
+.rows .row[data-state="quarantined"] .name a { color: var(--yellow); }
 .run summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 6px 0; }
 .run .rows { padding-left: 12px; }
 
 /* The timeline: newest first, every time with its clock. */
-.facts li { padding: 3px 0; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 0 10px; }
+.facts li { padding: 3px 0; border-bottom: 1px solid var(--grid); display: flex; flex-wrap: wrap; gap: 0 10px; }
 .facts li .w { display: flex; flex-wrap: wrap; gap: 0 .5em; min-width: 0; overflow-wrap: anywhere; }
 .facts li.context { color: var(--muted); }
-.facts .run summary { color: var(--orange); }
+.facts .run summary { color: var(--problem); }
 .facts .run .facts { padding-left: 12px; }
 
 /* The alert page. */
@@ -231,12 +288,12 @@ svg.strip.lane { display: block; width: 100%; height: 16px; }
   gap: 8px;
   margin: 8px 0;
 }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 8px 12px; }
-.card h2 { margin: 0 0 4px; }
+.card { background: var(--panel); border: 1px solid var(--grid); border-radius: 4px; padding: 8px 12px; }
+.card h2 { margin: 0 0 4px; font-size: 12px; font-weight: normal; color: var(--muted); }
 .card .v { overflow-wrap: anywhere; }
 /* A bad address's echo: one unbroken value may outgrow a phone (pages.py). */
 .said { overflow-wrap: anywhere; }
-.card .v.no { color: var(--orange); font-weight: bold; }
+.card .v.no { color: var(--problem); font-weight: bold; }
 /* Two layouts of one picture (a chart, its strip, a marble diagram): the
    phone's drawn for 343 px, its text 11 px; the wide one from 720 px. */
 .wide { display: none; }
@@ -254,6 +311,10 @@ figure.marble { margin: 8px 0; }
 figure.marble figcaption { display: flex; gap: 12px; align-items: center; color: var(--muted); }
 /* At its own width (its FONT at the page's 13 px), never wider than its box. */
 .marble.wide svg.marbles { max-width: 100%; height: auto; }
+/* A diagram's legend: each phase code it uses and its domain word
+   (marbles.py, `legend`), on one line where it fits. */
+figure.marble .legend { display: flex; flex-wrap: wrap; gap: 0 16px; color: var(--muted); }
+figure.marble .legend code { color: var(--text); }
 #definitions summary { cursor: pointer; }
 /* The path, "status › check › group › opening", is the page's heading: one
    line at heading size, its last crumb the h1. Its size is fluid, 16 px on
@@ -302,7 +363,7 @@ summary { min-height: 24px; }
 button {
   background: var(--panel);
   color: var(--text);
-  border: 1px solid var(--line);
+  border: 1px solid var(--grid);
   padding: 4px 10px;
   font: inherit;
   cursor: pointer;
@@ -319,7 +380,7 @@ button {
    - Where a link lands flashes once, the one flash a load may run: the
      reader asked for that row by following the link. */
 @keyframes changed {
-  from { background: var(--grey); }
+  from { background: var(--grid); }
   to { background: transparent; }
 }
 [data-changed] { animation: changed 1.2s ease-out; }
@@ -398,23 +459,6 @@ button {
   .banner .since { grid-column: auto; }
   .wide { display: block; }
   .narrow { display: none; }
-  /* The check page's four sections in one grid of at most two tracks: its
-     columns (series, episodes | definitions, facts) give their sections to
-     it (display: contents), so a wide screen reads series beside episodes,
-     then definitions beside facts. In two columns the lists, hundreds of
-     rows, ran down the left half while the right one ended after the
-     definitions and the few facts: half a 1440 px screen empty for
-     thousands of px. Options were each list across the page (no empty
-     area, but the page twice as long and a series row 2500 px wide at
-     2560 px) or this. A track is at least 600 px and 40% of the width, so
-     never more than two (three take 120% and two gaps); a phone has one,
-     the sections in the order they are written. In the 720 px block: below
-     it a phone's one column is as it was. */
-  main.check .columns {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(600px, 40%)), 1fr));
-  }
-  main.check .column { display: contents; }
-  main.check .column section { min-width: 0; } /* as `.column`'s */
 }
 
 /* A very wide screen: past 2400 px the page stops growing, centred, the
@@ -429,4 +473,4 @@ button {
    static/zone.js shows it. */
 .zone { margin-left: auto; }
 .zone button { min-height: 24px; min-width: 24px; padding: 2px 8px; }
-.zone button[aria-pressed="true"] { background: var(--line); }
+.zone button[aria-pressed="true"] { background: var(--grid); }

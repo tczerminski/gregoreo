@@ -208,8 +208,17 @@ def test_every_page_renders_from_a_real_store(tmp_path):
     ]
     for html in [page, *pages, *checks]:
         assert_html_whole(html)
-    headers = [tree(p).tagged("h1")[0] for p in pages]
-    assert any(b.attrs["data-badge"] == "frozen" for h in headers for b in h.having("data-badge"))
+    # A quarantine is the check's state: its marker stands in the path, by
+    # the check's crumb, not in the h1, which says the alert's state.
+    above = [
+        li
+        for p in pages
+        for li in one(tree(p).having("aria-label", "breadcrumb"), "paths").tagged("li")
+        if "aria-current" not in li.attrs
+    ]
+    assert any(
+        b.attrs["data-badge"] == "quarantined" for li in above for b in li.having("data-badge")
+    )
     knows = [n for p in pages for n in tree(p).having("data-card", "who-knows")]
     assert any("not sent" in n.text() for n in knows)  # waits behind the failing delivery
     assert all('class="chart' in p and re.search(r'class="strip\b', p) for p in pages)
@@ -232,15 +241,18 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
         assert sum("threshold" in c for c in groups) == 2
         assert sum("marker" in c for c in groups) == 2  # the opening and the closing decisions
     assert "threshold 0.9" in html and "threshold 0.8" in html
-    # Closed by a sample: resolved, never the green OK of a state.
+    # Closed by a sample: closed, with its cause, never the green ok of a state.
     [h1] = tree(html).tagged("h1")
-    assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["resolved"]
+    assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
+    assert h1.having("data-badge")[0].text() == "closed · sample"
     assert "recorded from the next release" not in html
 
 
-def test_an_episode_closed_by_removal_reads_removed_and_its_strip_draws_no_pending(tmp_path):
+def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_no_pending(
+    tmp_path,
+):
     """Closed by a removal (no time of its own): the title chip and the status
-    card say removed, the status card (headed "status", not "current
+    card say `closed · removed`, the status card (headed "status", not "current
     status") ends with the removal's LSN and says no duration; the page
     opens no stream; the strip draws no PENDING (no fact says it waited)."""
     data = tmp_path / "data"
@@ -254,16 +266,18 @@ def test_an_episode_closed_by_removal_reads_removed_and_its_strip_draws_no_pendi
     html = episode_page(found, CHART)
     page = tree(html)
     [h1] = page.tagged("h1")
-    assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["removed"]
+    assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
+    assert h1.having("data-badge")[0].text() == "closed · removed"
     status = one(page.having("data-card", "status"), "status cards")
-    assert [b.attrs["data-badge"] for b in status.having("data-badge")] == ["removed"]
+    assert [b.attrs["data-badge"] for b in status.having("data-badge")] == ["closed"]
+    assert status.having("data-badge")[0].text() == "closed · removed"
     # Closed: its state will not change again, so no "current", and no stream.
     assert one(status.tagged("h2"), "headings").text() == "status"
     assert page.having("sse-connect") == [] and page.having("id", "newer-facts") == []
     assert page.having("data-span") == []
     [link] = [a for a in status.tagged("a") if "LSN" in a.text()]
     assert link.text() == f"LSN {found['closed']['lsn']}"
-    assert page.having("data-legend") == []
+    assert page.by_id("strip").having("data-legend") == []  # a marble's own is required
     states = {s for strip in strips(page.by_id("strip")) for s in segment_states(strip)}
     assert "pending" not in states and states, states
 
@@ -430,6 +444,7 @@ _FIXED = {
     *("firing", "quarantine", "ended", "caught_up", "audit_problem", "series_problem"),
     *("poller_failure", "data", "sample", "check_quarantined", "quarantined", "x"),
     *("audit_doubt", "series_doubt"),
+    *("delivery_failing", "wall", "notification"),
 }
 
 
@@ -439,6 +454,16 @@ def test_every_key_of_the_reader_fixture_is_a_fixed_text():
     `@example` would bypass the filter below, so the pin is this: every key
     of the fixture the fuzz feeds `reader_event` is excluded from its texts."""
     assert set(READER) <= _FIXED, set(READER) - _FIXED
+
+
+def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text():
+    """The draw that once failed, pinned: `text="delivery_failing"` was the
+    fixture's own kind, so the fragment's shape changed with the text (a
+    delivery_failing row is drawn as one, with its icon), not an escaping
+    fault. As with `audit_doubt`, an `@example` would bypass the filter, so
+    the pin is this: the failing fixture's kind, its clock and its key are
+    excluded from the texts."""
+    assert {"delivery_failing", "wall", "notification"} <= _FIXED
 
 
 @settings(deadline=None)

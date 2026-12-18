@@ -41,9 +41,16 @@ of checks. Not a query over other shards: it reads only its own log.
 See *leaf shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
 **Alert.** What a check tells the world about: one per check, or one per
-group with `independent_by`. It is FIRING while at least one series of its
-group fires, OK otherwise. Not a series' state: a series can be PENDING,
-an alert never is. → [ADR 0028](adr/0028-a-check-is-one-alert.md)
+group with `independent_by`. It is `firing` while at least one series of
+its group fires, `ok` otherwise (its *alert state*). Not a series' state:
+a series can be `pending`, an alert never is. → [ADR 0028](adr/0028-a-check-is-one-alert.md)
+
+**Alert state (`CheckState`; `ok`, `firing`).** The state an *alert* is
+in, as the pages show it: `ok` or `firing`, never `pending` (ADR 0028). An
+open *episode* shows its alert's state; a closed one shows `closed`. One
+of the three axes a page's state word is on (with the *series phase* and
+the *check state*): filled in its colour, `ok` green and `firing` red.
+→ `domain/checks/base.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Alert change (`AlertChanged`).** A *decision*: the alert of one group
 went OK → FIRING or back, as the log records it. It holds the check, its
@@ -183,7 +190,7 @@ reader of a block checks (`read_block`). Not a record.
 
 **Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
 most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
-(`SEVERITY`: FROZEN, FIRING, OK, dead), neighbours of one state joined: a
+(`SEVERITY`: quarantined, firing, ok, dead), neighbours of one state joined: a
 row is at most 64 segments however long its history.
 
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
@@ -283,6 +290,17 @@ trees, refusals and step tables are the *conformance cases* both must
 pass. A draft: its open issues are its Appendix A.
 → [ADR 0057](adr/0057-the-check-language-standard.md)
 
+**Check state (`Section`; `live`, `quarantined`, `dead`, `removed`).** The
+state of a check as the pages show it: `live` (a config runs it),
+`quarantined` (a *quarantine* holds its identity: nothing decides for it),
+`dead` (a *dead check*), and `removed` for a version a config dropped
+(`CheckRemoved`). An open alert of a `quarantined` check stays `firing`,
+with a `quarantined` marker beside its check's name, never beside the
+alert's state: the quarantine is the check's state, not the alert's. `quarantined` is filled yellow, the palette's
+quarantine-only colour; `removed` and `dead` are muted. The check page's
+badge says `quarantined`, `dead`, `firing` with its count, or `ok`.
+→ `domain/shard_view.py` (`Section`), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
+
 **Check type.** The rule a check follows, the `"type"` of a check's JSON
 file. There is one: `threshold` (`ThresholdCheck`). A type defines its
 initial state, how one sample moves it, and a codec for its snapshot
@@ -309,6 +327,16 @@ vocabulary (`facts.cause_of_closing`); the page writes it as
 the same "<fact> by <what caused it>" form as "acked by hana". It names
 what did the closing, not a label beside it, which is why the page does
 not write "closed · sample". → `domain/episodes.py`, `application/facts.py`
+
+**Closed episode (`closed`, `closed_by`).** An *episode* that ended: its
+badge says `closed` and its cause, `closed · <cause>`, the cause in the
+words a transition's cause already uses (`facts.cause_of_closing`):
+`closed_by` `sample` reads `sample`, `drop` reads `series_dropped`, and
+`removed` reads `removed`. A muted outline, no fill: it is past, no state
+that lasts, and green would say "all is well", which a closing by a
+removal or a dropped series is not. The chart's word at a decision back
+to ok is `closed` too. Not "resolved", which was the pages' word alone.
+→ `alert_cards.episode_badges`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Closed segment.** Any segment but the active one: complete, synced and
 never written again. Only closed segments are deleted by retention or
@@ -560,7 +588,7 @@ at `/status`. → [ADR 0038](adr/0038-problems-are-facts.md)
 **Derived claim.** A claim in an evidence answer computed from facts
 rather than read from one: an object with `"derived": true` and `"fact"`,
 the LSN of the fact it rests on, so a reader can check it. Two exist:
-`frozen_since` (a quarantine of the episode's identity: nothing evaluates
+`quarantined_since` (a quarantine of the episode's identity: nothing evaluates
 it from the failed LSN on) and `blocked_by` (its decisions owed behind an
 open delivery problem). → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
@@ -770,8 +798,8 @@ records. Each sample still has its own LSN.
 → [ADR 0013](adr/0013-group-commit-one-record-per-batch.md)
 
 **History strip (`row_strips.row_strip`, `row_strips.shared_axis`, `strips.history_spans`).** A check's
-state by LSN (audit order, no clock): FROZEN where a quarantine held it,
-FIRING where an alert was open, OK where a config ran it, else dead. The
+state by LSN (audit order, no clock): quarantined where a quarantine held
+it, firing where an alert was open, ok where a config ran it, else dead. The
 status page draws one per check row, a check's page one per series row;
 every row strip of a page shares one axis (`data-from`, `data-to`; the
 status page's to just past the checks' newest fact, so an entry of no
@@ -1090,6 +1118,20 @@ included; an end with nowhere to go is a `<span aria-disabled="true">`. A page h
 `PAGE_ROWS` rows; the page is in the URL (`series_page`,
 `episodes_page`, `facts_page`, from 1). → [ADR 0045](adr/0045-query-process-and-explain.md)
 
+**Palette (`svg_parts`; `--background`, `--panel`, `--grid`, `--muted`,
+`--text`, `--green`, `--red`, `--yellow`, `--problem`, `--info`, `--link`,
+`--problem-ground`, `--problem-border`, `--quarantined-ground`,
+`--quarantined-border`).**
+The explorer's colours, one token per meaning, held in `svg_parts.py` and
+carried name for name by shard.css's `:root` (`LINK` is `--link`).
+Derived in OKLCH: the neutrals one hue on a rising lightness ramp, the six
+semantic hues one lightness and one chroma, the definition versions' hues
+(`NEUTRAL_HUES`) likewise, a banner's ground and border tints of its
+state's hue at a neutral's lightness; every pair used meets WCAG AA, and
+no colour is written in the stylesheet outside `:root`. A state is
+filled where settled, hatched where on its way, a muted outline where past.
+→ `application/svg_parts.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
+
 **Path (`page_parts.path`, `.crumbs`).** The heading of every page:
 `status › <check> › <group> › <opening> <state>` on an alert's page (no
 group crumb for a check that groups nothing), `status › <check>` on a
@@ -1166,7 +1208,7 @@ anchored though the segment before it is gone or not read.
 **Problem banner (`fragments.problems_section`).** The status page's first
 section, under its path: one banner per open problem, with its impact
 counted from the rows the page lists below it (`data-not-notified`: open alerts a failing
-delivery left not notified; `data-frozen`: alerts a quarantine froze),
+delivery left not notified; `data-quarantined`: alerts a quarantine holds),
 its age with its clock, its error, and a link that lands on its fact. A
 log the reader can't read is a banner too (`fragments.log_banner`,
 `data-problem="log_unreadable"`), after them, carried by the `reader`
@@ -1191,7 +1233,8 @@ permalink to its explorer. → [ADR 0020](adr/0020-sharding-kubernetes-native-op
 
 **Quarantine (`CheckQuarantined`).** A check whose `apply` raised is taken
 out of dispatch at that LSN, by a fact, so a restart quarantines it at the
-same place; its open alerts stay open, frozen. Other checks and ingestion
+same place; its open alerts stay open and `firing`, quarantined (the
+*check state*). Other checks and ingestion
 carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Query process (`gregoreo query`).** `python -m gregoreo query --data DIR
@@ -1412,6 +1455,16 @@ samples, the hot tail's and each series' newest (eviction by position):
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
+**Series phase (`ThresholdPhase`; `ok`, `pending`, `firing`, `resolving`).**
+Where one series of a threshold check stands in its debounce machine:
+`ok`, `pending` (above the threshold, waiting out its debounce), `firing`,
+`resolving` (back under it, waiting out its resolve debounce). The strips
+draw it: `ok` green and `firing` red, filled; `pending` and `resolving`
+hatched in their destination's hue (on its way to `firing`, to `ok`).
+Spelled lowercase everywhere a reader reads it; the marble notation's
+codes (`OK`, `PEND`, `FIRE`, `RESOLV`) are shown only in a diagram's
+legend, beside their words. → `domain/checks/threshold.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
+
 **Shard.** One WAL and its one writer, `ingest`: the unit that orders
 facts. Every page of the shard explorer is one shard's. Today a shard is
 one *tenant*, one to one; the two words stay apart because a tenant is the
@@ -1581,8 +1634,8 @@ holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-re
 
 **Time strip (`strips.episode_strip`).** An episode's lanes
 under its chart, on the chart's data-time axis: versions (neutral hues,
-hatched when the definition is not recorded), state (OK green, FIRING red,
-FROZEN yellow; PENDING and RESOLVING hatched once their facts exist), and
+hatched when the definition is not recorded), state (ok green, firing red,
+quarantined yellow; pending and resolving hatched once their facts exist), and
 events, each the sprite's icon for its kind (*placed* ones over a dashed
 tick). No legend: each segment and each event icon is an image of its own
 (`role="img"`) whose title names its state or its fact. A check's

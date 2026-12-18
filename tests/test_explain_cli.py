@@ -188,8 +188,9 @@ def test_the_json_round_trips_to_the_evidence(capsys, data, config):
 
 
 def test_the_text_marks_derived_claims_and_context(capsys, tmp_path):
-    """A frozen, blocked alert with an HA leader change inside it: each derived
-    line names the fact it rests on, the context row is marked."""
+    """A quarantined, blocked alert with an HA leader change inside it: each
+    derived line names the fact it rests on, the context row is marked. The
+    quarantine is said with the domain's word, in the text and the JSON."""
     data = tmp_path / "data"
     cluster = {"gregoreo_cluster": "eu"}
     with open_disk_store(data, [NanBuggy()], Switch(), lambda: WALL, ha=HaConfig()) as store:
@@ -203,16 +204,18 @@ def test_the_text_marks_derived_claims_and_context(capsys, tmp_path):
     code, out, _ = run(capsys, "nanny", "--group", episode.group_key, "--data", str(data))
     assert code == 0
     lines = out.splitlines()
-    frozen, blocked = found["frozen_since"], found["blocked_by"]
-    assert (
-        f"frozen      since LSN {failed} (derived from the fact at LSN {frozen['fact']})" in lines
-    )
+    held, blocked = found["quarantined_since"], found["blocked_by"]
+    assert f"quarantined since LSN {failed} (derived from the fact at LSN {held['fact']})" in lines
     assert (
         f"blocked     decisions at LSN {opened} wait behind the failing delivery"
         f" (derived from the fact at LSN {blocked['fact']})"
     ) in lines
     assert any(" ha_leader_changed (context) " in line and '"NaN"' in line for line in lines)
     assert "deliveries  none" in lines
+    assert "frozen" not in out.lower(), out
+    code, out, _ = run(capsys, "nanny", "--group", episode.group_key, "--data", str(data), "--json")
+    assert code == 0 and "frozen" not in out.lower(), out
+    assert json.loads(out)["quarantined_since"]["fact"] == held["fact"]
 
 
 def test_a_repeated_delivery_shows_where_it_was_repeated():
@@ -685,7 +688,7 @@ def test_the_text_of_a_change_says_what_changed_and_of_a_removal_to_nothing():
     assert gone == "  LSN 300  config removed hot@a (cause)  wall time 2025-12-06T05:46:40.000Z"
 
 
-def test_a_frozen_alert_that_closed_reads_as_was_frozen(capsys, tmp_path):
+def test_a_quarantined_alert_that_closed_reads_quarantined_from_to(capsys, tmp_path):
     data = tmp_path / "data"
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -701,8 +704,9 @@ def test_a_frozen_alert_that_closed_reads_as_was_frozen(capsys, tmp_path):
     assert found is not None
     code, out, _ = run(capsys, "nanny", "--group", "host=a", "--data", str(data))
     assert code == 0
-    frozen = found["frozen_since"]
+    held = found["quarantined_since"]
     assert (
-        f"frozen      was frozen from LSN {failed} to LSN {episode.closing_lsn}"
-        f" (derived from the fact at LSN {frozen['fact']})"
+        f"quarantined from LSN {failed} to LSN {episode.closing_lsn}"
+        f" (derived from the fact at LSN {held['fact']})"
     ) in out.splitlines()
+    assert "frozen" not in out.lower(), out

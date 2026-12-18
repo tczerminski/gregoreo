@@ -3,7 +3,7 @@ its words. Used by every list the page shows (the timeline, an episode's
 facts, a check's audit), so a fact reads the same wherever it is.
 
 Text only, unescaped: the caller escapes (fragments.py, svg.esc). A kind
-not known here (a fact a later release adds, PENDING's among them) still
+not known here (a fact a later release adds, pending's among them) still
 gets a line, its kind and LSN, rather than nothing: a page that hides a fact
 it can't word would hide evidence.
 """
@@ -24,14 +24,14 @@ GLYPHS: dict[str, tuple[str, str]] = {
     "delivered": ("✉", "plain"),
     "ha_leader_changed": ("⇄", "muted"),
     "ha_config_applied": ("⇄", "muted"),
-    "check_quarantined": ("◐", "frozen"),
+    "check_quarantined": ("◐", "st-quarantined"),
     "delivery_failing": ("⚠", "problem"),
     "delivery_restored": ("↺", "plain"),
     "delivery": ("✉", "plain"),
 }
 """Each kind's glyph, and the class its colour comes from (shard.css): "state"
-is the decision's own state colour, "frozen" and "problem" the quarantine's
-and the problems' colours."""
+is the decision's own state colour, "st-quarantined" the check axis'
+quarantined state's (as its badge's), "problem" the problems' colour."""
 
 
 def glyph(row: dict) -> tuple[str, str]:
@@ -77,7 +77,7 @@ def _inputs(samples: list[dict]) -> list[str]:
 def _transition(row: dict) -> list[str]:
     # The identity a part of its own: a version cut short on screen may read
     # as a word ("a2aa…"), and beside the decision's words, as a sentence.
-    parts = [row["identity"], f"{row['from'].upper()} → {row['to'].upper()} ({row['cause']})"]
+    parts = [row["identity"], f"{row['from']} → {row['to']} ({row['cause']})"]
     if row["inputs"]:
         parts = _then(parts, ":", _inputs(row["inputs"]))
     if row["drop"] is not None:
@@ -107,7 +107,7 @@ def _config(row: dict) -> list[str]:
 
 def _delivered(row: dict) -> list[str]:
     said = [
-        f"{d['state'].upper()} {d['identity']} to {d['recipient']} via {d['channel']}"
+        f"{d['state']} {d['identity']} to {d['recipient']} via {d['channel']}"
         f" {d['target']} (decision LSN {d['decision_lsn']}, ref {d['reference']})"
         for d in row["deliveries"]
     ]
@@ -119,7 +119,7 @@ def _delivery(row: dict) -> str:
     """One delivery of an episode (evidence.py's `deliveries`, given the kind
     "delivery" by the page): where it went, and how often."""
     text = (
-        f"{row['state'].upper()} {row['identity']} to {row['recipient']} via {row['channel']}"
+        f"{row['state']} {row['identity']} to {row['recipient']} via {row['channel']}"
         f" {row['target']} (decision LSN {row['decision_lsn']}, ref {row['reference']})"
     )
     if row["also_at"]:

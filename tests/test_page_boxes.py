@@ -76,7 +76,7 @@ from tests.board_store import LONG, D, E, Pager, board_config, board_store, minu
 from tests.board_tools import tree
 from tests.explain_store import WALL, NanBuggy, hot, warm
 from tests.stores import open_disk_store
-from tests.test_status_board import Board
+from tests.test_status_board import Board, contrast
 
 MAC_CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
@@ -578,7 +578,7 @@ def expected_words(run, m, chart, t, zone) -> list[str]:
     fact = decisions(found).get(t)
     if fact is not None:
         words += [
-            f"{fact['from'].upper()} → {fact['to'].upper()}",
+            f"{fact['from']} → {fact['to']}",
             f"LSN {fact['lsn']}",
             fact["cause"],
         ]
@@ -1387,3 +1387,118 @@ def test_an_open_alerts_value_is_one_line_on_a_wide_screen(run):
     assert seen, "no open alert with a short name"
     # 14em is 23 characters of Menlo's 0.602em: a longer value tests it.
     assert widest >= 24, "no value wider than 14em on the board"
+
+
+SECTION_GAP = 32
+"""The one spacing between two sections stacked one above the other, px,
+on every page: from the bottom of one section's box to the top of the
+next's, which is its rule."""
+GAP_SLACK = 2
+"""How far a measured gap may stray from SECTION_GAP, px: layout rounds a
+box's edge to a device pixel, and a section's last line may carry a
+pixel of border."""
+HEADING = {"weight": "500", "size": "13px", "transform": "uppercase"}
+"""A section's h2, as computed: in the text's colour (`--text`), not the
+muted one, a little heavier and larger than the 12 px muted normal-weight
+heading it was, which a long page of one column did not tell apart from
+the rows under it; still in capitals."""
+AA = 4.5
+"""WCAG AA's least contrast for a text."""
+CHECK_SECTIONS = ("series", "episodes", "definitions", "audit")
+"""The check page's sections in the order written: the lists, then what
+the check is (its definitions) and what it did (its facts, the section
+`audit`)."""
+STACKED_AT = (375, 1440, 1920, 2560)
+"""The widths a page's stacking is judged at: a phone's and the wide
+screens'."""
+
+
+def hex_colour(computed: str) -> str:
+    """A computed `rgb(r, g, b)` as `#rrggbb`."""
+    r, g, b = (int(float(n)) for n in re.findall(r"[\d.]+", computed)[:3])
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def stacking_found(m: dict, column: list[str] | None = None) -> list:
+    """What breaks a page's stacking in one measure `m` of the harness: an
+    empty list when it holds.
+
+    Each section with a section above it (one whose box starts higher and
+    shares some of its x range) starts SECTION_GAP below the lowest end of
+    those. Given `column`, the sections stand in one column, top to bottom
+    in that order, each as wide as the others (one left edge, one right
+    edge). Every section after the first written opens with a 1 px rule in
+    `--grid` (its top border), its h2 below the rule; every h2 is HEADING,
+    in `--text`, at least AA against `--background`. Read from the boxes
+    and styles the browser computes, not from the CSS: the check page once
+    had a grid of rows (series beside episodes, then definitions beside
+    facts), where a row is as tall as the taller of its two sections, so
+    under the shorter one a hole as tall as their difference opened, while
+    the rows themselves had no gap, so the facts touched the episodes; then
+    two columns, which left half a wide screen empty beside the longer one.
+    The status page spaced its open alerts and its checks 29 px apart with
+    no open alert where the others were 16."""
+    boxes = {s["id"]: s["rect"] for s in m["sections"]}
+    found = []
+    if column is not None:
+        drawn = sorted(boxes, key=lambda n: boxes[n][1])
+        if drawn != column:
+            found.append((m["path"], m["width"], "drawn", drawn, "meant", column))
+        first_left, _, first_right, _ = boxes[drawn[0]]
+        for name in drawn:
+            left, _, right, _ = boxes[name]
+            if abs(left - first_left) > GAP_SLACK or abs(right - first_right) > GAP_SLACK:
+                found.append((m["path"], m["width"], name, "spans", (left, right)))
+    for name, (left, top, right, _) in boxes.items():
+        above = [
+            bottom
+            for other, (x0, y0, x1, bottom) in boxes.items()
+            if other != name and y0 < top and x0 < right and x1 > left
+        ]
+        if above and abs(top - max(above) - SECTION_GAP) > GAP_SLACK:
+            found.append((m["path"], m["width"], name, f"{top - max(above):.0f} px below"))
+    tokens = m["tokens"]
+    for section in m["sections"][1:]:
+        rule = section["rule"]
+        if (rule["width"], rule["style"], rule["colour"]) != (1, "solid", tokens["grid"]):
+            found.append((m["path"], m["width"], section["id"], "rule", rule))
+        heading = section["heading"]
+        if heading is not None and heading["top"] < section["rect"][1] + rule["width"]:
+            found.append((m["path"], m["width"], section["id"], "h2 above its rule"))
+    for section in m["sections"]:
+        heading = section["heading"]
+        if heading is None:
+            continue
+        said = {k: heading[k] for k in HEADING}
+        if said != HEADING or heading["colour"] != tokens["text"]:
+            found.append((m["path"], m["width"], section["id"], "h2", heading, tokens["text"]))
+        ratio = contrast(hex_colour(heading["colour"]), hex_colour(tokens["background"]))
+        if ratio < AA:
+            found.append((m["path"], m["width"], section["id"], f"h2 at {ratio:.2f}:1"))
+    return found
+
+
+def test_a_check_pages_sections_stack_in_one_column_one_gap_apart(laid_out):
+    """The board's check pages at STACKED_AT, in every view: series,
+    episodes, definitions and facts, one column (`stacking_found`)."""
+    pages = [
+        m
+        for m in laid_out
+        if m["path"].startswith("/checks/")
+        and m["path"].count("/") == 2
+        and m["width"] in STACKED_AT
+    ]
+    assert pages
+    found = [f for m in pages for f in stacking_found(m, list(CHECK_SECTIONS))]
+    assert not found, "\n".join(map(str, found[:40]))
+
+
+def test_the_status_pages_sections_stack_one_gap_apart(laid_out):
+    """The board's status page (problems and open alerts) at STACKED_AT, in
+    every view: each section one SECTION_GAP under the one above it, ruled
+    and headed as on every page (`stacking_found`)."""
+    pages = [m for m in laid_out if m["path"] == "/" and m["width"] in STACKED_AT]
+    assert pages
+    assert all("open-alerts" in {s["id"] for s in m["sections"]} for m in pages)
+    found = [f for m in pages for f in stacking_found(m)]
+    assert not found, "\n".join(map(str, found[:40]))

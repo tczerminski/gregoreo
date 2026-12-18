@@ -16,8 +16,8 @@ from gregoreo.application.svg import (
     INFO,
     MUTED,
     NEUTRAL_HUES,
-    ORANGE,
     PANEL,
+    PROBLEM,
     RED,
     STATE_COLOURS,
     TEXT,
@@ -39,15 +39,24 @@ AA = 4.5
 # background as text on every fill that carries words.
 
 
+def _link() -> str:
+    """The links' colour: the token the stylesheet's `a` rule names."""
+    css = (DIRECTORY / "shard.css").read_text()
+    [body] = [b for head, b in css_blocks(css) if head == ["a"]]
+    [name] = re.findall(r"(?<![-\w])color:\s*var\(--([\w-]+)\)", body)
+    [value] = re.findall(rf"--{name}:\s*(#[0-9a-fA-F]{{6}})", css)
+    return value
+
+
 def test_every_text_colour_meets_wcag_aa_on_the_dark_backgrounds():
-    texts = [TEXT, MUTED, RED, GREEN, YELLOW, ORANGE, INFO, svg.LINE, *NEUTRAL_HUES]
+    texts = [TEXT, MUTED, *STATE_COLOURS.values(), PROBLEM, INFO, _link(), *NEUTRAL_HUES]
     for colour in texts:
         for background in (BACKGROUND, PANEL):
             assert contrast(colour, background) >= AA, (colour, background)
 
 
 def test_dark_text_meets_wcag_aa_on_every_filled_colour():
-    for fill in [*STATE_COLOURS.values(), *NEUTRAL_HUES, ORANGE, MUTED]:
+    for fill in [*STATE_COLOURS.values(), *NEUTRAL_HUES, PROBLEM, MUTED]:
         assert contrast(BACKGROUND, fill) >= AA, fill
 
 
@@ -59,44 +68,43 @@ def test_contrast_is_the_wcag_formula():
 
 
 def test_the_stylesheet_uses_the_palette():
-    """One palette: the CSS variables are svg.py's colours, so a badge and a strip
-    segment of one state are one colour."""
+    """One palette: a badge and a strip segment of one state are one colour.
+    That every token is the Python palette's is tests/test_palette.py's."""
     css = (DIRECTORY / "shard.css").read_text()
     variables = dict(re.findall(r"--([a-z]+):\s*(#[0-9a-f]{6})", css))
-    assert variables["bg"] == BACKGROUND
-    assert variables["panel"] == PANEL
-    assert variables["text"] == TEXT
-    assert variables["muted"] == MUTED
     assert variables["red"] == RED == STATE_COLOURS["firing"]
     assert variables["green"] == GREEN == STATE_COLOURS["ok"]
-    assert variables["yellow"] == YELLOW == STATE_COLOURS["frozen"]
-    assert variables["orange"] == ORANGE
+    assert variables["yellow"] == YELLOW == STATE_COLOURS["quarantined"]
     assert "url(" not in css and "@import" not in css  # nothing fetched from elsewhere
 
 
 def test_each_state_has_its_decided_colour():
-    """Decided 2026-12-13: OK green, FIRING red, quarantine and frozen yellow,
-    PENDING hatched red, RESOLVING hatched green."""
-    assert (RED, GREEN, YELLOW) == ("#ff6b8b", "#9ece6a", "#e0af68")
-    assert STATE_COLOURS == {
+    """ok green, firing red, quarantined yellow, pending hatched red (on its
+    way to firing), resolving hatched green (on its way to ok). The values
+    themselves are the palette's (tests/test_palette.py: derived in OKLCH),
+    not pinned here."""
+    assert {
+        k: STATE_COLOURS[k] for k in ("ok", "firing", "quarantined", "pending", "resolving")
+    } == {
         "ok": GREEN,
         "firing": RED,
-        "frozen": YELLOW,
+        "quarantined": YELLOW,
         "pending": RED,
         "resolving": GREEN,
     }
+    assert "frozen" not in STATE_COLOURS
     assert {"pending", "resolving"} == HATCHED
 
 
-def test_yellow_means_quarantine_and_frozen_only():
+def test_yellow_means_quarantine_only():
     """Information that is no state (catching up, a derived note, a chart's
     note) has its own hue, never yellow and never a state's."""
-    assert INFO not in {*STATE_COLOURS.values(), ORANGE}
+    assert INFO not in {*STATE_COLOURS.values(), PROBLEM}
     css = (DIRECTORY / "shard.css").read_text()
-    # Every rule in yellow is about a quarantine or what it froze.
+    # Every rule in yellow is about a quarantine.
     for head, body in css_blocks(css):
         if "var(--yellow)" in body:
-            assert re.search(r"frozen|quarantin", head[-1]), head[-1]
+            assert "quarantin" in head[-1], head[-1]
     note = chart_svg({"start": 0, "end": 10, "points": [], "note": "n"}, 100, 50)
     notes = [t for t in tree(note).tagged("text") if "note" in t.classes()]
     assert notes and all(t.attrs.get("fill") == INFO for t in notes)
@@ -122,7 +130,7 @@ def test_links_are_underlined_not_told_by_colour_alone():
 
 
 def test_versions_are_never_drawn_in_a_state_colour():
-    states = {*STATE_COLOURS.values(), ORANGE}
+    states = {*STATE_COLOURS.values(), PROBLEM}
     assert not states & set(NEUTRAL_HUES)
 
 
@@ -263,16 +271,16 @@ def _segment(state: str, x: float, width: float, title: str) -> str:
 def test_a_segment_carries_its_word_or_its_glyph():
     wide = segments(_segment("firing", 0, 200, "LSN 3"))
     glyph = svg.STATE_GLYPHS["firing"]
-    room = len(glyph) * svg.GLYPH_WIDTH + 4  # its glyph fits; "FIRING" does not
+    room = len(glyph) * svg.GLYPH_WIDTH + 4  # its glyph fits; "firing" does not
     short = segments(_segment("firing", 0, room, "LSN 3"))
     narrow = segments(_segment("firing", 0, 10, "LSN 3"))
-    assert [(s["text"], s["title"]) for s in wide] == [("FIRING", "LSN 3")]
+    assert [(s["text"], s["title"]) for s in wide] == [("firing", "LSN 3")]
     assert [(s["text"], s["title"]) for s in short] == [(glyph, "LSN 3")]
     # Too narrow for its glyph (svg.GLYPH_WIDTH and its margins): no text, a title.
     assert [(s["text"], s["title"]) for s in narrow] == [("", "LSN 3")]
     hatched = _segment("pending", 0, 200, "LSN 4")
     assert 'fill="url(#hatch-pending)"' in hatched
-    assert segments(hatched)[0]["text"] == "PENDING"
+    assert segments(hatched)[0]["text"] == "pending"
     assert f'fill="{BACKGROUND}"' in hatched  # the word's chip: no text on stripes
     plain = segments(_segment("removed", 0, 200, "LSN 5"))
     assert plain[0]["text"] == "removed"

@@ -11,7 +11,7 @@ Every claim is a fact or names one. A row in `facts` is an audit entry
 (gregoreo/application/facts.py says how each reads: times with their clock,
 NaN as a string, labels as objects, every key always there), with its LSN
 and `position` (offset of its write, index in it) in audit.log. A claim
-computed from facts (`frozen_since`, `blocked_by`) is an object with
+computed from facts (`quarantined_since`, `blocked_by`) is an object with
 `"derived": true` and `"fact"`, the LSN of the fact it rests on, so a reader
 can check it.
 
@@ -136,7 +136,7 @@ def evidence(
         "group_key": episode.group_key,
         "opened": _opened(episode),
         "closed": _closed(episode),
-        "frozen_since": frozen_since(episode),
+        "quarantined_since": quarantined_since(episode),
         "blocked_by": blocked_by(view, episode),
         "facts": rows,
         "deliveries": [
@@ -330,10 +330,11 @@ def _delivery(entry: DeliveredEntry, position: Position) -> Json:
     }
 
 
-def frozen_since(episode: Episode) -> Json | None:
+def quarantined_since(episode: Episode) -> Json | None:
     """Derived: from the failed LSN of a quarantine of the identity the episode is
     held under, nothing evaluates it (the check is blind), so its state is
-    where the quarantine left it, `until` the closing (null: frozen now).
+    where the quarantine left it, `until` the closing (null: quarantined
+    now).
 
     Only that identity's: a version change after the quarantine continues the
     alert under a new identity, which decides again. With two quarantines of
@@ -378,8 +379,8 @@ def blocked_by(view: ShardView, episode: Episode) -> Json | None:
     and stop at a later one without a new fact (only the start of a failure
     is one); a decision sent to nobody in such a round still reads as
     blocked here. `Delivered.up_to` would tell, and the fold doesn't fold
-    it, for the same reason `/status`'s impact (frozen, pending counts) is
-    not reproduced in these answers: those are the store's numbers now,
+    it, for the same reason `/status`'s impact (quarantined alerts, pending
+    counts) is not reproduced in these answers: those are the store's numbers now,
     computed from its pending queue, which no fact the view keeps holds.
     """
     failing = next((p for p in view.problems() if p.kind == "delivery_failing"), None)
@@ -468,8 +469,8 @@ def _problem(problem: Problem) -> Json:
     """A problem as `/status` shows it, by `/status`'s own serializer (status_json):
     one problem, one shape, `cause` included. Without `impact` and `remedy`,
     which `/status` appends: those are computed from the store's state now
-    (frozen alerts, pending notifications), which the fold does not hold (see
-    `blocked_by`); the fact, and the alerts it blocks or froze, are what the
+    (quarantined alerts, pending notifications), which the fold does not hold
+    (see `blocked_by`); the fact, and the alerts it blocks or holds, are what the
     audit can show. Options were deriving them from the audit (a second
     reading of the store's pending queue, which a restart filters and a live
     store does not: two answers for one problem) or leaving them out (this)."""

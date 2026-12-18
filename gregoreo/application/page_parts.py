@@ -8,8 +8,10 @@ Pure functions, dicts in and HTML out, every value through `esc`.
 
 The rules every part keeps (docs/adr/0045, the status board):
 
-- **A state is colour plus an icon plus a word** (`badge`): FIRING red with
-  a flame, FROZEN yellow with a snowflake, and so on. The icon is never
+- **A state is colour plus an icon plus a word** (`badge`): firing red with
+  a flame, quarantined yellow with a paused circle (`circle-pause`: a check
+  taken out of dispatch), and so on; the word is the state as the domain
+  spells it (docs/adr/0061). The icon is never
   alone: it is `aria-hidden`, and the word beside it is what a screen
   reader and a reader with the sprite blocked get.
 - **Every time says its zone and its clock** (`time_html`): `10:42:00 UTC
@@ -31,7 +33,7 @@ from dataclasses import dataclass
 from gregoreo.application.fact_text import CLOCKS, glyph, parts, title, words
 from gregoreo.application.facts import Json
 from gregoreo.application.status_json import iso_time
-from gregoreo.application.svg import STATE_LABELS, esc
+from gregoreo.application.svg import esc
 
 ICONS = "/static/icons.svg?v=1.91.0"
 """The icon sprite's URL (static/icons.svg, Lucide 1.91.0).
@@ -210,10 +212,10 @@ def screen_parts(said: list[str]) -> str:
 STATE_ICONS: dict[str, str] = {
     "ok": "circle-check",
     "firing": "flame",
-    "frozen": "snowflake",
+    "quarantined": "circle-pause",
     "pending": "hourglass",
     "resolving": "timer",
-    "resolved": "check-check",
+    "closed": "check-check",
     "removed": "circle-x",
     "dead": "circle-off",
 }
@@ -230,7 +232,7 @@ KIND_ICONS: dict[str, str] = {
     "delivery": "mail",
     "ha_leader_changed": "server",
     "ha_config_applied": "server",
-    "check_quarantined": "snowflake",
+    "check_quarantined": "circle-pause",
     "delivery_failing": "bell-off",
     "delivery_restored": "rotate-ccw",
 }
@@ -250,16 +252,14 @@ def icon(symbol: str, tone: str = "") -> str:
     )
 
 
-BADGE_WORDS = {**STATE_LABELS, "resolved": "resolved"}
-
-
-def badge(state: str, count: int | None = None) -> str:
-    """A state badge: its icon and its word (with `count` before a FIRING),
+def badge(state: str, count: int | None = None, cause: str | None = None) -> str:
+    """A state badge: its icon and its word, the state itself (with `count`
+    before a firing, `· cause` after a closed episode's: `closed · sample`),
     coloured by its class, its words again in its `title` (its tooltip, as
     an event icon's). `data-badge` is the state, for the page's tests and
     its readers alike."""
-    word = BADGE_WORDS.get(state, state)
-    said = f"{count} {word}" if count else word
+    said = f"{count} {state}" if count else state
+    said += f" · {cause}" if cause else ""
     return (
         f'<span class="badge st-{esc(state)}" data-badge="{esc(state)}" title="{esc(said)}">'
         f"{icon(STATE_ICONS.get(state, 'circle-x'))}{esc(said)}</span>"

@@ -68,6 +68,7 @@ The first line clears stale bytecode, skipping the virtualenv and other worktree
 ## Way of working
 
 - **Tests by a separate author** (ADR 0047). Tests first, by a different author than the code. The test commit comes first and fails for the right reason. The implementation commits leave `tests/` and the coverage settings untouched: `git diff --stat <test-commit>..HEAD -- tests/` is empty. A wrong test, or a branch no test covers, goes back to the test author.
+- **UI: a prototype first** (ADR 0062). A change to a page starts with a throwaway prototype on target data: a static site from one script and a mock dataset, every state derived by gregoreo's own check machine and drawn by its own renderers, including entities not built yet. It is never committed. The owner accepts it; its numbers become the requirements the test author pins.
 - **Small changes** (ADR 0047). A change with no behaviour (docs, comments, a rename with no logic change) needs only the gates. Any change of behaviour, even one line, gets the full process, including a regression test.
 - **Reviews.** Each task is reviewed, and each fix round re-reviewed, with probes and mutants; reviewers check that the test commit came first. The final whole-branch review runs on the strongest model available, proposes SQLite-style test scenarios, and reviews the UI/UX (a running demo, screenshots, Lighthouse) when the branch has a UI. Every finding is fixed or ruled on.
 - **Report honestly.** A failing test, a skipped step or a mistake is said plainly, with the fix.

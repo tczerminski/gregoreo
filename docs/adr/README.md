@@ -49,7 +49,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0042 | [Local recovery: a start reads the hot tail, memory is the hot tail, `gregoreo verify` reads the rest](0042-local-recovery.md) | Accepted |
 | 0043 | [One check type: `threshold`, debounced by a count of samples or a duration](0043-one-check-type.md) | Accepted; removes `n_of_m` |
 | 0044 | [The check language and the config compiler](0044-the-check-language-and-the-config-compiler.md) | Accepted as direction; every part planned |
-| 0045 | [The query process explains a shard: a fold over the audit, followed without locks, one evidence contract](0045-query-process-and-explain.md) | Accepted; refines 0031, 0032, 0038 |
+| 0045 | [The query process explains a shard: a fold over the audit, followed without locks, one evidence contract](0045-query-process-and-explain.md) | Accepted; refines 0031, 0032, 0038; amended 2026-12-17 by 0061: `quarantined_since`, the pages' state words |
 | 0046 | [Measure what transfers: published numbers are ones the Rust version keeps](0046-measure-what-transfers.md) | Accepted; partly supersedes 0016 |
 | 0047 | [Tests by a separate author: the tests come first, and the implementer may not touch them](0047-tests-by-a-separate-author.md) | Accepted |
 | 0048 | [Domain-driven design: one language, a pure domain, facts as events](0048-domain-driven-design.md) | Accepted |
@@ -61,5 +61,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0058 | [ext4 is the recommended filesystem: many small synced appends, no parallel writes](0058-ext4-is-the-recommended-filesystem.md) | Accepted |
 | 0059 | [Notification adapters, on-call schedules, overrides and escalations](0059-notification-adapters-on-call-and-escalations.md) | Accepted (direction; not implemented yet) |
 | 0060 | [A browser replay demo on GitHub Pages](0060-browser-replay-demo-on-github-pages.md) | Accepted (direction; not implemented yet) |
+| 0061 | [One word per state, one colour per word: the domain's words on three axes, a palette derived in OKLCH](0061-one-word-per-state-one-colour-per-word.md) | Accepted; amends 0045 |
+| 0062 | [UI work starts with a prototype on target data](0062-ui-work-starts-with-a-prototype-on-target-data.md) | Accepted; refines 0047 |
 | 0063 | [On-call lines: several people on call at once, one person per line](0063-on-call-lines-and-their-invariants.md) | Accepted (direction; not implemented yet); amends 0059 |
 | 0064 | [A check has no type, and a check no version of which runs is "removed"](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) | Accepted (with checks submitted as facts); amends 0043 |

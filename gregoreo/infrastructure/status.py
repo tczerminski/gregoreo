@@ -48,8 +48,8 @@ def render_status(view: StatusView) -> tuple[int, bytes]:
 
 def _problem(problem: Problem, view: StatusView) -> dict[str, object]:
     if problem.kind == "check_quarantined":
-        frozen = view.frozen_alerts[problem.subject]
-        impact = f"the check is blind; {_count(frozen, 'open alert')} frozen"
+        held = view.quarantined_alerts[problem.subject]
+        impact = f"the check is blind; {_count(held, 'open alert')} quarantined"
         # rearm_check has no implementation yet: listed, so a person (and
         # later an agent, through MCP) knows what would fix it, and marked
         # unavailable, so a client never has to guess (docs/adr/0038).

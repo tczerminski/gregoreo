@@ -29,16 +29,13 @@ from gregoreo.application.svg_parts import (
     GRID,
     HATCHED,
     INFO,
-    LINE,
     MUTED,
     NEUTRAL_HUES,
-    ORANGE,
     PANEL,
     PROBLEM,
     RED,
     STATE_COLOURS,
     STATE_GLYPHS,
-    STATE_LABELS,
     TEXT,
     YELLOW,
     contrast,
@@ -64,17 +61,14 @@ __all__ = [
     "HATCHED",
     "INFO",
     "LEAST_SCALE",
-    "LINE",
     "MARGIN",
     "MUTED",
     "NEUTRAL_HUES",
-    "ORANGE",
     "PANEL",
     "PROBLEM",
     "RED",
     "STATE_COLOURS",
     "STATE_GLYPHS",
-    "STATE_LABELS",
     "TEXT",
     "WORD_ADVANCE",
     "YELLOW",
@@ -114,7 +108,7 @@ def decimate(
     Why `keep`: a decision's marker is drawn from its fact, not from the
     line, and the readout reads the line's vertices. Thinned away (a
     sample between a higher and a lower one in its column: at a 15 s
-    scrape, an episode of about 8 hours on a phone), pointing at the FIRED
+    scrape, an episode of about 8 hours on a phone), pointing at the `fired`
     dot showed the neighbouring sample, 6 px off, with no decision. A
     decision is one point per fact, so the line stays at most
     4 × columns plus the decisions.
@@ -261,7 +255,7 @@ def chart_svg(
     # shown at. What must be read to read the chart (its axes) comes first,
     # then the facts: a decision is one, and its word gives way to nothing
     # but the axes, while a threshold is seen as its line, whose title says
-    # its value. Placed before the words, `> 0.9` took RESOLVED's left at a
+    # its value. Placed before the words, `> 0.9` took `closed`'s left at a
     # resolve at the right edge, the commonest resolve. Whatever is left out
     # still says itself in its mark's title.
     axis_y = height - 3
@@ -306,17 +300,17 @@ def chart_svg(
         times = " ".join(str(t) for t, _ in kept)
         said = " ".join(repr(v) for _, v in kept)
         plot.append(
-            f'<polyline class="series" fill="none" stroke="{LINE}" stroke-width="1.5"'
+            f'<polyline class="series" fill="none" stroke="{INFO}" stroke-width="1.5"'
             f' points="{line}" data-t="{times}" data-v="{said}" data-series="{named}"/>'
         )
     # The readout's dot (static/chart.js places it), drawn before the
     # decisions' dots: on a decision's sample the marker, in its state's
     # colour, stays on top and covers it whole (the marker reaches 4 px with
     # its stroke, the dot's blue 3.5 px inside its own), so pointing at
-    # FIRED does not turn its red dot blue; elsewhere the dot is the line's.
+    # `fired` does not turn its red dot blue; elsewhere the dot is the line's.
     marks.append(
         f'<g class="readout"><circle data-readout-dot="" cx="{at(left)}" cy="{px(top)}" r="4"'
-        f' fill="{LINE}" stroke="{BACKGROUND}"/></g>'
+        f' fill="{INFO}" stroke="{BACKGROUND}"/></g>'
     )
     said_of = decisions or {}
     for t, value, state, title in markers:
@@ -401,17 +395,19 @@ def chart_svg(
 
 
 DECISION_WORDS = {
-    "firing": "FIRED",
-    "ok": "RESOLVED",
-    "pending": "PENDING ENTERED",
-    "resolving": "RESOLVING ENTERED",
+    "firing": "fired",
+    "ok": "closed",
+    "pending": "pending entered",
+    "resolving": "resolving entered",
 }
 """A decision dot's word, by the state it moves to: its edge's name, in the
-past tense. A dot is a fact, an event that happened at one time, so it
-says what happened; FIRING beside the opening's dot read as the state the
-check is in. The state words (FIRING, OK, PENDING, RESOLVING;
-`STATE_LABELS`) stay with what lasts: the strip's segments and the chart's
-red band."""
+past tense, in lowercase as every state word on the page (docs/adr/0061).
+A dot is a fact, an event that happened at one time, so it says what
+happened; `firing` beside the opening's dot read as the state the check is
+in. A decision back to ok says `closed`, the episode's own word for its end
+("resolved" was the page's alone). The state words (firing, ok, pending,
+resolving) stay with what lasts: the strip's segments and the chart's red
+band."""
 
 
 GUTTER = 40.0
@@ -516,14 +512,14 @@ def round_ticks(low: float, high: float, wanted: int = 4) -> list[tuple[Decimal,
     is k × step, exactly, and its text is its value.
 
     Why a coarser step where the texts do not fit, and not a wider gutter
-    or fewer digits: a narrow range near a long value (a FIRED at
+    or fewer digits: a narrow range near a long value (a `fired` at
     0.8984375 under 0.9 stepped by 0.0005, `0.8985`) ran past the phone's
     picture. The gutter is the strip's too (`plot_edges`): a chart and the
     strip under it start their time at one x on every chart of a page, so
     a gutter sized per chart breaks that, and still holds no `1500000000`
     on a phone. Fewer digits would put a number off its gridline (`0.8985`
     said `0.899`). The cost: a very narrow range gets coarse ticks (`899m`
-    and `900m` around that FIRED, a step of 0.001), the exact value still
+    and `900m` around that `fired`, a step of 0.001), the exact value still
     in its dot's title and the readout.
     """
     raw = Decimal(repr((high - low) / wanted))

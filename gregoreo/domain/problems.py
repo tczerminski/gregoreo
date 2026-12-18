@@ -55,7 +55,7 @@ class StatusView:
 
     Built by the store (TimeSeriesStore.status_view) on the writer thread and
     published whole, by swapping one reference (Writer.status); the HTTP
-    handler only reads it. So it is immutable: `frozen_alerts` is a read-only
+    handler only reads it. So it is immutable: `quarantined_alerts` is a read-only
     mapping. Here, in the domain, and not in infrastructure/status.py next to
     its rendering: the store builds it, and the application layer imports
     nothing from infrastructure.
@@ -72,8 +72,8 @@ class StatusView:
     gap is how stale the view is. writer.py names the other options (keeping
     them equal, a wall-time `as_of`).
 
-    `frozen_alerts`: per quarantined identity, its alerts still open (fired,
-    and never resolved: the check is blind). `pending`: notifications not yet
+    `quarantined_alerts`: per quarantined identity, its alerts still open
+    (fired, and never closed: the check is blind). `pending`: notifications not yet
     accepted by the notifier, `oldest_pending_lsn` the first one's LSN (None
     when none are pending).
     """
@@ -81,7 +81,7 @@ class StatusView:
     durable_lsn: int
     as_of_lsn: int
     problems: tuple[Problem, ...]
-    frozen_alerts: Mapping[str, int]
+    quarantined_alerts: Mapping[str, int]
     pending: int
     oldest_pending_lsn: int | None
 
@@ -137,7 +137,7 @@ class Problems:
                 self._open.pop(("delivery_failing", NOTIFIER), None)
             case ConfigApplied(identities=identities):
                 # The quarantine of an identity the config no longer runs is
-                # over: the check is gone. Its frozen alerts are closed by
+                # over: the check is gone. Its quarantined alerts are closed by
                 # the same config's CheckRemoved, so no closing fact of its
                 # own is needed (docs/adr/0038).
                 kept = set(identities)

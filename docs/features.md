@@ -349,7 +349,7 @@ A quarantine is a fact in the log (`CheckQuarantined`, ADR
 [0038](adr/0038-problems-are-facts.md)) and is audited: a restart
 quarantines the check at the LSN the fact names, so even an environmental
 error (out of memory, say) that does not repeat leaves the same state. The
-check's open alerts stay open, frozen, since nothing resolved; they close
+check's open alerts stay open, quarantined, since nothing closes them; they close
 when a config drops the check. A notifier that keeps failing is a fact too
 (`DeliveryFailing`, then `DeliveryRestored`), and delivery still never
 skips. Errors in the series registry stay fatal: they mean the log itself
@@ -508,7 +508,7 @@ an idle store keeps answering 503 until the next write: a known behaviour
         "value": 0.42
       },
       "error": "ZeroDivisionError: float division by zero",
-      "impact": "the check is blind; 2 open alerts frozen",
+      "impact": "the check is blind; 2 open alerts quarantined",
       "remedy": {
         "text": "fix the check and deploy a new definition, or re-arm it",
         "actions": [
@@ -593,7 +593,7 @@ there is no authentication.
   back, not JSON. A page per alert, as of the LSN it was
   rendered at: its cards (why it opened, its status, who knows, each
   ending with the LSN of the fact it states), a chart in data time with
-  each decision's word at its dot (FIRED, RESOLVED) and each decision's
+  each decision's word at its dot (`fired`, `closed`) and each decision's
   time on a tick of its time axis (close times share one), dated where
   the day changes, a dot and a label at the point pointed at (or picked
   by the arrow keys) saying its series, value and moment, and at a
@@ -641,7 +641,7 @@ there is no authentication.
   can't be followed.
 
 Every claim is a fact or names one: each row carries its LSN and its place
-in `audit.log`, and a claim computed from facts (`frozen_since`,
+in `audit.log`, and a claim computed from facts (`quarantined_since`,
 `blocked_by`) says `"derived": true` and names its fact. Problems are
 `/status`'s rows without `impact` and `remedy`, which are `ingest`'s live
 queue state. Pending (a series over its threshold, waiting for its

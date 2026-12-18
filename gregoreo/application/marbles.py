@@ -9,10 +9,20 @@ of samples, the check as an operator, and the streams it makes.
   (`threshold 0.9 · debounce 3 · resolve_debounce 2`), the docs' `check:`
   row.
 - **count**: the debounce window's samples (`.` without a window).
-- **phase**: the automaton's phase after the sample (OK, PEND, FIRE,
-  RESOLV), the edge marked.
-- **notify**: ● the alert went FIRING, ○ it went OK, ✗ a decision not sent
+- **phase**: the automaton's phase after the sample, by its code in the
+  docs' notation (OK, PEND, FIRE, RESOLV), the edge marked.
+- **notify**: ● the alert went firing, ○ it went ok, ✗ a decision not sent
   (it waits behind a failing delivery), `.` nothing.
+
+The phase codes are the docs' notation, shared with docs/checks.md, whose
+diagrams run as tests; they are the one place a phase is not spelled as
+the domain spells it (`ThresholdPhase`'s values, docs/adr/0061). So every
+diagram carries a legend that says each code it uses and its domain word
+(`legend`), and every other word in it meant for a reader (the edge's
+label, a column's tooltip) is the domain's. Options were the domain's
+words in the rows too (a diagram that no longer reads as the docs', and
+`resolving` four slots wide in a column of one) or codes left unexplained
+(a second vocabulary a reader must guess).
 
 One diagram per edge of the episode: its opening, and its resolving when a
 sample closed it. Each shows the samples from where the wait before the
@@ -53,7 +63,7 @@ from collections.abc import Mapping
 from gregoreo.application.facts import Json
 from gregoreo.application.page_parts import alert_href, icon
 from gregoreo.application.status_json import iso_time
-from gregoreo.application.svg import BACKGROUND, GREEN, MUTED, ORANGE, PANEL, RED, TEXT, esc, px
+from gregoreo.application.svg import BACKGROUND, GREEN, MUTED, PANEL, PROBLEM, RED, TEXT, esc, px
 from gregoreo.domain.checks.base import CheckState
 from gregoreo.domain.checks.debounce import Duration, Samples
 from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
@@ -93,7 +103,10 @@ PHASES = {
     ThresholdPhase.FIRING: "FIRE",
     ThresholdPhase.RESOLVING: "RESOLV",
 }
-"""Each phase in the docs' words (tests/marble.py)."""
+"""Each phase by its code in the docs' notation (tests/marble.py)."""
+
+WORDS = {code: phase.value for phase, code in PHASES.items()}
+"""Each phase code's domain word: `ThresholdPhase`'s value (`PEND`: pending)."""
 
 PHASE_LOOK = {
     "OK": (GREEN, GREEN, "○"),
@@ -105,7 +118,7 @@ PHASE_LOOK = {
 in the destination's colour, as the strips hatch it; the glyph says it
 without colour."""
 
-NOTIFY_COLOURS = {"●": RED, "○": GREEN, "✗": ORANGE, ".": MUTED}
+NOTIFY_COLOURS = {"●": RED, "○": GREEN, "✗": PROBLEM, ".": MUTED}
 
 _DEBOUNCES = {"samples": Samples, "ms": Duration}
 
@@ -265,9 +278,9 @@ def diagrams(evidence: Json, points: list, known: Mapping[int, tuple[int, int]])
         for sample in row["inputs"][:1]
     }
     owed = set((evidence["blocked_by"] or {}).get("decisions", ()))
-    edges = [("open", opened["at"], False, ThresholdPhase.OK, "FIRING")]
+    edges = [("open", opened["at"], False, ThresholdPhase.OK, "firing")]
     if closed is not None and closed["clock"] == "data":
-        edges.append(("resolve", closed["at"], True, ThresholdPhase.FIRING, "OK"))
+        edges.append(("resolve", closed["at"], True, ThresholdPhase.FIRING, "ok"))
     spec = spec_parts(definition)  # type: ignore[arg-type]
     # An empty state per edge not drawn, then a column per diagram drawn: side
     # by side where the screen holds both (shard.css, `.columns`).
@@ -306,12 +319,22 @@ def diagrams(evidence: Json, points: list, known: Mapping[int, tuple[int, int]])
                 f'<span>{said}</span><button type="button" data-replay=""'
                 f' aria-controls="{ident}">{icon("play")}replay</button></figcaption>'
                 f"{_svg(ident, name, check, columns, shown, cut, edge, after, spec, phone)}"
-                "</figure>"
+                f"{legend([columns[i]['phase'] for i in shown])}</figure>"
             )
         drawn.append(f'<div class="column">{"".join(figures)}</div>')
     if drawn:
         out.append(f'<div class="columns">{"".join(drawn)}</div>')
     return "".join(out)
+
+
+def legend(codes: list[str]) -> str:
+    """The diagram's legend: each phase code its columns use, in the machine's
+    order, with its domain word (`PEND pending`)."""
+    used = [code for code in PHASES.values() if code in codes]
+    entries = "".join(
+        f'<li data-code="{code}"><code>{code}</code> {WORDS[code]}</li>' for code in used
+    )
+    return f'<ul class="legend" data-legend="" aria-label="phase codes">{entries}</ul>'
 
 
 ROWS_Y = {
@@ -413,7 +436,7 @@ def _marks(column: Json, step: int, x: float) -> str:
     fill = RED if column["above"] else MUTED
     # On the marble, four significant digits; the whole value is in its tooltip.
     shown = f"{_value(column['value']):.4g}"
-    tip = f"{iso_time(column['t'])} data · value {column['value']} · {column['phase']}"
+    tip = f"{iso_time(column['t'])} data · value {column['value']} · {WORDS[column['phase']]}"
     tip += f" · count {column['count']}" if column["count"] != "." else ""
     tip += f" · LSN {lsn} decision {column['notify']}" if lsn is not None else ""
     ring, edge_colour, glyph = PHASE_LOOK[column["phase"]]

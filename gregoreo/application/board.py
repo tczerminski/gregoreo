@@ -10,7 +10,7 @@ HTML around them is another job (fragments.py).
 
 from collections.abc import Callable, Mapping, Sequence
 
-from gregoreo.application.evidence import blocked_by, check, frozen_since, shard
+from gregoreo.application.evidence import blocked_by, check, quarantined_since, shard
 from gregoreo.application.facts import Json
 from gregoreo.application.page_parts import PAGE_ROWS, check_href, timeline_place
 from gregoreo.application.row_strips import shared_axis
@@ -41,7 +41,7 @@ def board_alerts(view: ShardView, answer: Json, definition: Definition) -> list[
     identity's threshold (None when not recorded), whether its decisions
     were delivered (`notified`: no decision waits behind a delivery problem,
     evidence.py's `blocked_by`), and whether a quarantine holds it
-    (`frozen`, evidence.py's `frozen_since`). The same derivations as its
+    (`quarantined`, evidence.py's `quarantined_since`). The same derivations as its
     alert page's, so a row and its page never disagree.
 
     The cost: both are derived per open alert on every board delta (a walk of
@@ -60,7 +60,7 @@ def board_alerts(view: ShardView, answer: Json, definition: Definition) -> list[
                 **alert,
                 "threshold": threshold_of(definition(alert["identity"])),
                 "notified": blocked_by(view, episode) is None,
-                "frozen": frozen_since(episode) is not None,
+                "quarantined": quarantined_since(episode) is not None,
             }
         )
     return out
@@ -69,9 +69,9 @@ def board_alerts(view: ShardView, answer: Json, definition: Definition) -> list[
 def check_rows(view: ShardView, alerts: Sequence[Json], definition: Definition) -> list[Json]:
     """Every check as a row: its section, its answer (evidence.py's `check`,
     drawn as its strip on the axis every row shares, row_strips.py's
-    `shared_axis`), its state (the strip's last segment: FROZEN while
-    quarantined, dead when no config runs it, FIRING with an open alert,
-    else OK), its open alerts and how many of them were notified."""
+    `shared_axis`), its state (the strip's last segment: quarantined while
+    quarantined, dead when no config runs it, firing with an open alert,
+    else ok), its open alerts and how many of them were notified."""
     summaries = view.checks()
     answers = {name: check(view, name, definition) for name in summaries}
     axis = shared_axis(list(answers.values()))

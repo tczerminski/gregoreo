@@ -69,7 +69,7 @@ VENDORED = (
         package="lucide-static",
         version="1.91.0",
         url="https://registry.npmjs.org/lucide-static/-/lucide-static-1.91.0.tgz",
-        sha256="e40b218d72e28f2cafadd1232fe0e4c483f2daf8b2941fed55c8c199d68a002d",
+        sha256="eb84ca6825cc14b5df3416405aa981c76bac3c8cbe807ffc32eeee8272e57053",
         license="ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for check,"
         " clock, server, trash-2, x",
     ),

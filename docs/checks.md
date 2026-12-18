@@ -89,7 +89,7 @@ string with a unit (`30s`) is a duration.
 | `value:` | the sample of each column; `NaN` is a NaN |
 | `count:` | expected: samples in the series' running window after this sample, or `.` for no window |
 | `phase:` | expected: the series' phase after this sample: `OK`, `PEND`, `FIRE` or `RESOLV` |
-| `notify:` | expected: `●` the alert went FIRING (one notification), `○` it resolved (one notification), `.` nothing |
+| `notify:` | expected: `●` the alert went firing (one notification), `○` it went ok (one notification), `.` nothing |
 
 Unlike the hand-drawn diagrams (10 s a scrape), a `marble` block with no
 `t:` row places its columns 15 s apart.

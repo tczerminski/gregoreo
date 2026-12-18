@@ -983,9 +983,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   A version change made while no sample arrived is then zero data-time wide
   (drawn 1 px), and so is a quarantine the check's removal ended at once.
 - **A failing sample from another group:** it may come from a producer a
-  day behind this episode's. FROZEN then starts where this episode's
-  last decision was, not a day back (where it was not even firing), so a
-  FIRING segment can be zero wide. The other way round is not clamped: a
+  day behind this episode's. The quarantined segment then starts where
+  this episode's last decision was, not a day back (where it was not even
+  firing), so a firing segment can be zero wide. The other way round is not clamped: a
   quarantine by a producer a day ahead is placed a day ahead, and a
   decision after a re-arm, at its own (earlier) data time, is drawn before
   it. A data-time fact keeps its own time on purpose: a PENDING decided
@@ -1098,8 +1098,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **You might expect:** a check row's strip to draw every episode, so
   counting its red segments counts its flaps.
 - **What happens:** the strip is bucketed: at most 63 columns over the
-  page's shared axis, each the worst state of its LSNs (FROZEN, then
-  FIRING, then OK, then dead), and a 12-unit cap at the end in the state
+  page's shared axis, each the worst state of its LSNs (quarantined, then
+  firing, then ok, then dead), and a 12-unit cap at the end in the state
   now. A check that flapped 240 times in a stretch shows that stretch red
   throughout. Every row of a page shares one axis, so a row that began
   later starts with dead columns (no config ran it yet). On the status
@@ -1193,12 +1193,12 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 ### A narrow range gets coarse y ticks, one axis in one form
 
 - **You might expect:** a chart's y ticks to be as fine as its range, so
-  a FIRED at 0.8984375 under a threshold of 0.9 reads against ticks such
+  a `fired` at 0.8984375 under a threshold of 0.9 reads against ticks such
   as 0.8985 and 0.899.
 - **What happens:** the ticks are the finest round step whose numbers fit
   the gutter in four characters, in one form for the whole axis: every
   number written whole, or every one with one SI prefix (`0` stands in
-  any). Around that FIRED, a step of 0.001 reads `899m` and `900m`, and
+  any). Around that `fired`, a step of 0.001 reads `899m` and `900m`, and
   the y range grows to them; the threshold's tick reads `900m` while its
   label says `> 0.9`. Whole is tried first (`0 0.5 1`), then a prefix:
   `1.5G 1.6G`, `9k 10k 11k`, `120µ 125µ 130µ`. A value beyond about 1e18
@@ -1246,19 +1246,65 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   episode has at most two dots).
 - **Why:** a dropped label would leave its time on no tick, and a second
   row of labels has no room on a phone's chart. A decision is what the
-  axis is for; a tick that said the start hid FIRED, 3 s after it, at
+  axis is for; a tick that said the start hid `fired`, 3 s after it, at
   every width.
 - **Where:** `axis_ticks` in `gregoreo/application/chart_text.py`.
 
+### An alert of a quarantined check reads firing, and a closed one closed
+
+- **You might expect:** an alert a quarantine holds to show a state of its
+  own ("frozen"), and a closed episode to show "resolved", or ok in green.
+- **What happens:** the alert's badge is `firing`, and a yellow
+  `quarantined` badge stands beside its check's name (the open-alert row's
+  name cell, the alert page's crumb to the check); `/status` counts it as "1 open alert
+  quarantined", and its evidence says `quarantined_since`. A closed
+  episode's badge is a muted outline, `closed · <cause>` (`sample`,
+  `series_dropped` or `removed`), whatever closed it.
+- **Why:** an alert is ok or firing, never anything else (ADR 0028). A
+  quarantine changes the check, not the alert: nothing decides for it, so
+  it is still firing, and the check's state (`quarantined`) says why. A
+  closing by a removal or a dropped series is no "all is well", so it
+  takes no green.
+- **Where:** [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md);
+  `alert_cards.episode_badges`, `fragments.open_alerts`.
+
+### The marble diagram is the one place a phase is in capitals
+
+- **You might expect:** every state word on a page in lowercase, as the
+  domain spells it.
+- **What happens:** a marble diagram's columns still carry the docs'
+  phase codes (`OK`, `PEND`, `FIRE`, `RESOLV`) in `data-phase`, and its
+  legend shows each code it uses beside its word (`PEND pending`). Its
+  edge label and its columns' tooltips say the domain's word.
+- **Why:** the codes are docs/checks.md's notation, whose diagrams run as
+  tests; the page's diagram is held equal to them. The legend explains the
+  codes, so they are no second vocabulary.
+- **Where:** `gregoreo/application/marbles.py` (`legend`), ADR 0061.
+
+### The palette's values are derived, so a new colour is not picked by eye
+
+- **You might expect:** to add or adjust a colour by editing a hex value.
+- **What happens:** tests/test_palette.py holds the rule, not the values:
+  shard.css's `:root` equals the Python palette token for token, the
+  neutrals are one hue on a rising ramp, and the six semantic hues share
+  one OKLCH lightness and chroma (the version hues theirs). A hex tuned by
+  eye fails it, and a new semantic hue starts at L 0.76, C 0.12 at its own
+  hue. firing's red is softer than before (C 0.12, was 0.18) for this.
+  A colour written in a shard.css rule outside `:root` fails too, a
+  banner's ground included: it is a token, a tint of its state's hue.
+- **Why:** so no meaning is louder than another by accident.
+- **Where:** `gregoreo/application/svg_parts.py` (its derivation table),
+  ADR 0061.
+
 ### A decision dot's word names the state it enters, not its edge
 
-- **You might expect:** a dot's past-tense word (FIRED, RESOLVED) to name
+- **You might expect:** a dot's past-tense word (`fired`, `closed`) to name
   the edge it decided.
 - **What happens:** the word is looked up by the state the decision
   enters (`DECISION_WORDS`). For every edge recorded today, OK to FIRING
   and back, that is the edge's past tense. A RESOLVING to FIRING dot, an
-  aborted resolve, would read FIRED, though nothing fired, and a PENDING
-  to OK dot RESOLVED.
+  aborted resolve, would read `fired`, though nothing fired, and a pending
+  to ok dot `closed`.
 - **Why:** an alert transition is only OK to FIRING or back until phase
   facts are in the log; keying the word by both states waits for them.
 - **Where:** `DECISION_WORDS` in `gregoreo/application/svg.py`.
@@ -2077,7 +2123,7 @@ test here, and to the Rust port, which is tested against this version.
 ### The point's label crossed a decision's word on a wide screen too
 
 - **What happens:** a decision's sample is where a reader points most,
-  and its word (`RESOLVED`, `FIRED`) is drawn right beside its dot, so a
+  and its word (`closed`, `fired`) is drawn right beside its dot, so a
   label placed by a fixed rule (right and above) lay on that word even
   at 1440 px, and on a phone over the y ticks and `> 0.9` as well. A halo
   per glyph did not help: two texts crossing read as one smear.
@@ -2122,7 +2168,7 @@ test here, and to the Rust port, which is tested against this version.
 - **What happens:** the chart keeps four points per pixel column (first,
   lowest, highest, last). A decision's sample between a higher and a lower
   one in its column was dropped, though its marker, drawn from the fact,
-  stayed: pointing at FIRED showed the sample beside it, with no decision.
+  stayed: pointing at `fired` showed the sample beside it, with no decision.
   At a 15 s scrape that is an episode of about 8 hours on a phone; the
   board's episodes hold under 20 samples, so no page under test thinned.
 - **The fix:** `decimate` keeps every decision's sample besides the four.
