@@ -2074,7 +2074,7 @@ def test_a_gap_past_max_gap_breaks_the_input_line(board):
 
 
 def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board):
-    """The machine forgets its window only past max_gap (`>`, domain/checks/
+    """The machine forgets its window only past max_gap (`>`, facts/domain/checks/
     threshold.py): with max_gap exactly host e's 75 s gap, `patient`'s
     resolving stream is one line."""
     from gregoreo.application.marbles import decisions_of, diagrams

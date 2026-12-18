@@ -1,7 +1,7 @@
 """The series lifecycle's transition table: one place that says which phase
 changes a series may make, what each one is called, and what refuses the rest.
 
-The expected table is written here by hand from the diagram in docs/checks.md,
+The expected table is written here by hand from the diagram in gregoreo/facts/docs/checks.md,
 never imported from the code: a table compared with itself proves nothing.
 """
 

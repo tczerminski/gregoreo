@@ -286,7 +286,9 @@ files and cold storage
 ([ADR 0032, amendment of 2026-12-13](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-serve-is-now-ingest-and-the-split-goes-down-to-the-data-structures)).
 A heavy dashboard query can never delay an alert. A dashed border is
 planned; each process in detail, as an event storm:
-[docs/event-storming.md](docs/event-storming.md).
+[docs/event-storming.md](docs/event-storming.md). In the code, each
+package under `gregoreo/` has its own README; the language they share is
+in [gregoreo/facts/](gregoreo/facts/README.md).
 
 ```mermaid
 flowchart LR

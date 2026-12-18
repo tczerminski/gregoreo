@@ -8,6 +8,11 @@ page exists so you meet these on purpose, not in an incident.
 New entries are added whenever a change creates behaviour like this. A
 reviewer who finds a surprising behaviour missing here treats it as a finding.
 
+Each package keeps its own gotchas in `gregoreo/<package>/docs/gotchas.md`;
+the checks' entries are in
+[gregoreo/facts/docs/gotchas.md](../gregoreo/facts/docs/gotchas.md). An entry
+that spans packages stays here.
+
 ## Ingestion
 
 ### An older sample of a series is refused, and vmagent then drops it

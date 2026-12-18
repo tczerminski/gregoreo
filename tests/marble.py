@@ -19,7 +19,7 @@ do. `fact:` is the edge of the series' lifecycle the sample was recorded as
 (`.` none, `+P` PENDING_ENTERED, `-P` PENDING_CANCELLED, `FIRE` FIRED, `+R`
 RESOLVING_ENTERED, `-R` RESOLVING_CANCELLED, `OK` RESOLVED, `~`
 WINDOW_RESTARTED), read from the check's own decisions. See
-docs/checks.md ("Reading the marble diagrams") for what each row means, and
+gregoreo/facts/docs/checks.md ("Reading the marble diagrams") for what each row means, and
 docs/adr/0043-one-check-type.md for why the format is a contract.
 
 Why a fenced block of its own, and not a table or an image. Options were:
@@ -32,7 +32,7 @@ Why a fenced block of its own, and not a table or an image. Options were:
   of the image is not the thing the test runs, so the two drift apart, which
   is exactly what executable diagrams are for. A picture also can't be
   reviewed line by line in a pull request.
-- A block of plain text with no language (what docs/checks.md drew by hand
+- A block of plain text with no language (what gregoreo/facts/docs/checks.md drew by hand
   before): reads well in raw Markdown, but nothing can tell it from any
   other code block, so nothing runs it. A language tag is the one hook a
   collector needs, and GitHub still shows the block verbatim.
@@ -288,7 +288,7 @@ def run(m: Marble) -> Marble:
     after its sample (`.` for no window); `notify` is the alert's
     notification that sample caused: ● when the alert went FIRING, ○ when it
     went OK. The alert is one per check, so with several series only the
-    first to fire and the last to resolve notify (docs/checks.md). `fact` is
+    first to fire and the last to resolve notify (gregoreo/facts/docs/checks.md). `fact` is
     the edge of the column's `SeriesPhaseChanged`, from the check's
     `decided()`, or `.` when the sample decided none.
 

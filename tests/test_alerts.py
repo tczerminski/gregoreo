@@ -1,6 +1,6 @@
-"""A check is one alert; `independent_by` splits it (docs/checks.md, docs/adr/0028).
+"""A check is one alert; `independent_by` splits it (gregoreo/facts/docs/checks.md, docs/adr/0028).
 
-Every marble diagram of docs/checks.md is a test here, with exactly its
+Every marble diagram of gregoreo/facts/docs/checks.md is a test here, with exactly its
 samples and exactly its notifications. The check in every diagram:
 `cpu > 90`, debounce 10 s (fires on the 2nd sample in a row above),
 resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.

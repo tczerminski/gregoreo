@@ -49,7 +49,7 @@ class Log:
 
 @dataclasses.dataclass(frozen=True)
 class Move:
-    """One series changing state: what evaluation decides, per series (docs/checks.md).
+    """One series changing state: what evaluation decides, per series (gregoreo/facts/docs/checks.md).
 
     Series-level moves are internal to a check (its alerts are what it
     drains, tests/test_alerts.py), so these tests watch the series' states.

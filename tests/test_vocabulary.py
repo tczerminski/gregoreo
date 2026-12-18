@@ -24,7 +24,7 @@ glossary entry: an alert of a quarantined check is `firing` with a
 `quarantined` marker; a closed episode is `closed` with its cause.
 
 The marble diagram keeps the docs' marble notation for its phase codes
-(`OK`, `PEND`, `FIRE`, `RESOLV`; ADR 0043, shared with docs/checks.md,
+(`OK`, `PEND`, `FIRE`, `RESOLV`; ADR 0043, shared with gregoreo/facts/docs/checks.md,
 whose diagrams run as tests), and only there: every word in it meant for a
 reader (its edge labels, its columns' titles, its tooltips) is the domain
 word, and it carries a legend (`[data-legend]`, one `[data-code]` entry

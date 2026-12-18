@@ -1,6 +1,6 @@
 """The threshold check's series lifecycle against the diagram, edge by edge.
 
-The model below is the diagram of docs/checks.md written out again by hand:
+The model below is the diagram of gregoreo/facts/docs/checks.md written out again by hand:
 a phase and its window (`since`, `count`), and the rule for each sample. It
 is not the check's `evaluate`, and it imports nothing from the transition
 table: it names each edge itself. One series takes samples above and below
