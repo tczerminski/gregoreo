@@ -240,8 +240,12 @@ the sample that moved its last firing series back to OK (`sample`), the
 drop of that series (`drop`, shown as the cause `series_dropped`), or the
 removal of the check (`removed`). The answers carry it in the one cause
 vocabulary (`facts.cause_of_closing`); the page writes it as
-"closed by sample", "closed by series_dropped" or "closed by removed",
-the same "<fact> by <what caused it>" form as "acked by hana". It names
+"closed by sample", "closed by dropped series" or "closed by removed
+check", the same "<fact> by <what caused it>" form as "acknowledged by
+hana". Decided: the cause reads as a noun phrase, what did the closing;
+the cause words `series_dropped` and `removed` are renamed `dropped_series`
+and `removed_check` in the answers when the page changes, so the page and
+the answers keep one word. It names
 what did the closing, not a label beside it, which is why the page does
 not write "closed · sample". → `domain/episodes.py`, `application/facts.py`
 
