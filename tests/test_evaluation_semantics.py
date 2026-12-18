@@ -8,8 +8,10 @@ announced as a new check, instead of meeting its own recorded decisions and
 being quarantined for a DecisionMismatch.
 
 The tests change the number by monkeypatching that module constant, as a
-release would by editing it: `definition()` must read it when called, so a
-check built under one number and asked under another says the other.
+release would by editing it. The number is the release's, constant within a
+process, so a check's version is fixed when the check is built (or first
+asked for): the tests compare checks built under one number with checks
+built under another, and a check built before the patch keeps its identity.
 """
 
 import hashlib
@@ -69,15 +71,22 @@ def test_the_semantics_number_is_in_the_definition_right_after_its_type():
 
 
 def test_another_semantics_number_is_another_identity(monkeypatch):
-    before = _cpu_high()
-    first = before.identity
+    first = _cpu_high().identity
     _semantics(monkeypatch, 2)
-    after = _cpu_high()
+    after = _cpu_high()  # built under the new number
     assert after.definition() == CPU_HIGH | {"semantics": 2}
     assert after.identity != first
     assert after.version == _version(CPU_HIGH | {"semantics": 2})
-    # Read when asked, not when built.
-    assert before.identity == after.identity
+
+
+def test_a_check_built_before_another_number_keeps_its_identity(monkeypatch):
+    # The number belongs to the release, so it never changes within a
+    # process: a check's identity, asked for once, is its identity for life.
+    # Only a test patches it mid-process, and then rebuilds its checks.
+    built = _cpu_high()
+    first = built.identity
+    _semantics(monkeypatch, 2)
+    assert built.identity == first == f"cpu_high@{_version(CPU_HIGH)}"
 
 
 def test_the_identity_holds_no_clock_and_no_environment():
@@ -130,9 +139,12 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(monkey
 
 @pytest.mark.parametrize("number", [0, 2, 7])
 def test_every_check_of_a_config_moves_with_the_number(monkeypatch, number):
-    checks = [_cpu_high(), ThresholdCheck("hot", CPU, 50.0, independent_by=["host"])]
-    before = [c.identity for c in checks]
+    def checks() -> list[ThresholdCheck]:
+        return [_cpu_high(), ThresholdCheck("hot", CPU, 50.0, independent_by=["host"])]
+
+    before = [c.identity for c in checks()]
     _semantics(monkeypatch, number)
-    after = [c.identity for c in checks]
+    rebuilt = checks()  # the config built again under the new number
+    after = [c.identity for c in rebuilt]
     assert all(a != b for a, b in zip(before, after, strict=True))
-    assert [c.definition()["semantics"] for c in checks] == [number, number]
+    assert [c.definition()["semantics"] for c in rebuilt] == [number, number]
