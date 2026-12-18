@@ -168,7 +168,7 @@ jobs:
     # 1:29 and 1:41 measured on master before decisions were recorded in the
     # WAL. Recording them evaluates each routed check twice per sample (the
     # tentative decision, then apply), about 1.9 times the quick preset's
-    # work in the dev image; about 3 minutes here, twice is about 6.
+    # work in the dev image; estimated at about 3 minutes here, twice is about 6.
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

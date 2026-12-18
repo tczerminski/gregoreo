@@ -265,10 +265,12 @@ def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path):
 
 # The cost of routing a sample, in identity work: a check's identity is
 # name@version, the version a hash of `definition()`, so computing it costs a
-# dict, a JSON dump and a SHA-256. A sample's work must grow with the checks
-# it is routed to, never with every check configured: a store of K checks
-# with one of them on series `a` does as much per sample of `a` as a store
-# of that one check alone. Counted, not timed.
+# dict, a JSON dump and a SHA-256. A sample's identity work must grow with
+# the checks it is routed to, never with every check configured: a store of
+# K checks with one of them on series `a` computes as many identities per
+# sample of `a` as a store of that one check alone. Counted, not timed. Only
+# identity work is counted: a pass over the configured checks that computes
+# no identity (a list copy, the routing of a new series) is not.
 
 
 class IdentityCounting(ThresholdCheck):
