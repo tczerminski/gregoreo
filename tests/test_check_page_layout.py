@@ -23,6 +23,7 @@ import pytest
 from gregoreo import open_live_shard
 from tests.test_check_page_pages import build, many
 from tests.test_page_boxes import (  # noqa: F401
+    CHECK_SECTIONS,
     STACKED_AT,
     ZONES,
     chrome,
@@ -155,13 +156,33 @@ def _long_series(data):
     [lambda data: many(data, 7, 60), _long_episodes, _long_series],
     ids=["both-long", "episodes-longer", "series-longer"],
 )
-def test_a_check_pages_columns_stack_their_sections_one_gap_apart(tmp_path_factory, fill):
-    """The check page's two columns stack their sections one SECTION_GAP
-    apart however long each list is (`stacking_found`): with both lists
-    long, with the episodes far longer than the series (the row grid left
-    a hole under the series as tall as the difference) and with the series
+def test_a_check_pages_sections_stack_one_gap_apart_however_long_its_lists(tmp_path_factory, fill):
+    """The check page's sections stand in one column, one SECTION_GAP
+    apart, however long each list is (`stacking_found`): with both lists
+    long, with the episodes far longer than the series (a row grid left a
+    hole under the series as tall as the difference) and with the series
     far longer than the episodes (the hole under the episodes)."""
     done = _harness(tmp_path_factory, ["/checks/hot"], fill, STACKED_AT)
+    assert done.returncode == 0, done.stderr
+    measured = json.loads(done.stdout)
+    assert {m["width"] for m in measured} == set(STACKED_AT)
+    found = [f for m in measured for f in stacking_found(m, list(CHECK_SECTIONS))]
+    assert not found, "\n".join(map(str, found))
+
+
+def _all_resolved(data):
+    """One series that fires and resolves: no open alert, no problem."""
+    build(data, [("r", 1_000, 0.95), ("r", 3_000, 0.1)])
+
+
+def test_the_status_page_with_no_open_alert_stacks_its_sections_one_gap_apart(
+    tmp_path_factory,
+):
+    """With no open alert (and no open problem) the status page's sections
+    still stand one SECTION_GAP apart, ruled and headed as on every page
+    (`stacking_found`): two of them once stood 29 px apart where the
+    others stood 16."""
+    done = _harness(tmp_path_factory, ["/"], _all_resolved, STACKED_AT)
     assert done.returncode == 0, done.stderr
     measured = json.loads(done.stdout)
     assert {m["width"] for m in measured} == set(STACKED_AT)

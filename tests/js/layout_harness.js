@@ -55,7 +55,8 @@
 //     "alertRows": [{"name", "height", "line", "since", "sinceText", "value", "valueText"}],
 //     "referenced": [{"fill", "target"}],
 //     "main": [left, top, right, bottom] (a page without one fails the run),
-//     "sections": [{"id", "rect"}]
+//     "sections": [{"id", "rect", "rule", "heading"}],
+//     "tokens": {"text", "grid", "background"}
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -92,7 +93,11 @@
 //   (`url(#id)`): the fill, and the tag of the element with that id on the
 //   page, or null.
 // - `main`: the page's `main` box; `sections`: each shown section with an
-//   id inside it, and its box.
+//   id inside it, its box, its top border (`rule`: {"width" px, "style",
+//   "colour"}) and its own h2 (`heading`: {"colour", "weight", "size",
+//   "transform", "top"}, null with none), as computed.
+// - `tokens`: the colours `var(--text)`, `var(--grid)` and
+//   `var(--background)` compute to, in the form a computed colour takes.
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -388,10 +393,39 @@ function measure(slack) {
   if (!main) throw new Error(`no <main> on ${location.href}: ${document.title}`);
   const sections = [...main.querySelectorAll("section[id]")]
     .filter(visible)
-    .map((el) => ({ id: el.id, rect: box(el) }));
+    .map((el) => {
+      const style = getComputedStyle(el);
+      const h2 = el.querySelector(":scope > h2");
+      const said = h2 && getComputedStyle(h2);
+      return {
+        id: el.id,
+        rect: box(el),
+        rule: {
+          width: parseFloat(style.borderTopWidth),
+          style: style.borderTopStyle,
+          colour: style.borderTopColor,
+        },
+        heading: h2 && {
+          colour: said.color,
+          weight: said.fontWeight,
+          size: said.fontSize,
+          transform: said.textTransform,
+          top: box(h2)[1],
+        },
+      };
+    });
+  // A token as a computed colour takes it: a probe's colour set to it.
+  const probe = document.createElement("span");
+  document.body.append(probe);
+  const tokens = {};
+  for (const name of ["text", "grid", "background"]) {
+    probe.style.color = `var(--${name})`;
+    tokens[name] = getComputedStyle(probe).color;
+  }
+  probe.remove();
   return {
     overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples,
-    alertRows, referenced, main: box(main), sections,
+    alertRows, referenced, main: box(main), sections, tokens,
   };
 }
 
