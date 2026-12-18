@@ -208,9 +208,16 @@ def test_every_page_renders_from_a_real_store(tmp_path):
     ]
     for html in [page, *pages, *checks]:
         assert_html_whole(html)
-    headers = [tree(p).tagged("h1")[0] for p in pages]
+    # A quarantine is the check's state: its marker stands in the path, by
+    # the check's crumb, not in the h1, which says the alert's state.
+    above = [
+        li
+        for p in pages
+        for li in one(tree(p).having("aria-label", "breadcrumb"), "paths").tagged("li")
+        if "aria-current" not in li.attrs
+    ]
     assert any(
-        b.attrs["data-badge"] == "quarantined" for h in headers for b in h.having("data-badge")
+        b.attrs["data-badge"] == "quarantined" for li in above for b in li.having("data-badge")
     )
     knows = [n for p in pages for n in tree(p).having("data-card", "who-knows")]
     assert any("not sent" in n.text() for n in knows)  # waits behind the failing delivery

@@ -868,12 +868,7 @@ def test_an_alert_headers_badge_is_its_state_never_ok_once_closed(board):
         h1 = one(tree(alert["html"]).tagged("h1"), "h1")
         states = [b.attrs["data-badge"] for b in badges(h1)]
         e = alert["evidence"]
-        if e["closed"] is None:
-            assert states == (["firing", "quarantined"] if under_quarantine(e) else ["firing"]), (
-                states
-            )
-        else:
-            assert states == ["closed"], states
+        assert states == (["firing"] if e["closed"] is None else ["closed"]), states
 
 
 def test_the_card_says_why_status_and_who_knows_each_with_its_clock(board):
@@ -2838,10 +2833,9 @@ def test_each_not_sent_says_its_cross_once(board):
 
 def expected_badges(e: dict) -> list[str]:
     """The episode's state now, as its title chip says it (by the evidence):
-    firing (quarantined beside it while a quarantine holds it), or closed."""
-    if e["closed"] is None:
-        return ["firing", "quarantined"] if under_quarantine(e) else ["firing"]
-    return ["closed"]
+    firing, or closed. A quarantine holding it is its check's state, said
+    beside the check's name, not here."""
+    return ["firing"] if e["closed"] is None else ["closed"]
 
 
 def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board):

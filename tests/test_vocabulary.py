@@ -412,24 +412,50 @@ def quarantined_episodes(board) -> list[dict]:  # noqa: F811
     return held
 
 
-def test_an_alert_of_a_quarantined_check_is_firing_with_a_quarantined_marker(board):  # noqa: F811
-    """On its alert page (the h1), its check's page (its episode's item) and
-    the status page (its open-alert row): `firing`, and `quarantined`
-    beside it; the row's state is the alert's, `firing`."""
+def cell(row: Node, name: str) -> Node:
+    """The cell of `row` whose class is `name`."""
+    return one([n for n in row.walk() if name in n.classes()], f"{name} cells")
+
+
+def test_a_quarantined_checks_alert_is_firing_its_marker_beside_the_checks_name(board):  # noqa: F811
+    """Quarantine is the check's state (the check axis), never the alert's:
+    an alert is ok or firing. So the quarantined marker stands beside the
+    check's name, never in a place that says the alert's state. On the
+    status page (its open-alert row) the state cell is `firing` alone and
+    the name cell holds the marker (in the state cell, `firing
+    quarantined` ran past the cell's 8em at 720 and 1440 px); on its
+    alert page the h1 and the status card say `firing` alone and the
+    marker stands in the check's crumb; on its check's page its episode's
+    item says `firing` alone, the check's own badge in the page's h1
+    saying `quarantined`."""
     status = tree(board.status_html)
     rows = status.by_id("open-alerts").having("data-notified")
     _, check_html = board.checks["nanny"]
-    items = tree(check_html).by_id("episodes").having("data-episode")
+    check_page = tree(check_html)
+    items = check_page.by_id("episodes").having("data-episode")
+    h1 = one(check_page.tagged("h1"), "h1")
+    assert [b.attrs["data-badge"] for b in badges(h1)] == ["quarantined"]
     for alert in quarantined_episodes(board):
         e = alert["evidence"]
-        h1 = one(tree(alert["html"]).tagged("h1"), "h1")
-        assert [b.attrs["data-badge"] for b in badges(h1)] == ["firing", "quarantined"]
         href = alert_href("nanny", e["group_key"], e["opened"]["lsn"])
         [row] = [r for r in rows if any(a.attrs.get("href") == href for a in r.tagged("a"))]
         assert row.attrs["data-state"] == "firing", row.attrs
-        assert [b.attrs["data-badge"] for b in badges(row)] == ["firing", "quarantined"]
+        assert [b.attrs["data-badge"] for b in badges(cell(row, "state"))] == ["firing"]
+        assert cell(row, "state").text() == "firing"
+        assert [b.attrs["data-badge"] for b in badges(cell(row, "name"))] == ["quarantined"]
+        page = tree(alert["html"])
+        h1 = one(page.tagged("h1"), "h1")
+        assert [b.attrs["data-badge"] for b in badges(h1)] == ["firing"]
+        [status_card] = page.having("data-card", "status")
+        assert [b.attrs["data-badge"] for b in badges(status_card)] == ["firing"]
+        [crumb] = [
+            li
+            for li in page.tagged("li")
+            if any(a.attrs.get("href") == check_href("nanny") for a in li.tagged("a"))
+        ]
+        assert [b.attrs["data-badge"] for b in badges(crumb)] == ["quarantined"]
         [item] = [i for i in items if i.attrs["data-episode"] == str(e["opened"]["lsn"])]
-        assert [b.attrs["data-badge"] for b in badges(item)][:2] == ["firing", "quarantined"]
+        assert [b.attrs["data-badge"] for b in badges(item)] == ["firing"]
     # The check itself is on the check axis: quarantined.
     [row] = status.by_id("checks").having("data-check", "nanny")
     assert row.attrs["data-state"] == "quarantined"
