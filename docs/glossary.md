@@ -235,6 +235,16 @@ check. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.
 watermark) or `wall` (wall-clock ticks). Both are made of facts; no check
 reads a clock. An operator never mixes the two. → [docs/check-language.md](check-language.md), Section 5
 
+**Closed by (`closed_by`; `cause` in answers).** What closed an episode:
+the sample that moved its last firing series back to OK (`sample`), the
+drop of that series (`drop`, shown as the cause `series_dropped`), or the
+removal of the check (`removed`). The answers carry it in the one cause
+vocabulary (`facts.cause_of_closing`); the page writes it as
+"closed by sample", "closed by series_dropped" or "closed by removed",
+the same "<fact> by <what caused it>" form as "acked by hana". It names
+what did the closing, not a label beside it, which is why the page does
+not write "closed · sample". → `domain/episodes.py`, `application/facts.py`
+
 **Closed segment.** Any segment but the active one: complete, synced and
 never written again. Only closed segments are deleted by retention or
 compacted. → [ADR 0025](adr/0025-segments-and-series-catalog.md)
