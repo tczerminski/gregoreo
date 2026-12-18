@@ -113,16 +113,27 @@ def test_power_cut_at_random_points_recovers(client, image):
 
 
 def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(client, image):
-    """The cut drops batches acknowledged and never synced: the acknowledgement rule fails.
+    """The cut drops batches acknowledged and never synced, and gregoreo notices.
 
-    Proves the clear reaches the store and that the rule judges it: a run
+    Either catch proves it: the acknowledgement rule finds an acknowledged
+    batch missing from the log, or recovery refuses because the audit leads
+    the log (an audit entry names an LSN past the log's end). The audit is
+    synced on its own append, which the mutant leaves alone, so it keeps
+    entries for the WAL records the cut dropped; a correct medium syncs the
+    WAL before the audit is written, so the audit can't lead. Since a sample
+    that moves its series' phase records a lifecycle edge (`PhaseEntry`) in
+    the audit, the audit's newest entry is now often in the lost tail, and
+    recovery refuses before the rule is asked; when the audit held only
+    rare alert transitions, the rule was what failed.
+
+    Proves the clear reaches the store and that gregoreo judges it: a run
     that passes with this mutant would pass with any medium. What LazyFS
     can't see (a missing directory sync) is in README.md here: no run, since
     one would only test LazyFS, for 20 s.
     """
     code, output = _driver(client, image, "skip-segment-fsync")
     assert code != 0, output
-    assert "acknowledged batch" in output, output
+    assert "acknowledged batch" in output or "audit leads the log" in output, output
 
 
 def test_a_cut_torn_tail_and_the_next_append_survive_power_cuts(client, image):
