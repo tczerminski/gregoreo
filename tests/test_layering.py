@@ -19,9 +19,10 @@ What is enforced, exactly:
 - Every module under gregoreo/application/ and gregoreo/domain/, recursively.
 - An import resolves to its absolute name (relative ones against their
   package); then:
-  - from the domain: nothing under gregoreo.application or
-    gregoreo.infrastructure;
-  - from the application: nothing under gregoreo.infrastructure;
+  - from the domain: nothing under gregoreo.application,
+    gregoreo.infrastructure or gregoreo.facts.infrastructure;
+  - from the application: nothing under gregoreo.infrastructure or
+    gregoreo.facts.infrastructure;
   - from either: not the facade itself (`import gregoreo`,
     `from gregoreo import x`), which imports the infrastructure, and none of
     the entry points (gregoreo.__main__, gregoreo.explain_cli).
@@ -49,11 +50,13 @@ FORBIDDEN = {
     "gregoreo.domain": (
         "gregoreo.application",
         "gregoreo.infrastructure",
+        "gregoreo.facts.infrastructure",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
     "gregoreo.application": (
         "gregoreo.infrastructure",
+        "gregoreo.facts.infrastructure",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),

@@ -69,10 +69,10 @@ and changes an older one is not caught, which `verify` is for).
 import copy
 
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.infrastructure.audit_log import AUDIT, AuditScanner, decode_audit_header
-from gregoreo.infrastructure.medium import Medium
-from gregoreo.infrastructure.second_look import Look, Outcome, SecondLook, judge
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditScanner, decode_audit_header
+from gregoreo.facts.infrastructure.medium import Medium
+from gregoreo.facts.infrastructure.second_look import Look, Outcome, SecondLook, judge
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
 
 
 class _Changed(Exception):

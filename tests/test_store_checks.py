@@ -14,8 +14,8 @@ from gregoreo.facts.domain.checks import (
     ThresholdCheck,
 )
 from gregoreo.facts.domain.ha import HaConfig
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from tests.stores import disk_events, open_disk_store
 from tests.test_quarantine import _copy
 from tests.test_tenant_log import _compact

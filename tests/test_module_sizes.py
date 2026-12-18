@@ -15,8 +15,8 @@ The ceilings:
   admission moved to `gregoreo/application/admission.py`;
 - `tenant_log.py`: 2819, what it has;
 - `audit_log.py`: 600, the new-module bound, once the scanner moved to
-  `gregoreo/infrastructure/audit_scanner.py` and the codec to
-  `gregoreo/infrastructure/audit_codec.py` (it had reached 806);
+  `gregoreo/facts/infrastructure/audit_scanner.py` and the codec to
+  `gregoreo/facts/infrastructure/audit_codec.py` (it had reached 806);
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each.
 """
@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 SPLIT_DUE = {
     "gregoreo/application/store.py": 2513 - 60,
-    "gregoreo/infrastructure/tenant_log.py": 2819,
-    "gregoreo/infrastructure/audit_log.py": 600,
+    "gregoreo/facts/infrastructure/tenant_log.py": 2819,
+    "gregoreo/facts/infrastructure/audit_log.py": 600,
 }
 
 NEW_MODULE_LIMIT = 600
@@ -41,11 +41,11 @@ NEW_MODULES = [
     "gregoreo/facts/domain/checks/decisions.py",
     "gregoreo/facts/domain/checks/kinds.py",
     "gregoreo/facts/domain/checks/phases.py",
-    "gregoreo/infrastructure/audit_codec.py",
-    "gregoreo/infrastructure/audit_scanner.py",
-    "gregoreo/infrastructure/decision_codec.py",
-    "gregoreo/infrastructure/phase_entry_codec.py",
-    "gregoreo/infrastructure/wire.py",
+    "gregoreo/facts/infrastructure/audit_codec.py",
+    "gregoreo/facts/infrastructure/audit_scanner.py",
+    "gregoreo/facts/infrastructure/decision_codec.py",
+    "gregoreo/facts/infrastructure/phase_entry_codec.py",
+    "gregoreo/facts/infrastructure/wire.py",
 ]
 
 

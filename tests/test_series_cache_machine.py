@@ -38,9 +38,9 @@ from gregoreo.application.chart import Selector, series_window
 from gregoreo.application.series_cache import SeriesCache
 from gregoreo.config import Retention
 from gregoreo.facts.domain import Labels
-from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.series_follower import LogFollower
-from gregoreo.infrastructure.tenant_log import base_of
 from tests.hypothesis_profiles import examples
 from tests.stores import compact_inline, open_disk_store
 from tests.test_retention import Clock

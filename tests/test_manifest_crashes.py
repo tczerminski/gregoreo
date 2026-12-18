@@ -41,9 +41,9 @@ from gregoreo.facts.domain.series import (
     TooOld,
 )
 from gregoreo.facts.domain.snapshot import Snapshot
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of, segment_name
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import compact_inline, copied

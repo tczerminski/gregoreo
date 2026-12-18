@@ -1,15 +1,15 @@
 import pytest
 
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.medium import _TORN, MemoryMedium, RecordFile, SimulatedCrash
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium, RecordFile, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import (
     base_of,
     catalog_name,
     compacted_name,
     segment_name,
 )
-from gregoreo.infrastructure.wal import (
+from gregoreo.facts.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,
     WalCorrupted,

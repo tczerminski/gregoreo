@@ -20,7 +20,7 @@ class CheckState(Enum):
 
 # Explicit codes, not the enum's order or values: renaming or reordering a
 # state in code must not change what a stored snapshot means. (The log has
-# its own table for its records, infrastructure/event_log.py; a snapshot's
+# its own table for its records, facts/infrastructure/event_log.py; a snapshot's
 # check state is encoded here, in the domain, next to the states it holds.)
 STATE_CODE = {CheckState.OK: 0, CheckState.PENDING: 1, CheckState.FIRING: 2}
 CODE_STATE = {code: state for state, code in STATE_CODE.items()}

@@ -45,7 +45,7 @@ from gregoreo.facts.domain.series import SeriesId
 # (an escalation, an acknowledgement) is a fact an audit wants, and nobody
 # should have to remember to opt it in. So the store hands the audit every
 # event that is not here, and the audit's encoders (AUDITED, in
-# infrastructure/audit_log.py) must know it: a type with no encoder fails a
+# facts/infrastructure/audit_log.py) must know it: a type with no encoder fails a
 # test (tests/test_audit_log.py) and, if it got that far, the write, rather
 # than being skipped. Options were an opt-in list (a new event forgotten is
 # silently missing from the one record meant to keep everything) or this.

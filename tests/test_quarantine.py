@@ -39,10 +39,10 @@ from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.snapshot import Snapshot
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
-from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 from tests.faults import for_each_failure
 from tests.stores import memory_events, open_disk_store
 
@@ -405,7 +405,7 @@ def test_a_fact_written_between_two_records_of_a_batch_is_seen_between_them(monk
         for index, encoded in enumerate(batch):
             yield range(index, index + 1), encoded.data
 
-    monkeypatch.setattr("gregoreo.infrastructure.tenant_log.pack_events", one_per_record)
+    monkeypatch.setattr("gregoreo.facts.infrastructure.tenant_log.pack_events", one_per_record)
     medium, seen = MemoryMedium(), Seen()
     store = _memory_store([BuggyCheck(), seen], medium=medium)
     store.append_batch([(CPU, 1, 0.5), (CPU, 2, POISON), *((CPU, t, 0.1) for t in range(3, 9))])

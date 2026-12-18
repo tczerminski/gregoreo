@@ -57,11 +57,11 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from gregoreo.application.chart import LogMoved, LogRefused
 from gregoreo.application.series_feed import Block, Cataloged, Change, Columns, Reset, Rolled
 from gregoreo.facts.domain import SampleAppended, SeriesDefined
-from gregoreo.infrastructure import compacted, snapshot_codec
-from gregoreo.infrastructure.event_log import RecordType, SegmentHeader, decode_record
-from gregoreo.infrastructure.medium import Medium
-from gregoreo.infrastructure.second_look import Look, Outcome, SecondLook, judge
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, decode_record
+from gregoreo.facts.infrastructure.medium import Medium
+from gregoreo.facts.infrastructure.second_look import Look, Outcome, SecondLook, judge
+from gregoreo.facts.infrastructure.tenant_log import (
     FRAMING,
     CatalogDrop,
     SegmentReader,
@@ -71,7 +71,7 @@ from gregoreo.infrastructure.tenant_log import (
     read_generation,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
 
 type Record = tuple[int, int, bytes]
 

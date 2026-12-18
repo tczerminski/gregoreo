@@ -17,10 +17,10 @@ import pytest
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.domain.checks import Samples, SeriesPhaseChanged, ThresholdCheck
 from gregoreo.facts.domain.checks.phases import PhaseEdge
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
 from tests.stores import memory_events
 from tests.test_drop_series import _store
 from tests.test_retention import Clock

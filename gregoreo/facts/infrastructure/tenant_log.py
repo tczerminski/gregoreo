@@ -33,10 +33,10 @@ from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.ha import HaLeaders
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.infrastructure import compacted, snapshot_codec
-from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
-from gregoreo.infrastructure.compacted import CompactionFailed
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.facts.infrastructure.compacted import CompactionFailed
+from gregoreo.facts.infrastructure.event_log import (
     LOG_ID_SIZE,
     Encoded,
     EntryType,
@@ -53,8 +53,8 @@ from gregoreo.infrastructure.event_log import (
     pack_events,
     pack_fact,
 )
-from gregoreo.infrastructure.medium import Medium, RecordFile
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.medium import Medium, RecordFile
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
 _SEGMENT_PREFIX, _SEGMENT_SUFFIX = "wal/", ".seg"
 # A compacted segment: the same segment in its other form, beside the `.seg`

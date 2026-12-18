@@ -658,8 +658,8 @@ import time
 from gregoreo import open_tenant_store
 from gregoreo.config import load_config
 from gregoreo.facts.domain import Receipt
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import base_of
 
 
 class Print:

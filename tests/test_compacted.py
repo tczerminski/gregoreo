@@ -42,9 +42,9 @@ from gregoreo.facts.domain.checks import (
     ThresholdPhase,
 )
 from gregoreo.facts.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
-from gregoreo.infrastructure import compacted, decision_codec
-from gregoreo.infrastructure.column_codec import encode_block, read_varint, varint
-from gregoreo.infrastructure.compacted import (
+from gregoreo.facts.infrastructure import compacted, decision_codec
+from gregoreo.facts.infrastructure.column_codec import encode_block, read_varint, varint
+from gregoreo.facts.infrastructure.compacted import (
     COL_RECORD_TARGET,
     MAX_BLOCK_SAMPLES,
     MAX_COL_SPAN,
@@ -55,7 +55,7 @@ from gregoreo.infrastructure.compacted import (
     read_block,
     read_index,
 )
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     decode_record,
     decode_segment_header,
@@ -63,14 +63,14 @@ from gregoreo.infrastructure.event_log import (
     hash_record,
     pack_fact,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
     empty_snapshot,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 from tests.hypothesis_profiles import examples
 
 LOG = bytes(range(16))

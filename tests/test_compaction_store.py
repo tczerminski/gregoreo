@@ -46,16 +46,16 @@ from gregoreo.facts.domain.checks import (
     ThresholdPhase,
 )
 from gregoreo.facts.domain.checks.phases import Window
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.audit_log import (
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_log import (
     AUDIT,
     OperatorDropEntry,
     SegmentCompactedEntry,
     TtlDropEntry,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import (

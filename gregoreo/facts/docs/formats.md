@@ -1,0 +1,33 @@
+# Formats: the log's files and their bytes
+
+The formats every process reads the log through. They are contracts (ADR
+[0036](../../../docs/adr/0036-target-language-rust.md)): a new version lands
+in Python first, an unknown one is refused, and no reader of an older one is
+kept while nothing is deployed (ADR
+[0042](../../../docs/adr/0042-local-recovery.md)). The byte layouts are
+written out in each module's docstring and comments, next to the code that
+reads and writes them; this page says where each one is.
+
+| File | What it holds | Module | Version | Decided in |
+|---|---|---|---|---|
+| any record file | records: a header (length, CRC) and a payload of at most 64 KiB, synced one by one; a torn tail is cut at recovery | `infrastructure/wal.py` | none: the record frame is fixed | ADR [0003](../../../docs/adr/0003-sync-every-record-and-torn-tail-recovery.md), [0013](../../../docs/adr/0013-group-commit-one-record-per-batch.md) |
+| `wal/<start>.seg` | a segment: its header, its snapshot, then the facts as EVENTS records | `infrastructure/event_log.py`, `infrastructure/wire.py`, `infrastructure/decision_codec.py` | the segment header's | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md), [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md) |
+| the snapshot at a segment's start | the state a start needs, cut into payloads | `infrastructure/snapshot_codec.py` | `_VERSION` | ADR [0027](../../../docs/adr/0027-snapshot-at-the-start-of-each-segment.md) |
+| `wal/<start>.col` | a closed segment compacted to columns, expanded back byte for byte | `infrastructure/compacted.py`, `infrastructure/column_codec.py` | `FORMAT_VERSION` | ADR [0040](../../../docs/adr/0040-compacted-segments.md) |
+| `series.<lsn>.catalog` | the series catalog | `infrastructure/tenant_log.py` | the catalog's header | ADR [0025](../../../docs/adr/0025-segments-and-series-catalog.md) |
+| `audit.log` | every domain fact but raw data, kept past retention | `infrastructure/audit_log.py`, `infrastructure/audit_codec.py`, `infrastructure/audit_scanner.py`, `infrastructure/phase_entry_codec.py` | `AUDIT_FORMAT_VERSION` | ADR [0031](../../../docs/adr/0031-audit-log.md) |
+
+How the files are read and written:
+
+- `infrastructure/medium.py` is the port (`Medium`, `RecordFile`), with a
+  memory medium for tests; `infrastructure/disk_medium.py` is the same port
+  over one data directory (ADR [0023](../../../docs/adr/0023-core-first-over-a-storage-medium.md),
+  [0039](../../../docs/adr/0039-the-disk-medium.md)).
+- `infrastructure/tenant_log.py` (`TenantLog`) is the log's one reading of
+  those files: segments, catalog and audit, a local start or a full read.
+  `infrastructure/layout_read.py` reads the log's layout as a start does.
+- `infrastructure/audit_follower.py` follows `audit.log` from a process that
+  never writes it, and `infrastructure/second_look.py` judges what a
+  follower's failed poll means (ADR [0045](../../../docs/adr/0045-query-process-and-explain.md)).
+
+Surprising behaviour of these formats is in [gotchas.md](gotchas.md).

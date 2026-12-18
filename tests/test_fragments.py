@@ -751,7 +751,8 @@ def test_the_page_modules_import_nothing_from_infrastructure():
             if isinstance(node, ast.Import)
             for alias in node.names
         ]
-        assert not [n for n in names if n.startswith("gregoreo.infrastructure")], module
+        old_and_moved = ("gregoreo.infrastructure", "gregoreo.facts.infrastructure")
+        assert not [n for n in names if n.startswith(old_and_moved)], module
 
 
 RESUME_STEPS = [

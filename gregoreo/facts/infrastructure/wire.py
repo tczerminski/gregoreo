@@ -19,7 +19,7 @@ import struct
 from enum import IntEnum
 
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 
 _U16 = struct.Struct("<H")
 _U32 = struct.Struct("<I")

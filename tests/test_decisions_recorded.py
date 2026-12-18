@@ -59,11 +59,11 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.ha import HaConfig
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, segment_name
-from gregoreo.infrastructure.wal import HEADER_SIZE
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, segment_name
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from tests import test_snapshots as snap
 from tests.hypothesis_profiles import examples
 from tests.stores import compact_inline, disk_events, memory_events, open_disk_store

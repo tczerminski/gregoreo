@@ -24,8 +24,8 @@ from gregoreo.facts.domain import RetentionForced, SegmentCompacted, SeriesId
 from gregoreo.facts.domain.audit import RetentionEntry
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.infrastructure import snapshot_codec
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     SegmentHeader,
     decode_record,
@@ -33,14 +33,14 @@ from gregoreo.infrastructure.event_log import (
     encode_segment_compacted,
     hash_record,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
     compacted_name,
     segment_name,
 )
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 from tests.stores import compact_inline, events_from
 from tests.test_quarantine import _copy
 from tests.test_snapshots import _files

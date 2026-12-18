@@ -114,7 +114,7 @@ process that never writes it (`query`, `gregoreo explain`): read-only,
 by offset, returning the entries of whole audit writes only (a write cut
 by `ingest`'s next start would be entries the audit never held). Damage or
 an `OSError` is believed on the second poll that meets it at the same
-place, then `problem`, sticky. → `infrastructure/audit_follower.py`,
+place, then `problem`, sticky. → `facts/infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
@@ -123,7 +123,7 @@ format with phase entries (kind 13) and an alert transition after its
 sample's phase change. An unknown number, or a header of the log id
 alone, is refused by number, never as damage: by a start, `gregoreo
 verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
-[`audit_codec.py`](../gregoreo/infrastructure/audit_codec.py)
+[`audit_codec.py`](../gregoreo/facts/infrastructure/audit_codec.py)
 
 **Audit log (`audit.log`).** A second file beside the segments, holding
 every domain fact except raw data (samples, definitions), each decision
@@ -141,7 +141,7 @@ at one LSN, at most one fact, first, then only the decisions it caused,
 in delivery order; a sample's alert transition right after its series'
 phase entry. Used by recovery (which cuts an unfinished write) and by the
 *audit follower* (which never cuts).
-→ `infrastructure/audit_scanner.py`, [ADR 0031](adr/0031-audit-log.md),
+→ `facts/infrastructure/audit_scanner.py`, [ADR 0031](adr/0031-audit-log.md),
 [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md)
 
 **Audit process (`audit`, planned).** A process of its own that builds the
@@ -168,7 +168,7 @@ stays small (u16) and still names its sample when read alone, as a `.col`
 reads it. Never 0; the record decoder refuses one that does not land on
 the nearest sample before it. The *trigger* of a decision's *cause*, the
 one-cause case of ADR 0067, unchanged; context roles, where a kind has
-them, follow it. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py),
+them, follow it. → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Backlog (compaction).** The closed segments, older than the newest closed
@@ -201,7 +201,7 @@ proving them lossless by expanding them back and comparing byte for byte.
 Done by a child process of `ingest` (`compacted.build_from_path`), never by
 the writer thread; it only reads.
 → [ADR 0040](adr/0040-compacted-segments.md),
-[`compacted.py`](../gregoreo/infrastructure/compacted.py)
+[`compacted.py`](../gregoreo/facts/infrastructure/compacted.py)
 
 **Builder.** What builds a `.col`: `compacted.build`, run by `ingest`'s
 child process over a closed `.seg` read by path (`build_from_path`); in
@@ -215,7 +215,7 @@ check identity as one string, `check@version`, strictly ascending
 moved. It starts again at each sample. The encoder (`encode_events`)
 refuses a list out of it with `ValueError`, the decoder (`decode_record`)
 refuses a record out of it as `WalCorrupted`: the same decisions are
-always the same bytes. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+always the same bytes. → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
 **Canonical validator (planned).** The part of `ingest` that takes bytes
 claiming to be the canonical form of a check definition and accepts or
@@ -594,7 +594,7 @@ moved phases or alert states (explicit codes), the window for a phase
 change, the check's name and version, and the group for an alert change.
 A drop's closings and a config's announcements are not entries (until
 checks are submitted as facts, ADR 0067).
-→ [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+→ [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
 **`decode_entry`.** Reads one non-sample entry alone, its TYPE byte
 included, at the entry's own LSN: what a `.col` keeps outside its sample
@@ -603,7 +603,7 @@ window, the alert pair, the strings, no trailing bytes); the place in a
 record is checked by `decode_record`. A sample, no entry, two entries,
 or a decision whose cause would be before the log's start (LSN 0) are
 refused. A `.col`'s non-sample items are read through it, by `skim` and
-`expand` alike. → [`event_log.py`](../gregoreo/infrastructure/event_log.py)
+`expand` alike. → [`event_log.py`](../gregoreo/facts/infrastructure/event_log.py)
 
 **Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
 dot on an alert's chart, since a dot is an event: FIRED, RESOLVED,
@@ -661,7 +661,7 @@ follower doubts, a chart whose selection finds no series says `the series
 log could not be read on the last poll (<the error>); it is read again on
 the next one` (`LogInDoubt`), not "no series", and a series held answers
 its points with the note `…; the chart may end short`.
-→ `infrastructure/second_look.py`, `application/series_cache.py`,
+→ `facts/infrastructure/second_look.py`, `application/series_cache.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Downsampling (`downsample`, planned).** Aggregating raw samples into
@@ -1223,7 +1223,7 @@ series) come before its alert's transitions, as in the WAL. A recorded
 transition* makes, byte for byte. A lifecycle edge is no fact row: `NOT_FACT_ROWS`
 (`application/facts.py`) names the audit kinds that have no row, and it holds
 this one alone. → [`facts/domain/audit.py`](../gregoreo/facts/domain/audit.py),
-[`infrastructure/phase_entry_codec.py`](../gregoreo/infrastructure/phase_entry_codec.py)
+[`facts/infrastructure/phase_entry_codec.py`](../gregoreo/facts/infrastructure/phase_entry_codec.py)
 
 **Physical hash.** The sha256 over a `.col`'s records as written, carried
 in `COL_END` and named by its `SegmentCompacted`. Integrity of the file,
@@ -1477,7 +1477,7 @@ and STOPPED (a `problem`), its edges in one table, a look from STOPPED
 refused (`IllegalLook`). Damage is believed on the second look at the
 same place; an OSError is never believed; another log, rewritten bytes
 or a shorter file is believed at once.
-→ `infrastructure/second_look.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+→ `facts/infrastructure/second_look.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Seal (`seal_compaction`).** A check before a compaction commits: the `.col`
 ends in `COL_END`, the hash it carries matches what the log wrote and
@@ -1880,7 +1880,7 @@ UTF-8: `_encode_str`, `_decode_str`), its one labels format (`encode_labels`,
 `decode_labels`) and the codes of the entries in an EVENTS record
 (`EntryType`). A leaf module every codec imports, so the log's codec and the
 decision codec do not import each other; `event_log` re-exports them.
-→ [`infrastructure/wire.py`](../gregoreo/infrastructure/wire.py)
+→ [`facts/infrastructure/wire.py`](../gregoreo/facts/infrastructure/wire.py)
 
 **Writer thread.** The one thread that calls the store: it merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between

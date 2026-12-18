@@ -25,10 +25,10 @@ from gregoreo import LogKeptMoving, open_tenant_store
 from gregoreo.__main__ import main
 from gregoreo.application.delivery import Refusing
 from gregoreo.config import load_config
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, parse_records
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted, parse_records
 from tests.ingest_process import IngestProcess, run_ingest, series, status, write
 from tests.stores import open_disk_store
 
@@ -237,7 +237,7 @@ def test_an_io_error_while_the_medium_opens_exits_70(capsys, monkeypatch, tmp_pa
     def failing(self, path):
         raise OSError(errno.EIO, "Input/output error")
 
-    monkeypatch.setattr("gregoreo.infrastructure.disk_medium.FileOps.sync_directory", failing)
+    monkeypatch.setattr("gregoreo.facts.infrastructure.disk_medium.FileOps.sync_directory", failing)
     before = tree(tmp_path)
     err = refused(capsys, ingest_argv(config, data), code=70)
     assert err == f"data directory {data}: Input/output error\n"

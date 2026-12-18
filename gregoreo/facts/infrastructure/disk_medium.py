@@ -12,8 +12,8 @@ import re
 from collections.abc import Callable
 from types import TracebackType
 
-from gregoreo.infrastructure import wal
-from gregoreo.infrastructure.wal import WriteAheadLog
+from gregoreo.facts.infrastructure import wal
+from gregoreo.facts.infrastructure.wal import WriteAheadLog
 
 
 class FileOps:

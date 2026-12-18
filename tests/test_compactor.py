@@ -40,8 +40,11 @@ import pytest
 from hypothesis import HealthCheck, event, example, given, settings
 
 from gregoreo.config import Retention
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.compacted import Built, build_from_path
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.compacted import Built, build_from_path
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import compacted_name, segment_name
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from gregoreo.infrastructure.compactor import (
     RETRY_AFTER_S,
     SLICE_BYTES,
@@ -50,9 +53,6 @@ from gregoreo.infrastructure.compactor import (
     disk_compactor,
     spawn_pool,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import compacted_name, segment_name
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from gregoreo.infrastructure.writer import Writer
 from tests import builds
 from tests.ingest_process import ROOT, write

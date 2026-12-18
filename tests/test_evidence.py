@@ -75,9 +75,9 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks import Samples, ThresholdCheck
 from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.ha import HaConfig
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.status import render_status
 from tests.audit_entries import (
     DOWN,

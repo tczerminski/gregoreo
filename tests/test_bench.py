@@ -96,7 +96,7 @@ def test_an_anomaly_between_two_ticks_is_missed_by_poll_but_not_by_push():
 
 
 def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(monkeypatch):
-    import gregoreo.infrastructure.wal as wal_module
+    import gregoreo.facts.infrastructure.wal as wal_module
 
     workload = Workload.generate("steady", n=50, duration=60, seed=3)
     syncs = []

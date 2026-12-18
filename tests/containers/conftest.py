@@ -76,10 +76,10 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import Delivered, Receipt
 from gregoreo.facts.domain.events import ConfigApplied, Recorded
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
 from gregoreo.infrastructure.compactor import disk_compactor
-from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.http_ingest import WRITE_PATH, decode_write_request, serve
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of
 from gregoreo.infrastructure.writer import Unavailable
 from tests.containers.targets import MetricsTarget
 

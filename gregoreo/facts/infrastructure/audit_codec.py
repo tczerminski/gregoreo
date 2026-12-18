@@ -37,7 +37,7 @@ from gregoreo.facts.domain.checks.base import (
     STATE_CODE,
     Cause,
 )
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure.event_log import (
     _CODE_REASON,
     _REASON_CODE,
     RecordType,
@@ -64,11 +64,11 @@ from gregoreo.infrastructure.event_log import (
     encode_retention_forced,
     encode_segment_compacted,
 )
-from gregoreo.infrastructure.phase_entry_codec import (
+from gregoreo.facts.infrastructure.phase_entry_codec import (
     decode_phase_body,
     encode_phase_body,
 )
-from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 LOG_ID_SIZE = 16  # as tenant_log.LOG_ID_SIZE; not imported: tenant_log imports this
 # The audit's own format number, first in its header, as a `.col` begins

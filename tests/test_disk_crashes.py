@@ -22,8 +22,8 @@ from gregoreo import _open
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.facts.domain import Labels, SampleAppended, SeriesDefined, SeriesDropped
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of, catalog_name
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, catalog_name
 from gregoreo.infrastructure.writer import LogFailed, Writer
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
 from tests.explain_store import Receipts
@@ -853,7 +853,7 @@ def test_every_system_call_crash_of_a_deciding_batch_recovers_its_state(tmp_path
         in_flight = len(journal) - 1
         if in_flight < len(_DECIDING_OPS) and _DECIDING_OPS[in_flight][0] == "drop":
             from gregoreo.facts.domain.audit import PhaseEntry
-            from gregoreo.infrastructure.audit_follower import AuditFollower
+            from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 
             peek = _copy(root, tmp_path / "peek")
             drops = [e.lsn for e in disk_events(peek) if isinstance(e.event, SeriesDropped)]

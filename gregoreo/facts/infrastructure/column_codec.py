@@ -46,7 +46,7 @@ import struct
 from collections.abc import Sequence
 from compression import zstd
 
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 
 _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
 _UINT64 = 2**64

@@ -13,13 +13,14 @@ from gregoreo.facts.domain import Projection
 from gregoreo.facts.domain.checks import MalformedState
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.domain.layout import Layout, went
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.medium import Medium, MemoryMedium
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.layout_read import read_layout
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, TenantLog, base_of
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 from gregoreo.infrastructure.series_follower import LogFollower
-from gregoreo.infrastructure.series_log import LogSeries, read_layout
-from gregoreo.infrastructure.tenant_log import LogNotCreated, TenantLog, base_of
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.infrastructure.series_log import LogSeries
 
 
 def open_tenant_store(

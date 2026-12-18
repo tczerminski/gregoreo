@@ -31,12 +31,12 @@ from gregoreo.facts.domain.checks import CheckState
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.ha import HaConfig
-from gregoreo.infrastructure import decision_codec
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure import decision_codec
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
 # Re-exported: the log's readers and writers import these from here, as
 # they did before the primitives moved to their own leaf module (wire.py).
-from gregoreo.infrastructure.wire import (
+from gregoreo.facts.infrastructure.wire import (
     EntryType,
     _decode_str,
     _encode_str,
@@ -66,7 +66,7 @@ class RecordType(IntEnum):
     # A segment's start (docs/adr/0027), only in segments, in this order:
     # SEGMENT_HEADER (the log it belongs to, where it starts, the hash of the
     # segment before it), then the state at its start as SNAPSHOT records
-    # (one stream cut into payloads, infrastructure/snapshot_codec.py)
+    # (one stream cut into payloads, facts/infrastructure/snapshot_codec.py)
     # closed by an empty SNAPSHOT_END. Events follow only after the end.
     SNAPSHOT = 6
     SNAPSHOT_END = 7
@@ -96,7 +96,7 @@ class RecordType(IntEnum):
     # catalog header (docs/adr/0031). Only in audit.log.
     AUDIT_HEADER = 15
     # One store write's audit entries, or a part of them: FLAG|stream
-    # (infrastructure/audit_log.py). Only in audit.log, after its header.
+    # (facts/infrastructure/audit_log.py). Only in audit.log, after its header.
     AUDIT = 16
     # The HA policy changed: label names and failover timeout, or off
     # (docs/adr/0034). A record of its own, like CONFIG_APPLIED, not an
@@ -118,7 +118,7 @@ class RecordType(IntEnum):
     # is in the log. Its payload: START u64|END u64|SIZE u64|PHYSICAL_HASH
     # 32s (encode_segment_compacted).
     SEGMENT_COMPACTED = 21
-    # The records of a `.col` file (infrastructure/compacted.py), only there,
+    # The records of a `.col` file (facts/infrastructure/compacted.py), only there,
     # in this order. Record types of their own, not a second record format:
     # a `.col` is a record file like a segment, every record under the same
     # 64 KiB cap and CRC, so the media and their sweeps need nothing new.
@@ -128,7 +128,7 @@ class RecordType(IntEnum):
     COL_HEADER = 22
     # Blocks of samples, packed greedily up to COL_RECORD_TARGET bytes, one
     # or many per record: each SERIES_ID|LENGTH, then a column codec block
-    # (infrastructure/column_codec.py) of one series' samples. A busy series
+    # (facts/infrastructure/column_codec.py) of one series' samples. A busy series
     # has many blocks, next to each other.
     COL_BLOCK = 23
     # The segment's entries and records that are not samples, verbatim: a

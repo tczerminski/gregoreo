@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)
-    from gregoreo.infrastructure.disk_medium import FileOps
+    from gregoreo.facts.infrastructure.disk_medium import FileOps
 
 # Why a cap at all: recovery reads a length from a header it can't trust
 # yet. Without a cap a corrupted length could make it allocate gigabytes;
@@ -195,7 +195,7 @@ class WriteAheadLog:
             # (DiskMedium opens WriteAheadLogs), so a top-level import either
             # way is a cycle. Options were moving FileOps here (but it is the
             # medium's port to the OS, the WAL is one of its users) or this.
-            from gregoreo.infrastructure.disk_medium import FileOps
+            from gregoreo.facts.infrastructure.disk_medium import FileOps
 
             ops = FileOps()
         self._ops = ops

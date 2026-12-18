@@ -25,9 +25,9 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Cause, CheckState, Duration, ThresholdCheck
 from gregoreo.facts.domain.ha import HaConfig
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import (
     CatalogDrop,
     CatalogHeader,
     TenantLog,
@@ -39,7 +39,7 @@ from gregoreo.infrastructure.tenant_log import (
     encode_catalog_end,
     encode_catalog_header,
 )
-from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure

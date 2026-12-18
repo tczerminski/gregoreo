@@ -91,11 +91,11 @@ from gregoreo import open_tenant_store  # noqa: E402
 from gregoreo.__main__ import _ready  # noqa: E402
 from gregoreo.application.delivery import Refusing  # noqa: E402
 from gregoreo.config import load_config  # noqa: E402
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
+from gregoreo.facts.infrastructure.tenant_log import base_of  # noqa: E402
+from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
 from gregoreo.infrastructure.compactor import disk_compactor  # noqa: E402
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.infrastructure.http_ingest import serve  # noqa: E402
-from gregoreo.infrastructure.tenant_log import base_of  # noqa: E402
-from gregoreo.infrastructure.wal import encode_record  # noqa: E402
 from tests.ingest_process import IngestProcess  # noqa: E402
 from tests.kill_rule import check, recovered, sent_batches, write_config  # noqa: E402
 

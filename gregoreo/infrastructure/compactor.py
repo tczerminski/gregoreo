@@ -49,9 +49,9 @@ from dataclasses import dataclass
 from functools import partial
 
 from gregoreo.application import TimeSeriesStore
-from gregoreo.infrastructure.compacted import Built, build_from_path
-from gregoreo.infrastructure.tenant_log import segment_name
-from gregoreo.infrastructure.wal import HEADER_SIZE
+from gregoreo.facts.infrastructure.compacted import Built, build_from_path
+from gregoreo.facts.infrastructure.tenant_log import segment_name
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.infrastructure.writer import Post
 
 logger = logging.getLogger(__name__)

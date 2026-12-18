@@ -1,9 +1,11 @@
 # facts
 
 The language every gregoreo process shares (ADR 0065). It is not a process:
-nothing runs here on its own, and nothing here reads a clock, a file or a
-socket. `ingest`, `query`, `compact` and `deliver` each keep their own model
-and share only what is in this package.
+nothing runs here on its own. `domain/` is pure: nothing there reads a
+clock, a file or a socket. `infrastructure/` holds the shared formats and
+the log, so it reads and writes files, and nothing else here does.
+`ingest`, `query`, `compact` and `deliver` each keep their own model and
+share only what is in this package.
 
 ## What it holds
 
@@ -15,19 +17,32 @@ and share only what is in this package.
   (`layout.py`) and the shared JSON shape (`status_json.py`). A pure
   domain: the standard library and itself, nothing else
   (`tests/test_layering.py`, `tests/test_check_purity.py`).
+- `infrastructure/`: the log's formats and their versions (the record
+  file, the segment's EVENTS, the snapshot, the `.col`, the catalog, the
+  audit), the medium they are written on (`medium.py`, `disk_medium.py`),
+  the log's one reading (`tenant_log.py`, `TenantLog`, and
+  `layout_read.py`), and the audit's follower with its second look
+  (`audit_follower.py`, `second_look.py`). Which file holds which format:
+  [formats.md](docs/formats.md).
 - `docs/`: the check's phase machine drawn as marble diagrams
   ([checks.md](docs/checks.md), run as tests by
   `tests/test_marble_docs.py`), the check language's specification
-  ([check-language.md](docs/check-language.md)) and the gotchas about
-  the checks ([gotchas.md](docs/gotchas.md)).
+  ([check-language.md](docs/check-language.md)), the formats
+  ([formats.md](docs/formats.md)) and the gotchas about the checks, the
+  log's formats and storage, and its reading ([gotchas.md](docs/gotchas.md)).
 
 Terms are defined in the [glossary](../../docs/glossary.md), decisions in
 the [ADRs](../../docs/adr/README.md).
 
 ## Reads and writes
 
-Nothing. A fact is written to the WAL by `ingest`, the only writer
-(ADR 0032), and read back by every process through the same types.
+The package writes nothing on its own. A fact is written to the WAL by
+`ingest`, the only writer (ADR 0032), and read back by every process
+through the same types and the same `TenantLog`. The one exception to
+"read-only" is `TenantLog` itself: `ingest` opens it as the writer, and
+every other process, `verify` and the readers beside `ingest` open it, and
+its `DiskMedium`, with `read_only=True`, which creates, writes and syncs
+nothing.
 
 ## Running and testing
 

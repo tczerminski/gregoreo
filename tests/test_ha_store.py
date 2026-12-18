@@ -28,12 +28,12 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import HaConfigEntry, HaLeaderEntry
 from gregoreo.facts.domain.checks import CheckState, Samples, ThresholdCheck
 from gregoreo.facts.domain.ha import HaConfig, MissingClusterLabel, MissingReplicaLabel
-from gregoreo.infrastructure import snapshot_codec
-from gregoreo.infrastructure.event_log import RecordType, decode_record
+from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.event_log import RecordType, decode_record
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.infrastructure.http_ingest import TextParser, answer, to_samples
-from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.remote_write import TimeSeries
-from gregoreo.infrastructure.tenant_log import TenantLog
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import delete_oldest, open_disk_store

@@ -48,9 +48,9 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.phases import Window
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from tests import test_snapshots as snap
 from tests.stores import compact_inline, copied, memory_events
 from tests.test_drop_series import _store

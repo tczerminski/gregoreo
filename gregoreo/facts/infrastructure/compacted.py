@@ -69,14 +69,14 @@ from gregoreo.facts.domain import (
     SampleAppended,
     SeriesId,
 )
-from gregoreo.infrastructure.column_codec import (
+from gregoreo.facts.infrastructure.column_codec import (
     decode_block,
     encode_block,
     read_varint,
     unzstd,
     varint,
 )
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure.event_log import (
     EntryType,
     RecordType,
     decode_entry,
@@ -85,7 +85,7 @@ from gregoreo.infrastructure.event_log import (
     encode_events,
     hash_record,
 )
-from gregoreo.infrastructure.wal import (
+from gregoreo.facts.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,
     WalCorrupted,

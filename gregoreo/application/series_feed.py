@@ -78,7 +78,7 @@ class LogFeed(Protocol):
     may run on other threads than `poll`'s, at the same time.
 
     `doubt` is the verdict of the last poll that stopped short on a failure
-    not believed (infrastructure/second_look.py), None once a poll reads to
+    not believed (facts/infrastructure/second_look.py), None once a poll reads to
     the end: part of the contract, so the cache never guesses it.
     """
 

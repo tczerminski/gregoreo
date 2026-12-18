@@ -13,17 +13,17 @@ from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.facts.domain import SegmentCompacted
 from gregoreo.facts.domain.audit import OperatorDropEntry
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import (
     TenantLog,
     base_of,
     catalog_name,
     compacted_name,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}

@@ -34,11 +34,15 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Cause, CheckState, ThresholdCheck
 from gregoreo.facts.domain.series import Series
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.event_log import (
+    RecordType,
+    decode_record,
+    encode_retention_forced,
+)
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 from gregoreo.ingest.domain.registry import SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure

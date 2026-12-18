@@ -15,16 +15,16 @@ from gregoreo import open_series_cache
 from gregoreo.application.chart import LogMoved, LogRefused
 from gregoreo.application.series_cache import SeriesCache
 from gregoreo.application.series_feed import Block
-from gregoreo.infrastructure import snapshot_codec
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
+from gregoreo.facts.infrastructure.tenant_log import (
     catalog_name,
     compacted_name,
     empty_snapshot,
     segment_name,
 )
-from gregoreo.infrastructure.wal import encode_record
+from gregoreo.facts.infrastructure.wal import encode_record
 from tests.stores import compact_inline
 from tests.test_chart_reads import CPU, A, B, _fill, _ingest
 from tests.test_retention import Clock

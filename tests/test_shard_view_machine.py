@@ -25,7 +25,7 @@ After every step:
   of the live view is what a fold of the audit up to the live position
   gives, never a state the audit didn't pass through.
 - **An OSError is a doubt, never a problem** (the second-look machine,
-  gregoreo/infrastructure/second_look.py): a failed audit read, once or any
+  gregoreo/facts/infrastructure/second_look.py): a failed audit read, once or any
   number of polls in a row, at the same place or past one, leaves
   `audit_problem` null and names the error as `audit_doubt` while it lasts;
   the next clean poll clears it and catches up. Only damage is believed on
@@ -55,11 +55,11 @@ from gregoreo.facts.domain import Delivered
 from gregoreo.facts.domain.audit import HaLeaderEntry, TransitionEntry
 from gregoreo.facts.domain.checks import ThresholdCheck
 from gregoreo.facts.domain.ha import HaConfig
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.series_follower import LogFollower
 from gregoreo.infrastructure.status import render_status
-from gregoreo.infrastructure.tenant_log import base_of
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
 from tests.stores import open_disk_store

@@ -29,7 +29,7 @@ from gregoreo.application.chart import episode_chart
 from gregoreo.application.evidence import shard
 from gregoreo.application.live_shard import LiveShard
 from gregoreo.config import Retention
-from gregoreo.infrastructure import compacted
+from gregoreo.facts.infrastructure import compacted
 from tests.explain_store import Receipts, hot, tenant
 from tests.stores import open_disk_store, read_segment
 from tests.test_live_shard import fresh

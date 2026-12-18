@@ -77,21 +77,21 @@ from gregoreo.facts.domain.checks.base import (
     CheckRemoved,
 )
 from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
-from gregoreo.infrastructure.audit_codec import (
+from gregoreo.facts.infrastructure.audit_codec import (
     decode_audit_header,
     encode_audit_header,
     write_records,
 )
-from gregoreo.infrastructure.audit_scanner import AuditScanner
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
+from gregoreo.facts.infrastructure.event_log import (
     RecordType,
 )
-from gregoreo.infrastructure.medium import RecordFile
-from gregoreo.infrastructure.phase_entry_codec import (
+from gregoreo.facts.infrastructure.medium import RecordFile
+from gregoreo.facts.infrastructure.phase_entry_codec import (
     alert_entry,
     phase_entry,
 )
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 
 AUDIT = "audit.log"
 

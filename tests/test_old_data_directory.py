@@ -30,13 +30,13 @@ import pytest
 
 from gregoreo import verify_log
 from gregoreo.facts.domain.checks import Samples, ThresholdCheck
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 from tests import test_snapshots as snap
 from tests.stores import open_disk_store
 
@@ -97,7 +97,7 @@ def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path):
 def test_the_audit_header_carries_its_format_version():
     # AUDIT_HEADER: FORMAT_VERSION u8 | LOG_ID, as a `.col` begins with its
     # own: what a reader of the audit alone refuses an unknown format by.
-    from gregoreo.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
+    from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
     assert isinstance(AUDIT_FORMAT_VERSION, int) and AUDIT_FORMAT_VERSION >= 1
     assert encode_audit_header(snap.LOG_A) == struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A
@@ -113,7 +113,7 @@ def test_the_audit_header_carries_its_format_version():
 
 
 def test_an_audit_of_an_unknown_format_version_is_refused():
-    from gregoreo.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
+    from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
     # Below, just above and at the top of the byte: only the one version
     # this code writes is read, an older number as much as a newer one.

@@ -16,7 +16,10 @@ from hypothesis import strategies as st
 from gregoreo import open_memory_store
 from gregoreo.facts.domain import Labels, SeriesDefined
 from gregoreo.facts.domain.checks import CheckState, ThresholdCheck
-from gregoreo.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import segment_name
+from gregoreo.facts.infrastructure.wal import WriteAheadLog
 from gregoreo.infrastructure.http_ingest import (
     MAX_BODY,
     MAX_DECOMPRESSED,
@@ -30,10 +33,7 @@ from gregoreo.infrastructure.http_ingest import (
     serve,
     to_samples,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.remote_write import TimeSeries
-from gregoreo.infrastructure.tenant_log import segment_name
-from gregoreo.infrastructure.wal import WriteAheadLog
 from gregoreo.infrastructure.writer import Writer
 from tests.rw_reference import encode_write_request
 from tests.stores import open_disk_store

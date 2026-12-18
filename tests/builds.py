@@ -33,7 +33,7 @@ def dies_once(path: str, log_id: bytes, start: int):
     try:
         fd = os.open(os.environ[DIES_ONCE], os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        from gregoreo.infrastructure.compacted import build_from_path
+        from gregoreo.facts.infrastructure.compacted import build_from_path
 
         return build_from_path(path, log_id, start)
     os.close(fd)

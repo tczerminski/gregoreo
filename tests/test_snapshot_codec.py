@@ -36,13 +36,13 @@ from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.infrastructure import snapshot_codec
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     encode_check_quarantined,
     encode_delivery_failing,
 )
-from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
 

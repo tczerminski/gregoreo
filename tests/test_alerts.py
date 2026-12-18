@@ -32,8 +32,8 @@ from gregoreo.facts.domain.checks import (
     Duration,
     ThresholdCheck,
 )
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from tests.faults import for_each_failure
 from tests.test_snapshots import FullReplay, _fork
 

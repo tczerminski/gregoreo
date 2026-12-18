@@ -15,8 +15,8 @@ from gregoreo.facts.domain import (
     SampleAppended,
 )
 from gregoreo.facts.domain.checks import AlertTransition, CheckRemoved, CheckState, ThresholdCheck
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
 from tests.faults import for_each_failure
 from tests.stores import disk_events, memory_events, open_disk_store
 from tests.test_drop_series import _store as _tenant_store

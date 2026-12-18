@@ -28,14 +28,14 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-import gregoreo.infrastructure.wal as wal_module
+import gregoreo.facts.infrastructure.wal as wal_module
 from gregoreo import open_memory_store
 from gregoreo.application.store import BatchResult
 from gregoreo.facts.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
 from gregoreo.facts.domain.checks import Samples, ThresholdCheck
 from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, handler, serve
-from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.writer import (
     MAX_BATCH_SAMPLES,
     MAX_QUEUE,

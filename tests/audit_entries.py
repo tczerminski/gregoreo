@@ -35,7 +35,7 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Cause, CheckState
 from gregoreo.facts.domain.checks.phases import ThresholdPhase, Window
-from gregoreo.infrastructure.audit_log import AuditScanner
+from gregoreo.facts.infrastructure.audit_log import AuditScanner
 
 WEB = Labels.of({"instance": "web-1"})
 DB = Labels.of({"instance": "db-1"})

@@ -24,7 +24,7 @@ import pytest
 
 from gregoreo.facts.domain import CheckQuarantined, ConfigApplied
 from gregoreo.facts.domain.checks import Duration, ThresholdCheck
-from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.medium import MemoryMedium
 from tests.test_decision_mismatch import CPU, Eager33, _log, _open, double, host
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

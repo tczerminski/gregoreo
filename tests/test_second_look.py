@@ -18,7 +18,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo.infrastructure.second_look import (
+from gregoreo.facts.infrastructure.second_look import (
     TRANSITIONS,
     IllegalLook,
     Look,
@@ -141,8 +141,8 @@ def test_a_judgement_is_a_new_state():
 
 
 def test_the_audit_follower_is_the_machine(tmp_path):
-    from gregoreo.infrastructure.audit_follower import AuditFollower
-    from gregoreo.infrastructure.disk_medium import DiskMedium
+    from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+    from gregoreo.facts.infrastructure.disk_medium import DiskMedium
     from tests.test_audit_follower import EMFILE, _facts, _NoOpen, _writer
 
     medium, audit = _writer(tmp_path)

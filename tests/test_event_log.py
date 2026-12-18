@@ -35,7 +35,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import CheckState
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.ha import HaConfig
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure.event_log import (
     HASH_SIZE,
     EntryType,
     RecordType,
@@ -55,9 +55,9 @@ from gregoreo.infrastructure.event_log import (
     encode_series_dropped,
     pack_fact,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
 SAMPLE, DEFINITION = b"\x00", b"\x01"
 

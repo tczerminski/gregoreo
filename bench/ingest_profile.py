@@ -42,10 +42,10 @@ from pathlib import Path
 from bench.remote_write_client import HEADERS, encode_write_request
 from gregoreo import open_tenant_store
 from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
-from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.http_ingest import decode_write_request
 from gregoreo.infrastructure.remote_write import TimeSeries
-from gregoreo.infrastructure.tenant_log import base_of
 
 EPOCH = 1_800_000_000_000  # an ordinary wall time in ms, as the other benches use
 SCRAPE = 10_000  # 10 s between scrapes

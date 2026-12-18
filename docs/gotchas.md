@@ -9,7 +9,8 @@ New entries are added whenever a change creates behaviour like this. A
 reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 Each package keeps its own gotchas in `gregoreo/<package>/docs/gotchas.md`;
-the checks' entries are in
+the entries about the checks, the log's formats and storage, and its
+reading are in
 [gregoreo/facts/docs/gotchas.md](../gregoreo/facts/docs/gotchas.md). An entry
 that spans packages stays here.
 
@@ -85,22 +86,6 @@ that spans packages stays here.
 
 ## Storage
 
-### An older data directory is refused by the audit's format number
-
-- **You might expect:** an older directory refused by its snapshot's
-  number, the format that changed.
-- **What happens:** a start, `gregoreo verify` and the audit's follower
-  each refuse it with `audit format version` in the message, and leave
-  every file as found, the torn tail and a lagging catalog included. A
-  start reads `audit.log`'s header before any snapshot; the follower reads
-  nothing else.
-- **Why:** an older audit holds entries the newer rules call damage (an
-  alert transition with no phase entry before it), so it is refused by
-  its number before it is scanned, never as corrupt.
-- **Where:** `decode_audit_header` in
-  `gregoreo/infrastructure/audit_codec.py`, ADR
-  [0031](adr/0031-audit-log.md), "Amendment: a format number".
-
 ### A fact can be gone from the log while its state lives on
 
 - **You might expect:** if `/status` reports a problem, the fact that started it is
@@ -170,32 +155,6 @@ that spans packages stays here.
   `test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_it`,
   `test_skim_does_not_see_a_forged_block_body`.
 
-### A start reads only the hot tail and trusts what it doesn't read
-
-- **You might expect:** a start checks the whole log, as it did.
-- **What happens:** a start reads the catalog, the newest closed segment and
-  the active one (the hot tail), and their snapshots. Every older segment is
-  checked against the manifest in the active segment's snapshot by name
-  (so its form, `.seg` or `.col`) and size, without being read. A segment
-  missing, extra, of the other form or of another size is refused (exit
-  65). What passes a start, and only `gregoreo verify` finds:
-  - an older segment replaced by another of the same size and form (inside
-    the hot tail it is refused: the hot tail is read; a `.seg` is refused
-    by compaction's seal too, whose `.col` carries another chain hash than
-    the manifest's, and the job fails at every retry until retention
-    deletes it);
-  - a `.col` whose blocks don't hash to its fact, or that breaks the chain;
-  - catalog entries for segments older than the hot tail that disagree with
-    them;
-  - an older snapshot whose HA leaders or manifest disagree with its log.
-- **What to do:** run `gregoreo verify` after anything that touched the disk
-  (a restore, a disk error, a copy).
-- **Why:** start time and memory no longer grow with the TTL, and once old
-  segments are in cold storage a start fetches none of them. Decided: option (b), on condition of exhaustive testing; a local start is
-  held to a full read at every step of an equivalence machine.
-- **Where:** `TenantLog.recover`, `_check_files`; ADR [0042](adr/0042-local-recovery.md)
-  ("What a local start trusts"); `test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone`.
-
 ### The HA seed is trusted at start
 
 - **You might expect:** a start checks the HA leaders it starts from against
@@ -207,18 +166,6 @@ that spans packages stays here.
   every retained snapshot's leaders with the replay.
 - **Where:** ADR [0034](adr/0034-ha-pairs-a-leader-per-cluster.md) (amendment),
   [0042](adr/0042-local-recovery.md).
-
-### Damage in an older segment is found by its first reader, not at start
-
-- **What happens:** a segment the start skipped is recovered strictly the
-  first time something reads it: a query (`read_series`), or `replay` below
-  the hot tail. Its frames, CRCs and header (this log, this start) are
-  checked then, and damage there raises `WalCorrupted` to that reader. Its
-  physical hash and its chain are not: those are `verify`'s.
-- **Why:** "verified when read", the same rule cold segments will follow
-  once they are fetched on read.
-- **Where:** `TenantLog._file`, ADR [0042](adr/0042-local-recovery.md);
-  `test_a_damaged_older_segment_is_found_by_its_first_reader`.
 
 ### A damaged `.seg` older than the hot tail holds up compaction, not the start
 
@@ -232,24 +179,6 @@ that spans packages stays here.
   reason to run `gregoreo verify`.
 - **Where:** ADR [0042](adr/0042-local-recovery.md), [0040](adr/0040-compacted-segments.md)
   ("Who builds, who writes, who commits").
-
-### Every retained segment holds a file descriptor
-
-- **You might expect:** a local start reads two segments, so it holds two
-  files open.
-- **What happens:** it opens every retained segment, to check its name,
-  form and size, and keeps each open for the process's life; each roll
-  adds one. With `RLIMIT_NOFILE` below the segment count plus a few (the
-  catalog, the audit log, the lock), a start or the next roll fails with
-  `EMFILE` (exit 70). Linux's default soft limit, 1,024, is reached at
-  about 1,000 samples/s kept a month in 64 MiB segments.
-- **What to do:** raise the limit for `ingest` (systemd: `LimitNOFILE=`)
-  above the segments the TTL retains, with room to spare.
-- **Why:** older segments are opened once and read on demand through the
-  open file; opening them on demand instead is a change of its own, due
-  before cold storage. On master too.
-- **Where:** `TenantLog.recover` (`self._files`), ADR
-  [0042](adr/0042-local-recovery.md) "Measurements".
 
 ### Memory holds the hot tail, even with no retention at all
 
@@ -303,58 +232,6 @@ that spans packages stays here.
   [0029](adr/0029-retention-ttl-per-tenant.md) (amendment);
   `test_a_restart_after_facts_filled_the_segment_answers_as_live`.
 
-### The audit log is still read whole at every start
-
-- **What happens:** a start reads `audit.log` from its first record, and the
-  audit is never deleted, so this part of start time grows with the log's
-  lifetime (not with the TTL), by an entry per TTL deletion among others.
-- **Why it's left:** cutting the audit into files a start no longer reads
-  belongs with cold storage, out of scope for local recovery.
-- **Where:** ADR [0031](adr/0031-audit-log.md) (Consequences),
-  [0042](adr/0042-local-recovery.md) ("Not in scope").
-
-### A data directory from before local recovery is refused
-
-- **What happens:** `ingest` and `verify` exit 65 on a log whose snapshots are
-  version 3 or older ("unknown snapshot version 3"), or whose
-  `SegmentCompacted` has no size. No reader of an older format is kept.
-  Since one check type (2026-12-13, ADR [0043](adr/0043-one-check-type.md):
-  the threshold state carries a sample count) the snapshot is version 5, so
-  a version-4 log is refused the same way ("unknown snapshot version 4").
-  Since decisions are entries of their sample's record the snapshot is
-  version 6, and a version-5 log is refused ("unknown snapshot version 5"),
-  though no section of the snapshot changed: read without the number, such
-  a log would replay with every decision decided but not recorded.
-- **What to do:** start such a tenant from an empty data directory.
-- **Where:** `snapshot_codec._VERSION`, ADR [0042](adr/0042-local-recovery.md)
-  ("Older logs are refused").
-
-### A decision entry read alone trusts its `BACK`
-
-- **You might expect:** every decoder of a decision entry checks that its
-  `BACK` lands on its sample.
-- **What happens:** only `decode_record`, which has the whole record, checks
-  it. `decode_entry` reads one entry without its neighbours (as a `.col`
-  stores non-sample entries), so a `BACK` one byte off decodes, to a cause
-  one byte off. The pairing there is guarded by the `.col`'s physical hash
-  and `expand`'s chain hash instead. The one check it makes of `BACK` is
-  that the cause is not before the log's start (`lsn - BACK >= 0`).
-- **Where:** `event_log.decode_entry`, `decision_codec.py`.
-
-### A `.col`'s items are checked at their real LSNs, even by `expand`
-
-- **You might expect:** `expand` can check a non-sample item of RECORDS at
-  any LSN, since it rebuilds the record's bytes and the chain hash checks
-  the LSNs afterwards.
-- **What happens:** it tracks the LSN of every rebuilt record through the
-  frame, as `skim` does, and checks each item at the LSN its entry has in
-  the segment. A decision read alone is refused when its cause, `lsn -
-  BACK`, would be before LSN 0, so checked at a placeholder (such as
-  `HEADER_SIZE`) every decision, `BACK` 25 or more, would be refused.
-- **Why:** an item is read through `decode_entry`, the one reader of an
-  entry alone, so `skim` and `expand` refuse the same items.
-- **Where:** `compacted._expand`, `compacted._non_sample`.
-
 ### A compaction cancelled by retention answers False, not an error
 
 - **You might expect:** retention waits for a segment's compaction to finish, or
@@ -372,22 +249,6 @@ that spans packages stays here.
   `gregoreo/application/store.py`, `gregoreo/infrastructure/compactor.py`,
   ADR [0040](adr/0040-compacted-segments.md) ("Who builds, who writes, who
   commits").
-
-### A `.col` being written counts toward the disk limit
-
-- **You might expect:** a disk limit counts the segments, one file each, so a
-  compaction in progress changes nothing until it commits.
-- **What happens:** `TenantLog.size()` counts every file on the medium but
-  the audit, a partial `.col` included, from its first record. While a job
-  is open, its segment takes its `.seg` plus what of its `.col` is written,
-  so a roll in the middle of a job can find the log over the limit and
-  delete one segment more than it would have a moment later, once the
-  `.seg` is retired.
-- **Why:** the limit is what the disk holds, and the `.col` is on the disk.
-  Leaving it out would let a job push the disk past the limit by up to a
-  `.col` (a twentieth of a segment, for real data) with nothing counting it.
-- **Where:** `TenantLog.size`, ADR [0040](adr/0040-compacted-segments.md)
-  (Consequences); `test_size_counts_a_partial_col`.
 
 ### A failed compaction is retried quietly, and an idle tenant retries only when it writes
 
@@ -442,134 +303,11 @@ that spans packages stays here.
 - **Where:** `gregoreo/infrastructure/compactor.py` (`spawn_pool`), ADR
   [0040](adr/0040-compacted-segments.md) ("Who builds, who writes, who commits").
 
-### Every append is synced, and a compacted segment costs one fsync per record
-
-- **What happens:** every write to the log (a batch, a fact, a piece of a `.col`)
-  is fsynced before it counts. Compaction writes a `.col` in 64 KiB records,
-  so its fsyncs scale with the segment's size, not with its number of series.
-- **Why:** the WAL is the only source of truth; nothing is acknowledged that a
-  power cut could take back.
-- **Where:** ADR [0003](adr/0003-sync-every-record-and-torn-tail-recovery.md),
-  [0039](adr/0039-the-disk-medium.md), [0040](adr/0040-compacted-segments.md) ("Packed records, because every
-  append is synced").
-
 ### The newest closed segment is never compacted
 
 - **What happens:** every closed segment except the newest becomes `.col`. The
   newest stays a plain `.seg`, because it is the hot tail checks read.
 - **Where:** ADR [0040](adr/0040-compacted-segments.md) ("What is compacted, and when").
-
-### A segment spanning more than 2 GiB is not compacted
-
-- **What happens:** a segment longer than `MAX_COL_SPAN` (2**31 bytes) stays a
-  `.seg`; compaction skips it, and building one is refused.
-- **Why:** the bound is a format constant, checked before anything is
-  decompressed, so a forged `.col` can't make recovery inflate an unbounded
-  amount. A bound taken from the file itself would protect nothing.
-- **Where:** `gregoreo/infrastructure/compacted.py`, ADR [0040](adr/0040-compacted-segments.md) ("Format bounds").
-
-### How small a `.col` gets depends on your values
-
-- **What happens:** timestamps at a steady interval and values with few decimal
-  digits compress to about a byte per sample (1.1 for a real node_exporter,
-  with 8 MiB segments; 2.4 with 1 MiB ones, since a block of few samples
-  costs more per sample). Full-precision floats become
-  long decimal mantissas (or raw 8 bytes, when a block's values can't share
-  one exponent, and for NaN, infinities and -0.0) and compress far less.
-- **A single zero costs a block its exponent:** `0.0` is the decimal (0, 0),
-  so one zero among round values (thousands, say) pulls the block's shared
-  exponent down to 0, and every other mantissa carries its zeros again:
-  4096 round thousands take 6,375 bytes, 10,924 with 2% zeros among them.
-  Deliberate in format version 1; a zero that fits any exponent changes
-  what the encoder writes and the decoder accepts, so it waits for a
-  format version 2, if real data shows the cost (the node_exporter figures
-  include its zeros).
-- **Why:** compaction is lossless, bit for bit, NaN payloads included, so values
-  are never rounded to fit.
-- **Where:** `gregoreo/infrastructure/column_codec.py`, ADR [0040](adr/0040-compacted-segments.md) ("The codec",
-  "Measurements").
-
-### `read_series` answers segment by segment, by series ID, not in time order
-
-- **You might expect:** a range read returns samples sorted by time, or in the
-  order they were written.
-- **What happens:** segments come oldest first; within a segment, series come
-  by ID ascending, each series' samples in time order. Two series' samples
-  interleave in time only across segments. A caller that wants one time
-  order across series sorts.
-- **Why:** it is the order a `.col` stores its blocks in, so a `.col` is read
-  in one pass over its index, and a `.seg` is sorted into it. One order for
-  both forms is what lets a test compare a store with its compacted self.
-- **Where:** `TenantLog.read_series` in `gregoreo/infrastructure/tenant_log.py`,
-  `tests/test_read_series.py`.
-
-### A range read checks only what it reads
-
-- **You might expect:** reading from a `.col` checks the whole file, as a full
-  read (`gregoreo verify`) does.
-- **What happens:** `read_series` reads a `.col`'s end, index and header, and
-  the blocks its index picks, each record under its CRC. It doesn't check the
-  physical hash or the blocks it skips. The index must be in the order its
-  builder writes (series, then time, no block named twice, a series' blocks
-  apart in time), a decoded block must match its entry (series, count,
-  first and last time), and its times must strictly increase, or the read
-  raises `WalCorrupted`. So the one lie a range read can't see is an
-  omission: an entry left out of the index, or one whose time range makes
-  the read skip its block, leaves those samples out of the answer. A
-  sample is never returned twice or out of order.
-- **A record it reads must frame whole:** each `COL_BLOCK` record a range
-  read decodes from must be blocks head to head that fill it, as `expand`
-  frames it, and the entry must name one of those blocks. So a read refuses
-  a record whose blocks don't fill it, or an entry that names no block of
-  it, even when the block it wants is intact. Damage inside another
-  block's body is not seen: the read returns correct data and succeeds. A
-  successful range read is no proof the file is whole.
-- **Why:** checking the whole file would decode every block, which the index
-  exists to avoid; framing a record walks its 12-byte block heads, no zstd
-  (at worst about 35 times one block's decode, for one block wanted from a
-  record of 1,722 one-sample blocks). Every `.col` is checked whole, index
-  against blocks included (`compacted.expand`), by its builder before it is
-  committed, and afterwards by `gregoreo verify`: a start no longer reads
-  it. While `ingest` runs, bit rot in what a read touches is caught by each
-  record's CRC; changed bytes under a CRC that still matches are a forgery
-  (see below), not rot.
-- **Where:** `compacted.read_tail`, `compacted.select` and `compacted.read_block`
-  in `gregoreo/infrastructure/compacted.py`; fuzzed in
-  `tests/test_fuzz_decoders.py`,
-  `test_every_reader_refuses_a_block_whose_times_do_not_strictly_increase`;
-  the framing rule in ADR [0040](adr/0040-compacted-segments.md) (amendment):
-  it fixed a bug present since compaction was merged, where a range read
-  returned a block `expand` refused.
-
-### The `.col` hash detects damage, it doesn't prove origin
-
-- **What happens:** the sha256 in `COL_END` catches torn or flipped bytes. Anyone
-  who can write to `wal/` can also recompute it.
-- **Why:** integrity, not authentication; protecting the data directory is the
-  filesystem's job.
-- **Where:** ADR [0040](adr/0040-compacted-segments.md) ("Lossless, proven by the builder; integrity, not
-  authentication").
-
-### A `.col` that belongs to another log is refused, not deleted
-
-- **What happens:** if `wal/` holds a `.col` whose log id isn't this log's (for
-  example, copied from another tenant), `ingest` refuses to start and leaves the
-  file alone. It never deletes data it can't account for.
-- **Where:** ADR [0040](adr/0040-compacted-segments.md) ("Recovery").
-
-### A phase entry's series is not in its bytes
-
-- **You might expect:** `PhaseEntry.series` written in the audit body, as
-  its other fields are.
-- **What happens:** the body holds the series' labels once, in its cause:
-  the sample's labels or the dropped series'. `PhaseEntry` refuses a
-  `series` different from them (`ValueError`), so an entry built with
-  another one can't be encoded, and a decoded one always has its cause's.
-- **Why:** one encoding per fact. Two copies of the labels would be 20 to
-  200 bytes more per edge, and a body whose copies disagree would decode
-  to an entry that encodes back to other bytes.
-- **Where:** `PhaseEntry` in `gregoreo/facts/domain/audit.py`,
-  `encode_phase_body` in `gregoreo/infrastructure/phase_entry_codec.py`.
 
 ### A sample's unit can be too big for a record, though the sample fits
 
@@ -581,7 +319,7 @@ that spans packages stays here.
   naming a long group) can pass 64 KiB: the sample is refused as
   unencodable, and nothing of it is written or decided. The same series'
   next sample, deciding nothing, fits.
-- **Where:** `encode_events` in `gregoreo/infrastructure/event_log.py`,
+- **Where:** `encode_events` in `gregoreo/facts/infrastructure/event_log.py`,
   `admit` in `gregoreo/application/admission.py`.
 
 ### A dropped series' phase closing is in the audit, not in the WAL
@@ -604,7 +342,7 @@ that spans packages stays here.
   before `@`. Sorting by the tuple `(check, version)` gives the other
   order, which both logs refuse.
 - **Why:** one order in both logs, so every reader has one comparator.
-- **Where:** `CanonicalOrder` in `gregoreo/infrastructure/decision_codec.py`,
+- **Where:** `CanonicalOrder` in `gregoreo/facts/infrastructure/decision_codec.py`,
   `audit_order` in `gregoreo/application/deciding.py`.
 
 ## Operations
@@ -1233,32 +971,6 @@ that spans packages stays here.
   2026-12-13); an operator's drop is wall time by nature.
 - **Where:** `transition_clock` in `gregoreo/application/facts.py`, ADR [0045](adr/0045-query-process-and-explain.md).
 
-### A read error never stops the reader; damage seen twice does
-
-- **You might expect:** an I/O error reading the WAL or the audit to show
-  as `series_problem` or `audit_problem`, or a chart to say nothing is
-  wrong.
-- **What happens:** an `OSError` (EIO, EMFILE, EACCES) is never believed:
-  it is a doubt, read again on every poll for as long as it lasts. The
-  header says "retrying" and a banner names the error; the audit is folded
-  anyway. A chart whose series the cache has not read yet says `the series
-  log could not be read on the last poll (<the error>); it is read again
-  on the next one`; a held series answers its points with the note `…; the
-  chart may end short`. The next clean poll clears it all. Damage (a
-  record that does not decode) is believed when the next poll meets the
-  same verdict at the same place: then `problem`, sticky, and every chart
-  says `the log refused the read: <the error>`. Another log, rewritten
-  bytes or a shorter file is believed at once.
-- **Why:** "no series" would be false: the series exists, the log could
-  not be read. An environmental fault (too many open files under a burst
-  of streams, a remount) lasts as long as it lasts; believing it on a
-  second look stopped the reader for good, until a restart. The cost: a
-  file made unreadable for good reads "retrying" for ever, never stopped.
-- **Where:** `judge` and `TRANSITIONS` in
-  `gregoreo/infrastructure/second_look.py`; `SeriesCache.read` in
-  `gregoreo/application/series_cache.py`, `LogInDoubt` and `series_window`
-  in `gregoreo/application/chart.py`.
-
 ### Every refused request line gets a status line, HTTP/0.9's shape included
 
 - **You might expect:** a refusal of a request line shaped like HTTP/0.9
@@ -1352,7 +1064,7 @@ test here, and to the Rust port, which is tested against this version.
   then tries every call, found it.
 - **Rule:** a refusal test tries every public call of the refused object,
   not the ones the code was written to refuse.
-- **Where:** `WriteAheadLog.cut_tail` in `gregoreo/infrastructure/wal.py`,
+- **Where:** `WriteAheadLog.cut_tail` in `gregoreo/facts/infrastructure/wal.py`,
   `tests/test_wal.py`, ADR [0039](adr/0039-the-disk-medium.md) ("fsyncgate").
 
 ### In a container, an orphan needs an init to be reaped
@@ -1446,15 +1158,6 @@ test here, and to the Rust port, which is tested against this version.
   check that the damage actually reaches the decoder.
 - **Where:** `tests/test_fuzz_decoders.py`.
 
-### A `.col` record is not a unit you can decode alone
-
-- **What happens:** each column stream (`COL_RECORDS`, `COL_FRAME`, `COL_INDEX`)
-  is one zstd frame cut into 64 KiB records. Only the joined records
-  decompress. A test or tool that reads one record of a stream fails as soon
-  as a stream grows past one record, and small test data hides it.
-- **Where:** `gregoreo/infrastructure/compacted.py`, ADR [0040](adr/0040-compacted-segments.md) ("The `.col` is a
-  record file").
-
 ### A crash sweep must pin which states are allowed, not only that recovery works
 
 - **What happened:** a two-phase crash sweep accepted any checkpoint of the
@@ -1464,19 +1167,6 @@ test here, and to the Rust port, which is tested against this version.
 - **Rule:** after a crash, the log must read as just before or just after the
   step that was cut, and never as earlier than what was already durable.
 - **Where:** `tests/test_compaction_crashes.py`.
-
-### A segment written straight to TenantLog must keep each series in time order
-
-- **You might expect:** a test can write any samples through `TenantLog`
-  (as `tests/test_compacted.py` does, below the store) and compact them.
-- **What happens:** the log takes them, but `build` refuses the segment
-  (`CompactionFailed`) if a series' samples don't strictly increase in
-  time: every reader of a `.col` block refuses one whose times repeat or
-  go back. A store never writes such a segment (its registry refuses an
-  out-of-order sample), so property tests that draw raw times sort them
-  per series first (`_in_time_order` in `tests/test_compacted.py`).
-- **Where:** `compacted.read_block`, ADR [0040](adr/0040-compacted-segments.md)
-  ("A block's times strictly increase").
 
 ### A reference model can be wrong too
 

@@ -136,13 +136,13 @@ from gregoreo.config import Config, load_config
 from gregoreo.domain.episodes import Episode
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
-from gregoreo.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 from gregoreo.infrastructure.compactor import disk_compactor
-from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.infrastructure.http_ingest import serve
 from gregoreo.infrastructure.query_http import DEFAULT_PORT, serve_query
-from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import WalCorrupted
 
 EXIT_USAGE = 2
 EXIT_LOG_FAILURE = 70  # writer.exit_process's code

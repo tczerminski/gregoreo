@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-import gregoreo.infrastructure.wal as wal_module
+import gregoreo.facts.infrastructure.wal as wal_module
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import (
@@ -16,10 +16,10 @@ from gregoreo.facts.domain import (
     SeriesDefined,
 )
 from gregoreo.facts.domain.checks import CheckState, Duration, Samples, ThresholdCheck
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import catalog_name, segment_name
-from gregoreo.infrastructure.wal import WriteAheadLog
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
+from gregoreo.facts.infrastructure.wal import WriteAheadLog
 from tests import test_snapshots as snap
 from tests.stores import disk_events, fd_path, log_bytes, memory_events, open_disk_store
 

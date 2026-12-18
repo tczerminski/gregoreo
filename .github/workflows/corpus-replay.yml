@@ -6,11 +6,11 @@ name: Corpus replay
 # - on a pull request that changes what it runs through. The replay
 #   (bench.corpus_compare.compare) drives a store on a DiskMedium through
 #   remote write and compacts it, so it reaches nearly all of
-#   gregoreo/infrastructure/ (the codec, the WAL and its files, compaction,
-#   the ingest path) and of bench/ (the corpora, their reader, the
-#   remote-write client, the pinned VictoriaMetrics image); both are
-#   filtered as a whole, with its own test, the test module it imports, and
-#   this file;
+#   gregoreo/facts/infrastructure/ (the codec, the WAL and its files, the
+#   compacted segment), of gregoreo/infrastructure/ (compaction, the ingest
+#   path) and of bench/ (the corpora, their reader, the remote-write
+#   client, the pinned VictoriaMetrics image); all three are filtered as a
+#   whole, with its own test, the test module it imports, and this file;
 # - every night, in nightly.yml's codec-corpus job, which runs the whole of
 #   test_codec_corpus.py on master. Not here too: a schedule in this file
 #   would replay twice a night.
@@ -25,6 +25,7 @@ name: Corpus replay
 on:
   pull_request:
     paths:
+      - "gregoreo/facts/infrastructure/**"
       - "gregoreo/infrastructure/**"
       - "bench/**"
       - "tests/containers/test_codec_corpus.py"

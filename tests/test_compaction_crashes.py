@@ -33,11 +33,11 @@ import pytest
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import SegmentCompacted
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import Recorded, RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import Recorded, RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     TenantLog,
     base_of,
     compacted_name,

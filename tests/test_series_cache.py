@@ -33,11 +33,11 @@ from gregoreo.config import Retention
 from gregoreo.facts.domain import (
     Labels,
 )
-from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.infrastructure.series_follower import LogFollower
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import (
     base_of,
 )
+from gregoreo.infrastructure.series_follower import LogFollower
 from tests.stores import compact_inline, open_disk_store
 from tests.test_chart_reads import CPU, A, B, Spying, _fill, _ingest, _tree
 from tests.test_retention import Clock
@@ -236,7 +236,7 @@ def test_series_cache_ignores_decisions(data):
         ThresholdPhase,
     )
     from gregoreo.facts.domain.checks.phases import Window
-    from gregoreo.infrastructure.tenant_log import TenantLog
+    from gregoreo.facts.infrastructure.tenant_log import TenantLog
 
     series, version = SeriesId(1_000), "0123456789abcdef"
 

@@ -47,7 +47,7 @@ from bench.corpus_compare import (
     write_report,
 )
 from bench.images import VICTORIA_METRICS_IMAGE
-from gregoreo.infrastructure import wal as wal_module
+from gregoreo.facts.infrastructure import wal as wal_module
 
 STALE = 0x7FF0000000000002
 MINUTE = 60_000

@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from typing import Protocol, runtime_checkable
 
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
 # Why a port: the retention core (segments, catalog, snapshots) is built and
 # tested in memory first, and a disk medium is added later (ADR 0023). The

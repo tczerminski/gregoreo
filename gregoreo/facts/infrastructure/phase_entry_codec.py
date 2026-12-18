@@ -40,10 +40,15 @@ from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.base import CAUSE_CODE, CODE_CAUSE
 from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, Window
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.infrastructure.decision_codec import _code
-from gregoreo.infrastructure.event_log import _CODE_REASON, _REASON_CODE
-from gregoreo.infrastructure.wal import WalCorrupted
-from gregoreo.infrastructure.wire import _decode_str, _encode_str, decode_labels, encode_labels
+from gregoreo.facts.infrastructure.decision_codec import _code
+from gregoreo.facts.infrastructure.event_log import _CODE_REASON, _REASON_CODE
+from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wire import (
+    _decode_str,
+    _encode_str,
+    decode_labels,
+    encode_labels,
+)
 
 # FROM|TO|CAUSE|HAS_WINDOW|TIMESTAMP|SINCE|COUNT after CHECK and VERSION.
 _PHASE_ENTRY = struct.Struct("<BBBBQQI")

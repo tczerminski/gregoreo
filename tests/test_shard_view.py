@@ -36,7 +36,7 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Cause, CheckState
 from gregoreo.facts.domain.problems import Problem
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 from tests.audit_entries import (
     BOOM,
     DB,

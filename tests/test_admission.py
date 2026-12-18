@@ -30,7 +30,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import DecidingSample
 from gregoreo.facts.domain.ha import HaConfig, HaLeaders, MissingClusterLabel, MissingReplicaLabel
-from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.domain.registry import SeriesRegistry
 
 CPU = {"__name__": "cpu"}

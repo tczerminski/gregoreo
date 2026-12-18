@@ -30,11 +30,11 @@ from gregoreo.application.series_cache import SeriesCache
 from gregoreo.domain.episodes import group_key
 from gregoreo.facts.domain import DeliveryRestored, Labels
 from gregoreo.facts.domain.audit import Audited
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.series_follower import LogFollower
-from gregoreo.infrastructure.tenant_log import base_of
 from tests.explain_store import WALL, A, B, Receipts, hot, tenant
 from tests.stores import open_disk_store
 from tests.test_series_cache_follower import DOUBT_NOTE

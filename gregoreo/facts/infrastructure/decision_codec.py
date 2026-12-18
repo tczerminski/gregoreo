@@ -58,8 +58,8 @@ from gregoreo.facts.domain.checks import AlertChanged, Cause, CheckState, Series
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, PhaseEdge, Window
-from gregoreo.infrastructure.wal import WalCorrupted
-from gregoreo.infrastructure.wire import (
+from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wire import (
     EntryType,
     _decode_str,
     _encode_str,

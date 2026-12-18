@@ -18,10 +18,10 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.checks.phases import edge_of
-from gregoreo.infrastructure.audit_codec import CHUNK, decode_audit_record, decode_write
-from gregoreo.infrastructure.decision_codec import CROSSING
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.audit_codec import CHUNK, decode_audit_record, decode_write
+from gregoreo.facts.infrastructure.decision_codec import CROSSING
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 
 
 def _rank(entry: AuditEntry) -> tuple:

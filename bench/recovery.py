@@ -56,8 +56,8 @@ from pathlib import Path
 import gregoreo
 from gregoreo import open_tenant_store
 from gregoreo.config import Config, Retention
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import base_of
 
 EPOCH = 1_800_000_000_000  # an ordinary wall time in ms, as the time-lapses use
 SCRAPE = 15_000

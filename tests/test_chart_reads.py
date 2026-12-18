@@ -28,17 +28,18 @@ from gregoreo.application.facts import number
 from gregoreo.config import Retention
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.layout import Layout
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.series_log import LogSeries, read_layout
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
+from gregoreo.facts.infrastructure.layout_read import read_layout
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     TenantLog,
     base_of,
     compacted_name,
     segment_name,
 )
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.infrastructure.series_log import LogSeries
 from tests.explain_store import WALL, Receipts, hot, tenant, warm
 from tests.explain_store import A as TEMP_A
 from tests.stores import compact_inline, open_disk_store, read_segment

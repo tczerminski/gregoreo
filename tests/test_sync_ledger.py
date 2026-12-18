@@ -30,9 +30,9 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import encode_record
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.wal import encode_record
 
 FIRST = "wal/00000000000000000000.seg"
 

@@ -164,7 +164,7 @@ class RetentionForced:
 
 
 class DropReason(Enum):
-    """Why series were dropped. Record codes are a table in infrastructure/event_log.py,
+    """Why series were dropped. Record codes are a table in facts/infrastructure/event_log.py,
     as with check states: renaming a member must not change what a stored record means."""
 
     TTL = "ttl"

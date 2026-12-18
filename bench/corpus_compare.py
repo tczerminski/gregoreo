@@ -65,13 +65,13 @@ from bench.remote_write_client import HEADERS, encode_write_request
 from gregoreo import open_tenant_store
 from gregoreo.application.delivery import Refusing
 from gregoreo.config import Config, Retention
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import RecordType, decode_segment_header
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType, decode_segment_header
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
 from gregoreo.infrastructure.http_ingest import WRITE_PATH, serve
 from gregoreo.infrastructure.remote_write import TimeSeries
-from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import HEADER_SIZE, parse_records
 
 _MINUTE_MS = 60_000
 _DAY_MS = 86_400_000

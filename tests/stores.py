@@ -22,20 +22,20 @@ from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.audit_codec import decode_audit_record, decode_write
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import RecordType, hash_record
-from gregoreo.infrastructure.medium import Medium, MemoryMedium, _File
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_codec import decode_audit_record, decode_write
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType, hash_record
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, _File
+from gregoreo.facts.infrastructure.tenant_log import (
     ColFound,
     TenantLog,
     _Compaction,
     base_of,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
 
 
 def open_disk_store(

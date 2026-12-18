@@ -27,12 +27,12 @@ from gregoreo.config import Config, Retention
 from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined
 from gregoreo.facts.domain.audit import Audited
 from gregoreo.facts.domain.checks import ThresholdCheck
-from gregoreo.infrastructure import compacted, snapshot_codec
-from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
-from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import _TORN, MemoryMedium
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     CatalogHeader,
     TenantLog,
     base_of,
@@ -43,7 +43,7 @@ from gregoreo.infrastructure.tenant_log import (
     encode_catalog_header,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.stores import (
     compact_inline,
     copied,

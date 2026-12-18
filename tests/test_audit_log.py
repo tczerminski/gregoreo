@@ -62,7 +62,7 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.base import STATE_CODE
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.ha import HaConfig
-from gregoreo.infrastructure.audit_codec import (
+from gregoreo.facts.infrastructure.audit_codec import (
     CHUNK,
     AuditKind,
     decode_body,
@@ -71,7 +71,7 @@ from gregoreo.infrastructure.audit_codec import (
     encode_body,
     encode_write,
 )
-from gregoreo.infrastructure.audit_log import (
+from gregoreo.facts.infrastructure.audit_log import (
     AUDIT,
     AUDITED,
     DATA_EVENTS,
@@ -80,10 +80,10 @@ from gregoreo.infrastructure.audit_log import (
     encode_entry,
     write_records,
 )
-from gregoreo.infrastructure.event_log import RecordType, encode_ha_leader_changed
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.event_log import RecordType, encode_ha_leader_changed
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 from tests import audit_entries as ae
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
@@ -1385,7 +1385,7 @@ def test_no_name_lives_in_the_code_only_for_the_tests():
     feed's changes from the cache) is code no caller runs and a second name
     for one thing."""
     from gregoreo.application import fragments, series_cache
-    from gregoreo.infrastructure import audit_log
+    from gregoreo.facts.infrastructure import audit_log
 
     assert not hasattr(audit_log, "_Scanner")
     # The codec lives in audit_codec; audit_log keeps none of it for callers.

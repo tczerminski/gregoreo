@@ -11,12 +11,12 @@ import pytest
 
 from gregoreo.facts.domain import DeliveryRestored
 from gregoreo.facts.domain.audit import Audited
-from gregoreo.infrastructure.audit_codec import CHUNK
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.audit_log import AUDIT, AuditLog, encode_entry, write_records
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.wal import HEADER_SIZE
+from gregoreo.facts.infrastructure.audit_codec import CHUNK
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog, encode_entry, write_records
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 
 LOG = bytes(range(16))
 OTHER = bytes(range(1, 17))

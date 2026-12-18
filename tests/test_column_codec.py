@@ -12,8 +12,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo.infrastructure import column_codec
-from gregoreo.infrastructure.column_codec import (
+from gregoreo.facts.infrastructure import column_codec
+from gregoreo.facts.infrastructure.column_codec import (
     decode_block,
     decode_timestamps,
     decode_values,
@@ -21,7 +21,7 @@ from gregoreo.infrastructure.column_codec import (
     encode_timestamps,
     encode_values,
 )
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WalCorrupted
 
 _INT64 = st.integers(-(2**63), 2**63 - 1)
 # Every float: Hypothesis' own (it favours edge cases: ±0.0, ±Inf, subnormals,

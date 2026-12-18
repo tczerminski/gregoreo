@@ -31,9 +31,9 @@ from gregoreo.facts.domain.checks import (
     ThresholdCheck,
 )
 from gregoreo.facts.domain.open_alerts import OpenAlerts
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
 from tests.faults import for_each_failure
 
 OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING

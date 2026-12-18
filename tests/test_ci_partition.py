@@ -50,20 +50,21 @@ REPLAY = "tests/containers/test_codec_corpus.py::test_the_committed_corpora_repl
 
 # Files whose change must run the replay on a pull request: everything it
 # runs through. The replay (bench.corpus_compare.compare) drives the store on
-# a DiskMedium through remote write, so in gregoreo/infrastructure/ it reaches
-# the codec, the WAL (wal, event_log, tenant_log, disk_medium), compaction
-# and the ingest path; in bench/ the corpora, their reader, the remote-write
-# client and the pinned VictoriaMetrics image; in tests/ its own test and the
-# one it imports; and the workflow that runs it. One file of each, so a
+# a DiskMedium through remote write, so it reaches the codec, the WAL (wal,
+# event_log, tenant_log, disk_medium) and the compacted segment in
+# gregoreo/facts/infrastructure/, compaction and the ingest path in
+# gregoreo/infrastructure/; in bench/ the corpora, their reader, the
+# remote-write client and the pinned VictoriaMetrics image; in tests/ its own
+# test and the one it imports; and the workflow that runs it. One file of each, so a
 # filter that lists only the codec, the WAL file and compaction fails here.
 REPLAY_PATHS = [
-    "gregoreo/infrastructure/column_codec.py",
-    "gregoreo/infrastructure/wal.py",
-    "gregoreo/infrastructure/event_log.py",
-    "gregoreo/infrastructure/tenant_log.py",
-    "gregoreo/infrastructure/disk_medium.py",
+    "gregoreo/facts/infrastructure/column_codec.py",
+    "gregoreo/facts/infrastructure/wal.py",
+    "gregoreo/facts/infrastructure/event_log.py",
+    "gregoreo/facts/infrastructure/tenant_log.py",
+    "gregoreo/facts/infrastructure/disk_medium.py",
     "gregoreo/infrastructure/compactor.py",
-    "gregoreo/infrastructure/compacted.py",
+    "gregoreo/facts/infrastructure/compacted.py",
     "gregoreo/infrastructure/remote_write.py",
     "gregoreo/infrastructure/http_ingest.py",
     "bench/corpus/node-15s.jsonl.zst",
@@ -277,8 +278,8 @@ def _triggered(on, event: str, changed: str | None = None) -> bool:
 
 
 def test_the_path_filter_reads_globs_as_github_does():
-    assert _path_matches(["gregoreo/**"], "gregoreo/infrastructure/wal.py")
-    assert not _path_matches(["gregoreo/*"], "gregoreo/infrastructure/wal.py")
+    assert _path_matches(["gregoreo/**"], "gregoreo/facts/infrastructure/wal.py")
+    assert not _path_matches(["gregoreo/*"], "gregoreo/facts/infrastructure/wal.py")
     assert _path_matches(["**/wal.py"], "wal.py")
     assert _path_matches(["**.py"], "a/b.py")
     assert not _path_matches(["gregoreo/**", "!gregoreo/application/**"], "gregoreo/application/x")
@@ -410,7 +411,7 @@ def test_a_pull_request_on_the_codec_the_wal_or_compaction_runs_the_replay_too(c
 
 
 def test_a_push_to_master_runs_every_container_test_once():
-    runs = _runs("push", "gregoreo/infrastructure/wal.py")
+    runs = _runs("push", "gregoreo/facts/infrastructure/wal.py")
     assert runs[REPLAY] <= 1
     runs[REPLAY] = 1
     assert runs == _expected(replay=1)

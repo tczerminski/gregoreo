@@ -23,8 +23,8 @@ from gregoreo.explain_cli import changed_line, delivery_line, parse_group
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import ThresholdCheck
 from gregoreo.facts.domain.ha import HaConfig
-from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
-from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot
 from tests.stores import open_disk_store
 

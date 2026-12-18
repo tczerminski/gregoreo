@@ -53,7 +53,7 @@ from gregoreo.facts.domain.checks.base import (
 )
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     _decode_str,
     _encode_str,
@@ -66,7 +66,7 @@ from gregoreo.infrastructure.event_log import (
     encode_ha_config,
     encode_labels,
 )
-from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
 # (docs/adr/0038), 4 since the newest samples and the manifest
