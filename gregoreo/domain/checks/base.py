@@ -307,6 +307,8 @@ class SeriesCheck[S: SeriesState](ABC):
         type lists all of them.
         """
 
+    _version: str | None = None  # SeriesCheck.version's, set at the first read
+
     @property
     def version(self) -> str:
         # Why a hash of the built check's parameters, options were: (a) a
@@ -316,8 +318,22 @@ class SeriesCheck[S: SeriesState](ABC):
         # which is forgotten exactly when it matters; (c) this. Sorted keys
         # and fixed separators make the JSON canonical; 16 hex chars (64
         # bits) is plenty to tell versions of one named check apart.
-        canonical = json.dumps(self.definition(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        #
+        # Cached: the definition is fixed when the check is built (its name,
+        # matcher and parameters; the evaluation-semantics number belongs to
+        # the release, constant within a process), so the version is too.
+        # Computed per read it cost a json.dumps and a SHA-256, about 4 µs,
+        # and the write path read it about 3K + 2R times per sample (K checks
+        # configured, R routed). A check that could change after it is built
+        # would need this computed again, or its old version kept. At the
+        # first read, not in __init__: a subclass's definition() may read
+        # attributes it sets after calling the base's __init__. Not
+        # functools.cached_property: checks import only pure modules, and an
+        # attribute does the same.
+        if self._version is None:
+            canonical = json.dumps(self.definition(), sort_keys=True, separators=(",", ":"))
+            self._version = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return self._version
 
     @property
     def identity(self) -> str:

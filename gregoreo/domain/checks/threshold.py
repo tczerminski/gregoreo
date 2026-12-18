@@ -166,8 +166,8 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
     def definition(self) -> dict[str, object]:
         return {
             "type": "threshold",
-            # Read here, not when the check is built: the definition is what
-            # the running release decides.
+            # The running release's, fixed when the check is built (or first
+            # asked): a version is computed once per check (SeriesCheck.version).
             "semantics": EVALUATION_SEMANTICS,
             "name": self.name,
             "matcher": dict(self._matcher),

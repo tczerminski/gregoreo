@@ -928,7 +928,7 @@ class TimeSeriesStore:
         # admission's (application/admission.py).
         # docs/adr/0049. The applied checks decide each sample on the side
         # first (Deciding), so its decisions are written in its unit.
-        deciding = Deciding([c for c in self._checks if c.identity in self._applied], self._routes)
+        deciding = Deciding(self._checks, self._check_ids, self._applied, self._routes)
         registry, ha = self._registry.batch(*self._bounds()), self._ha.batch()
         admitted = admit(samples, registry, ha, self._log.encode, deciding.decide, deciding.undo)
         lsns: list[int | None] = [None] * admitted.count

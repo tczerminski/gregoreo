@@ -54,9 +54,19 @@ class Deciding:
     """
 
     def __init__(
-        self, checks: Iterable[Check], routes: Mapping[SeriesId, Sequence[Projection]]
+        self,
+        checks: Sequence[Check],
+        ids: Collection[int],
+        applied: Collection[str],
+        routes: Mapping[SeriesId, Sequence[Projection]],
     ) -> None:
-        self._checks = {id(c): c for c in checks}
+        # The store's own collections, not a copy filtered here: filtering
+        # all `checks` per batch is work for every check configured, and with
+        # one sample per batch (the push model) that is per sample. A sample's
+        # work must grow with the checks it is routed to only, so a check is
+        # asked whether it is applied when a sample reaches it. `ids` are the
+        # `checks`' (a route holds plain projections too).
+        self._checks, self._ids, self._applied = checks, ids, applied
         self._routes = routes
         self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[Check]] = {}  # series defined in this batch
@@ -74,13 +84,13 @@ class Deciding:
                 case SeriesDefined(series_id):
                     defined = series_id
                     self._defined[series_id] = [
-                        c for c in self._checks.values() if wants(c, labels)
+                        c for c in self._checks if wants(c, labels) and self._decides(c)
                     ]
                 case SampleAppended(series_id, sample):
                     appended = event
                     route = self._defined.get(series_id)
                     if route is None:
-                        route = [p for p in self._routes[series_id] if id(p) in self._checks]
+                        route = [p for p in self._routes[series_id] if self._decides(p)]
                     # In route order, as apply will meet them: the store
                     # quarantines the checks that raised in that order.
                     for check in route:
@@ -130,6 +140,9 @@ class Deciding:
     def raised(self, sample: SampleAppended) -> list[tuple[Check, Exception]]:
         """The checks whose `decide` raised at this sample, now durable, and why."""
         return self._raised.pop(sample, [])
+
+    def _decides(self, projection: Projection) -> bool:
+        return id(projection) in self._ids and projection.identity in self._applied  # type: ignore[attr-defined]
 
     def _batch(self, check: Check) -> CheckBatch:
         if (batch := self._batches.get(id(check))) is None:
@@ -332,9 +345,18 @@ def mismatched(
     # check whose apply raises (docs/adr/0007). Options were stopping the
     # store (one check's bug stops every tenant's alerts, at every start)
     # or logging it (silent: what the record exists to prevent).
-    running = {c.identity: c for c in checks}
+    #
+    # The identities only once a mismatch is found: this runs at every
+    # dispatched entry and every batch's end, and almost always finds
+    # nothing, so reading every check's identity first was work per sample
+    # for every check configured.
+    running: dict[str, Check] | None = None
     for m in found:
-        if m is not None and (check := running.pop(m.identity, None)) is not None:
+        if m is None:
+            continue
+        if running is None:
+            running = {c.identity: c for c in checks}
+        if (check := running.pop(m.identity, None)) is not None:
             quarantine(check, m.sample, DecisionMismatch(m))
 
 
