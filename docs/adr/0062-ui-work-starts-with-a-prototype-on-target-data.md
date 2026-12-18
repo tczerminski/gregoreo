@@ -60,6 +60,28 @@ written only after it is accepted.
   requirements the test author pins (ADR 0047). Then the process runs as
   before: implementation, reviews, the UI check at every width, the final
   review.
+- **The product shows the prototype, mocks included.** Decided after the
+  first prototype was accepted: where the model has no facts yet (on-call
+  schedules, escalations, acknowledgements, overrides, definition fields
+  not modelled), the product renders the prototype's mocked entities
+  instead of leaving them out.
+  - They come from one read-side port with a deterministic mock
+    implementation in infrastructure, seeded from the store's own facts,
+    so the same store at the same position renders the same page.
+  - Mocks never enter the WAL, the audit or the domain: a replay must not
+    learn an invented fact.
+  - Every mocked element carries a "mock" marker, with a tooltip and the
+    same words for screen readers, so a page never presents invented data
+    as a fact. The branch that models the facts replaces the mock behind
+    the same port, and the marker goes with it.
+  - The product's pages are checked against the accepted prototype by a
+    layout snapshot: the same store at the same position, the same
+    elements, text and colour tokens, boxes within 2 px.
+  - Options were to leave unmodelled parts out until their facts exist (a
+    page that grows piecemeal, judged again each time) or to show mocks
+    unmarked (a page that states invented facts). Marked mocks behind a
+    port cost one adapter and one marker, and let the whole page be built
+    and checked once.
 
 ## Consequences
 
