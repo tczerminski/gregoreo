@@ -292,14 +292,13 @@ class LazyFS:
         # and falls back to the relative config/default.toml, which aborts
         # the start (-6). Any work directory with "-o" in its name, in any
         # case, trips it; mkdtemp's suffix starts with "o" in 1 of 37 cases
-        # per directory, about 10% of CI runs (each runs several mounts of a
-        # few directories). Options were a prefix without "-o" alone (the
-        # work directory may come from a caller, so the name is not ours to
-        # guarantee) or a config file at a fixed path (a second place to
-        # keep clean). Decided: start LazyFS in the work directory and pass
+        # per directory, about 10% of CI runs (calculated, not measured:
+        # 1 - (36/37)^4 over the 4 directories of a job). The option was a
+        # config file at a fixed path (a second place to keep clean).
+        # Decided: start LazyFS in the work directory and pass
         # the bare name `lazyfs.toml`; main.cpp parses the config before it
         # mounts or daemonises, so the working directory is the only thing
-        # it needs. Every other path it gets is absolute.
+        # it needs. Every other path it gets is absolute, as `work` is.
         # LazyFS aborts on unmount ("terminate called without an active
         # exception", a thread it doesn't join): harmless, but no core file.
         # Its stderr goes to a file, read only when the mount fails: a pipe
@@ -417,7 +416,7 @@ def run(seed: int, cuts: int) -> int:
         raise SystemExit(f"{MUTANT}={mutant}: one of {sorted(MUTANTS)}")
     command = None if mutant is None else [sys.executable, __file__, "ingest"]
     print(f"seed {seed}, {cuts} cuts, medium: {mutant or 'DiskMedium'}", flush=True)
-    work = Path(tempfile.mkdtemp(prefix="lazyfs_"))
+    work = Path(tempfile.mkdtemp(prefix="lazyfs-"))
     config = work / "config"
     write_config(config)
     rng = random.Random(seed)
@@ -540,7 +539,7 @@ def shrink() -> int:
         raise SystemExit(f"{MUTANT}={mutant}: one of {sorted(SHRINK_MUTANTS)}")
     ops = FileOps() if mutant is None else SHRINK_MUTANTS[mutant]()
     print(f"shrink, medium: {mutant or 'DiskMedium'}", flush=True)
-    work = Path(tempfile.mkdtemp(prefix="lazyfs_"))
+    work = Path(tempfile.mkdtemp(prefix="lazyfs-"))
 
     lazyfs = LazyFS(work)
     try:
