@@ -9,8 +9,10 @@ the diagnosis under test.
 """
 
 import importlib.util
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -73,3 +75,67 @@ def test_a_mounted_point_returns_at_once(driver, tmp_path):
     process = subprocess.Popen([sys.executable, "-c", "pass"])
     process.wait()
     driver._wait_mounted(process, Path("/"), tmp_path / "none", deadline_s=600)
+
+
+# LazyFS (main.cpp, pinned commit 3edad01) finds its configuration file with
+#
+#     strcasestr(argv[i + 1], "-o")
+#
+# on the argument after `--config-path`: a match is taken for the next FUSE
+# option, the path is treated as missing, and LazyFS falls back to the
+# relative config/default.toml, aborting with "toml::parse: file open
+# error". Any work directory whose name contains "-o", whatever the case,
+# breaks the mount; tempfile.mkdtemp makes the suffix from [a-z0-9_], so a
+# suffix starting with "o" (1 in 37) is a flaky CI failure.
+
+
+class _Exited:
+    """A stand-in for a LazyFS that has exited, so the mount wait ends at once."""
+
+    returncode = 1
+
+    def poll(self):
+        return self.returncode
+
+
+def _started_with(driver, monkeypatch, work: Path) -> tuple[str, Path]:
+    """The argument after `--config-path` and the directory LazyFS starts in."""
+    recorded = []
+
+    def popen(argv, **kwargs):
+        recorded.append((argv, kwargs))
+        return _Exited()
+
+    monkeypatch.setattr(driver.subprocess, "Popen", popen)
+    with pytest.raises(AssertionError):  # "exited ... before mounting"
+        driver.LazyFS(work)
+    argv, kwargs = recorded[0]
+    return argv[argv.index("--config-path") + 1], Path(kwargs["cwd"])
+
+
+@pytest.fixture
+def base():
+    # Not tmp_path: pytest's own "pytest-of-<user>" directory contains "-o".
+    directory = Path(tempfile.mkdtemp(prefix="base"))
+    assert "-o" not in str(directory).lower()
+    yield directory
+    shutil.rmtree(directory)
+
+
+def test_the_config_path_argument_has_no_dash_o_for_a_work_directory_named_o(
+    driver, base, monkeypatch
+):
+    work = base / "lazyfs-o0000000"
+    work.mkdir()
+    argument, _ = _started_with(driver, monkeypatch, work)
+    assert "-o" not in argument.lower()
+
+
+def test_lazyfs_resolves_the_config_path_to_the_file_the_driver_wrote(driver, base, monkeypatch):
+    # LazyFS opens the argument relative to its working directory, so the
+    # pair must name the written lazyfs.toml, whatever form the argument has.
+    work = base / "lazyfs-o0000000"
+    work.mkdir()
+    argument, cwd = _started_with(driver, monkeypatch, work)
+    assert (cwd / argument).resolve() == (work / "lazyfs.toml").resolve()
+    assert (cwd / argument).is_file()
