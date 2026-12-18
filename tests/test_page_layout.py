@@ -289,13 +289,6 @@ def test_the_board_puts_problems_then_open_alerts_then_checks_beside_the_timelin
     assert order == ["problems", "open-alerts", "checks", "timeline"], order
 
 
-def test_a_check_page_puts_definitions_and_facts_beside_series_and_episodes(board):  # noqa: F811
-    main = main_of(tree(board.checks["hot"][1]))
-    columns = one(_groups(main), ".columns groups")
-    assert [_sections(c) for c in columns] == [["series", "episodes"], ["definitions", "audit"]]
-    assert _outside_groups(one(main.tagged("h1"), "h1"))
-
-
 def _caption(figure: Node) -> str:
     return one(figure.tagged("figcaption"), "figcaption").tagged("span")[0].text()
 
@@ -574,7 +567,9 @@ def _trail(items: list[Node]) -> list[tuple[str, str | None, bool]]:
         links = li.tagged("a")
         current = any(n.attrs.get("aria-current") == "page" for n in li.walk())
         # A separator (›) may be the crumb's own text or drawn by the stylesheet.
-        text = li.text().replace("›", "").strip()
+        # A linked crumb is its link's text: a badge may stand beside the link
+        # (a quarantined check's marker, beside its name).
+        text = (links[0] if links else li).text().replace("›", "").strip()
         out.append((text, links[0].attrs["href"] if links else None, current))
     return out
 

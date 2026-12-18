@@ -725,7 +725,8 @@ def test_each_open_alert_row_says_its_value_against_its_threshold(board):
         )
         value = alert["opened"]["inputs"][0]["value"]
         assert f"{value} > 0.9" in row.text() or f"{value} > 0.5" in row.text(), row.text()
-        assert first_badge(row).attrs["data-badge"] == row.attrs["data-state"]
+        state = one([n for n in row.walk() if "state" in n.classes()], "state cells")
+        assert first_badge(state).attrs["data-badge"] == row.attrs["data-state"]
 
 
 def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path):

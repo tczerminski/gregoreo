@@ -27,7 +27,7 @@ from tests.audit_entries import (
     removed,
     writes,
 )
-from tests.board_tools import tree
+from tests.board_tools import one, tree
 from tests.page_tools import apply_swaps, every_kind, shown
 from tests.test_fragments import folded, page_of, sections_in
 
@@ -153,10 +153,14 @@ def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_
     }
     assert set(by_check) == {"cpu", "mem"}
     assert by_check["mem"].attrs["data-state"] == "firing"
-    assert [b.attrs["data-badge"] for b in by_check["mem"].having("data-badge")] == [
-        "firing",
-        "quarantined",
-    ]
+    # The alert's state in its state cell; the quarantine, its check's state,
+    # beside the check's name.
+    cells = {
+        name: one([n for n in by_check["mem"].walk() if name in n.classes()], f"{name} cells")
+        for name in ("state", "name")
+    }
+    assert [b.attrs["data-badge"] for b in cells["state"].having("data-badge")] == ["firing"]
+    assert [b.attrs["data-badge"] for b in cells["name"].having("data-badge")] == ["quarantined"]
     assert by_check["cpu"].attrs["data-state"] == "firing"
     assert "quarantined" not in by_check["cpu"].text()
 
