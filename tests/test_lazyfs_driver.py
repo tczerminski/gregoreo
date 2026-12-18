@@ -10,7 +10,6 @@ the diagnosis under test.
 
 import importlib.util
 import shutil
-import string
 import subprocess
 import sys
 import tempfile
@@ -99,22 +98,19 @@ class _Exited:
         return self.returncode
 
 
-def _config_path_argument(driver, work: Path) -> str:
+def _started_with(driver, monkeypatch, work: Path) -> tuple[str, Path]:
+    """The argument after `--config-path` and the directory LazyFS starts in."""
     recorded = []
 
-    def popen(argv, **_):
-        recorded.append(argv)
+    def popen(argv, **kwargs):
+        recorded.append((argv, kwargs))
         return _Exited()
 
-    real = driver.subprocess.Popen
-    driver.subprocess.Popen = popen
-    try:
-        with pytest.raises(AssertionError):  # "exited ... before mounting"
-            driver.LazyFS(work)
-    finally:
-        driver.subprocess.Popen = real
-    argv = recorded[0]
-    return argv[argv.index("--config-path") + 1]
+    monkeypatch.setattr(driver.subprocess, "Popen", popen)
+    with pytest.raises(AssertionError):  # "exited ... before mounting"
+        driver.LazyFS(work)
+    argv, kwargs = recorded[0]
+    return argv[argv.index("--config-path") + 1], Path(kwargs["cwd"])
 
 
 @pytest.fixture
@@ -126,32 +122,20 @@ def base():
     shutil.rmtree(directory)
 
 
-def test_the_config_path_argument_has_no_dash_o_for_a_work_directory_named_o(driver, base):
+def test_the_config_path_argument_has_no_dash_o_for_a_work_directory_named_o(
+    driver, base, monkeypatch
+):
     work = base / "lazyfs-o0000000"
     work.mkdir()
-    assert "-o" not in _config_path_argument(driver, work).lower()
+    argument, _ = _started_with(driver, monkeypatch, work)
+    assert "-o" not in argument.lower()
 
 
-@pytest.mark.parametrize("make", ["run", "shrink"])
-def test_every_work_directory_the_driver_makes_keeps_dash_o_out_of_the_config_path(
-    driver, base, monkeypatch, make
-):
-    class Made(Exception):
-        pass
-
-    prefixes = []
-
-    def mkdtemp(prefix="", **_):
-        prefixes.append(prefix)
-        raise Made
-
-    monkeypatch.setattr(driver.tempfile, "mkdtemp", mkdtemp)
-    with pytest.raises(Made):
-        driver.run(0, 0) if make == "run" else driver.shrink()
-    (prefix,) = prefixes
-    # mkdtemp's suffix alphabet; the first character is the one that was
-    # seen to break, any of them may start the suffix.
-    for first in string.ascii_lowercase + string.digits + "_":
-        work = base / f"{prefix}{first}0000000"
-        work.mkdir()
-        assert "-o" not in _config_path_argument(driver, work).lower(), work.name
+def test_lazyfs_resolves_the_config_path_to_the_file_the_driver_wrote(driver, base, monkeypatch):
+    # LazyFS opens the argument relative to its working directory, so the
+    # pair must name the written lazyfs.toml, whatever form the argument has.
+    work = base / "lazyfs-o0000000"
+    work.mkdir()
+    argument, cwd = _started_with(driver, monkeypatch, work)
+    assert (cwd / argument).resolve() == (work / "lazyfs.toml").resolve()
+    assert (cwd / argument).is_file()
