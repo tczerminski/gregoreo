@@ -4,8 +4,9 @@ evidence, check, shard and timeline answers show (gregoreo/application/evidence.
 The rules every row keeps:
 
 - `kind`, `lsn`, `at`, `clock`, then `position` when the reader has one,
-  then the kind's own fields. Every kind the audit holds has a row, and a
-  new kind is a new row type here, nothing else.
+  then the kind's own fields. Every kind the audit holds has a row except
+  those named in `NOT_FACT_ROWS`, and a new kind is a new row type here (or
+  a name in that set), nothing else.
 - **Times say their clock.** `at` is ms since the epoch, and `clock` says
   which: `"data"`, a sample's timestamp (checks decide in data time), or
   `"wall"`, the writer's clock when a fact was recorded (a config, a
@@ -41,6 +42,7 @@ from gregoreo.domain.audit import (
     HaConfigEntry,
     HaLeaderEntry,
     OperatorDropEntry,
+    PhaseEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TransitionEntry,
@@ -65,6 +67,15 @@ Options were the fold's own words in each place (a transition's cause
 "series_dropped", the episode's `closed_by` "drop" for the same thing: two
 names a reader must learn are one) or one closed set (this), which a new
 cause joins on purpose, with its test."""
+
+NOT_FACT_ROWS: frozenset[type] = frozenset({PhaseEntry})
+"""The audit entry kinds that are no fact row: a series' lifecycle edges.
+
+An edge is written for every change of a series' phase, so edges come at
+sample rate and, as rows, would bury a check's own facts (its transitions,
+quarantines, deliveries). The series-phase fold shows them as lanes, on the
+read side, later. Options were a row per edge or a named exclusion; the
+exclusion was chosen. A reader that walks entries skips these kinds."""
 
 _TRANSITION_CAUSES: dict[Cause, str] = {
     Cause.SAMPLE: "sample",
@@ -103,8 +114,8 @@ def fact(entry: AuditEntry, position: Position | None = None, role: str | None =
     """An audit entry as a row: `kind`, `lsn`, `at`, `clock`, then `role` and
     `position` when given (an episode's facts have a role, see evidence.py;
     a reader of the file has positions), then the kind's own fields. Every
-    kind the audit holds has a row; a new kind is a new row type here (and
-    its test), nothing else.
+    kind the audit holds has a row except those in `NOT_FACT_ROWS`; a new
+    kind is a new row type here (and its test), or a name in that set.
     """
     at, clock, fields = _fields(entry)
     row: Json = {"kind": _KINDS[type(entry)], "lsn": entry.lsn, "at": at, "clock": clock}

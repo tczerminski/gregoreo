@@ -1,7 +1,9 @@
 # 26. Config comes from the repo; a check's identity is its name and content hash; ConfigApplied is in the log
 
 - Status: Accepted; amended 2026-12-16: the definition that is hashed is
-  the canonical expression tree ([0057](0057-the-check-language-standard.md), planned)
+  the canonical expression tree ([0057](0057-the-check-language-standard.md), planned);
+  a threshold check's definition holds an evaluation-semantics number, by
+  [0056](0056-evaluation-semantics-number.md)
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is

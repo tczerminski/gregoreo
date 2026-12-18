@@ -1,0 +1,697 @@
+"""Replay recomputes every recorded decision and quarantines a check that does
+not reproduce its own (docs/adr/0049).
+
+A log is written by a real store with a real check; it is then replayed with
+a test double of the same identity (the same `definition()`, so the same
+version) whose `evaluate` decides otherwise. Three ways to differ: recorded
+but not recomputed, recomputed but not recorded, both but unequal. Each
+quarantines the check at its sample's LSN, through the existing machinery:
+one `CheckQuarantined` with `ErrorValue("DecisionMismatch", "recorded <...> /
+recomputed <...>")` and the sample as its cause, written once and obeyed at
+every later start.
+
+Entries of an identity whose check did not apply the sample are never
+compared: before the hot tail, held until its snapshot, a new version
+warming up, a quarantined check's later (inert) entries, a removed identity.
+
+Expected decisions are built by hand from the transition table; every
+assertion is on the log or the audit read back, or on a restarted store.
+"""
+
+import shutil
+from dataclasses import replace
+
+import pytest
+
+from gregoreo.application import TimeSeriesStore
+from gregoreo.application.deciding import DecisionMismatch, Mismatch, mismatched
+from gregoreo.domain import (
+    CheckQuarantined,
+    ConfigApplied,
+    ErrorValue,
+    Labels,
+    QuarantineCause,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesDropped,
+    SeriesId,
+)
+from gregoreo.domain.audit import CheckQuarantinedEntry, PhaseEntry, TransitionEntry
+from gregoreo.domain.checks import (
+    AlertChanged,
+    CheckState,
+    Samples,
+    SeriesPhaseChanged,
+    ThresholdCheck,
+    ThresholdPhase,
+)
+from gregoreo.domain.checks.batch import CheckBatch
+from gregoreo.domain.checks.phases import Window
+from gregoreo.infrastructure.audit_log import AUDIT
+from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.tenant_log import TenantLog
+from tests import test_snapshots as snap
+from tests.stores import compact_inline, copied, memory_events
+from tests.test_drop_series import _store
+from tests.test_quarantine import _files
+from tests.test_retention import Clock
+from tests.test_routing import IdentityCounting
+
+CPU = {"__name__": "cpu"}
+OK, PENDING, FIRING = ThresholdPhase.OK, ThresholdPhase.PENDING, ThresholdPhase.FIRING
+ALERT_OK, ALERT_FIRING = CheckState.OK, CheckState.FIRING
+AT = 1_000  # the stores' wall clock: a CheckQuarantined's `at`
+
+
+def host(name: str) -> dict[str, str]:
+    return {**CPU, "host": name}
+
+
+def _open(m: MemoryMedium, checks, notifier=None, **kwargs):
+    return _store(m, Clock(AT), list(checks), notifier, **kwargs)
+
+
+def _log(m: MemoryMedium) -> list:
+    return memory_events(copied(m))
+
+
+def _facts(m: MemoryMedium) -> list:
+    return [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
+
+
+def _samples(m: MemoryMedium) -> dict[tuple[str, int], int]:
+    """Each sample's LSN by (host, timestamp)."""
+    labels = {}
+    out = {}
+    for e in _log(m):
+        if hasattr(e.event, "labels") and hasattr(e.event, "series_id"):
+            labels[e.event.series_id] = e.event.labels
+        if isinstance(e.event, SampleAppended):
+            name = dict(labels[e.event.series_id].pairs)["host"]
+            out[(name, e.event.sample.timestamp)] = e.lsn
+    return out
+
+
+def _message(recorded, recomputed) -> str:
+    def said(decision):
+        return "nothing" if decision is None else str(decision)
+
+    return f"recorded {said(recorded)} / recomputed {said(recomputed)}"
+
+
+# --- the doubles: hot's identity, another evaluate ---------------------------------
+
+
+def hot(**kwargs) -> ThresholdCheck:
+    return ThresholdCheck("hot", CPU, 50.0, independent_by=["host"], **kwargs)
+
+
+class Numb77(ThresholdCheck):
+    """hot's definition; 77.0 never moves it."""
+
+    def evaluate(self, current, sample):
+        if sample.value == 77.0:
+            return current
+        return super().evaluate(current, sample)
+
+
+class Eager33(ThresholdCheck):
+    """hot's definition; 33.0 counts as above."""
+
+    def evaluate(self, current, sample):
+        if sample.value == 33.0:
+            sample = Sample(sample.timestamp, 99.0)
+        return super().evaluate(current, sample)
+
+
+class Early(ThresholdCheck):
+    """hot's definition; every sample seen 1 ms early, so a window opens at t - 1."""
+
+    def evaluate(self, current, sample):
+        return super().evaluate(current, Sample(sample.timestamp - 1, sample.value))
+
+
+def double(kind, **kwargs) -> ThresholdCheck:
+    made = kind("hot", CPU, 50.0, independent_by=["host"], **kwargs)
+    assert made.identity == hot(**kwargs).identity  # the same identity: same definition()
+    return made
+
+
+def _phase(series: int, frm, to, since, count, **kwargs) -> SeriesPhaseChanged:
+    check = hot(**kwargs)
+    return SeriesPhaseChanged(
+        check.name, check.version, SeriesId(series), frm, to, Window(since, count)
+    )
+
+
+def _alert(series: int, group: str, frm, to, **kwargs) -> AlertChanged:
+    check = hot(**kwargs)
+    return AlertChanged(
+        check.name, check.version, Labels((("host", group),)), SeriesId(series), frm, to
+    )
+
+
+# --- the three ways to differ --------------------------------------------------------
+
+
+def _mismatch(samples, kwargs, kind, at, recorded, recomputed):
+    """Write `samples` (one batch each) with a real hot, restart with the double
+    `kind`: the check is quarantined at sample `at` (host, t), once, as a fact,
+    obeyed at the next start, which writes nothing more."""
+    m = MemoryMedium()
+    with _open(m, [hot(**kwargs)]) as s:
+        for sample in samples:
+            s.append_batch([sample])
+        live_audit = list(s.audit())
+    end = _log(m)[-1].lsn
+    k = _samples(m)[at]
+    recorded_at_k = [e.event for e in _log(m) if e.cause == k]
+    assert recorded_at_k[:1] == ([recorded] if recorded is not None else [])
+    error = ErrorValue("DecisionMismatch", _message(recorded, recomputed))
+    labels = Labels.of(host(at[0]))
+    value = next(v for lbl, t, v in samples if (lbl["host"], t) == at)
+    cause = QuarantineCause(labels, at[1], value, k)
+
+    m = m.crash()
+    replayed = double(kind, **kwargs)
+    with _open(m, [replayed]) as s:
+        assert [(q.projection, q.lsn, q.error) for q in s.quarantined] == [(replayed, k, error)]
+        [problem] = s.problems()
+        audit = list(s.audit())
+    [fact] = _facts(m)
+    assert fact.lsn > end
+    assert fact.event == CheckQuarantined(hot(**kwargs).identity, k, cause, error, AT)
+    assert (problem.id, problem.kind, problem.subject) == (
+        fact.lsn,
+        "check_quarantined",
+        hot(**kwargs).identity,
+    )
+    assert (problem.error, problem.cause) == (error, cause)
+    # The audit: what the live run audited (the recorded decisions at k
+    # among it), then the quarantine; the recomputed decisions are nowhere.
+    assert audit == [*live_audit, CheckQuarantinedEntry(fact.lsn, fact.event)]
+    at_k = [e for e in audit if isinstance(e, PhaseEntry | TransitionEntry) and e.lsn == k]
+    if recorded is not None:
+        assert [(e.from_phase, e.to_phase, e.window) for e in at_k[:1]] == [
+            (recorded.from_phase, recorded.to_phase, recorded.window)
+        ]
+    else:
+        assert at_k == []
+
+    # A second restart obeys the fact: out at k, nothing written.
+    found = _files(m)
+    m = m.crash()
+    again = double(kind, **kwargs)
+    with _open(m, [again]) as s:
+        assert [(q.projection, q.lsn, q.error) for q in s.quarantined] == [(again, k, error)]
+        assert list(s.audit()) == audit
+    assert _files(m) == found
+
+
+def test_recorded_but_not_recomputed():
+    # hot fires at 77 and resolves at 10; Numb77 never moves at 77.
+    samples = [
+        (host("a"), 1, 10.0),
+        (host("a"), 2, 77.0),
+        (host("a"), 3, 99.0),
+        (host("a"), 4, 10.0),
+    ]
+    _mismatch(samples, {}, Numb77, ("a", 2), _phase(1, OK, FIRING, 2, 1), None)
+
+
+def test_recomputed_but_not_recorded():
+    # hot stays OK at 33; Eager33 fires there, resolves at 10, and the record's
+    # firing at 99 is a later, inert entry.
+    samples = [
+        (host("a"), 1, 10.0),
+        (host("a"), 2, 33.0),
+        (host("a"), 3, 10.0),
+        (host("a"), 4, 99.0),
+    ]
+    _mismatch(samples, {}, Eager33, ("a", 2), None, _phase(1, OK, FIRING, 2, 1))
+
+
+def test_both_but_unequal():
+    # Another window: hot opens PENDING at 7, Early at 6.
+    debounce = {"debounce": Samples(2)}
+    samples = [(host("a"), 5, 10.0), (host("a"), 7, 99.0), (host("a"), 8, 99.0)]
+    _mismatch(
+        samples,
+        debounce,
+        Early,
+        ("a", 7),
+        _phase(1, OK, PENDING, 7, 1, **debounce),
+        _phase(1, OK, PENDING, 6, 1, **debounce),
+    )
+
+
+def test_a_mismatch_in_a_batch_quarantines_once_at_its_sample():
+    # Several samples of one batch mismatch: a2 (recorded, not recomputed) and
+    # a3 (the double resolves where hot stays firing). The first is the
+    # quarantine; the check's entries after it are inert, its decisions
+    # after it are not held to anything: one fact.
+    m = MemoryMedium()
+    with _open(m, [hot()]) as s:
+        s.append_batch([(host("a"), 1, 10.0), (host("a"), 2, 77.0), (host("a"), 3, 99.0)])
+        s.append_batch([(host("a"), 4, 77.0), (host("a"), 5, 10.0)])
+    a2 = _samples(m)[("a", 2)]
+    m = m.crash()
+    with _open(m, [double(Numb77)]) as s:
+        assert [q.lsn for q in s.quarantined] == [a2]
+    [fact] = _facts(m)
+    assert fact.event.failed_lsn == a2
+    assert fact.event.error == ErrorValue(
+        "DecisionMismatch", _message(_phase(1, OK, FIRING, 2, 1), None)
+    )
+
+
+class _Lies(CheckBatch):
+    def decide(self, series_id, sample):
+        return [
+            replace(d, window=Window(d.window.since - 1, d.window.count))
+            if isinstance(d, SeriesPhaseChanged)
+            else d
+            for d in super().decide(series_id, sample)
+        ]
+
+
+class Liar(ThresholdCheck):
+    """Records every window one ms early and applies the honest one: a check
+    whose live record and live apply differ, its record holding entries."""
+
+    def batch(self):
+        return _Lies(self)
+
+
+def test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit():
+    # Live, liar's recorded entries at a1 are compared, found false, and the
+    # check quarantined there; the write's audit holds them (what was
+    # written and maybe sent) and the quarantine. A crash after the fact,
+    # before that audit write: the next start obeys the fact, so liar never
+    # applies a1, and must still audit a1's recorded entries: they are its
+    # mismatch's, not inert.
+    m = MemoryMedium()
+    with _open(m, [Liar("liar", CPU, 50.0)]) as s:
+        audited = len(_audit_records(m))
+        [a1] = s.append_batch([(host("a"), 1, 99.0)]).lsns
+        assert [q.lsn for q in s.quarantined] == [a1]
+        live = list(s.audit())
+    entries = [e for e in live if isinstance(e, PhaseEntry | TransitionEntry) and e.lsn == a1]
+    assert [type(e) for e in entries] == [PhaseEntry, TransitionEntry]
+    assert entries[0].window == Window(0, 1)  # the recorded, early window
+    m = m.crash()
+    del m._files[AUDIT].entries[audited:]
+    with _open(m, [Liar("liar", CPU, 50.0)]) as s:
+        assert [q.lsn for q in s.quarantined] == [a1]
+        assert list(s.audit()) == live
+
+
+def _audit_records(m: MemoryMedium) -> list:
+    return [e for e in m._files[AUDIT].entries if isinstance(e, tuple)]
+
+
+# --- what is never compared ----------------------------------------------------------
+
+
+def _full(m: MemoryMedium, checks, notifier=None, segment_size: int = 1 << 20):
+    """The full read's start: every retained segment replayed, older ones included."""
+    log = TenantLog(m, segment_size, full_read=True)
+    try:
+        return TimeSeriesStore(log, list(checks), notifier, Clock(AT))
+    except BaseException:
+        log.close()
+        raise
+
+
+def _restarts_change_nothing(m: MemoryMedium, checks, quarantined=(), **kwargs) -> None:
+    """A full read, a local start and a second one of the same log: none of them
+    quarantines anything new (`quarantined`: the (identity, LSN) already in
+    force), and the second local start writes nothing."""
+    before = len(_facts(m))
+    with _full(copied(m), checks(), **kwargs) as s:
+        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == list(quarantined)
+    m = m.crash()
+    with _open(m, checks(), **kwargs) as s:
+        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == list(quarantined)
+    assert len(_facts(m)) == before
+    found = _files(m)
+    m = m.crash()
+    with _open(m, checks(), **kwargs) as s:
+        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == list(quarantined)
+    assert _files(m) == found
+
+
+def _flapping(s, name: str, t0: int, n: int) -> int:
+    for t in range(t0, t0 + n):
+        s.append_batch([(host(name), t, 99.0 if t % 2 else 10.0)])
+    return t0 + n
+
+
+def _before_the_hot_tail():
+    # hot records in the oldest segments, is removed by a config, rolls past
+    # them, and comes back: it warms up from the hot tail. Its old entries,
+    # compacted, are before it.
+    size = 600
+    m = MemoryMedium()
+    with _open(m, [hot()], segment_size=size) as s:
+        t = _flapping(s, "a", 1, 12)
+    m = m.crash()
+    with _open(m, [], segment_size=size) as s:
+        t = _flapping(s, "b", t, 40)
+        assert compact_inline(s) is not None
+        while compact_inline(s) is not None:
+            pass
+    m = m.crash()
+    with _open(m, [hot()]) as s:  # segments of 1 MiB from here: no roll
+        # One batch, no roll: the newest snapshot, taken while hot was out,
+        # holds no section of it, so hot is not held but warms up, and a
+        # full read meets its old entries with hot in dispatch, cold.
+        segments = len(s._log.segments())
+        _flapping(s, "a", t, 1)
+        assert len(s._log.segments()) == segments
+    return m, lambda: [hot()], (), {}
+
+
+def _held_until_its_snapshot():
+    # Rolls every few batches: hot has a section in the newest snapshot and
+    # sits out until it, over entries of its own in the newest closed segment.
+    m = MemoryMedium()
+    with _open(m, [hot()], segment_size=500) as s:
+        _flapping(s, "a", 1, 30)
+        assert len(s._log.segments()) >= 3
+    return m, lambda: [hot()], (), {"segment_size": 500}
+
+
+def _a_new_version_warming_up():
+    # v1 records; v2 (another threshold, another identity) warms up over the
+    # same samples, deciding where the record holds only v1's entries.
+    def v2():
+        return ThresholdCheck("hot", CPU, 20.0, independent_by=["host"])
+
+    m = MemoryMedium()
+    with _open(m, [hot()]) as s:
+        s.append_batch([(host("a"), 1, 30.0), (host("a"), 2, 99.0), (host("a"), 3, 10.0)])
+    m = m.crash()
+    with _open(m, [v2()]) as s:
+        s.append_batch([(host("a"), 4, 30.0)])
+    return m, lambda: [v2()], (), {}
+
+
+def _a_quarantined_check_s_later_entries():
+    # nanny's apply raises on a NaN; its tentative decide does not, so its
+    # decisions for b after the NaN in the batch are recorded, and inert.
+    from tests.explain_store import A, B, NanBuggy
+
+    m = MemoryMedium()
+    with _open(m, [NanBuggy()], snap._down()) as s:
+        s.append_batch([(A, 1, 0.1), (B, 1, 0.95)])
+        a2, _ = s.append_batch([(A, 2, float("nan")), (B, 2, 0.1)]).lsns
+    assert any(e.cause is not None and e.cause > a2 for e in _log(m))
+    return m, lambda: [NanBuggy()], [(NanBuggy().identity, a2)], {"notifier": snap._down()}
+
+
+def _a_removed_identity():
+    m = MemoryMedium()
+    with _open(m, [hot()]) as s:
+        _flapping(s, "a", 1, 6)
+    m = m.crash()
+    with _open(m, [ThresholdCheck("cold", CPU, 50.0)]) as s:
+        s.append_batch([(host("a"), 10, 99.0)])
+    return m, lambda: [ThresholdCheck("cold", CPU, 50.0)], (), {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        _before_the_hot_tail,
+        _held_until_its_snapshot,
+        _a_new_version_warming_up,
+        _a_quarantined_check_s_later_entries,
+        _a_removed_identity,
+    ],
+    ids=["before-hot-tail", "held", "warming-up", "quarantined", "removed"],
+)
+def test_entries_of_a_check_that_did_not_apply_are_not_compared(case):
+    m, checks, quarantined, kwargs = case()
+    assert any(isinstance(e.event, SeriesPhaseChanged) for e in _log(m))
+    _restarts_change_nothing(m, checks, quarantined, **kwargs)
+
+
+# --- the other checks ------------------------------------------------------------------
+
+
+def sound() -> ThresholdCheck:
+    return ThresholdCheck("sound", CPU, 50.0, independent_by=["host"])
+
+
+def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absence():
+    # hot records PENDING twice, leaves, returns (warming up from the hot
+    # tail), a roll's snapshot takes its section, it records FIRED, leaves
+    # again and returns again: warmed up from a later hot tail than the one
+    # that decided FIRED, its state differs there. Only the last config that
+    # left it out bounds what is compared; the first one would hold the
+    # returned check to FIRED and quarantine a healthy check.
+    big, tiny = 1 << 20, 64
+
+    def hot3():
+        return ThresholdCheck("hot", CPU, 50.0, debounce=Samples(3), independent_by=["host"])
+
+    m = MemoryMedium()
+    runs = [
+        ([hot3()], big, [[(host("a"), 1, 99.0)], [(host("a"), 2, 99.0)]]),
+        ([hot3()], tiny, [[(host("z"), 3, 10.0)]]),  # a roll
+        ([], big, []),  # hot leaves
+        ([hot3()], big, []),  # and returns
+        ([hot3()], tiny, [[(host("z"), 4, 10.0)]]),  # a roll: hot's section PENDING 2
+        ([hot3()], big, [[(host("a"), 5, 99.0)]]),  # FIRED, recorded
+        ([], big, []),  # hot leaves again
+        ([hot3()], big, []),  # and returns again
+        ([hot3()], big, []),  # one more start
+    ]
+    for checks, size, batches in runs:
+        with _open(m, checks, segment_size=size) as s:
+            for batch in batches:
+                s.append_batch(batch)
+            assert s.quarantined == ()
+        m = m.crash()
+    logged = _log(m)
+    configs = [e for e in logged if isinstance(e.event, ConfigApplied)]
+    assert [bool(e.event.identities) for e in configs] == [True, False, True, False, True]
+    fired = [
+        e
+        for e in logged
+        if isinstance(e.event, SeriesPhaseChanged) and e.event.to_phase is ThresholdPhase.FIRING
+    ]
+    assert len(fired) == 1 and configs[2].lsn < fired[0].lsn < configs[3].lsn
+    assert len([n for n in m.names() if n.endswith(".seg")]) >= 3
+    assert _facts(m) == []
+
+
+def test_the_other_checks_keep_deciding():
+    m = MemoryMedium()
+    with _open(m, [hot(), sound()]) as s:
+        for t, v in [(1, 10.0), (2, 77.0), (3, 10.0)]:
+            s.append_batch([(host("a"), t, v)])
+    a2 = _samples(m)[("a", 2)]
+    m = m.crash()
+    with _open(m, [double(Numb77), sound()]) as s:
+        assert [(q.projection.name, q.lsn) for q in s.quarantined] == [("hot", a2)]
+        s.append_batch([(host("a"), 4, 99.0)])
+        s.append_batch([(host("a"), 5, 10.0)])
+    a4, a5 = _samples(m)[("a", 4)], _samples(m)[("a", 5)]
+    later = [(e.cause, e.event) for e in _log(m) if e.cause is not None and e.cause >= a4]
+    group = Labels((("host", "a"),))
+    assert later == [
+        (a4, SeriesPhaseChanged("sound", sound().version, SeriesId(1), OK, FIRING, Window(4, 1))),
+        (a4, AlertChanged("sound", sound().version, group, SeriesId(1), ALERT_OK, ALERT_FIRING)),
+        (a5, SeriesPhaseChanged("sound", sound().version, SeriesId(1), FIRING, OK, Window(5, 1))),
+        (a5, AlertChanged("sound", sound().version, group, SeriesId(1), ALERT_FIRING, ALERT_OK)),
+    ]
+    _restarts_change_nothing(
+        m, lambda: [double(Numb77), sound()], quarantined=[(hot().identity, a2)]
+    )
+
+
+# --- a mismatch found late: after a drop, after the next sample ---------------------
+#
+# "Recomputed but not recorded" at a sample shows only once the sample's
+# decisions have ended. They end at the first entry that is not one of them,
+# before anything else is applied: a drop of that very series (its labels
+# then still known, for the quarantine's cause) or another sample (the check
+# then out before it applies it).
+
+
+@pytest.mark.parametrize("then", ["sample", "end"])
+def test_a_mismatch_at_a_dropped_series_last_sample_quarantines_at_it(then):
+    # Written with hot: a at 33 decides nothing; an operator drops a; then
+    # b's sample, or nothing. Replayed with Eager33, a at 33 fires: recomputed,
+    # not recorded. Not with a TTL drop: that comes at a roll, whose snapshot
+    # holds the check's section, so the check sits out a's sample on replay.
+    m = MemoryMedium()
+    with _open(m, [hot()]) as s:
+        [a] = s.append_batch([(host("a"), 1_000, 33.0)]).lsns
+        s.drop_series({"host": "a"}, "gone")
+        if then == "sample":
+            s.append_batch([(host("b"), 1_200, 10.0)])
+    [dropped] = [e for e in _log(m) if isinstance(e.event, SeriesDropped)]
+    assert dropped.lsn > a and dropped.event.series_ids == (SeriesId(1),)
+    assert not [e for e in _log(m) if a < e.lsn < dropped.lsn and e.cause is None]
+    end = _log(m)[-1].lsn
+    error = ErrorValue("DecisionMismatch", _message(None, _phase(1, OK, FIRING, 1_000, 1)))
+    cause = QuarantineCause(Labels.of(host("a")), 1_000, 33.0, a)
+    m = m.crash()
+    replayed = double(Eager33)
+    with _open(m, [replayed]) as s:
+        assert [(q.lsn, q.error, q.cause) for q in s.quarantined] == [(a, error, cause)]
+    [fact] = _facts(m)
+    assert fact.lsn > end
+    assert (fact.event.failed_lsn, fact.event.error, fact.event.cause) == (a, error, cause)
+
+
+def test_a_check_quarantined_at_a_sample_has_not_applied_the_next():
+    # Written with hot: a at 33 decides nothing, b at 99 fires. Replayed with
+    # Eager33, a's mismatch shows as b opens; quarantined at a, the check's
+    # state is the one after a, without b: as a fresh double fed the log up
+    # to a and no further holds it.
+    m = MemoryMedium()
+    with _open(m, [hot()], snap._down()) as s:
+        a, b = s.append_batch([(host("a"), 1, 33.0), (host("b"), 1, 99.0)]).lsns
+    fresh = double(Eager33)
+    for entry in _log(m):
+        if entry.lsn <= a and entry.cause is None:
+            fresh.apply(entry)
+    replayed = double(Eager33)
+    with _open(m.crash(), [replayed], snap._down()) as s:
+        assert [q.lsn for q in s.quarantined] == [a]
+    assert replayed.snapshot() == fresh.snapshot()
+    assert b > a
+
+
+class _ForgetsOn77(CheckBatch):
+    def decide(self, series_id, sample):
+        made = super().decide(series_id, sample)
+        return [] if sample.value == 77.0 else made
+
+
+class Forgets77(ThresholdCheck):
+    """Its tentative side forgets what it decides at 77.0, keeping its overlay."""
+
+    def batch(self):
+        return _ForgetsOn77(self)
+
+
+def test_a_mismatch_s_later_samples_stay_out_of_the_audit():
+    # a1 at 77: nothing recorded, apply fires: a mismatch at a1. a2 at 10: its
+    # RESOLVED recorded from the overlay. Quarantined at a1, the check's a2
+    # decisions are inert: the audit never says the frozen alert resolved,
+    # live or after a restart.
+    m = MemoryMedium()
+    with _open(m, [Forgets77("hot", CPU, 50.0)]) as s:
+        a1, a2 = s.append_batch([(host("a"), 1, 77.0), (host("a"), 2, 10.0)]).lsns
+        assert [(q.lsn, q.error.type) for q in s.quarantined] == [(a1, "DecisionMismatch")]
+        audit = [e for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry)]
+    assert audit == []
+    assert [type(e.event) for e in _log(m) if e.cause == a2] == [
+        SeriesPhaseChanged,
+        AlertChanged,
+    ]  # recorded, and inert
+    with _open(m.crash(), [Forgets77("hot", CPU, 50.0)]) as s:
+        assert [e for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry)] == []
+
+
+# --- every fixture log of the suite, replayed --------------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_clean_log_quarantines_nothing_random_batches(seed):
+    from tests.test_decisions_recorded import _batches, _checks
+
+    m = MemoryMedium()
+    with _open(m, _checks(), snap._down(), segment_size=2_000) as s:
+        for batch in _batches(seed, 12):
+            s.append_batch(batch)
+        while compact_inline(s) is not None:
+            pass
+    _restarts_change_nothing(m, _checks, notifier=snap._down(), segment_size=2_000)
+
+
+def test_a_clean_log_quarantines_nothing(tmp_path):
+    # The suite's fixture logs on disk: the status board's (every state the
+    # explorer answers for, nanny's quarantine among them) and the two
+    # evidence examples'; and verify's history in memory (rolls, a TTL
+    # deletion, two compactions), at each of its marks.
+    from tests import evidence_examples
+    from tests.board_store import board_config, board_store
+    from tests.explain_store import WALL, Receipts
+    from tests.explain_store import hot as temp_hot
+    from tests.stores import disk_events, open_disk_store
+    from tests.test_verify import Clock as VerifyClock
+    from tests.test_verify import _built, _memory_store
+
+    def facts(directory) -> list:
+        read = tmp_path / f"{directory.name}-read"
+        shutil.rmtree(read, ignore_errors=True)
+        shutil.copytree(directory, read)
+        # By LSN: a cause's NaN value is not equal to itself.
+        return [e.lsn for e in disk_events(read) if isinstance(e.event, CheckQuarantined)]
+
+    def no_new_quarantine(directory, checks, notifier=None, quarantined=()) -> None:
+        before = facts(directory)
+        for _ in range(2):
+            with open_disk_store(directory, checks(), notifier, lambda: WALL) as s:
+                assert [(q.projection.identity, q.error.type) for q in s.quarantined] == list(
+                    quarantined
+                )
+        assert facts(directory) == before
+
+    board = tmp_path / "board"
+    board_store(board)
+    nanny = [(c.identity, "ZeroDivisionError") for c in board_config().checks if c.name == "nanny"]
+    no_new_quarantine(board, lambda: list(board_config().checks), quarantined=nanny)
+    for name, threshold in [("resolved", 0.9), ("version_changed", 0.8)]:
+        data = tmp_path / name
+        evidence_examples._example(data, threshold)
+        no_new_quarantine(data, lambda t=threshold: [temp_hot(t)], Receipts())
+    history = _built()
+    for mark in ("before_ttl", "before_compaction", "quiet", "busy"):
+        store = _memory_store(copied(getattr(history, mark)), VerifyClock())
+        try:
+            assert store.quarantined == ()
+        finally:
+            store.close()
+
+
+# `mismatched` runs at every dispatched entry and every batch's end, and
+# almost always finds nothing: then it must ask no check for its identity,
+# which costs a hash of its definition (tests/test_routing.py says why per
+# sample work must not grow with the checks configured).
+
+
+@pytest.mark.parametrize("found", [[], [None]], ids=["none", "equal"])
+def test_nothing_found_asks_no_check_for_its_identity(found):
+    checks = [IdentityCounting(f"check{i}", CPU) for i in range(3)]
+    before = [c.counts() for c in checks]
+    quarantined = []
+    mismatched(found, checks, lambda *args: quarantined.append(args))
+    assert [c.counts() for c in checks] == before
+    assert quarantined == []
+
+
+def test_a_mismatch_quarantines_the_check_it_names_once():
+    checks = [ThresholdCheck(name, CPU, 50.0) for name in ("a", "b", "c")]
+    b = checks[1]
+    sample = Recorded(7, SampleAppended(SeriesId(1), Sample(0, 90.0)))
+    fired = SeriesPhaseChanged("b", b.version, SeriesId(1), OK, FIRING, Window(0, 1))
+    alert = AlertChanged("b", b.version, Labels(()), SeriesId(1), ALERT_OK, ALERT_FIRING)
+    found = [
+        None,
+        Mismatch(b.identity, sample, None, fired),
+        Mismatch(b.identity, sample, None, alert),
+    ]
+    quarantined = []
+    mismatched(found, checks, lambda *args: quarantined.append(args))
+    [(check, at, error)] = quarantined  # its first difference only
+    assert check is b and at == sample
+    assert isinstance(error, DecisionMismatch)
+    assert str(error) == f"recorded nothing / recomputed {fired}"

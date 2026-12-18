@@ -487,7 +487,7 @@ _LABELS_NONE = _ZERO
 _NO_HA = b"\x00"
 
 
-def _stream(body: bytes, version: int = 5) -> list[bytes]:
+def _stream(body: bytes, version: int = 6) -> list[bytes]:
     return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
@@ -982,6 +982,16 @@ def test_decode_refuses_version_4():
     # misread as a state of the wrong size.
     with pytest.raises(WalCorrupted, match="unknown snapshot version 4"):
         snapshot_codec.decode(_stream(_body(), version=4))
+
+
+def test_snapshot_version_5_is_refused():
+    # Version 5's sections are version 6's, byte for byte: the number moved
+    # because decisions became entries of their sample's EVENTS record. A log
+    # from before them would replay with every decision "decided but not
+    # recorded", so it is refused by its number instead.
+    with pytest.raises(WalCorrupted, match="unknown snapshot version 5"):
+        snapshot_codec.decode(_stream(_body(), version=5))
+    assert snapshot_codec.decode(_stream(_body())) == _empty()
 
 
 def _entry(start, end, form=0, physical=bytes(32), has=0, newest=0, size=None, chain=_HASH):

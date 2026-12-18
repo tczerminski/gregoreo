@@ -250,12 +250,19 @@ class VerifyReport:
     itself (a report would then hold stateful checks) or the number of
     sections restored (it says more, but ties the report to the store's
     insides for what the caller needs as yes or no).
+
+    `quarantined`: one line per check the read-only replay quarantined, made
+    or obeyed, in the store's order: `<identity> quarantined at LSN <n>:
+    <error type>: <message>`. A check that doesn't reproduce its record
+    (DecisionMismatch, docs/adr/0049) is a check's problem, not damage, so
+    it is reported, not refused.
     """
 
     segments: int
     start: int
     end: int
     sections_restored: bool
+    quarantined: tuple[str, ...] = ()
 
 
 def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> VerifyReport:
@@ -431,10 +438,19 @@ def _verify_pass(
     checks = copy.deepcopy(config.checks) if config is not None else ()
     log = TenantLog(medium, full_read=True, read_only=True)
     try:
-        TimeSeriesStore(log, checks, read_only=True)
+        store = TimeSeriesStore(log, checks, read_only=True)
         starts = log.replay_starts()
+        quarantined = tuple(
+            f"{q.projection.identity} quarantined at LSN {q.lsn}: "  # type: ignore[attr-defined]
+            f"{q.error.type}: {q.error.message}"
+            for q in store.quarantined
+        )
         report = VerifyReport(
-            len(starts), starts[0], log.replayed_to(), sections_restored=config is not None
+            len(starts),
+            starts[0],
+            log.replayed_to(),
+            sections_restored=config is not None,
+            quarantined=quarantined,
         )
         return report, log.gone()
     except MalformedState as error:

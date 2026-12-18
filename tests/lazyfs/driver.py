@@ -49,8 +49,9 @@ is patched; the variable is not read by gregoreo.
 
 - `skip-segment-fsync`: a segment (wal/) is synced only when the next
   one is created; the catalog and the audit log still on every append.
-  The log recovers, and the acknowledgement rule is what fails: an
-  acknowledged batch is gone after a cut. Options were skipping every
+  A cut drops acknowledged batches: either recovery refuses because the
+  audit, synced, leads the log, or the log recovers and the acknowledgement
+  rule finds an acknowledged batch gone. Options were skipping every
   fsync (the first version: the catalog is lost too, and recovery fails
   with WalCorrupted before the rule is ever asked, so it proved the
   clear, not the rule), never syncing a segment (closed segments lose
@@ -142,7 +143,9 @@ class SkipSegmentFsync(FileOps):
     WalCorrupted before the acknowledgement rule is asked) or this: every
     closed segment is complete, so recovery succeeds (a newest segment
     whose snapshot didn't survive is deleted, as after a cut mid-roll) and
-    the rule finds the acknowledged batches of the active one gone.
+    the acknowledged batches of the active one are gone: the rule finds
+    them missing, or, when the audit (synced) holds an entry of one of
+    them, recovery refuses first because the audit leads the log.
 
     By fd: `fsync` gets no path, so the fds `open` returned for files under
     wal/ are remembered (and forgotten on `close`, as the number is reused).

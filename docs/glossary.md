@@ -23,6 +23,16 @@ it is full, it rolls. Never deleted by retention, never compacted. Not the
 same as the *hot tail*, which also includes the newest closed segment.
 → [ADR 0025](adr/0025-segments-and-series-catalog.md)
 
+**Admission (`admit`, `Admitted`).** What becomes of each sample of a batch
+before anything is written: refused (an empty label value, one HA label
+alone, an *out-of-order sample*, *too old*, a *sample conflict*,
+unencodable, its unit too big for a record), dropped as a non-leader's, a
+duplicate, or accepted with its events encoded, its *tentative decisions*
+(*deciding*) after it in its unit. It writes and applies nothing, undoing
+what a refused sample decided; `Admitted` is what `append_batch` then
+makes durable.
+→ [`application/admission.py`](../gregoreo/application/admission.py)
+
 **Aggregating shard (planned).** A full shard whose input is facts that
 other shards report: each written to its own WAL with its *provenance*,
 duplicates dropped by it, and global checks (*`all_firing`*,
@@ -34,6 +44,15 @@ See *leaf shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md
 group with `independent_by`. It is FIRING while at least one series of its
 group fires, OK otherwise. Not a series' state: a series can be PENDING,
 an alert never is. → [ADR 0028](adr/0028-a-check-is-one-alert.md)
+
+**Alert change (`AlertChanged`).** A *decision*: the alert of one group
+went OK → FIRING or back, as the log records it. It holds the check, its
+version, the group, the series whose sample moved the alert, and the two
+states; no LSN and no sample, so the same decision made again on replay
+compares equal. The *alert transition* is the same decision as delivered,
+built from it; the audit holds a sample's as the `TransitionEntry` made
+from the recorded one, not from the decision made again. A drop's alert
+closing has none: it stays a derived `AlertTransition`. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
 
 **Alert transition (`AlertTransition`).** A decision: an alert went OK →
 FIRING or back, at the LSN of the record that caused it (a sample, a
@@ -91,6 +110,14 @@ an `OSError` is believed on the second poll that meets it at the same
 place, then `problem`, sticky. → `infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
+**Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
+audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 1 today: the
+format with phase entries (kind 13) and an alert transition after its
+sample's phase change. An unknown number, or a header of the log id
+alone, is refused by number, never as damage: by a start, `gregoreo
+verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
+[`audit_codec.py`](../gregoreo/infrastructure/audit_codec.py)
+
 **Audit log (`audit.log`).** A second file beside the segments, holding
 every domain fact except raw data (samples, definitions), each decision
 with the sample that caused it. Written after the WAL, never deleted by
@@ -99,6 +126,16 @@ second source of truth: recovery appends what it lacks. Written by `ingest`
 today; planned: hash-linked *audit chunks* built by the *audit process*
 from decisions recorded in the WAL.
 → [ADR 0031](adr/0031-audit-log.md)
+
+**Audit scanner (`AuditScanner`).** The one definition of a valid
+`audit.log`: reads its records in file order into whole writes' entries
+and refuses an order the store never writes. SOURCE_LSN never goes down;
+at one LSN, at most one fact, first, then only the decisions it caused,
+in delivery order; a sample's alert transition right after its series'
+phase entry. Used by recovery (which cuts an unfinished write) and by the
+*audit follower* (which never cuts).
+→ `infrastructure/audit_scanner.py`, [ADR 0031](adr/0031-audit-log.md),
+[ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md)
 
 **Audit process (`audit`, planned).** A process of its own that builds the
 audit log from closed WAL segments: it copies every event but the samples
@@ -116,6 +153,13 @@ tick and on a tick where the day changes; its title lists every time it
 stands for (ISO, `data-times` in ms). Ticks whose labels would overprint
 each other merge into one, which says its earliest decision, else the
 start, else the end. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-layout)
+
+**`BACK`.** The field of a *decision entry* that says how many bytes
+back its sample's entry starts: the decision's cause is its own LSN minus
+`BACK` (`Recorded.cause`). An offset, not the sample's LSN, so the entry
+stays small (u16) and still names its sample when read alone, as a `.col`
+reads it. Never 0; the record decoder refuses one that does not land on
+the nearest sample before it. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
 
 **Backlog (compaction).** The closed segments, older than the newest closed
 one, that are still `.seg`: waiting to be compacted, oldest first. Normal
@@ -154,6 +198,15 @@ child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Canonical order (of a unit's decisions, `CanonicalOrder`).** The one
+order a sample's decisions are written in: right after the sample, by
+check identity as one string, `check@version`, strictly ascending
+(code-point order; the audit's order too), and for one identity the phase change, then its alert change if the alert
+moved. It starts again at each sample. The encoder (`encode_events`)
+refuses a list out of it with `ValueError`, the decoder (`decode_record`)
+refuses a record out of it as `WalCorrupted`: the same decisions are
+always the same bytes. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+
 **Canonical validator (planned).** The part of `ingest` that takes bytes
 claiming to be the canonical form of a check definition and accepts or
 refuses them, changing nothing in them: bytes that are a second spelling
@@ -184,6 +237,18 @@ selects, keeps a state per series (OK, PENDING, FIRING) and emits alert
 transitions. It judges each sample in the write path, as soon as the
 sample is durable. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [`checks/base.py`](../gregoreo/domain/checks/base.py)
+
+**Check batch (`CheckBatch`, `SeriesCheck.batch()`).** What a check will
+decide for a batch's samples, known before they are durable, with the
+check left as it was. It keeps an overlay of only what the batch touched
+(the states of its series, their groups' firing counts, the series it
+defined); reads fall through to the check, and discarding the batch
+discards the overlay. `decide` returns the *tentative decisions* of one
+sample, `define` adds a series defined earlier in the batch, and `undo`
+takes back the last unit (one `decide`, with its `define`), once. It
+decides through the check's one pure step (`SeriesCheck._decide`), the
+same step `apply` uses. The registry's `RecordBatch` is its precedent.
+→ [`checks/batch.py`](../gregoreo/domain/checks/batch.py)
 
 **Check contract.** What every check is: a pure in-memory function
 `(state, event) -> (new state, decisions)`, with no I/O, no clock, no
@@ -404,6 +469,70 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 [`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
 [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py)
 
+**Deciding (`Deciding`).** The write path's tentative side: per batch,
+each applied check's *check batch*, asked for a sample's decisions before
+the sample is written, so they go into its unit (`decide`), and taken
+back with a unit the log refuses (`undo`). A known series goes to the
+checks of its route, one defined in the batch to those that observe it.
+Decisions come out in the *canonical order*. A check whose `decide` raises
+is silent for the rest of the batch and quarantined at that sample once it
+is durable (`raised`); a refused sample quarantines nothing and silences
+nothing.
+→ [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
+[`application/deciding.py`](../gregoreo/application/deciding.py)
+
+**Decision (`Decision`, `SeriesCheck.decided()`).** What a check decided,
+as a domain event: a *series phase change* or an *alert change*
+(`type Decision = SeriesPhaseChanged | AlertChanged`). `decided()` drains
+them in the order they were made (per sample, the phase change and then
+the alert change it caused; per drop, one closing per series in ID order).
+It is an outbox of its own, apart from `drain()`, which hands the
+notifier its *alert transitions*. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py), [`checks/base.py`](../gregoreo/domain/checks/base.py)
+
+**Decision ledger (`DecisionLedger`, `Mismatch`).** Holds a sample's
+recorded *decisions* to the ones `apply` just decided again, live and on
+replay: `applied` opens a sample with what each identity that applied it
+decided, `recorded` takes each decision entry after it, and `ended` ends
+the comparison at the first entry that is not one of them (`close` at the
+end of a batch or of the log), saying what was left unmatched. Compared
+in order, by `==`. A `Mismatch` is one difference: recorded but not
+decided again, decided again but not recorded, or both and unequal.
+Only identities whose history is continuous with the record's are held to
+it (applied, and past the last `ConfigApplied` that left them out). A
+mismatch quarantines its check (`mismatched`, a *decision mismatch*).
+→ [`application/deciding.py`](../gregoreo/application/deciding.py)
+
+**Decision mismatch (`DecisionMismatch`).** The error a check is
+quarantined with when it does not reproduce its recorded decisions: at the
+sample's LSN, that sample its cause, live at once and on replay after
+recovery, one fact per check. Its message is `recorded <decision or
+"nothing"> / recomputed <decision or "nothing">`, the first difference at
+that sample in canonical order. The check's recorded decisions at that
+sample stay audited; later ones are *inert*. `gregoreo verify` reports it.
+Only decisions from the newest snapshot on are compared. There is no
+re-arm: the way back is removing the check, a restart, adding it, a
+restart.
+→ [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
+[`application/deciding.py`](../gregoreo/application/deciding.py)
+
+**Decision entry (`EntryType.SERIES_PHASE_CHANGED` = 3,
+`EntryType.ALERT_CHANGED` = 4).** A *decision* a sample caused, written
+as an entry of that sample's EVENTS record, after the sample, so the two
+are durable together or not at all. It holds `BACK`, the series, the
+moved phases or alert states (explicit codes), the window for a phase
+change, the check's name and version, and the group for an alert change.
+A drop's closings and a config's announcements are not entries.
+→ [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+
+**`decode_entry`.** Reads one non-sample entry alone, its TYPE byte
+included, at the entry's own LSN: what a `.col` keeps outside its sample
+blocks. Only the entry-level checks apply (the transition table, the
+window, the alert pair, the strings, no trailing bytes); the place in a
+record is checked by `decode_record`. A sample, no entry, two entries,
+or a decision whose cause would be before the log's start (LSN 0) are
+refused. A `.col`'s non-sample items are read through it, by `skim` and
+`expand` alike. → [`event_log.py`](../gregoreo/infrastructure/event_log.py)
+
 **Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
 dot on an alert's chart, since a dot is an event: FIRED, RESOLVED,
 PENDING ENTERED or RESOLVING ENTERED. It is looked up by the state the
@@ -514,6 +643,15 @@ timeout: an alert nobody acknowledges within a level's timeout goes to
 the next level; acknowledge and resolve end it. An explicit finite state
 machine whose every transition is a fact, and whose timeouts are decided
 by *wall-clock ticks*, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
+
+**Evaluation semantics number (`EVALUATION_SEMANTICS`).** The number of
+what `ThresholdCheck.evaluate` and its phase machine decide, 1 today. It
+is the second key of every threshold check's definition (`"semantics"`,
+after `"type"`), so it is hashed into every version. Bumped by a change
+that decides differently for some input, it gives every check a new
+identity instead of a `DecisionMismatch`; kept by one that decides the
+same. Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
+[`threshold.py`](../gregoreo/domain/checks/threshold.py)
 
 **Evidence (the evidence contract).** An episode explained from its facts,
 as JSON: what opened and closed it (each decision with its `cause` and
@@ -668,10 +806,31 @@ an *aggregating shard*, written there as a fact, so that the
 aggregating shard's *watermark* is not held back for ever and "shard N
 is silent" is an ordinary check. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
+**Illegal transition (`IllegalTransition`).** A move of a series between
+phases that the *transition table* has no row for: OK → RESOLVING, PENDING →
+RESOLVING, FIRING → PENDING, RESOLVING → PENDING, staying in OK or FIRING,
+or any move a config causes. It is refused, never ignored: `edge_of` raises
+it, and so does a threshold check's `evaluate` if its match ever produced
+such a move, which quarantines the check. A `ValueError`.
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+
 **Index (`COL_INDEX`).** The `.col`'s table of blocks: per block its series,
 record offset, place within the record, count, time and value ranges. A
 range read finds its blocks here, from `COL_END`, without reading the
 others. `expand` checks it against the blocks. → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
+
+**Inert decision (`inert`).** A decision recorded in the WAL for a
+sample after the LSN its check was quarantined at, or at that LSN unless
+the quarantine is a *decision mismatch*. It happens when `apply` raises
+at an earlier sample of the same batch, or at that sample itself, after
+the batch's decisions were written. It stays in the WAL and is nothing
+else: not compared by the *decision ledger*, not audited, given to no
+projection, a subscribed one's warm-up included. A mismatch is told from
+a raise by the error's class name, `"DecisionMismatch"`, which the
+quarantine fact stores too: the name is a wire constant, and a check
+whose own `apply` raised a class of that name would count as a
+mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
+[`application/deciding.py`](../gregoreo/application/deciding.py)
 
 **Ingest port (planned).** `ingest`'s one inbound port: typed
 submissions (sample batches, check definitions, wall-clock ticks, TTL
@@ -874,6 +1033,15 @@ in the state now: always visible after any length of history, and the
 same state as the row's badge.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
+**Out-of-order sample (`OutOfOrderSample`).** A sample not after its
+series' newest time (an earlier one of the same batch included) and at no
+time the series holds a sample at: refused, never written. At a time it
+holds, the sample is a duplicate (the same value) or a *sample conflict*.
+A resent sample no longer held (past the hot tail, past the TTL) is out of
+order too: it can no longer be told from a late one.
+→ [ADR 0033](adr/0033-remote-write-ingestion.md),
+[`domain/registry.py`](../gregoreo/domain/registry.py)
+
 **Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: one
 at or after a failing delivery's LSN that no delivery has acknowledged,
 in an open or a closed episode, counted by `ingest`'s rule: a removed
@@ -937,6 +1105,29 @@ the rest of the path is. Its markup is ARIA's breadcrumb navigation
 the notifier, in LSN order. Kept in every snapshot, so a restart still owes
 them. Not the PENDING series state of a check (a series waiting out its
 `debounce`). → [ADR 0006](adr/0006-at-least-once-delivery.md)
+
+**Phase edge (`PhaseEdge`).** The name of one allowed move of a series in
+the threshold phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
+`RESOLVING_ENTERED`, `RESOLVING_CANCELLED`, `RESOLVED`, `WINDOW_RESTARTED`
+(a sample past `max_gap` restarts the running *window* and keeps the
+phase) and `DROPPED` (the series was dropped). Named for what happened, not
+for the pair of phases: OK → FIRING and PENDING → FIRING are both `FIRED`.
+`ThresholdCheck.edge(before, after)` names the edge one sample took, or
+None when the phase is the same and no window restarted (a count going up).
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+
+**Phase entry (`PhaseEntry`, audit kind 13).** The audit's entry for one
+*series phase change*: the check and version, the series by its labels,
+the two phases, the time (the sample's, or the drop's `at`), the *window*
+(None only for a drop out of FIRING) and its cause, the sample (labels and
+value) or the drop (reason, note). Checked as `SeriesPhaseChanged` checks
+itself. At one SOURCE_LSN, per check identity, its phase entries (by
+series) come before its alert's transitions, as in the WAL. A recorded
+*alert change* audits as the `TransitionEntry` (kind 0) its *alert
+transition* makes, byte for byte. A lifecycle edge is no fact row: `NOT_FACT_ROWS`
+(`application/facts.py`) names the audit kinds that have no row, and it holds
+this one alone. → [`domain/audit.py`](../gregoreo/domain/audit.py),
+[`infrastructure/phase_entry_codec.py`](../gregoreo/infrastructure/phase_entry_codec.py)
 
 **Physical hash.** The sha256 over a `.col`'s records as written, carried
 in `COL_END` and named by its `SegmentCompacted`. Integrity of the file,
@@ -1060,6 +1251,11 @@ seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a t
 `.col`, catalog, audit) is a sequence of records.
 → [ADR 0002](adr/0002-wal-record-format.md)
 
+**Recorded cause (`Recorded.cause`).** For a recorded *decision*: the LSN
+of the sample that decided it; None for every other entry. The decision
+itself holds no LSN, so the place and the cause's place live on the
+`Recorded` around it. → [`events.py`](../gregoreo/domain/events.py)
+
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
 button under a marble diagram that reveals its columns (`data-step`) one
 at a time, the count, phase and notify rows with their value; a second
@@ -1129,6 +1325,13 @@ Not the decision's `cause` key (`sample`, `config`, `series_dropped`,
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
 
+**Sample conflict (`SampleConflict`).** A sample at a time its series
+holds a sample at, with another value: refused, naming both, never
+written. The same time and the same value (bit for bit) is a duplicate
+instead, accepted and written nowhere.
+→ [ADR 0033](adr/0033-remote-write-ingestion.md),
+[`domain/series.py`](../gregoreo/domain/series.py)
+
 **Samples per series per segment (`samples_per_series`, `measured_samples_per_series`, `full_measured_samples_per_series`).**
 How many samples one series has in one segment, and so the most one of its
 `.col` blocks can hold (at most `MAX_BLOCK_SAMPLES`). It is what decides a
@@ -1194,6 +1397,14 @@ holds is `application/series_state.py`. → `application/series_cache.py`,
 **Series id (`SeriesId`).** A series' number, given once by its definition
 (`SeriesDefined`); samples carry it instead of their labels. Never reused,
 not even after a drop. → [ADR 0004](adr/0004-series-definitions-and-ids.md)
+
+**Series phase change (`SeriesPhaseChanged`).** A *decision*: one series
+of a check took one *phase edge* of its lifecycle, from `from_phase` to
+`to_phase`, with the *window* the edge records and its `cause` (a sample,
+or a dropped series). Its `edge` is looked up in the *transition table*,
+and a pair the table lacks, or a window the edge cannot have, is refused.
+One class for every edge, so the phase between two of them is constant.
+→ [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
 
 **`SeriesRegistry`.** The aggregate of all series and their in-memory
 samples, the hot tail's and each series' newest (eviction by position):
@@ -1352,6 +1563,14 @@ only: data time moves with a *watermark*, wall time with a *wall-clock
 tick*; a sample moves neither. Its rise (time advance) is how an operator
 learns that time passed with no data. → [docs/check-language.md](check-language.md), Section 5.3
 
+**Tentative decision.** A *decision* a *check batch* returns for a sample
+not yet durable, so it can be written in the same record as its sample.
+After the record is durable, `apply` decides the same one again and
+changes the check, and the *decision ledger* holds the two to each other;
+a refused sample's tentative decisions are taken back with `undo`, and a
+discarded batch leaves nothing behind. *Deciding* asks each check for them.
+→ [`checks/batch.py`](../gregoreo/domain/checks/batch.py)
+
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`
 reads: derived files, rebuilt from the raw segments while those exist.
@@ -1388,11 +1607,24 @@ checked against their bound every hour; `verify_log` runs at the end.
 killed and the job given up; the segment stays a `.seg` and is retried
 after `RETRY_AFTER_S`. → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Too old (`TooOld`).** A sample older than its tenant's TTL: refused at
+admission, since retention would delete it right away.
+→ [ADR 0029](adr/0029-retention-ttl-per-tenant.md),
+[`domain/series.py`](../gregoreo/domain/series.py)
+
 **Torn tail vs corruption.** A torn tail is a last record cut short by a
 crash mid-write: recovery cuts it off, since it was never acknowledged.
 Anything else that doesn't read as valid records is corruption: recovery
 refuses (`WalCorrupted`, exit 65) and changes nothing.
 → [ADR 0003](adr/0003-sync-every-record-and-torn-tail-recovery.md)
+
+**Transition table (`phases.TRANSITIONS`, `edge_of`).** The one place the
+threshold phase machine's rule lives: 13 rows keyed (before, after, cause),
+10 caused by a sample and 3 by a dropped series, each naming its *phase
+edge*. `edge_of(before, after, cause)` looks a move up and raises an
+*illegal transition* for anything else. Not the *second look*'s
+`TRANSITIONS`, the follower machine's own table in `query`.
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
 
 **TTL (`Retention.ttl_ms`).** How long a tenant keeps its data, 15 days by
 default (`"retention"` in `tenant.json`). Samples older than the wall clock
@@ -1461,11 +1693,32 @@ people (escalation). Today there is none: samples must arrive in strict
 order per series (vmagent with `-remoteWrite.queues=1`). Its own ADR is
 planned. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 4: the watermark"
 
+**Window (`Window`).** A running debounce window of a PENDING or RESOLVING
+series: `since`, the data time of its first sample, and `count`, the samples
+in it, at least 1 (a window opens with its first sample, so an empty one is
+refused). OK and FIRING have none. See *debounce*.
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+
 **Window (of an operator, planned).** The points an operator keeps per
 key: the last `n` samples, or the points of the last `d` of data time
 (at most `max_samples` of them, so the state bound is known at load). The
 same two forms as a debounce, whose window is `Window` in the code.
 → [docs/check-language.md](check-language.md), Section 5.5
+
+**Window rule (`phases.check_window`).** Which *window* a *phase edge*
+records: none only for a `DROPPED` out of FIRING, every other edge one;
+an edge that opens a window (`PENDING_ENTERED`, `RESOLVING_ENTERED`,
+`WINDOW_RESTARTED`) with a count of 1. Next to `edge_of`, the other half
+of what makes a phase change possible; `SeriesPhaseChanged` and
+`PhaseEntry` both call it, so the rule lives in one place.
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+
+**Wire primitives (`wire`).** The log's one string format (u16 length,
+UTF-8: `_encode_str`, `_decode_str`), its one labels format (`encode_labels`,
+`decode_labels`) and the codes of the entries in an EVENTS record
+(`EntryType`). A leaf module every codec imports, so the log's codec and the
+decision codec do not import each other; `event_log` re-exports them.
+→ [`infrastructure/wire.py`](../gregoreo/infrastructure/wire.py)
 
 **Writer thread.** The one thread that calls the store: it merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between

@@ -1,4 +1,5 @@
 from gregoreo.domain.checks.base import (
+    AlertChanged,
     AlertState,
     AlertTransition,
     Cause,
@@ -10,10 +11,13 @@ from gregoreo.domain.checks.base import (
     SeriesCheck,
 )
 from gregoreo.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
-from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
+from gregoreo.domain.checks.decisions import Decision, SeriesPhaseChanged
+from gregoreo.domain.checks.phases import ThresholdPhase
+from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdState
 
 __all__ = [
     "MAX_SAMPLES",
+    "AlertChanged",
     "AlertState",
     "AlertTransition",
     "Cause",
@@ -21,11 +25,13 @@ __all__ = [
     "CheckRemoved",
     "CheckState",
     "Debounce",
+    "Decision",
     "Duration",
     "MalformedState",
     "Notification",
     "Samples",
     "SeriesCheck",
+    "SeriesPhaseChanged",
     "ThresholdCheck",
     "ThresholdPhase",
     "ThresholdState",

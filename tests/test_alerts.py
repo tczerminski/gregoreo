@@ -269,10 +269,11 @@ def test_empty_independent_by_keeps_the_old_version():
     # so the version is the one the same check has without it: adding the
     # option changed no identity. The hash pins the definition's format; it
     # was re-pinned when the debounce got a type naming its measure
-    # (docs/adr/0043), which changed every threshold check's definition.
+    # (docs/adr/0043), and again when the definition got its evaluation
+    # semantics number: each changed every threshold check's definition.
     assert "independent_by" not in cpu_high().definition()
-    assert cpu_high().version == "668b82f2abe80a8d"
-    assert cpu_high(independent_by=[]).version == "668b82f2abe80a8d"
+    assert cpu_high().version == "f28eb6c4bca665e9"
+    assert cpu_high(independent_by=[]).version == "f28eb6c4bca665e9"
 
 
 def test_changing_independent_by_is_a_new_identity():

@@ -6,6 +6,11 @@ from gregoreo.domain.labels import Labels
 from gregoreo.domain.series import Sample, SeriesId
 
 if TYPE_CHECKING:
+    # Only for the alias, as Delivered below: a check's decisions are domain
+    # events recorded in their sample's WAL record (docs/adr/0049), and
+    # checks/base.py imports this module, so a run-time import is a cycle.
+    from gregoreo.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
+
     # Only for the alias: Delivered refers to check states, and checks
     # import this module. A `type` alias is evaluated lazily, so this is enough.
     from gregoreo.domain.delivery import Delivered
@@ -431,6 +436,8 @@ class DeliveryRestored:
 # rule, decides which samples exist. CheckQuarantined, DeliveryFailing and
 # DeliveryRestored with problems as facts: a problem a restart must find,
 # and a view (/status, the audit) must explain, is in the log.
+# SeriesPhaseChanged and AlertChanged with docs/adr/0049: what a check
+# decided is in its sample's record, not only recomputed.
 type DomainEvent = (
     SeriesDefined
     | SampleAppended
@@ -444,6 +451,8 @@ type DomainEvent = (
     | CheckQuarantined
     | DeliveryFailing
     | DeliveryRestored
+    | SeriesPhaseChanged
+    | AlertChanged
 )
 
 
@@ -459,3 +468,8 @@ class Recorded[E = DomainEvent]:
     # Generic with a default, so a projection says just `Recorded`, and code
     # that knows the event's type (a Delivered just written) can say so.
     event: E
+    # For a decision: the LSN of the sample that decided it; None for
+    # everything else. On the event it would make a decision unequal to the
+    # same one decided again before its place is known (a replay compares
+    # them with ==), so the place, and the cause's place, live here.
+    cause: int | None = None

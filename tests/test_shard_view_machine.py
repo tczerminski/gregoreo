@@ -512,3 +512,23 @@ def test_two_failed_reads_at_one_place_stay_a_doubt(monkeypatch):
         machine.the_explorer_equals_the_store()
     finally:
         machine.teardown()
+
+
+def test_an_alert_frozen_by_a_quarantine_mid_batch_stays_open_in_the_explorer(monkeypatch):
+    """A run the machine found: nanny's apply raises on a's NaN, after its
+    tentative side had decided b's resolve in the same batch. The store holds
+    b's alert frozen FIRING; the explorer, live and from a restart, must too.
+    Driven by hand, so the failure needs no example database."""
+    monkeypatch.setattr(sys.modules[__name__], "event", lambda *_: None)
+    machine = ShardMachine()
+    try:
+        machine.start(chunk=1, config="nanny+hot")
+        machine.the_explorer_equals_the_store()
+        machine.append(hosts=["a", "b"], values=[0.1, 0.95])
+        machine.the_explorer_equals_the_store()
+        machine.append(hosts=["a", "b"], values=[math.nan, 0.1])
+        machine.the_explorer_equals_the_store()
+        machine.restart_ingest(config="nanny+hot")
+        machine.the_explorer_equals_the_store()
+    finally:
+        machine.teardown()

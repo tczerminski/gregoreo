@@ -20,6 +20,7 @@ from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import catalog_name, segment_name
 from gregoreo.infrastructure.wal import WriteAheadLog
+from tests import test_snapshots as snap
 from tests.stores import disk_events, fd_path, log_bytes, memory_events, open_disk_store
 
 FIRING = CheckState.FIRING
@@ -68,6 +69,26 @@ def test_a_batch_is_one_record_and_one_sync(path, syncs):
         assert len(syncs) == 1
     assert result.rejected == ()
     assert [rtype for _, rtype in records(path)][3:] == [RecordType.EVENTS]  # after the snapshot
+
+
+@pytest.mark.parametrize("checks", [0, 2], ids=["no decisions", "decisions"])
+def test_a_batch_with_decisions_is_one_record_and_one_sync(tmp_path, syncs, checks):
+    # Decisions share their samples' record (docs/adr/0049): a batch whose
+    # every sample decides costs the sync a batch that decides nothing costs.
+    hot = [
+        ThresholdCheck("hot", {"__name__": "cpu"}, 0.5),
+        ThresholdCheck("held", {"__name__": "cpu"}, 0.5, debounce=Samples(2)),
+    ][:checks]
+    path = tmp_path / str(checks)
+    # The notifier is down from the first decision on: its one DeliveryFailing
+    # is written before the batch measured, and no round after it writes.
+    with open_disk_store(path, projections=hot, notifier=snap._down()) as store:
+        store.append(CPU_A, 0, 0.9)
+        syncs.clear()
+        store.append_batch([(CPU_A, 1, 0.9), (CPU_B, 1, 0.9), (CPU_A, 2, 0.1), (CPU_B, 2, 0.9)])
+        assert len(syncs) == 1
+    kinds = {type(r.event).__name__ for r in events(path)}
+    assert bool({"SeriesPhaseChanged", "AlertChanged"} & kinds) is bool(checks)
 
 
 def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path):

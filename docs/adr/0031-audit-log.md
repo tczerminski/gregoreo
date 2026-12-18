@@ -3,7 +3,8 @@
 - Status: Accepted; one more audited fact, `SegmentCompacted` (kind 12),
   by [0040](0040-compacted-segments.md); amended 2026-12-13 (planned):
   the audit becomes hash-linked chunks, and every event, decisions
-  included, goes into the WAL, the audit built from it by its own process
+  included, goes into the WAL, the audit built from it by its own process;
+  amended 2026-12-16: the audit has a format number
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),
@@ -68,7 +69,8 @@ How it is built:
 
 - **Format.** The existing record format (CRC per record, torn tail cut
   on recovery). `AUDIT_HEADER` (type 15) holds the log id, as segment and
-  catalog headers do. Then `AUDIT` records (type 16), one *write* per
+  catalog headers do (since 2026-12-16 after a format number, see the
+  last amendment). Then `AUDIT` records (type 16), one *write* per
   store write that made something auditable (a batch, a delivery round, a
   drop, a retention pass, recovery's catch-up): its entries, each
   `SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body`, as one stream, in a
@@ -353,3 +355,29 @@ Costs:
   the WAL's tail, or accept the lag.
 - **The debounce-window samples** (ADR 0019's amendment of 2026-12-13)
   become WAL events too, not a new `audit.log` format.
+
+## Amendment (2026-12-16): a format number
+
+The audit had no format number of its own: its header was the log id
+alone. When the recorded decisions came (ADR
+[0049](0049-decisions-are-facts-in-the-wal.md)), an alert transition
+caused by a sample began to need that sample's phase entries before it.
+Every transition of an older audit breaks that rule, so a start, which
+scans `audit.log` before it reaches a snapshot's number, refused an older
+data directory as damaged; `query`, which reads the audit alone, had
+nothing else to refuse by.
+
+Decided: `AUDIT_HEADER` is `FORMAT_VERSION u8 | LOG_ID`, as a `.col`
+begins with its own version. `AUDIT_FORMAT_VERSION` (infrastructure/
+audit_codec.py) is 1, the first numbered format: the one with kind 13 and
+the rule above. An unknown number is refused as `unknown audit format
+version N`, and a header of the log id alone as one without an audit
+format version. A start, `verify` and the audit's follower refuse by it
+and leave the medium as found. No reader of an older format is kept while
+nothing is deployed (ADR 0042).
+
+Options were the number, or reading the snapshot's number before the
+audit is scanned (smaller, but a reader of the audit alone would still
+report damage). The number also serves the hash-linked chunks above,
+which change the format again. Cost: one byte per audit, and every
+position in it (an evidence row's `offset`) one byte further on.

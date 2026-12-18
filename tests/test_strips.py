@@ -68,15 +68,25 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
     old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
     drawn = episode_strip(found, 0, 10_000, 800)
     found = re.findall(
-        r'<g class="band"><title>([^<]*)</title><rect x="([^"]*)"[^>]*fill="([^"]*)"', drawn
+        r'<g class="band"><title>([^<]*)</title><rect x="([^"]*)"[^>]*width="([^"]*)"'
+        r'[^>]*fill="([^"]*)"',
+        drawn,
     )
-    # Along the axis (a hatched band is drawn apart from the plot, at a share
-    # of the strip's width: its hatch keeps its angle).
+
+    def at(value: str) -> float:
+        # A hatched band is drawn apart from the plot, at a share of the
+        # strip's width (its hatch keeps its angle); a plain one in px.
+        return float(value[:-1]) * 8 if value.endswith("%") else float(value)
+
+    # Along the axis, by where each band starts and then where it ends. The
+    # old band fired and was replaced at the same data time, so it is 1 px
+    # wide and starts where the new one does: ordered by start alone, the tie
+    # fell to the title, so to the versions' hashes, which any change of a
+    # definition's bytes reorders.
     bands = [
         (title, fill)
-        for _, title, fill in sorted(
-            (float(x[:-1]) * 8 if x.endswith("%") else float(x), title, fill)
-            for title, x, fill in found
+        for _, _, title, fill in sorted(
+            (at(x), at(x) + at(width), title, fill) for title, x, width, fill in found
         )
     ]
     assert [title.split(" · LSN")[0] for title, _ in bands] == [

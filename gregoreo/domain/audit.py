@@ -11,13 +11,15 @@ been compacted (docs/adr/0030).
 `lsn` in every entry is its SOURCE_LSN: the LSN of the WAL record, or of
 the decision, it came from. Entries of one LSN come in one order: the fact
 first (a config, a drop), then the decisions it caused, as the store
-delivers them.
+delivers them: per check identity, its series' lifecycle edges
+(PhaseEntry), then its alert's transitions (TransitionEntry).
 """
 
 import math
 from dataclasses import dataclass, field
 
 from gregoreo.domain.checks.base import AlertTransition, Cause, CheckRemoved, CheckState
+from gregoreo.domain.checks.phases import ThresholdPhase, Window, check_window, edge_of
 from gregoreo.domain.delivery import Delivered
 from gregoreo.domain.events import (
     CheckQuarantined,
@@ -69,7 +71,14 @@ class Audited:
     the store takes them just before. `drop`: for a decision caused by a
     drop, that drop, for its reason and note (the decision names neither).
     `sample`: for an HA leader change, the sample that caused it (its stored
-    labels and value; the WAL event holds neither).
+    labels and value; the WAL event holds neither); for a recorded decision
+    (SeriesPhaseChanged, AlertChanged), the sample that decided it.
+    `timestamp`: for a recorded decision a sample caused, that sample's
+    time, which the decision does not repeat (docs/adr/0049).
+
+    A drop's SeriesPhaseChanged takes the dropped series' labels from
+    `labels`, one element: the field an operator's drop already uses for
+    labels, so the only new field is `timestamp`.
     """
 
     lsn: int
@@ -77,6 +86,7 @@ class Audited:
     labels: tuple[Labels, ...] = ()
     drop: SeriesDropped | None = field(default=None)
     sample: DecidingSample | None = field(default=None)
+    timestamp: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +139,53 @@ class TransitionEntry:
             raise ValueError("a drop is there exactly when a drop decided")
         if self.drop is not None and self.to_state is not CheckState.OK:
             raise ValueError("a dropped series closes an alert, it can't open one")
+        if self.sample is not None and math.isnan(self.sample.value):
+            raise ValueError("a NaN sample decides nothing")
+
+
+@dataclass(frozen=True, slots=True)
+class PhaseEntry:
+    """One edge of a series' lifecycle (SeriesPhaseChanged), and what caused it:
+    a sample (`sample`, its time `timestamp`) or a drop (`drop`, its `at`).
+
+    `series` names the series by its labels, never its ID (the catalog
+    forgets IDs once compacted). It is the sample's labels or the dropped
+    series', so the body holds it once, in its cause, and the entry refuses
+    any other `series`: a field the bytes can't carry apart would decode to
+    another value than was encoded.
+
+    Checked as SeriesPhaseChanged checks itself (the pair through the
+    transition table, the window by edge), plus exactly one cause, as
+    TransitionEntry: a decoder reading anything else is reading bytes we
+    didn't write.
+    """
+
+    lsn: int
+    check: str
+    version: str
+    series: Labels
+    from_phase: ThresholdPhase
+    to_phase: ThresholdPhase
+    timestamp: int
+    window: Window | None
+    cause: Cause
+    sample: DecidingSample | None
+    drop: DropCause | None
+
+    def __post_init__(self) -> None:
+        # The decision's own rules (phases.py): the pair through the
+        # transition table first, then the window rule.
+        check_window(
+            edge_of(self.from_phase, self.to_phase, self.cause), self.from_phase, self.window
+        )
+        # The table refuses CONFIG, so the cause is a sample's or a drop's.
+        if (self.sample is not None) is not (self.cause is Cause.SAMPLE):
+            raise ValueError("a sample is there exactly when a sample decided")
+        if (self.drop is not None) is not (self.cause is Cause.SERIES_DROPPED):
+            raise ValueError("a drop is there exactly when a drop decided")
+        cause = self.sample.labels if self.sample is not None else self.drop.series
+        if self.series != cause:
+            raise ValueError("the series is the one its cause names")
         if self.sample is not None and math.isnan(self.sample.value):
             raise ValueError("a NaN sample decides nothing")
 
@@ -269,6 +326,7 @@ class DeliveryRestoredEntry:
 
 type AuditEntry = (
     TransitionEntry
+    | PhaseEntry
     | CheckRemovedEntry
     | ConfigEntry
     | OperatorDropEntry

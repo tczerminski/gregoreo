@@ -14,7 +14,11 @@ One line is one row, `name:` and then whitespace-separated columns; one
 column is one sample. `check:` is the check, in the words of a check file;
 `series:` (a name per column) and `t:` (the data time of each column in
 seconds) are optional inputs; `value:` holds the samples (`NaN` is a NaN);
-`count:`, `phase:` and `notify:` are what the check is expected to do. See
+`count:`, `phase:`, `fact:` and `notify:` are what the check is expected to
+do. `fact:` is the edge of the series' lifecycle the sample was recorded as
+(`.` none, `+P` PENDING_ENTERED, `-P` PENDING_CANCELLED, `FIRE` FIRED, `+R`
+RESOLVING_ENTERED, `-R` RESOLVING_CANCELLED, `OK` RESOLVED, `~`
+WINDOW_RESTARTED), read from the check's own decisions. See
 docs/checks.md ("Reading the marble diagrams") for what each row means, and
 docs/adr/0043-one-check-type.md for why the format is a contract.
 
@@ -72,8 +76,8 @@ from gregoreo.domain.checks import CheckState, ThresholdCheck, ThresholdPhase
 from gregoreo.domain.checks.debounce import Debounce
 
 # The order rows are drawn in: inputs, then what the check is expected to do.
-ROWS = ("check", "series", "t", "value", "count", "phase", "notify")
-_EXPECTED = ("count", "phase", "notify")
+ROWS = ("check", "series", "t", "value", "count", "phase", "fact", "notify")
+_EXPECTED = ("count", "phase", "fact", "notify")
 _PHASES = {
     ThresholdPhase.OK: "OK",
     ThresholdPhase.PENDING: "PEND",
@@ -81,6 +85,17 @@ _PHASES = {
     ThresholdPhase.RESOLVING: "RESOLV",
 }
 _NOTIFY_FIRING, _NOTIFY_RESOLVED, _NOTHING = "●", "○", "."
+# Each edge by its name, so this table is written here and not taken from the
+# code it checks. A sample with no edge (a count going up, a NaN) is `.`.
+_FACTS = {
+    "PENDING_ENTERED": "+P",
+    "PENDING_CANCELLED": "-P",
+    "FIRED": "FIRE",
+    "RESOLVING_ENTERED": "+R",
+    "RESOLVING_CANCELLED": "-R",
+    "RESOLVED": "OK",
+    "WINDOW_RESTARTED": "~",
+}
 # A sample every 15 s, the usual scrape interval, when a diagram gives no `t:`.
 _DEFAULT_STEP_S = 15
 _SPACES_BETWEEN_COLUMNS = 2
@@ -181,6 +196,8 @@ def _token_ok(row: str, token: str) -> str | None:
             return None if token == "." or (token.isascii() and token.isdigit()) else "a count"
         case "phase":
             return None if token in _PHASES.values() else "a phase"
+        case "fact":
+            return None if token == _NOTHING or token in _FACTS.values() else "a fact"
         case "notify":
             ok = (_NOTIFY_FIRING, _NOTIFY_RESOLVED, _NOTHING)
             return None if token in ok else "a notification"
@@ -263,14 +280,21 @@ def parse(block: str, origin: str = "marble", first_line: int = 1) -> Marble:
 
 
 def run(m: Marble) -> Marble:
-    """The diagram with `count`, `phase` and `notify` computed by a real check.
+    """The diagram with `count`, `phase` and `notify` computed by a real check,
+    and `fact` too when the diagram has that row.
 
     Each column is one `SampleAppended` fed through `SeriesCheck.apply`, in
     column order. `count` and `phase` are the column's own series' state
     after its sample (`.` for no window); `notify` is the alert's
     notification that sample caused: ● when the alert went FIRING, ○ when it
     went OK. The alert is one per check, so with several series only the
-    first to fire and the last to resolve notify (docs/checks.md).
+    first to fire and the last to resolve notify (docs/checks.md). `fact` is
+    the edge of the column's `SeriesPhaseChanged`, from the check's
+    `decided()`, or `.` when the sample decided none.
+
+    Why `fact` only when asked: a row the diagram does not have is not
+    compared, and `run` gives back the rows it was given plus what it
+    computed for them; the other expected rows are cheap and always there.
     """
     values = [math.nan if v == "NaN" else float(v) for v in m.rows["value"]]
     names = m.rows.get("series", ("-",) * len(values))
@@ -298,7 +322,10 @@ def run(m: Marble) -> Marble:
 
     for name, series_id in ids.items():
         apply(SeriesDefined(series_id, Labels.of({"__name__": "m", "series": name})))
-    counts, phases, notes = [], [], []
+    if "fact" in m.rows:
+        # Imported here, not at the top: the other rows run without it.
+        from gregoreo.domain.checks import SeriesPhaseChanged
+    counts, phases, facts, notes = [], [], [], []
     for name, seconds, value in zip(names, times, values, strict=True):
         series_id = ids[name]
         apply(SampleAppended(series_id, Sample(seconds * 1000, value)))
@@ -306,6 +333,10 @@ def run(m: Marble) -> Marble:
         assert state is not None  # defined above, and the check observes it
         counts.append(str(state.count) if state.count else ".")
         phases.append(_PHASES[state.phase])
+        if "fact" in m.rows:
+            changes = [d for d in check.decided() if isinstance(d, SeriesPhaseChanged)]
+            assert len(changes) <= 1  # one series moves once per sample
+            facts.append(_FACTS[changes[0].edge.name] if changes else _NOTHING)
         (sent,) = check.drain() or [None]
         notes.append(
             _NOTHING
@@ -314,9 +345,12 @@ def run(m: Marble) -> Marble:
             if sent.to_state is CheckState.FIRING
             else _NOTIFY_RESOLVED
         )
+    computed = {"count": tuple(counts), "phase": tuple(phases), "notify": tuple(notes)}
+    if "fact" in m.rows:
+        computed["fact"] = tuple(facts)
     return Marble(
         m.check,
-        {**m.rows, "count": tuple(counts), "phase": tuple(phases), "notify": tuple(notes)},
+        {**m.rows, **computed},
         m.spec,
         m.lines,
     )

@@ -26,8 +26,26 @@ from hypothesis import strategies as st
 
 from gregoreo import open_memory_store, open_tenant_store, verify_log
 from gregoreo.config import Config, Retention
-from gregoreo.domain import RetentionForced, SampleAppended, SegmentCompacted
-from gregoreo.domain.checks import Debounce, Duration, Samples, ThresholdCheck
+from gregoreo.domain import (
+    Labels,
+    RetentionForced,
+    Sample,
+    SampleAppended,
+    SegmentCompacted,
+    SeriesDefined,
+    SeriesId,
+)
+from gregoreo.domain.checks import (
+    AlertChanged,
+    CheckState,
+    Debounce,
+    Duration,
+    Samples,
+    SeriesPhaseChanged,
+    ThresholdCheck,
+    ThresholdPhase,
+)
+from gregoreo.domain.checks.phases import Window
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import (
     AUDIT,
@@ -609,6 +627,67 @@ def test_open_memory_store_compacts():
         for t in range(1, 5):
             store.append_batch(_batch(t))
         assert compact_inline(store) == 0
+
+
+def _decided_unit(t: int) -> list:
+    """One sample of a series the store's batches never name, and the two
+    decisions it caused, as the write path records them (docs/adr/0049): in
+    the sample's own record, after it."""
+    series = SeriesId(1_000)
+    fired = SeriesPhaseChanged(
+        "cpu_high",
+        "0123456789abcdef",
+        series,
+        ThresholdPhase.PENDING,
+        ThresholdPhase.FIRING,
+        Window(t, 3),
+    )
+    alert = AlertChanged(
+        "cpu_high", "0123456789abcdef", Labels(()), series, CheckState.OK, CheckState.FIRING
+    )
+    defined = [SeriesDefined(series, Labels.of({**CPU, "host": "z"}))] if t == 1 else []
+    return [*defined, SampleAppended(series, Sample(t, 9.0)), fired, alert]
+
+
+def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted():
+    # Its `.col` built through the store's protocol, then read whole (a
+    # replay expands it) with every decision at its LSN and with its cause,
+    # then deleted by the TTL, which skims it for its definitions and drops.
+    m, clock = MemoryMedium(), Clock(0)
+    store = _store(m, clock=clock, retention=Retention(ttl_ms=10))
+    store.append_batch(_batch(1))
+    # Into the active segment, past the store's admission: the write path
+    # does not record decisions yet, and the log holds them as it will. After
+    # a batch: the series' ID, above the batch's, is then defined after theirs.
+    list(store._log.append_encoded([TenantLog.encode(_decided_unit(t)) for t in (1, 2)]))
+    for t in (2, 3):
+        store.append_batch(_batch(t))
+    before = list(store._log.replay(0))
+    decided = [r for r in before if isinstance(r.event, SeriesPhaseChanged | AlertChanged)]
+    assert len(decided) == 4
+    samples = {r.lsn: r for r in before if isinstance(r.event, SampleAppended)}
+    # Each decision's cause: its sample, 25 bytes (one sample entry) back,
+    # or 25 + the phase change's own bytes for the alert change after it.
+    for r in decided:
+        assert samples[r.cause].event.series_id == r.event.series_id
+        assert r.lsn - r.cause in (25, 25 + 45 + len("cpu_high"))
+    holding = max(s.start for s in store._log.segments() if s.start <= decided[0].lsn)
+    assert holding < store._log.segments()[-1].start  # closed
+    while not {s.start: s for s in store._log.segments()}[holding].compacted:
+        assert compact_inline(store) is not None
+    after = [r for r in store._log.replay(0) if not isinstance(r.event, SegmentCompacted)]
+    assert after == before
+    skimmed = []
+    real_skim = compacted.skim
+    clock.now = 100  # with the TTL of 10: every sample before is past it
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(compacted, "skim", lambda r: skimmed.append(real_skim(r)) or skimmed[-1])
+        store.append_batch(_batch(100))
+    assert store._log.segments()[0].start > holding
+    assert compacted_name(holding) not in m.names()
+    lsns = {r.lsn for r in decided}
+    assert [r for s in skimmed for r in s.events if r.lsn in lsns] == decided
+    store.close()
 
 
 # --- the time-lapse ---------------------------------------------------------------

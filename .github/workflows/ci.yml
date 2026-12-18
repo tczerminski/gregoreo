@@ -165,8 +165,11 @@ jobs:
     # The full benchmarks run only on master (bench.yml); this catches a broken
     # benchmark on the PR that breaks it, in about a minute.
     runs-on: ubuntu-latest
-    # 1:29 and 1:41 measured (the same two master runs); twice is about 4.
-    timeout-minutes: 4
+    # 1:29 and 1:41 measured on master before decisions were recorded in the
+    # WAL. Recording them evaluates each routed check twice per sample (the
+    # tentative decision, then apply), about 1.9 times the quick preset's
+    # work in the dev image; estimated at about 3 minutes here, twice is about 6.
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

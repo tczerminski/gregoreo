@@ -1,7 +1,7 @@
 """The audit log: `audit.log`, every domain fact but raw data, kept past retention
 (docs/adr/0031).
 
-Layout: AUDIT_HEADER(log id), then AUDIT records. Each store write that
+Layout: AUDIT_HEADER(FORMAT_VERSION u8 | log id), then AUDIT records. Each store write that
 made something auditable (a batch, a delivery round, a drop, a retention
 pass, recovery's catch-up) is one *write*: its entries, each
 SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body, one after the other, as one
@@ -36,9 +36,7 @@ were writing the audit first (a crash would leave a fact the log never
 had) or both under one record (the audit would then age out with it).
 """
 
-import struct
 from collections.abc import Callable, Iterator, Sequence
-from enum import IntEnum
 
 from gregoreo.domain import (
     CheckQuarantined,
@@ -52,7 +50,6 @@ from gregoreo.domain import (
     RetentionForced,
     SegmentCompacted,
     SeriesDropped,
-    SeriesId,
 )
 from gregoreo.domain.audit import (
     DATA_EVENTS,
@@ -75,94 +72,28 @@ from gregoreo.domain.audit import (
     TtlDropEntry,
 )
 from gregoreo.domain.checks.base import (
-    CAUSE_CODE,
-    CODE_CAUSE,
-    CODE_STATE,
-    STATE_CODE,
     AlertTransition,
     Cause,
     CheckRemoved,
 )
+from gregoreo.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
+from gregoreo.infrastructure.audit_codec import (
+    decode_audit_header,
+    encode_audit_header,
+    write_records,
+)
+from gregoreo.infrastructure.audit_scanner import AuditScanner
 from gregoreo.infrastructure.event_log import (
-    _CODE_REASON,
-    _REASON_CODE,
     RecordType,
-    _decode_str,
-    _encode_str,
-    decode_check_quarantined,
-    decode_config,
-    decode_delivered,
-    decode_delivery_failing,
-    decode_delivery_restored,
-    decode_ha_config_applied,
-    decode_ha_leader_changed,
-    decode_labels,
-    decode_retention_forced,
-    decode_segment_compacted,
-    encode_check_quarantined,
-    encode_config,
-    encode_delivered,
-    encode_delivery_failing,
-    encode_delivery_restored,
-    encode_ha_config_applied,
-    encode_ha_leader_changed,
-    encode_labels,
-    encode_retention_forced,
-    encode_segment_compacted,
 )
 from gregoreo.infrastructure.medium import RecordFile
-from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.infrastructure.phase_entry_codec import (
+    alert_entry,
+    phase_entry,
+)
+from gregoreo.infrastructure.wal import WalCorrupted
 
 AUDIT = "audit.log"
-LOG_ID_SIZE = 16  # as tenant_log.LOG_ID_SIZE; not imported: tenant_log imports this
-
-
-class AuditKind(IntEnum):
-    """What an audit entry is. Explicit codes, never the order of a type list:
-    a stored entry must keep its meaning when code is reordered."""
-
-    TRANSITION = 0
-    CHECK_REMOVED = 1
-    CONFIG_APPLIED = 2
-    SERIES_DROPPED_OPERATOR = 3
-    SERIES_DROPPED_TTL = 4
-    RETENTION_FORCED = 5
-    DELIVERED = 6
-    HA_LEADER_CHANGED = 7
-    HA_CONFIG_APPLIED = 8
-    CHECK_QUARANTINED = 9
-    DELIVERY_FAILING = 10
-    DELIVERY_RESTORED = 11
-    SEGMENT_COMPACTED = 12
-
-
-_FLAG = struct.Struct("<B")  # 0: the write ends in this record; 1: it goes on
-_ENTRY = struct.Struct("<QBI")  # SOURCE_LSN|KIND|LENGTH, then LENGTH bytes of body
-# The stream bytes one record holds: every record of a write but its last
-# has exactly this many, so the cut is canonical and a decoder refuses any other.
-CHUNK = MAX_PAYLOAD_SIZE - _FLAG.size
-# TRANSITION: CHECK, VERSION, GROUP (labels), then FROM|TO|CAUSE|TIMESTAMP,
-# then for CAUSE sample the series' LABELS and VALUE, for a drop its REASON,
-# NOTE and the dropped series' LABELS, for a config nothing. No series ID (it
-# means nothing once the catalog is compacted) and no LSN (SOURCE_LSN is the
-# decision's).
-_TRANSITION = struct.Struct("<BBBQ")
-_VALUE = struct.Struct("<d")
-_REASON = struct.Struct("<B")
-# SERIES_DROPPED_OPERATOR: AT, NOTE, COUNT u32, then COUNT labels.
-_AT = struct.Struct("<q")
-_COUNT = struct.Struct("<I")
-# SERIES_DROPPED_TTL: AT|COUNT|LOWEST|HIGHEST.
-_TTL = struct.Struct("<qIQQ")
-# HA_LEADER_CHANGED: the WAL's change payload, then the causing sample's
-# LABELS and VALUE (NaN kept bit for bit). HA_CONFIG_APPLIED: the WAL's payload.
-# CHECK_QUARANTINED, DELIVERY_FAILING, DELIVERY_RESTORED: the WAL's payloads,
-# as the facts' own records hold them (event_log.py). Why the WAL's payload
-# and not an audit-only layout: each fact already names everything by labels
-# and strings, never IDs, so it reads on its own; a second format would be a
-# second codec to fuzz and to keep in step. Options were an audit layout
-# (e.g. leaving the error out to save bytes: the error is the point of the
-# entry) or this.
 
 
 # --- from what the store hands over to an entry -------------------------------------
@@ -261,6 +192,8 @@ def _segment_compacted(audited: Audited) -> SegmentCompactedEntry:
 # (encode_entry), rather than being left out (docs/adr/0031).
 AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
     AlertTransition: _transition,
+    SeriesPhaseChanged: phase_entry,
+    AlertChanged: alert_entry,
     CheckRemoved: _check_removed,
     ConfigApplied: _config,
     SeriesDropped: _dropped,
@@ -274,7 +207,7 @@ AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
     DeliveryRestored: _delivery_restored,
 }
 
-__all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditKind", "AuditLog"]
+__all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditLog"]
 
 
 def encode_entry(audited: Audited) -> AuditEntry:
@@ -284,366 +217,6 @@ def encode_entry(audited: Audited) -> AuditEntry:
     if encoder is None:
         raise TypeError(f"no audit encoder for {type(audited.event).__name__}")
     return encoder(audited)
-
-
-# --- entries as bytes ----------------------------------------------------------------
-
-_KINDS: dict[type, AuditKind] = {
-    TransitionEntry: AuditKind.TRANSITION,
-    CheckRemovedEntry: AuditKind.CHECK_REMOVED,
-    ConfigEntry: AuditKind.CONFIG_APPLIED,
-    OperatorDropEntry: AuditKind.SERIES_DROPPED_OPERATOR,
-    TtlDropEntry: AuditKind.SERIES_DROPPED_TTL,
-    RetentionEntry: AuditKind.RETENTION_FORCED,
-    SegmentCompactedEntry: AuditKind.SEGMENT_COMPACTED,
-    DeliveredEntry: AuditKind.DELIVERED,
-    HaLeaderEntry: AuditKind.HA_LEADER_CHANGED,
-    HaConfigEntry: AuditKind.HA_CONFIG_APPLIED,
-    CheckQuarantinedEntry: AuditKind.CHECK_QUARANTINED,
-    DeliveryFailingEntry: AuditKind.DELIVERY_FAILING,
-    DeliveryRestoredEntry: AuditKind.DELIVERY_RESTORED,
-}
-
-
-def kind_of(entry: AuditEntry) -> AuditKind:
-    return _KINDS[type(entry)]
-
-
-def encode_body(entry: AuditEntry) -> bytes:
-    """An entry's body, the bytes after SOURCE_LSN|KIND; never empty.
-
-    Config, forced retention, delivery rounds, both HA facts and the three
-    problem facts as the WAL's own payloads and entries (event_log.py):
-    already self-contained (a leader change names its cluster and replicas,
-    not IDs), so one format, not two.
-    ValueError for a number or a string the layout can't hold.
-    """
-    try:
-        return _encode_body(entry)
-    except struct.error as error:
-        raise ValueError(f"audit entry can't be encoded: {error}") from None
-
-
-def _encode_body(entry: AuditEntry) -> bytes:
-    match entry:
-        case TransitionEntry():
-            parts = [
-                _encode_str(entry.check),
-                _encode_str(entry.version),
-                encode_labels(entry.group),
-                _TRANSITION.pack(
-                    STATE_CODE[entry.from_state],
-                    STATE_CODE[entry.to_state],
-                    CAUSE_CODE[entry.cause],
-                    entry.timestamp,
-                ),
-            ]
-            if entry.sample is not None:
-                parts += [encode_labels(entry.sample.labels), _VALUE.pack(entry.sample.value)]
-            if entry.drop is not None:
-                parts += [
-                    _REASON.pack(_REASON_CODE[entry.drop.reason]),
-                    _encode_str(entry.drop.note),
-                    encode_labels(entry.drop.series),
-                ]
-            return b"".join(parts)
-        case CheckRemovedEntry():
-            return _encode_str(entry.check) + _encode_str(entry.version)
-        case ConfigEntry():
-            return encode_config(entry.config)
-        case OperatorDropEntry():
-            return b"".join(
-                (
-                    _AT.pack(entry.at),
-                    _encode_str(entry.note),
-                    _COUNT.pack(len(entry.labels)),
-                    *(encode_labels(labels) for labels in entry.labels),
-                )
-            )
-        case TtlDropEntry():
-            return _TTL.pack(entry.at, entry.count, entry.lowest, entry.highest)
-        case RetentionEntry():
-            return encode_retention_forced(entry.forced)
-        case SegmentCompactedEntry():
-            return encode_segment_compacted(entry.compacted)
-        case DeliveredEntry():
-            return encode_delivered(entry.delivered)
-        case HaLeaderEntry():
-            return (
-                encode_ha_leader_changed(entry.change)
-                + encode_labels(entry.sample.labels)
-                + _VALUE.pack(entry.sample.value)
-            )
-        case HaConfigEntry():
-            return encode_ha_config_applied(entry.applied)
-        case CheckQuarantinedEntry():
-            return encode_check_quarantined(entry.fact)
-        case DeliveryFailingEntry():
-            return encode_delivery_failing(entry.fact)
-        case DeliveryRestoredEntry():  # pragma: no branch (the thirteen kinds are every entry)
-            return encode_delivery_restored(entry.fact)
-
-
-def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
-    """The entry of `kind` at SOURCE_LSN `lsn` that `encode_body` wrote; WalCorrupted
-    for anything else."""
-    try:
-        match kind:
-            case AuditKind.TRANSITION:
-                entry: AuditEntry = _decode_transition(body, lsn)
-            case AuditKind.CHECK_REMOVED:
-                check, pos = _decode_str(body, 0)
-                version, pos = _decode_str(body, pos)
-                _end(body, pos)
-                entry = CheckRemovedEntry(lsn, check, version)
-            case AuditKind.CONFIG_APPLIED:
-                entry = ConfigEntry(lsn, decode_config(body))
-            case AuditKind.SERIES_DROPPED_OPERATOR:
-                entry = _decode_operator_drop(body, lsn)
-            case AuditKind.SERIES_DROPPED_TTL:
-                if len(body) != _TTL.size:
-                    raise WalCorrupted("bad TTL drop in the audit")
-                at, count, lowest, highest = _TTL.unpack(body)
-                entry = TtlDropEntry(lsn, at, count, SeriesId(lowest), SeriesId(highest))
-            case AuditKind.RETENTION_FORCED:
-                entry = RetentionEntry(lsn, decode_retention_forced(body))
-            case AuditKind.SEGMENT_COMPACTED:
-                entry = SegmentCompactedEntry(lsn, decode_segment_compacted(body))
-            case AuditKind.DELIVERED:
-                entry = DeliveredEntry(lsn, decode_delivered(body))
-            case AuditKind.HA_LEADER_CHANGED:
-                change, pos = decode_ha_leader_changed(body, 0)
-                labels, pos = decode_labels(body, pos)
-                (value,) = _unpack(_VALUE, body, pos)
-                _end(body, pos + _VALUE.size)
-                entry = HaLeaderEntry(lsn, change, DecidingSample(labels, value))
-            case AuditKind.HA_CONFIG_APPLIED:
-                entry = HaConfigEntry(lsn, decode_ha_config_applied(body))
-            case AuditKind.CHECK_QUARANTINED:
-                entry = CheckQuarantinedEntry(lsn, decode_check_quarantined(body))
-            case AuditKind.DELIVERY_FAILING:
-                entry = DeliveryFailingEntry(lsn, decode_delivery_failing(body))
-            case AuditKind.DELIVERY_RESTORED:
-                entry = DeliveryRestoredEntry(lsn, decode_delivery_restored(body))
-            case _:
-                raise WalCorrupted(f"unknown audit kind {kind}")
-    except ValueError as error:
-        # An entry's own rules (TransitionEntry and the others check
-        # themselves): bytes that break them are not what we wrote.
-        raise WalCorrupted(f"audit entry at LSN {lsn} not as we write them: {error}") from None
-    return entry
-
-
-def _end(body: bytes, pos: int) -> None:
-    if pos != len(body):
-        raise WalCorrupted("trailing bytes in audit entry")
-
-
-def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple:
-    if pos + layout.size > len(body):
-        raise WalCorrupted("truncated audit entry")
-    return layout.unpack_from(body, pos)
-
-
-def _decode_transition(body: bytes, lsn: int) -> TransitionEntry:
-    check, pos = _decode_str(body, 0)
-    version, pos = _decode_str(body, pos)
-    group, pos = decode_labels(body, pos)
-    from_code, to_code, cause_code, timestamp = _unpack(_TRANSITION, body, pos)
-    pos += _TRANSITION.size
-    if from_code not in CODE_STATE or to_code not in CODE_STATE:
-        raise WalCorrupted("unknown state in audit entry")
-    if cause_code not in CODE_CAUSE:
-        raise WalCorrupted(f"unknown cause {cause_code} in audit entry")
-    cause = CODE_CAUSE[cause_code]
-    sample = drop = None
-    if cause is Cause.SAMPLE:
-        labels, pos = decode_labels(body, pos)
-        (value,) = _unpack(_VALUE, body, pos)
-        pos += _VALUE.size
-        sample = DecidingSample(labels, value)
-    elif cause is Cause.SERIES_DROPPED:
-        (code,) = _unpack(_REASON, body, pos)
-        if code not in _CODE_REASON:
-            raise WalCorrupted(f"unknown drop reason {code} in audit entry")
-        note, pos = _decode_str(body, pos + _REASON.size)
-        series, pos = decode_labels(body, pos)
-        drop = DropCause(_CODE_REASON[code], note, series)
-    _end(body, pos)
-    return TransitionEntry(
-        lsn,
-        check,
-        version,
-        group,
-        CODE_STATE[from_code],
-        CODE_STATE[to_code],
-        timestamp,
-        cause,
-        sample,
-        drop,
-    )
-
-
-def _decode_operator_drop(body: bytes, lsn: int) -> OperatorDropEntry:
-    (at,) = _unpack(_AT, body, 0)
-    note, pos = _decode_str(body, _AT.size)
-    (count,) = _unpack(_COUNT, body, pos)
-    pos += _COUNT.size
-    labels = []
-    # Not preallocated from the count: a corrupt count fails at the first
-    # labels that aren't there, having allocated nothing.
-    for _ in range(count):
-        one, pos = decode_labels(body, pos)
-        labels.append(one)
-    _end(body, pos)
-    return OperatorDropEntry(lsn, at, note, tuple(labels))
-
-
-# --- records ---------------------------------------------------------------------------
-
-
-def encode_write(entries: Sequence[AuditEntry]) -> bytes:
-    """One write's entries as a stream: SOURCE_LSN|KIND|LENGTH, then the body, each."""
-    parts = []
-    for entry in entries:
-        body = encode_body(entry)
-        parts += [_ENTRY.pack(entry.lsn, kind_of(entry), len(body)), body]
-    return b"".join(parts)
-
-
-def decode_write(stream: bytes) -> list[AuditEntry]:
-    """The entries `encode_write` wrote; WalCorrupted for anything else."""
-    entries, pos = [], 0
-    while pos < len(stream):
-        lsn, kind, length = _unpack(_ENTRY, stream, pos)
-        pos += _ENTRY.size
-        if pos + length > len(stream):
-            raise WalCorrupted("truncated audit entry")
-        entries.append(decode_body(kind, stream[pos : pos + length], lsn))
-        pos += length
-    return entries
-
-
-def encode_audit_record(more: bool, chunk: bytes) -> bytes:
-    return _FLAG.pack(more) + chunk
-
-
-def write_records(entries: Sequence[AuditEntry]) -> list[bytes]:
-    """The AUDIT payloads of one write: its stream cut into CHUNK-sized parts."""
-    stream = encode_write(entries)
-    chunks = [stream[i : i + CHUNK] for i in range(0, len(stream), CHUNK)]
-    return [encode_audit_record(i < len(chunks) - 1, chunk) for i, chunk in enumerate(chunks)]
-
-
-def decode_audit_record(payload: bytes) -> tuple[bool, bytes]:
-    """(whether the write goes on, this part of its stream); WalCorrupted for a
-    record `encode_audit_record` never writes."""
-    if len(payload) <= _FLAG.size:
-        raise WalCorrupted("empty audit record")
-    (flag,) = _FLAG.unpack_from(payload)
-    if flag > 1:
-        raise WalCorrupted(f"bad audit record flag {flag}")
-    return bool(flag), payload[_FLAG.size :]
-
-
-def encode_audit_header(log_id: bytes) -> bytes:
-    if len(log_id) != LOG_ID_SIZE:
-        raise ValueError("log id of the wrong size")
-    return log_id
-
-
-def decode_audit_header(rtype: int, payload: bytes) -> bytes:
-    """The log id an AUDIT_HEADER holds; WalCorrupted for anything else."""
-    if rtype != RecordType.AUDIT_HEADER:
-        raise WalCorrupted("audit log does not begin with a header")
-    if len(payload) != LOG_ID_SIZE:
-        raise WalCorrupted("bad audit header")
-    return payload
-
-
-def _rank(entry: AuditEntry) -> tuple:
-    """Where an entry goes among those of its SOURCE_LSN: the fact first, then the
-    decisions in the store's delivery order (closings, identity, group)."""
-    match entry:
-        case CheckRemovedEntry():
-            return (1, 0, f"{entry.check}@{entry.version}", ())
-        case TransitionEntry():
-            return (1, 1, f"{entry.check}@{entry.version}", entry.group.pairs)
-    return (0,)
-
-
-def _caused(decision: AuditEntry, fact: AuditEntry | None) -> bool:
-    """Whether the fact at a decision's LSN (None: none, a sample's) is what decided it."""
-    match decision:
-        case CheckRemovedEntry() | TransitionEntry(cause=Cause.CONFIG):
-            return isinstance(fact, ConfigEntry)
-        case TransitionEntry(cause=Cause.SAMPLE):
-            return fact is None
-    assert isinstance(decision, TransitionEntry) and decision.drop is not None
-    if isinstance(fact, OperatorDropEntry):
-        return decision.drop.reason is DropReason.OPERATOR and decision.drop.note == fact.note
-    return isinstance(fact, TtlDropEntry) and decision.drop.reason is DropReason.TTL
-
-
-class AuditScanner:
-    """Reads AUDIT records in file order into entries, refusing what we never write.
-
-    Order (docs/adr/0031): SOURCE_LSN never goes down. At one LSN there is
-    at most one fact, first, then only the decisions it caused, each
-    after the one before in delivery order: several decisions of one
-    sample, a drop's closings, a config's closings and announcements. So a
-    repeated entry, a fact twice, or a decision without its cause is damage.
-
-    Public because the follower reads with it too (audit_follower.py): one
-    definition of what a valid audit is, for the recovery that cuts and the
-    reader that never does.
-    """
-
-    def __init__(self) -> None:
-        self.last = -1  # the SOURCE_LSN of the last whole write's last entry
-        # The first record of a write whose last record hasn't come, if any.
-        self.unfinished_at: int | None = None
-        self._parts: list[bytes] = []
-        self._lsn, self._rank = -1, (0,)
-        self._fact: AuditEntry | None = None
-
-    def feed(self, record_lsn: int, rtype: int, payload: bytes) -> list[AuditEntry]:
-        """The entries of the write this record completes, if it does."""
-        if rtype != RecordType.AUDIT:
-            raise WalCorrupted(f"record of type {rtype} in the audit log")
-        more, chunk = decode_audit_record(payload)
-        if not self._parts:
-            self.unfinished_at = record_lsn
-        self._parts.append(chunk)
-        if more:
-            if len(chunk) != CHUNK:
-                raise WalCorrupted(f"audit record {record_lsn} cut where the encoder never cuts")
-            return []
-        # A record's chunk is never empty, so the stream holds an entry at least.
-        entries = decode_write(b"".join(self._parts))
-        self._parts, self.unfinished_at = [], None
-        for entry in entries:
-            self._order(entry)
-        self.last = entries[-1].lsn
-        return entries
-
-    def forget_unfinished(self) -> None:
-        """Drop the parts of a write whose last record hasn't come. For a reader
-        that will read that write again from its first record, once more of it is
-        there; recovery never calls it (it cuts such a write)."""
-        self._parts, self.unfinished_at = [], None
-
-    def _order(self, entry: AuditEntry) -> None:
-        rank = _rank(entry)
-        if entry.lsn < self._lsn or (entry.lsn == self._lsn and rank <= self._rank):
-            raise WalCorrupted(f"audit entries out of order at LSN {entry.lsn}")
-        if entry.lsn != self._lsn:
-            self._fact = None if rank[0] else entry
-        self._lsn, self._rank = entry.lsn, rank
-        if rank[0] and not _caused(entry, self._fact):
-            raise WalCorrupted(
-                f"an audit decision at LSN {entry.lsn} without the record that caused it"
-            )
 
 
 class AuditLog:

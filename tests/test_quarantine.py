@@ -4,8 +4,9 @@ import itertools
 import logging
 
 import pytest
-from hypothesis import settings
+from hypothesis import event, settings
 from hypothesis import strategies as st
+from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from gregoreo import open_memory_store
@@ -23,9 +24,18 @@ from gregoreo.domain import (
     Recorded,
     SampleAppended,
     SeriesDefined,
+    SeriesId,
 )
 from gregoreo.domain.audit import CheckQuarantinedEntry
-from gregoreo.domain.checks import AlertTransition, CheckRemoved, CheckState, ThresholdCheck
+from gregoreo.domain.checks import (
+    AlertTransition,
+    CheckRemoved,
+    CheckState,
+    SeriesPhaseChanged,
+    ThresholdCheck,
+    ThresholdPhase,
+)
+from gregoreo.domain.checks.phases import Window
 from gregoreo.domain.open_alerts import OpenAlerts
 from gregoreo.domain.problems import Problem
 from gregoreo.domain.snapshot import Snapshot
@@ -534,7 +544,7 @@ _SEGMENT = 200
 # Wide enough that a test's first three batches roll the log once, after the
 # last of them: their samples stay in the hot tail a restart warms checks up
 # from, and a check quarantined in them has no section in the snapshot.
-_WIDE = 300
+_WIDE = 450
 
 
 def _open(kind: str, medium: MemoryMedium, checks, notifier=None, clock=lambda: 1_234, **kw):
@@ -656,9 +666,12 @@ def test_a_crash_between_l_and_f_gets_its_fact_from_recovery():
     assert len(_of(medium, CheckQuarantined)) == 1
 
 
-def test_an_environmental_error_and_a_crash_before_f_leave_no_quarantine():
-    # Something that was never durable did not happen: replay applies L
-    # cleanly, so the check is healthy, and its decision at L is owed.
+def test_an_environmental_error_and_a_crash_before_f_quarantine_as_a_mismatch():
+    # The check raised while deciding L, so L's record holds no decision of
+    # it, and the crash came before its fact. Replay applies L cleanly and
+    # decides FIRING there: the record and the replay disagree, so the start
+    # quarantines the check at L as a DecisionMismatch, the sample its
+    # cause, and writes the fact. A second start obeys it and writes nothing.
     def scenario(m):
         store = _memory_store([Flaky()], Down(), medium=m)
         store.append(CPU, 1, 0.5)
@@ -666,11 +679,35 @@ def test_an_environmental_error_and_a_crash_before_f_leave_no_quarantine():
             store.append(CPU, 2, 1.0)
 
     medium = _crashed_before_the_fact(scenario)
+    [failed] = [
+        r.lsn
+        for r in _logged(medium)
+        if isinstance(r.event, SampleAppended) and r.event.sample.timestamp == 2
+    ]
+    end = _logged(medium)[-1].lsn
+    fired = SeriesPhaseChanged(
+        "flaky",
+        Flaky().version,
+        SeriesId(1),
+        ThresholdPhase.OK,
+        ThresholdPhase.FIRING,
+        Window(2, 1),
+    )
+    error = ErrorValue("DecisionMismatch", f"recorded nothing / recomputed {fired}")
     store = _memory_store([Flaky()], Down(), medium=medium)
-    assert store.quarantined == ()
-    assert [p.kind for p in store.problems()] == ["delivery_failing"]  # owed, can't go out
-    assert _of(medium, CheckQuarantined) == []
-    assert [(t.check, t.to_state) for t in store.pending] == [("flaky", FIRING)]
+    assert [(q.lsn, q.error) for q in store.quarantined] == [(failed, error)]
+    [fact] = _of(medium, CheckQuarantined)
+    assert fact.lsn > end
+    assert fact.event == CheckQuarantined(
+        Flaky().identity, failed, QuarantineCause(Labels.of(CPU), 2, 1.0, failed), error, 1_234
+    )
+    [problem] = store.problems()
+    assert (problem.id, problem.kind, problem.error) == (fact.lsn, "check_quarantined", error)
+    store.close()
+    before = _files(medium)
+    medium = medium.crash()
+    _memory_store([Flaky()], Down(), medium=medium).close()
+    assert _files(medium) == before
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -1105,11 +1142,12 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past):
     assert _files(medium) == before
 
 
-@pytest.mark.parametrize("old", [2, 3, 4])
+@pytest.mark.parametrize("old", [2, 3, 4, 5])
 def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old):
     # No legacy formats: a snapshot written before problems were in it (2),
-    # before each series' newest sample and the manifest (3), or before a
-    # threshold state counted its window's samples (4).
+    # before each series' newest sample and the manifest (3), before a
+    # threshold state counted its window's samples (4), or before decisions
+    # were entries of their sample's record (5).
     medium = MemoryMedium()
     store = _open("tenant", medium, [ThresholdCheck("cpu_high", CPU, 0.9)])
     for t in range(1, 6):
@@ -1120,7 +1158,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old):
     entries = medium._files[newest].entries
     index = next(i for i, (_, rtype, _) in enumerate(entries) if rtype == RecordType.SNAPSHOT)
     lsn, rtype, payload = entries[index]
-    assert payload[0] == 5
+    assert payload[0] == 6
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     before = _files(medium)
     with pytest.raises(WalCorrupted, match=f"unknown snapshot version {old}"):
@@ -1214,13 +1252,29 @@ class Toggle:
         return ()
 
 
+class Eager05(ThresholdCheck):
+    """hot's definition, so its identity, but 0.5 counts as above: a release
+    that changed what evaluate decides without changing the definition."""
+
+    def __init__(self) -> None:
+        super().__init__("hot", CPU, 0.9)
+
+    def evaluate(self, current, sample):
+        if sample.value == 0.5:
+            sample = dataclasses.replace(sample, value=1.0)
+        return super().evaluate(current, sample)
+
+
 _MACHINE_CONFIGS = [
     # Each one raising: in a bad environment (flaky), or on a value (buggy).
     lambda: [Flaky(), BuggyCheck(), ThresholdCheck("hot", CPU, 0.9)],
     # Both gone: their problems close, and coming back they are new checks.
     lambda: [ThresholdCheck("hot", CPU, 0.9)],
+    # hot's evaluate changed: what hot recorded at 0.5 does not replay
+    # (a DecisionMismatch), also when the series was dropped right after.
+    lambda: [Eager05()],
 ]
-_VALUES = st.lists(st.sampled_from([0.1, 1.0, POISON]), min_size=1, max_size=2)
+_VALUES = st.lists(st.sampled_from([0.1, 0.5, 1.0, POISON]), min_size=1, max_size=2)
 
 
 class LiveAndRecovered(RuleBasedStateMachine):
@@ -1246,6 +1300,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.config = 0
         self.t = 0
         self.seen = Seen()
+        self.dropped_next: set[int] = set()  # samples their series' drop follows
         self.store = self._open(self.medium, self.notifier, self.seen)
 
     def _open(self, medium, notifier, seen, full_read=True):
@@ -1282,6 +1337,20 @@ class LiveAndRecovered(RuleBasedStateMachine):
     def deliver(self):
         self.store.deliver()
 
+    @rule(host=st.integers(0, 1))
+    def drop(self, host):
+        last = self.store._durable_lsn
+        self.store.drop_series({"host": f"h{host}"}, "gone")
+        self.dropped_next.add(last)
+
+    @rule()
+    def append_then_drop(self):
+        # Biased: h0's sample at 0.5 directly followed by h0's drop, the shape
+        # where a mismatch at that sample must be found before the drop
+        # applies, while h0's labels are still known.
+        self.append([0.5])
+        self.drop(0)
+
     @rule(config=st.integers(0, len(_MACHINE_CONFIGS) - 1))
     def restart(self, config):
         self.store.close()
@@ -1289,6 +1358,12 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.medium = self.medium.crash()
         self.seen = Seen()
         self.store = self._open(self.medium, self.notifier, self.seen)
+        # Counted when Hypothesis runs the machine, not when a test steps it.
+        for q in self.store.quarantined if currently_in_test_context() else ():
+            if q.error.type == "DecisionMismatch":
+                event("restart: a DecisionMismatch quarantine")
+                if q.cause.lsn in self.dropped_next:
+                    event("restart: a mismatch at a sample its series' drop follows")
 
     @rule(values=_VALUES, n=st.integers(1, 6), torn=st.booleans())
     def crash_during_a_batch(self, values, n, torn):
@@ -1347,6 +1422,32 @@ def test_the_live_and_recovered_machine_reaches_quarantines_and_failing_delivery
     machine.recovered_agrees()
     # Buggy warms up into the poison again: quarantined, with a new fact.
     assert [p.subject for p in machine.store.problems()] == [BuggyCheck().identity]
+    machine.teardown()
+
+
+def test_the_machine_reaches_a_mismatch_at_a_dropped_series_last_sample():
+    # The shape a changed evaluate meets after a drop: hot records nothing at
+    # 0.5, h0 is dropped, and the restart's Eager05 fires there. Live and
+    # recovered alike: quarantined at h0's sample, never a failed start.
+    # After a roll, so the sample and the drop sit past the newest snapshot,
+    # where hot (restored there) applies the sample; before it, hot would sit
+    # the sample out and compare nothing.
+    machine = LiveAndRecovered()
+    while len(machine.store._log.segments()) < 2:
+        machine.append([0.1])
+    machine.append([0.5])
+    assert len(machine.store._log.segments()) == 2
+    [sample] = [
+        r.lsn
+        for r in _logged(machine.medium)
+        if isinstance(r.event, SampleAppended) and r.event.sample.value == 0.5
+    ]
+    machine.drop(0)
+    machine.restart(2)
+    assert [(q.lsn, q.error.type) for q in machine.store.quarantined] == [
+        (sample, "DecisionMismatch")
+    ]
+    machine.recovered_agrees()
     machine.teardown()
 
 

@@ -222,6 +222,59 @@ def test_h_retained_out_then_catalog_compacted(data):
         assert answer["note"].startswith("no series")
 
 
+def test_series_cache_ignores_decisions(data):
+    # A check's decisions are entries of their sample's record (docs/adr/0049).
+    # The cache folds samples, definitions and drops, and nothing of them:
+    # followed in the active segment, read in a closed `.seg`, and read from
+    # a `.col` that holds them in its RECORDS, it answers as a fresh read
+    # answers, with exactly the samples written.
+    from gregoreo.domain import Sample, SampleAppended, SeriesDefined, SeriesId
+    from gregoreo.domain.checks import (
+        AlertChanged,
+        CheckState,
+        SeriesPhaseChanged,
+        ThresholdPhase,
+    )
+    from gregoreo.domain.checks.phases import Window
+    from gregoreo.infrastructure.tenant_log import TenantLog
+
+    series, version = SeriesId(1_000), "0123456789abcdef"
+
+    def decided(t: int) -> list:
+        """C's sample at `t`, and the decisions it caused, in its record:
+        past the store's admission, which does not record decisions yet."""
+        edge = (ThresholdPhase.PENDING, ThresholdPhase.FIRING, Window(t, 3))
+        return [
+            *([SeriesDefined(series, Labels.of(C))] if t == 0 else []),
+            SampleAppended(series, Sample(t, t / 10)),
+            SeriesPhaseChanged("cpu_high", version, series, *edge),
+            AlertChanged("cpu_high", version, Labels(()), series, CheckState.OK, CheckState.FIRING),
+            SeriesPhaseChanged("disk_full", version, series, *edge),
+        ]
+
+    clock = Clock()
+    written = []
+    with _ingest(data, clock, retention=False) as store, open_series_cache(data) as cache:
+        for begin in range(0, 600, 100):
+            for t in range(begin, begin + 100, 10):
+                # After the batch: C's ID, above A's and B's, is then defined
+                # after theirs, as IDs only grow.
+                _fill(store, clock, [t])
+                list(store._log.append_encoded([TenantLog.encode(decided(t))]))
+                written.append([t, t / 10])
+            cache.poll()
+            now = clock.now + 1
+            _same(cache, data, [(C, 0, now), (A, 0, now), (C, now - 150, now - 20)])
+            compact_inline(store)
+        assert any(s.compacted for s in store._log.segments())
+        cache.poll()
+        _same(cache, data, [(C, 0, 1_000), (A, 0, 1_000), (C, 120, 470)])
+        assert _cached(cache, C, 0, 1_000)["points"] == written
+    with open_series_cache(data) as cache:  # a fresh cache reads the `.col`s cold
+        _same(cache, data, [(C, 0, 1_000), (B, 0, 1_000), (C, 120, 470)])
+        assert _cached(cache, C, 0, 1_000)["points"] == written
+
+
 # --- beside the writer --------------------------------------------------------------------
 
 

@@ -202,6 +202,159 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   problem.
 - **Where:** ADR [0007](adr/0007-quarantine.md), [0038](adr/0038-problems-are-facts.md).
 
+### A check's `evaluate` runs twice per sample live, once on replay
+
+- **You might expect:** each sample evaluated once by each check that
+  tracks its series.
+- **What happens:** live, a check decides each sample twice: once on the
+  side before the batch is written (`Deciding`, through its `CheckBatch`),
+  so the decisions go into the sample's record, and once in `apply`, after
+  the record is durable. Replay evaluates once. A NaN, or a series the
+  check doesn't track, reaches no `evaluate` either way.
+- **Why:** the check may change only once the record is durable, and its
+  decisions must be in that record. Options were a second record for the
+  decisions (one more sync per batch, and a crash between the two leaves
+  samples without them) or committing the tentative state (a second path
+  that changes a check). A constant factor in the reference; counted as
+  operations, never timed.
+- **Where:** `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A check that raises only while deciding is quarantined at that sample
+
+- **You might expect:** a check is quarantined only when its `apply` raises.
+- **What happens:** a check whose tentative `decide` raises at a sample
+  records nothing from that sample on in its batch, and once the sample is
+  durable it is quarantined there, its fact naming the sample, as if
+  `apply` had raised. Its decisions recorded for earlier samples of the
+  batch stay. If the log refuses that sample, nothing is quarantined and
+  the check decides the batch's later samples again: nothing of it
+  happened.
+- **Why:** the earlier decisions came from a state still trusted, and a
+  replay reproduces them, then stops the check at the same sample.
+- **Where:** `Deciding` in `gregoreo/application/deciding.py`,
+  `append_batch` in `gregoreo/application/store.py`.
+
+### A WAL can hold decisions the audit never shows
+
+- **You might expect:** every recorded `SeriesPhaseChanged` and
+  `AlertChanged` in the WAL to be in the audit too.
+- **What happens:** a check whose `apply` raises at a sample is quarantined
+  there, but its decisions for that sample and the batch's later ones
+  were decided before the write and are durable already. They stay in the WAL, *inert*:
+  not compared, not audited, given to no projection, live and after a
+  restart alike. The audit and the explorer keep the check's alerts as the
+  quarantine froze them.
+- **Why:** a quarantined check is frozen; an audit that said its alert
+  resolved would contradict the store, which holds it firing. Only a check
+  whose tentative side and `apply` disagree gets here, which the check
+  contract forbids.
+- **Where:** `inert` in `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A check whose replay decides other than the log recorded is quarantined
+
+- **You might expect:** a replay rebuilds a check's decisions and goes on.
+- **What happens:** replay holds every sample's recorded decisions to what
+  the check decides again, in order (`DecisionLedger`). At the first
+  difference the check is quarantined at that sample's LSN with a
+  `DecisionMismatch` (`recorded … / recomputed …`), and the start writes
+  its fact; the other checks go on. A release that changes what `evaluate`
+  decides without changing the check's definition (and so its identity)
+  does exactly that, at the first sample it decides differently, unless
+  it bumps `EVALUATION_SEMANTICS` (next entries). `gregoreo verify`
+  reports it and exits 0.
+- **Why:** a check that doesn't reproduce its own record can't be trusted;
+  one such check is its own problem, not the shard's.
+- **Where:** `mismatched` in `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A mismatch's own recorded decisions are audited, an apply raise's are not
+
+- **You might expect:** a quarantined check's decisions at the sample it
+  was quarantined at treated alike, whatever quarantined it.
+- **What happens:** at the sample of a `DecisionMismatch`, the recorded
+  decisions stay in the audit: they are what ran live, and may have gone
+  out. At the sample where `apply` raised, they are inert: the check broke
+  on that sample. Later samples' decisions are inert either way.
+- **Where:** `inert` in `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### An environmental error and a crash before its fact can quarantine at the next start
+
+- **You might expect:** an error that doesn't repeat, with no fact written,
+  to leave no trace (ADR 0038).
+- **What happens:** when the error hit the check while it decided the
+  sample too (an out of memory in `evaluate`), the sample's record holds
+  none of its decisions there. The next start's clean replay decides
+  them, so it quarantines the check at that sample as a
+  `DecisionMismatch` (`recorded nothing / recomputed …`) and writes the
+  fact. If only `apply` hit it, replay reproduces the record and nothing
+  is written.
+- **Where:** ADR [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A check coming back is held to the record only from its config on
+
+- **You might expect:** every applied identity's replayed decisions are
+  compared with the recorded ones.
+- **What happens:** an identity a `ConfigApplied` left out and a later one
+  brought back (or whose quarantine a `ConfigApplied` closed) warms up over
+  the hot tail and may decide where the record holds nothing of it. Its
+  decisions are compared only past the last `ConfigApplied` that left it
+  out. A check warming up, held until its snapshot, before the hot tail or
+  quarantined is not compared at all.
+- **Where:** `compared` in `gregoreo/application/deciding.py`.
+
+### The replay comparison sees the active segment only, and a quarantine has no re-arm
+
+- **You might expect:** a start, or `gregoreo verify`'s full read, to hold
+  the whole retained log's decisions to what the checks decide again.
+- **What happens:** only the decisions from the newest snapshot on are
+  compared. A check with a snapshot section sits out until it; any other
+  check is not applied before it. A changed `evaluate` that differs only
+  on samples behind the newest snapshot is never seen, and after the next
+  roll nothing can see it. A check that was quarantined stays so when the
+  fixed release starts: there is no re-arm. The way back is to remove it
+  from the config and restart, then add it back and restart. Its alerts
+  are closed by `CheckRemoved`, it warms up over the hot tail as a new
+  check, and its firing alerts are announced again.
+- **Why:** a start trusts the snapshot and replays the hot tail (ADR
+  0042); the comparison runs where replay runs. The release test is the
+  suite's own: every fixture log replayed, none quarantined.
+- **Where:** `DecisionLedger` and `compared` in
+  `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A release that bumps `EVALUATION_SEMANTICS` announces every firing alert again
+
+- **You might expect:** a release that changes no config to leave every
+  check's identity as it was.
+- **What happens:** `"semantics"` is part of every threshold check's
+  definition, so a bump gives every check a new identity. The start's
+  `ConfigApplied` removes the old ones (their alerts closed by
+  `CheckRemoved`) and adds the new: each warms up over the hot tail, and
+  its firing alerts are announced again. Nothing is quarantined.
+- **Why:** the other way, every check would meet its own recorded
+  decisions, decided by the old code, and be quarantined for a
+  `DecisionMismatch`: the whole fleet at once, with no re-arm.
+- **Where:** `EVALUATION_SEMANTICS` in
+  `gregoreo/domain/checks/threshold.py`, ADR
+  [0056](adr/0056-evaluation-semantics-number.md).
+
+### A check built before `EVALUATION_SEMANTICS` changes keeps its identity
+
+- **You might expect:** a check's identity to follow the semantics number
+  at every read, as `definition()` reads the constant when called.
+- **What happens:** the version is computed once per check, when first
+  asked, and kept. A test that patches the constant gets the new identity
+  only from checks built after the patch; one built before keeps the old.
+- **Why:** the number belongs to the release and never changes within a
+  process. Hashing the definition at every read (a JSON dump and a
+  SHA-256, about 4 µs) was done about 3K + 2R times per sample, K checks
+  configured and R routed.
+- **Where:** `SeriesCheck.version` in `gregoreo/domain/checks/base.py`,
+  `tests/test_evaluation_semantics.py`.
+
 ## Delivery
 
 ### A notification can arrive twice
@@ -225,6 +378,22 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md).
 
 ## Storage
+
+### An older data directory is refused by the audit's format number
+
+- **You might expect:** an older directory refused by its snapshot's
+  number, the format that changed.
+- **What happens:** a start, `gregoreo verify` and the audit's follower
+  each refuse it with `audit format version` in the message, and leave
+  every file as found, the torn tail and a lagging catalog included. A
+  start reads `audit.log`'s header before any snapshot; the follower reads
+  nothing else.
+- **Why:** an older audit holds entries the newer rules call damage (an
+  alert transition with no phase entry before it), so it is refused by
+  its number before it is scanned, never as corrupt.
+- **Where:** `decode_audit_header` in
+  `gregoreo/infrastructure/audit_codec.py`, ADR
+  [0031](adr/0031-audit-log.md), "Amendment: a format number".
 
 ### A fact can be gone from the log while its state lives on
 
@@ -446,9 +615,39 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   Since one check type (2026-12-13, ADR [0043](adr/0043-one-check-type.md):
   the threshold state carries a sample count) the snapshot is version 5, so
   a version-4 log is refused the same way ("unknown snapshot version 4").
+  Since decisions are entries of their sample's record the snapshot is
+  version 6, and a version-5 log is refused ("unknown snapshot version 5"),
+  though no section of the snapshot changed: read without the number, such
+  a log would replay with every decision decided but not recorded.
 - **What to do:** start such a tenant from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](adr/0042-local-recovery.md)
   ("Older logs are refused").
+
+### A decision entry read alone trusts its `BACK`
+
+- **You might expect:** every decoder of a decision entry checks that its
+  `BACK` lands on its sample.
+- **What happens:** only `decode_record`, which has the whole record, checks
+  it. `decode_entry` reads one entry without its neighbours (as a `.col`
+  stores non-sample entries), so a `BACK` one byte off decodes, to a cause
+  one byte off. The pairing there is guarded by the `.col`'s physical hash
+  and `expand`'s chain hash instead. The one check it makes of `BACK` is
+  that the cause is not before the log's start (`lsn - BACK >= 0`).
+- **Where:** `event_log.decode_entry`, `decision_codec.py`.
+
+### A `.col`'s items are checked at their real LSNs, even by `expand`
+
+- **You might expect:** `expand` can check a non-sample item of RECORDS at
+  any LSN, since it rebuilds the record's bytes and the chain hash checks
+  the LSNs afterwards.
+- **What happens:** it tracks the LSN of every rebuilt record through the
+  frame, as `skim` does, and checks each item at the LSN its entry has in
+  the segment. A decision read alone is refused when its cause, `lsn -
+  BACK`, would be before LSN 0, so checked at a placeholder (such as
+  `HEADER_SIZE`) every decision, `BACK` 25 or more, would be refused.
+- **Why:** an item is read through `decode_entry`, the one reader of an
+  entry alone, so `skim` and `expand` refuse the same items.
+- **Where:** `compacted._expand`, `compacted._non_sample`.
 
 ### A compaction cancelled by retention answers False, not an error
 
@@ -652,6 +851,56 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   file alone. It never deletes data it can't account for.
 - **Where:** ADR [0040](adr/0040-compacted-segments.md) ("Recovery").
 
+### A phase entry's series is not in its bytes
+
+- **You might expect:** `PhaseEntry.series` written in the audit body, as
+  its other fields are.
+- **What happens:** the body holds the series' labels once, in its cause:
+  the sample's labels or the dropped series'. `PhaseEntry` refuses a
+  `series` different from them (`ValueError`), so an entry built with
+  another one can't be encoded, and a decoded one always has its cause's.
+- **Why:** one encoding per fact. Two copies of the labels would be 20 to
+  200 bytes more per edge, and a body whose copies disagree would decode
+  to an entry that encodes back to other bytes.
+- **Where:** `PhaseEntry` in `gregoreo/domain/audit.py`,
+  `encode_phase_body` in `gregoreo/infrastructure/phase_entry_codec.py`.
+
+### A sample's unit can be too big for a record, though the sample fits
+
+- **You might expect:** a sample whose definition fits a record is
+  written.
+- **What happens:** a sample's decisions are part of its unit, and a unit
+  never spans records. A new series with very long labels that fires at
+  once (its definition, the sample, the phase change and an alert change
+  naming a long group) can pass 64 KiB: the sample is refused as
+  unencodable, and nothing of it is written or decided. The same series'
+  next sample, deciding nothing, fits.
+- **Where:** `encode_events` in `gregoreo/infrastructure/event_log.py`,
+  `admit` in `gregoreo/application/admission.py`.
+
+### A dropped series' phase closing is in the audit, not in the WAL
+
+- **You might expect:** every `SeriesPhaseChanged` the audit holds to be an
+  entry of the WAL.
+- **What happens:** only a sample's decisions are recorded. A drop's
+  closings (`cause = series_dropped`), like its alert closings, are derived
+  at the drop's LSN, audited in the drop's write, and derived again by a
+  start that lost that write.
+- **Where:** `closings` in `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A sample's decisions are ordered by the identity string, not by name
+
+- **You might expect:** check `a`'s decisions before check `a-b`'s, as
+  the names sort.
+- **What happens:** the WAL and the audit both order them by the identity
+  as one string, `check@version`, and `"a-b@…" < "a@…"`, since `-` sorts
+  before `@`. Sorting by the tuple `(check, version)` gives the other
+  order, which both logs refuse.
+- **Why:** one order in both logs, so every reader has one comparator.
+- **Where:** `CanonicalOrder` in `gregoreo/infrastructure/decision_codec.py`,
+  `audit_order` in `gregoreo/application/deciding.py`.
+
 ## Operations
 
 ### A corrupted log exits 65, and `ingest` won't repair it
@@ -681,7 +930,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
   | code | meaning |
   |---|---|
-  | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
+  | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)`; with `--config`, one more line per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
   | 65 | a mismatch, naming the segment and the check (`segment S: ...`) |
   | 75 | the log changed under every pass (a busy `ingest`): nothing found damaged, run it again later |
   | 2 | unusable arguments, an unreadable segment (EACCES), or no log: none of the log's files, or one caught mid-creation, which holds nothing acknowledged. A catalog and audit log whose segments are all gone is 65, as for `ingest` |
@@ -1940,6 +2189,18 @@ test here, and to the Rust port, which is tested against this version.
   timer. Every page gregoreo serves has a `main`, so a page without one
   (an error page, an API answer) stops the run and names its URL.
 - **Where:** `tests/js/layout_harness.js`; `tests/test_check_page_layout.py`.
+
+### A lifecycle edge takes an index but is no fact row
+
+- **What happens:** a sample's audit write holds a lifecycle edge
+  (`PhaseEntry`) before the decisions it caused, and the edge takes an
+  index in that write, but no row is built for it. A fact's `position.index`
+  may therefore be above 0 with no visible fact before it, and a write of
+  edges alone is an empty live delta.
+- **Why:** edges come at sample rate; as rows they would bury a check's own
+  facts. The series-phase fold shows them as lanes, on the read side, later.
+- **Where:** `NOT_FACT_ROWS` in `gregoreo/application/facts.py`;
+  `delta_text` in `gregoreo/application/live_shard.py`.
 
 ### LazyFS reads a config path containing "-o" as a missing one
 

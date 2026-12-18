@@ -29,9 +29,11 @@ from gregoreo.domain.audit import (
     DeliveredEntry,
     DropCause,
     HaLeaderEntry,
+    PhaseEntry,
     TransitionEntry,
 )
 from gregoreo.domain.checks.base import Cause, CheckState
+from gregoreo.domain.checks.phases import ThresholdPhase, Window
 from gregoreo.domain.shard_view import ShardView
 from gregoreo.infrastructure.audit_log import AuditScanner
 
@@ -64,6 +66,45 @@ def resolved(
     drop = DropCause(DropReason.OPERATOR, "gone", group) if cause is Cause.SERIES_DROPPED else None
     return TransitionEntry(
         lsn, check, version, group, CheckState.FIRING, CheckState.OK, lsn * 10, cause, sample, drop
+    )
+
+
+def phase(
+    lsn: int,
+    check: str = "cpu",
+    version: str = "v1",
+    series: Labels = WEB,
+    dropped: DropReason | None = None,
+    note: str = "gone",
+):
+    """A series' lifecycle edge (PhaseEntry): a sample's OK -> FIRING with no wait,
+    the sample's time and a window of that one sample; or, with `dropped`, the
+    drop's closing of a FIRING series, with no window (`note` only for an
+    operator's drop)."""
+    # Imported here, not above: every test module that builds entries imports
+    # this one, and a name the code does not have yet must fail only the
+    # tests that use it.
+    from gregoreo.domain.audit import PhaseEntry
+
+    ok, fired = ThresholdPhase.OK, ThresholdPhase.FIRING
+    if dropped is None:
+        sample = DecidingSample(series, 0.97)
+        return PhaseEntry(
+            lsn,
+            check,
+            version,
+            series,
+            ok,
+            fired,
+            lsn * 10,
+            Window(lsn * 10, 1),
+            Cause.SAMPLE,
+            sample,
+            None,
+        )
+    drop = DropCause(dropped, "" if dropped is DropReason.TTL else note, series)
+    return PhaseEntry(
+        lsn, check, version, series, fired, ok, 1_000 + lsn, None, Cause.SERIES_DROPPED, None, drop
     )
 
 
@@ -121,14 +162,52 @@ class CheckedView(ShardView):
         super().__init__()
         self._scanner = AuditScanner()
         self._write_of: dict[int, int] = {}
+        self._last: AuditEntry | None = None
 
     def apply(self, entry: AuditEntry, offset: int) -> None:
+        if _unphased(entry, self._last):
+            # The store writes a sample's alert transition right after its
+            # series' phase entry, and the scanner refuses one without it.
+            # The fixtures are about alerts, so the rule is given the phase
+            # entry a fixture leaves out: the series crossing FIRING with no
+            # wait, which the transition says happened. The view is not given
+            # it: what the view makes of phase entries has tests of its own.
+            self._scanner._order(_phase_of(entry))
         self._scanner._order(entry)
+        self._last = entry
         assert offset >= self.offset, "writes come in file order"
         assert self._write_of.setdefault(entry.lsn, offset) == offset, (
             f"SOURCE_LSN {entry.lsn} split over two writes"
         )
         super().apply(entry, offset)
+
+
+def _unphased(entry: AuditEntry, last: AuditEntry | None) -> bool:
+    return (
+        isinstance(entry, TransitionEntry)
+        and entry.cause is Cause.SAMPLE
+        and not (isinstance(last, PhaseEntry) and last.lsn == entry.lsn)
+    )
+
+
+def _phase_of(transition: TransitionEntry) -> PhaseEntry:
+    assert transition.sample is not None
+    edge = {
+        (CheckState.OK, CheckState.FIRING): (ThresholdPhase.OK, ThresholdPhase.FIRING),
+        (CheckState.FIRING, CheckState.OK): (ThresholdPhase.FIRING, ThresholdPhase.OK),
+    }[(transition.from_state, transition.to_state)]
+    return PhaseEntry(
+        transition.lsn,
+        transition.check,
+        transition.version,
+        transition.sample.labels,
+        *edge,
+        transition.timestamp,
+        Window(transition.timestamp, 1),
+        Cause.SAMPLE,
+        transition.sample,
+        None,
+    )
 
 
 def writes(entries: Sequence[AuditEntry], first: int = 100) -> list[tuple[int, AuditEntry]]:

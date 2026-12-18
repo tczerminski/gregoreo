@@ -178,7 +178,13 @@ def test_a_check_fires_from_prometheus_samples(gregoreo_server, metrics_target, 
 
     contents = gregoreo.read_back()
     assert_acked_are_in_the_wal(gregoreo, contents)
-    assert_events(contents, {"ConfigApplied": 1, "Delivered": 2})
+    # `hot` has no debounce and sees one series: the 0.0s stay OK and record
+    # nothing, the first 5.0 takes OK -> FIRING and the first 0.0 after it
+    # FIRING -> OK, two edges, each moving the one alert: two alert changes.
+    assert_events(
+        contents,
+        {"ConfigApplied": 1, "SeriesPhaseChanged": 2, "AlertChanged": 2, "Delivered": 2},
+    )
     [firing, resolved] = [d for e in contents.of(Delivered) for d in e.deliveries]
     assert (firing.check, firing.state) == ("hot", CheckState.FIRING)
     assert (resolved.check, resolved.state) == ("hot", CheckState.OK)

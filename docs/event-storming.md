@@ -74,6 +74,22 @@ duplicate undoes its decision. The HA configuration the store is opened with
 is a `HaConfigApplied` whenever it differs from the log's last one, so replay
 decides with the one in force then.
 
+Decisions are recorded facts (ADR 0049). Before a batch is written, each
+applied check decides its samples on the side (`Deciding`, through each
+check's `CheckBatch`), leaving the check as it was. A sample's decisions,
+`SeriesPhaseChanged` and `AlertChanged`, are written right after it, in
+the same record, in the canonical order, so the two are durable together
+or not at all, with no second sync. Once the record is durable, `apply`
+decides the same again and changes the check, and the `DecisionLedger`
+holds the two to each other; replay does the same with what the log
+recorded. Only decisions a sample causes are recorded: a drop's closings
+and a config's announcements stay derived at their own record's LSN. A
+decision whose check `apply` quarantined at an earlier sample of the batch,
+or at that sample itself, is inert: kept in the WAL, and nothing else. A
+check that decides other than its record, live or on replay, is
+quarantined at that sample with a `DecisionMismatch`; its recorded
+decisions there stay audited.
+
 ```mermaid
 flowchart LR
   scraper([Prometheus / vmagent, alone or an HA pair]):::actor --> rw[remote_write]:::command
@@ -91,9 +107,15 @@ flowchart LR
   registry --> defined[SeriesDefined]:::event
   registry --> appended[SampleAppended]:::event
   appended --> route{{"route the sample to the checks that observe its series"}}:::policy
+  registry --> deciding{{"before the write: each applied check decides the sample on the side (Deciding, CheckBatch); a unit too big for a record refuses the sample"}}:::policy
+  deciding --> recorded[SeriesPhaseChanged · AlertChanged, in the sample's record]:::event
   route --> check[check: threshold, per series: debounce as a count of samples or a duration]:::aggregate
   check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy
   group --> transition[AlertTransition, cause = sample]:::event
+  recorded --> ledger{{"after the write, and on replay: what apply decides again = what was recorded (DecisionLedger); the first difference → quarantine the check at that sample, DecisionMismatch"}}:::policy
+  ledger --> mismatch[CheckQuarantined, DecisionMismatch]:::event
+  recorded --> inert{{"its check quarantined before the sample, or at it but not by a DecisionMismatch (apply raised at it or earlier in the batch) → inert: kept in the WAL, not compared, not audited, to no projection"}}:::policy
+  check --> ledger
   check -. raised .-> quarantine{{"a projection that raises is quarantined, the store goes on; a check also gets a CheckQuarantined fact (section 7)"}}:::policy
   transition --> pending[pending notifications]:::read
   appended --> latest[latest]:::read
@@ -189,6 +211,8 @@ flowchart LR
   dropped --> forget{{"forget the series: registry, checks, reads"}}:::policy
   dropped --> last{{"last FIRING series of a group dropped → resolve"}}:::policy
   last --> transition[AlertTransition, cause = series_dropped]:::event
+  dropped --> ends{{"each dropped series not in OK ends its lifecycle: derived at the drop, audited, never recorded"}}:::policy
+  ends --> closing[SeriesPhaseChanged, cause = series_dropped]:::event
   transition --> pending[pending notifications]:::read
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
@@ -292,25 +316,31 @@ exists, is in by default). The store writes it after the WAL, synced,
 before the caller hears; after a crash, recovery derives the missing
 entries again from the log and appends those the audit lacks.
 
-Planned (ADR 0031's amendments of 2026-12-13): every event goes into the
-WAL, decisions included, each `AlertTransition` with a reference to its
-deciding sample in the same record. A separate `audit` process reads
-closed segments and copies the events, without samples, into audit chunks
-linked by hashes; for each decision it resolves the reference to the
-sample's labels, value and time, so entries still read on their own. Its
-progress comes back to `ingest` as a fact, and retention waits for it. On
-replay, `ingest` compares each recomputed decision with the recorded one.
+A sample's decisions are audited from the record (ADR 0049): each
+`SeriesPhaseChanged` as a `PhaseEntry` (kind 13) and each `AlertChanged`
+as the `TransitionEntry` its `AlertTransition` makes, at the sample's LSN,
+so the audit says what was recorded, not what this process decided
+again. A drop's phase closings are audited from the drop as derived. The
+catch-up after a crash compares a recorded decision's cause, its sample's
+LSN, with the audit's last SOURCE_LSN.
+
+Planned (ADR 0031's amendments of 2026-12-13): a separate `audit` process
+reads closed segments and copies the events, without samples, into audit
+chunks linked by hashes; for each decision it resolves the reference to
+the sample's labels, value and time, so entries still read on their own.
+Its progress comes back to `ingest` as a fact, and retention waits for it.
 
 ```mermaid
 flowchart LR
   facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · HaLeaderChanged · HaConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
+  decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
   keep --> auditlog[TenantLog: audit.log]:::aggregate
   crash{{"audit behind the WAL after a crash → derive again, append what it lacks"}}:::policy --> auditlog
   auditlog --> audit[audit]:::read
   auditor([auditor]):::actor --> audit
   hold{{"a segment the audit hasn't reached is never deleted"}}:::policy --> auditlog
-  walev[AlertTransition in the WAL, with a reference to its sample]:::planned -.-> auditp[gregoreo audit: copies the events, resolves each sample]:::planned
+  walev[decisions in the WAL, each with a reference to its sample]:::event -.-> auditp[gregoreo audit: copies the events, resolves each sample]:::planned
   auditp -.-> chunks[audit chunks, each with the hash of the one before]:::planned
   auditp -.->|progress as a fact| hold
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
@@ -332,6 +362,7 @@ the audit keeps them past retention.
 ```mermaid
 flowchart LR
   check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
+  check -. decided other than its record, DecisionMismatch .-> quarantined
   quarantined --> frozen{{"its open alerts stay open, frozen: nothing resolved"}}:::policy
   notifier[notifier] -. round ends failed, none open .-> failing[DeliveryFailing]:::event
   notifier --> restored[DeliveryRestored]:::event
@@ -376,7 +407,7 @@ flowchart LR
   replay --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
   finish --> live[live mode: the store may write from here on]:::aggregate
   live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
-  settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up → append CheckQuarantined"}}:::policy
+  settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up or did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> ha[HaConfigApplied, if the HA config changed]:::event
   ha --> config[ConfigApplied, if the identities changed or something must close]:::event
   config --> deliver[first delivery round and its fact; no roll, as live]:::command

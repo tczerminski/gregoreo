@@ -728,3 +728,54 @@ def test_duration_debounce_counts_samples_too():
     log = _one_series(check)
     _phases(check, log, (0, ABOVE), (10, ABOVE), (20, ABOVE))
     assert check.state(SeriesId(1)) == ThresholdState(ThresholdPhase.PENDING, 0, 3, 20)
+
+
+# --- The alert's transition and the recorded alert change ---------------------
+
+
+def test_transition_is_built_from_the_alert_change():
+    # Two groups, series firing and resolving in turn, waits both ways, then a
+    # drop. Every transition a sample causes has the AlertChanged of the same
+    # sample beside it, naming the same check, version, group, series and
+    # states; a drop's closing has none (it is derived, not recorded).
+    check = ThresholdCheck(
+        "cpu_high",
+        CPU,
+        threshold=0.9,
+        debounce=Samples(2),
+        resolve_debounce=Samples(2),
+        independent_by=("dc",),
+    )
+    log = Log()
+    entries = [
+        log.define(1, __name__="cpu", host="a", dc="x"),
+        log.define(2, __name__="cpu", host="b", dc="x"),
+        log.define(3, __name__="cpu", host="c", dc="y"),
+    ]
+    values = [1.0, 1.0, 0.1, 1.0, 0.1, 0.1, 1.0, 1.0, 0.1, 0.1]
+    for ts in range(len(values)):
+        for series_id, shift in ((1, 0), (2, 1), (3, 3)):
+            entries.append(log.sample(series_id, ts * 10, values[(ts + shift) % len(values)]))
+    entries.append(
+        log._entry(
+            SeriesDropped((SeriesId(1), SeriesId(2), SeriesId(3)), DropReason.TTL, "", 9_000)
+        )
+    )
+
+    from gregoreo.domain.checks import AlertChanged
+
+    seen = {Cause.SAMPLE: 0, Cause.SERIES_DROPPED: 0}
+    for entry in entries:
+        check.apply(entry)
+        sent = check.drain()
+        changes = [d for d in check.decided() if isinstance(d, AlertChanged)]
+        for t in sent:
+            seen[t.cause] += 1
+        assert [
+            (t.check, t.version, t.group, t.series_id, t.from_state, t.to_state)
+            for t in sent
+            if t.cause is Cause.SAMPLE
+        ] == [(a.check, a.version, a.group, a.series_id, a.from_state, a.to_state) for a in changes]
+    # Not vacuous: both groups fired and resolved by samples, and the drop closed one.
+    assert seen[Cause.SAMPLE] >= 4
+    assert seen[Cause.SERIES_DROPPED] >= 1

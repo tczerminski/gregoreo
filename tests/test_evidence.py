@@ -14,14 +14,18 @@ scanner would.
 import json
 import math
 import os
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import get_args
 
 import pytest
+from hypothesis import HealthCheck, event, given, settings
+from hypothesis import strategies as st
 
 from gregoreo import open_explorer
+from gregoreo.application import facts
 from gregoreo.application.evidence import (
     PENDING,
     Definitions,
@@ -40,6 +44,7 @@ from gregoreo.application.facts import (
     labels_object,
     number,
 )
+from gregoreo.application.live_shard import delta_text
 from gregoreo.config import Config
 from gregoreo.domain import (
     Delivered,
@@ -54,18 +59,20 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.audit import (
+    AuditEntry,
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     HaConfigEntry,
     OperatorDropEntry,
+    PhaseEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks import ThresholdCheck
+from gregoreo.domain.checks import Samples, ThresholdCheck
 from gregoreo.domain.checks.base import Cause
-from gregoreo.domain.episodes import ClosedBy, group_key
+from gregoreo.domain.episodes import ClosedBy, Position, group_key
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.shard_view import ShardView
 from gregoreo.infrastructure.audit_follower import AuditFollower
@@ -100,7 +107,9 @@ from tests.explain_store import (
     tenant,
     warm,
 )
-from tests.stores import open_disk_store
+from tests.hypothesis_profiles import examples
+from tests.page_tools import EVERY_KIND
+from tests.stores import audit_writes, open_disk_store
 
 
 @contextmanager
@@ -310,6 +319,85 @@ def test_the_positions_point_at_the_writes_that_hold_the_facts(data):
     for row in found["facts"] + found["deliveries"]:
         entry = by_place[(row["position"]["offset"], row["position"]["index"])]
         assert entry.lsn == row["lsn"]
+
+
+def _several_checks() -> list[ThresholdCheck]:
+    """Three checks on the one series: one fires at once, one waits two samples
+    either way, one has a lower threshold. A sample can move several of them,
+    and each move writes its lifecycle edge (PhaseEntry) before its alert's
+    transition."""
+    return [
+        ThresholdCheck("hot", TEMP, 0.9, independent_by=["host"]),
+        ThresholdCheck("slow", TEMP, 0.5, Samples(2), Samples(2), independent_by=["host"]),
+        warm(),
+    ]
+
+
+def _held(view: ShardView) -> list[tuple[AuditEntry, Position]]:
+    """Every entry the view holds, with its position: each check's own facts,
+    each episode's facts, and the timeline's."""
+    held = []
+    for name in view.checks():
+        held += zip(view.check_facts(name), view.check_positions(name), strict=True)
+        for episode in view.episodes(name):
+            held += zip(episode.facts, episode.positions, strict=True)
+    placed = view.timeline_positions(None, 10_000)
+    held += zip(view.timeline(None, 10_000), (Position(*p) for p in placed), strict=True)
+    return held
+
+
+@settings(
+    max_examples=examples(25),
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+@given(
+    st.lists(
+        st.lists(st.sampled_from([0.1, 0.6, 0.95]), min_size=1, max_size=6),
+        min_size=1,
+        max_size=5,
+    )
+)
+def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(batches):
+    """Random batches of one series under several checks: a batch's audit
+    write holds its samples' lifecycle edges and transitions, interleaved,
+    and its deliveries follow in writes of their own. Every entry the view
+    holds is, at its position, the entry the file holds there, read back
+    write by write without the view's reader; a delivery held on its own is
+    one of its round's deliveries there. So an index counts the lifecycle
+    edges a page never shows."""
+    with tempfile.TemporaryDirectory() as directory:
+        data = Path(directory) / "data"
+        with open_disk_store(data, _several_checks(), Receipts(), lambda: WALL) as store:
+            t = 0
+            for values in batches:
+                samples = []
+                for value in values:
+                    t += 1_000
+                    samples.append((A, t, value))
+                assert not store.append_batch(samples).rejected
+        writes = audit_writes(data)
+        with explored(data) as explorer:
+            view = explorer.view
+            held = _held(view)
+            delivered = [
+                (entry, position)
+                for name in view.checks()
+                for episode in view.episodes(name)
+                for entry, position in zip(
+                    episode.deliveries, episode.delivery_positions, strict=True
+                )
+            ]
+    assert held
+    for entry, position in held:
+        written = writes[position.offset]
+        assert written[position.index] == entry, (position, entry)
+        if any(isinstance(e, PhaseEntry) for e in written[: position.index]):
+            event("a held entry after a lifecycle edge in its write")
+    for entry, position in delivered:
+        written = writes[position.offset][position.index]
+        assert isinstance(written, DeliveredEntry) and written.lsn == entry.lsn
+        assert set(entry.delivered.deliveries) <= set(written.delivered.deliveries)
 
 
 # Definitions: by identity, from a config only when it hashes to that identity.
@@ -635,6 +723,45 @@ def test_causes_are_one_closed_vocabulary():
     assert closings == {"sample": "sample", "drop": "series_dropped", "removed": "removed"}
     with pytest.raises(KeyError):
         cause_of_closing("config")  # type: ignore[arg-type]
+
+
+def test_every_audit_entry_kind_is_a_fact_row_or_named_as_none():
+    """Each member of the AuditEntry union has a fact row (`fact`) or is in
+    facts.py's one set of kinds that are not fact rows, NOT_FACT_ROWS. A
+    series' lifecycle edge (PhaseEntry) is in it: edges come at sample rate,
+    and pages show a lifecycle from its fold, not as rows. EVERY_KIND holds
+    an entry of every other kind, and each has a row with a kind word of
+    its own. So a kind added to the union fails here until it gets a row
+    (and its place in EVERY_KIND) or is excluded by name."""
+    union = set(get_args(AuditEntry.__value__))
+    excluded = getattr(facts, "NOT_FACT_ROWS", None)
+    assert excluded is not None, "facts.py names no set of kinds that are not fact rows"
+    assert PhaseEntry in excluded
+    assert set(excluded) <= union, set(excluded) - union
+    held = {type(entry) for entry in EVERY_KIND}
+    assert union - set(excluded) <= held, union - set(excluded) - held
+    words: dict[type, str] = {}
+    for entry in EVERY_KIND:
+        row = fact(entry)
+        assert row["lsn"] == entry.lsn
+        assert words.setdefault(type(entry), row["kind"]) == row["kind"]
+    assert len(set(words.values())) == len(words), words
+
+
+def test_the_default_live_delta_has_one_row_for_every_entry_but_a_lifecycle_edge():
+    """`NOT_FACT_ROWS` is exactly {PhaseEntry}: a new exclusion is a decision
+    (a kind that leaves the live delta is a kind a page never shows as a
+    row), taken here on purpose, not by adding a type to the set. The check
+    is on the rendered delta, not on the set alone: over EVERY_KIND (an entry
+    of every other kind) `delta_text` writes one row per entry, so a kind
+    that vanished from the delta, as a transition would if it were added to
+    the set, leaves a line missing."""
+    assert {PhaseEntry} == facts.NOT_FACT_ROWS
+    rows = [((i, 0), entry) for i, entry in enumerate(EVERY_KIND)]
+    text = delta_text(ShardView(), rows)
+    lines = text.split("\n")
+    assert len(lines) == len(EVERY_KIND)
+    assert [json.loads(line)["lsn"] for line in lines] == [e.lsn for e in EVERY_KIND]
 
 
 def test_number_is_a_number_unless_json_has_none():

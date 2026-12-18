@@ -5,46 +5,43 @@ import struct
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import Enum
 from typing import Protocol, runtime_checkable
 
+from gregoreo.domain.checks.batch import CheckBatch
+from gregoreo.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.domain.checks.kinds import (
+    CAUSE_CODE,
+    CODE_CAUSE,
+    CODE_STATE,
+    STATE_CODE,
+    Cause,
+    CheckState,
+)
 from gregoreo.domain.events import Recorded, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.projection import Projection
 from gregoreo.domain.series import Sample, SeriesId
 
-
-class CheckState(Enum):
-    OK = "ok"
-    PENDING = "pending"
-    FIRING = "firing"
-
-
-# Explicit codes, not the enum's order or values: renaming or reordering a
-# state in code must not change what a stored snapshot means. (The log has
-# its own table for its records, infrastructure/event_log.py; a snapshot's
-# check state is encoded here, in the domain, next to the states it holds.)
-STATE_CODE = {CheckState.OK: 0, CheckState.PENDING: 1, CheckState.FIRING: 2}
-CODE_STATE = {code: state for state, code in STATE_CODE.items()}
-
-
-class Cause(Enum):
-    """What decided an alert transition: the record at its LSN (docs/adr/0030).
-
-    SAMPLE: a sample moved a series. CONFIG: a config announced where a new
-    check's alert stands. SERIES_DROPPED: the last firing series of the
-    alert was dropped.
-    """
-
-    SAMPLE = "sample"
-    CONFIG = "config"
-    SERIES_DROPPED = "series_dropped"
-
-
-# Explicit codes for the same reason as STATE_CODE: a stored pending
-# notification must keep its meaning when a member is renamed or reordered.
-CAUSE_CODE = {Cause.SAMPLE: 0, Cause.CONFIG: 1, Cause.SERIES_DROPPED: 2}
-CODE_CAUSE = {code: cause for cause, code in CAUSE_CODE.items()}
+__all__ = [
+    # Defined in kinds.py and decisions.py, re-exported here: every module
+    # that imported them from base keeps working.
+    "CAUSE_CODE",
+    "CODE_CAUSE",
+    "CODE_STATE",
+    "STATE_CODE",
+    "AlertChanged",
+    "AlertState",
+    "AlertTransition",
+    "Cause",
+    "Check",
+    "CheckRemoved",
+    "CheckState",
+    "MalformedState",
+    "Notification",
+    "SeriesCheck",
+    "SeriesState",
+    "finite_threshold",
+]
 
 
 class MalformedState(ValueError):
@@ -206,6 +203,16 @@ class Check(Projection, Protocol):
 
     def drain(self) -> list[AlertTransition]: ...
 
+    def decided(self) -> list[Decision]:
+        """The decisions as the log records them, since the last call (the store's
+        to take after each record it applies: a second outbox, see SeriesCheck)."""
+        ...
+
+    def batch(self) -> CheckBatch:
+        """A batch's decisions before its samples are durable, the check left as
+        it was: `define`, `decide`, `undo` (see CheckBatch)."""
+        ...
+
     def alerts(self) -> list[AlertState]:
         """Every alert (group) the check has a series in, and its state now, by group."""
         ...
@@ -270,6 +277,11 @@ class SeriesCheck[S: SeriesState](ABC):
         # with the series', in every snapshot) or this.
         self._firing: dict[Labels, int] = {}
         self._outbox: list[AlertTransition] = []
+        # The decisions as the log records them, drained by `decided()`. A
+        # second outbox, not the first one widened: `drain()` feeds the
+        # notifier and its callers expect transitions only; the two are
+        # taken by different consumers at different times.
+        self._decided: list[Decision] = []
 
     @property
     def independent_by(self) -> tuple[str, ...]:
@@ -295,6 +307,8 @@ class SeriesCheck[S: SeriesState](ABC):
         type lists all of them.
         """
 
+    _version: str | None = None  # SeriesCheck.version's, set at the first read
+
     @property
     def version(self) -> str:
         # Why a hash of the built check's parameters, options were: (a) a
@@ -304,8 +318,22 @@ class SeriesCheck[S: SeriesState](ABC):
         # which is forgotten exactly when it matters; (c) this. Sorted keys
         # and fixed separators make the JSON canonical; 16 hex chars (64
         # bits) is plenty to tell versions of one named check apart.
-        canonical = json.dumps(self.definition(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        #
+        # Cached: the definition is fixed when the check is built (its name,
+        # matcher and parameters; the evaluation-semantics number belongs to
+        # the release, constant within a process), so the version is too.
+        # Computed per read it cost a json.dumps and a SHA-256, about 4 µs,
+        # and the write path read it about 3K + 2R times per sample (K checks
+        # configured, R routed). A check that could change after it is built
+        # would need this computed again, or its old version kept. At the
+        # first read, not in __init__: a subclass's definition() may read
+        # attributes it sets after calling the base's __init__. Not
+        # functools.cached_property: checks import only pure modules, and an
+        # attribute does the same.
+        if self._version is None:
+            canonical = json.dumps(self.definition(), sort_keys=True, separators=(",", ":"))
+            self._version = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return self._version
 
     @property
     def identity(self) -> str:
@@ -336,6 +364,21 @@ class SeriesCheck[S: SeriesState](ABC):
     @abstractmethod
     def evaluate(self, current: S, sample: Sample) -> S: ...
 
+    def phase_change(
+        self, series_id: SeriesId, before: S, after: S | None, sample: Sample | None
+    ) -> SeriesPhaseChanged | None:
+        """The lifecycle edge a sample (`after` its state) or a drop (`after`
+        and `sample` None) made a series take, or None.
+
+        Not abstract: ThresholdCheck, the one check type, overrides it.
+        Options were an abstract method every check type must write (a
+        two-state type would invent phases it doesn't have) or this default.
+        Cost: a type that keeps it can't record an alert change either. The
+        log holds one only right after a phase change crossing FIRING, so
+        the encoder refuses its sample (docs/adr/0049).
+        """
+        return None
+
     def observes(self, labels: Labels) -> bool:
         """Whether this check tracks a series with these labels (see Observer)."""
         # The one place a check's selection is defined: apply uses it to start
@@ -356,32 +399,25 @@ class SeriesCheck[S: SeriesState](ABC):
                 # Still checked, although the store routes only tracked series
                 # here: a check must give the same answer when fed the whole
                 # log by anyone (a test, a tool), routing is only an optimization.
-                if math.isnan(sample.value):
-                    # NaN says nothing about any threshold: the same as no
-                    # sample. Prometheus uses NaN as a staleness marker, and
-                    # treating it as "below" would resolve alerts on no data.
-                    return
-                before = self._states[series_id]
-                after = self.evaluate(before, sample)
-                self._states[series_id] = after
-                was, now = before.state is CheckState.FIRING, after.state is CheckState.FIRING
-                if was is now:
-                    return  # OK <-> PENDING, or still firing: the alert can't change
                 group = self._groups[series_id]
-                count = self._firing[group]
-                self._firing[group] = count + (1 if now else -1)
-                # Only the first series in and the last one out move the alert.
-                if count == (0 if now else 1):
+                after, firing, decisions = self._decide(
+                    series_id, group, self._states[series_id], self._firing[group], sample
+                )
+                self._states[series_id], self._firing[group] = after, firing
+                self._decided.extend(decisions)
+                if decisions and isinstance(alert := decisions[-1], AlertChanged):
+                    # What the notifier gets is built from the decision, so
+                    # the two can't disagree on the check, group or states.
                     self._outbox.append(
                         AlertTransition(
-                            self.name,
-                            self.version,
-                            group,
-                            CheckState.FIRING if was else CheckState.OK,
-                            CheckState.FIRING if now else CheckState.OK,
+                            alert.check,
+                            alert.version,
+                            alert.group,
+                            alert.from_state,
+                            alert.to_state,
                             entry.lsn,
                             sample.timestamp,
-                            series_id,
+                            alert.series_id,
                             self._labels[series_id],
                             sample.value,
                             Cause.SAMPLE,
@@ -396,8 +432,8 @@ class SeriesCheck[S: SeriesState](ABC):
                 #
                 # The order closings are emitted in here is not the order
                 # they go out in: the store sorts every decision by (LSN,
-                # closings first, identity, group) before delivery (_order
-                # in application/store.py), as it must for decisions of
+                # closings first, identity, group) before delivery (delivery_order
+                # in application/delivery.py), as it must for decisions of
                 # several checks at one LSN anyway. Options were emitting by
                 # group here too (a second order to keep in step with the
                 # store's) or leaving delivery order to the one place that
@@ -410,6 +446,11 @@ class SeriesCheck[S: SeriesState](ABC):
                     labels = self._labels.pop(series_id)
                     state = self._states.pop(series_id)
                     group = self._groups.pop(series_id)
+                    # Each dropped series ends its lifecycle, in ID order. No
+                    # AlertChanged: the drop's alert closing below stays a
+                    # derived AlertTransition (the drop is the fact).
+                    if closing := self.phase_change(series_id, state, None, None):
+                        self._decided.append(closing)
                     if state.state is CheckState.FIRING:
                         self._firing[group] -= 1
                         if self._firing[group] == 0:
@@ -438,8 +479,57 @@ class SeriesCheck[S: SeriesState](ABC):
             # Anything else (series this check doesn't track, event types it
             # doesn't know) is none of its business.
 
+    def _decide(
+        self, series_id: SeriesId, group: Labels, before: S, firing: int, sample: Sample
+    ) -> tuple[S, int, list[Decision]]:
+        """One sample's step: (state, group's firing count, sample) -> (state,
+        firing count, decisions). Pure: it reads only its arguments and the
+        definition, and changes nothing.
+
+        The one place a sample is decided. `apply` stores what it returns;
+        a CheckBatch keeps it in its overlay. Options were a second copy of
+        this logic in the batch (two places that could drift) or this step
+        both call (chosen), so a tentative decision is the applied one.
+        """
+        if math.isnan(sample.value):
+            # NaN says nothing about any threshold: the same as no sample.
+            # Prometheus uses NaN as a staleness marker, and treating it as
+            # "below" would resolve alerts on no data.
+            return before, firing, []
+        after = self.evaluate(before, sample)
+        # The phase change first, then the alert change it caused: one
+        # canonical order, so a replay decides the same list.
+        change = self.phase_change(series_id, before, after, sample)
+        decisions: list[Decision] = [change] if change else []
+        was, now = before.state is CheckState.FIRING, after.state is CheckState.FIRING
+        if was is now:
+            return after, firing, decisions  # OK <-> PENDING, or still firing
+        # Only the first series in and the last one out move the alert.
+        if firing == (0 if now else 1):
+            decisions.append(
+                AlertChanged(
+                    self.name,
+                    self.version,
+                    group,
+                    series_id,
+                    CheckState.FIRING if was else CheckState.OK,
+                    CheckState.FIRING if now else CheckState.OK,
+                )
+            )
+        return after, firing + (1 if now else -1), decisions
+
+    def batch(self) -> CheckBatch[S]:
+        """Decides a batch's samples before they are durable, without
+        changing this check (see CheckBatch)."""
+        return CheckBatch(self)
+
     def drain(self) -> list[AlertTransition]:
         decided, self._outbox = self._outbox, []
+        return decided
+
+    def decided(self) -> list[Decision]:
+        """The decisions since the last call, in the order they were made."""
+        decided, self._decided = self._decided, []
         return decided
 
     def alerts(self) -> list[AlertState]:

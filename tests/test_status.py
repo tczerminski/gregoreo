@@ -556,4 +556,6 @@ def test_the_store_says_a_batch_is_durable_before_its_round():
     store = _store(MemoryMedium(), [BuggyCheck()], Watching())
     store.on_durable(seen.append)
     [lsn] = store.append_batch([_sample("a", 1, 1.0)]).lsns  # fires: one notify
-    assert told == [("notify", [lsn])]
+    # Durable through the sample's decisions, which follow it in its record.
+    [(call, [durable])] = told
+    assert call == "notify" and durable > lsn
