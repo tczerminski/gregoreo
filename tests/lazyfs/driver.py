@@ -286,6 +286,19 @@ class LazyFS:
             '[cache.simple]\ncustom_size="512mb"\nblocks_per_page=1\n'
             f'[filesystem]\nlog_all_operations=false\nlogfile="{work / "lazyfs.log"}"\n'
         )
+        # The config path LazyFS is given must never contain "-o". main.cpp
+        # (pinned commit 3edad01) tests the argument after `--config-path`
+        # with strcasestr(arg, "-o"), takes a match for the next FUSE option,
+        # and falls back to the relative config/default.toml, which aborts
+        # the start (-6). Any work directory with "-o" in its name, in any
+        # case, trips it; mkdtemp's suffix starts with "o" in 1 of 37 cases
+        # per directory, about 10% of CI runs (calculated, not measured:
+        # 1 - (36/37)^4 over the 4 directories of a job). The option was a
+        # config file at a fixed path (a second place to keep clean).
+        # Decided: start LazyFS in the work directory and pass
+        # the bare name `lazyfs.toml`; main.cpp parses the config before it
+        # mounts or daemonises, so the working directory is the only thing
+        # it needs. Every other path it gets is absolute, as `work` is.
         # LazyFS aborts on unmount ("terminate called without an active
         # exception", a thread it doesn't join): harmless, but no core file.
         # Its stderr goes to a file, read only when the mount fails: a pipe
@@ -293,11 +306,12 @@ class LazyFS:
         stderr = work / "lazyfs.stderr"
         with open(stderr, "wb") as sink:
             self._process = subprocess.Popen(
-                [LAZYFS, str(self.mount), "--config-path", str(config)]
+                [LAZYFS, str(self.mount), "--config-path", config.name]
                 + ["-o", "allow_other", "-o", "modules=subdir", "-o", f"subdir={root}"]
                 + ["-s", "-f"],
                 stdout=subprocess.DEVNULL,
                 stderr=sink,
+                cwd=work,
                 preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)),
             )
         first = not LazyFS._mounted_before
