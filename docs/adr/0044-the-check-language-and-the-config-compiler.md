@@ -2,6 +2,8 @@
 
 - Status: Accepted as direction; every part planned. Only the one check
   type it builds on is implemented ([0043](0043-one-check-type.md)).
+  Amended by [0065](0065-one-directory-per-process.md): adapters live at
+  `gregoreo/<process>/adapters/<name>/` (Decision 7).
 - Date: 2026-12-13
 - Builds on: [0043](0043-one-check-type.md) (one check type, the phase
   machine every check ends in)

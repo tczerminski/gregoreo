@@ -5,7 +5,9 @@
   read); amended 2026-12-13: `serve` is now `ingest`, and the split goes
   down to the data structures (planned); amended 2026-12-14: the query
   process exists, and explains alerts
-  ([0045](0045-query-process-and-explain.md)); PromQL is still planned
+  ([0045](0045-query-process-and-explain.md)); PromQL is still planned;
+  amended by [0065](0065-one-directory-per-process.md): `deliver` exists, minimal, and follows the
+  audit into a journal
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)

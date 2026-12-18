@@ -1,6 +1,7 @@
 # 48. Domain-driven design: one language, a pure domain, facts as events
 
-- Status: Accepted
+- Status: Accepted; amended by [0065](0065-one-directory-per-process.md) (one directory per process,
+  held by an architecture test)
 - Date: 2026-12-14
 - Records: the practice the code has followed since ADR 0001; it adds no new
   mechanism

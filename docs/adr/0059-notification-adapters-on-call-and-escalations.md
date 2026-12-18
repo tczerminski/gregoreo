@@ -1,6 +1,6 @@
 # 59. Notification adapters, on-call schedules, overrides and escalations
 
-- Status: Accepted (direction; not implemented yet); amended by [0063](0063-on-call-lines-and-their-invariants.md) (lines, invariants, acknowledgement)
+- Status: Accepted (direction; not implemented yet); amended by [0063](0063-on-call-lines-and-their-invariants.md) (lines, invariants, acknowledgement); amended by [0065](0065-one-directory-per-process.md) (adapters at `gregoreo/deliver/adapters/<name>/`; `deliver` exists, with a journal)
 - Date: 2026-12-17
 - Builds on: [0032](0032-serve-and-query-are-separate-processes.md)
   (`deliver` is its own process and owns delivery; adapter dependencies
