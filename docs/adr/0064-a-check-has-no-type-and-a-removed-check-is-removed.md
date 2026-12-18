@@ -1,0 +1,67 @@
+# 64. A check has no type, and a check no version of which runs is "removed"
+
+- Status: Accepted (to be implemented together with checks submitted as
+  facts)
+- Date: 2026-12-18
+- Amends: [0043](0043-one-check-type.md) (the name of the one kind of
+  check), [0048](0048-domain-driven-design.md) (one language)
+
+## Context
+
+A UI prototype on target data drew each check's definition as the
+pipeline it runs. Two words in the model showed up wrong on screen, and
+one gap in the model showed up too.
+
+- **"threshold check".** ADR 0043 left one kind of check. Even so, the
+  code still calls it `ThresholdCheck`, with `ThresholdPhase` and
+  `ThresholdState`, and every definition carries `"type": "threshold"`.
+  Code reading a definition checks `type != "threshold"`, a branch that
+  can never be taken (`board.py`, `marbles.py`). On screen, "threshold
+  check" suggests there are other kinds.
+- **"dead" and "removed".** `removed` is said of an identity, a version
+  that a config dropped (`CheckRemoved`). `dead` is said of a name: no
+  version of it runs any more. An operator sees one event, a check
+  taken away, under two words. "dead" also reads as a failure, when it
+  was a deliberate removal.
+- **No comparison direction.** A check fires only above its threshold.
+  "A certificate expires in under 14 days" and "the heartbeat has been
+  silent for over 5 minutes, measured as the age of its last sample"
+  could be expressed only through made-up metrics.
+
+## Options
+
+1. Keep the names. No change, but every page and doc goes on carrying
+   the noise.
+2. Rename in the UI only. The UI and the code would then speak
+   different languages, which breaks ADR 0048.
+3. **Rename in the code, the formats, the glossary and the UI together,
+   when definitions change format anyway (chosen).**
+
+## Decision
+
+- **A check is a "check".** `ThresholdCheck` becomes `Check`,
+  `ThresholdPhase` becomes `Phase`, and `ThresholdState` becomes
+  `CheckState`. The canonical definition carries no `type`, and
+  "threshold" names only the value compared. The UI never shows a
+  check's kind.
+- **A check no version of which runs is `removed`.** The name's state
+  takes the word its identities already use. `dead` leaves the code,
+  the glossary and the page. Once checks are submitted as facts, a
+  removal is an explicit command with a time, not an absence from the
+  newest config, so the state follows an event, not a gap.
+- **Both changes land with checks submitted as facts.** That change
+  writes a new definition format and refuses old data directories. So
+  dropping `type` costs no compatibility, and it changes the check's
+  version hash once, along with every other definition.
+- **A comparison direction is an open question, not decided here.** It
+  goes to the check language's standard (ADR 0057) as an issue: either
+  a direction on the threshold, or an operator that negates the series.
+
+## Consequences
+
+- A rename across the domain, the application, the pages, the glossary
+  and the docs, in one change, with the gates.
+- The identity hash of every check changes once, which is already the
+  case for the new definition format.
+- The UI's state words for a check become `live`, `quarantined` and
+  `removed`, each with one icon.

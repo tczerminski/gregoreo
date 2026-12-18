@@ -59,3 +59,5 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0058 | [ext4 is the recommended filesystem: many small synced appends, no parallel writes](0058-ext4-is-the-recommended-filesystem.md) | Accepted |
 | 0059 | [Notification adapters, on-call schedules, overrides and escalations](0059-notification-adapters-on-call-and-escalations.md) | Accepted (direction; not implemented yet) |
 | 0060 | [A browser replay demo on GitHub Pages](0060-browser-replay-demo-on-github-pages.md) | Accepted (direction; not implemented yet) |
+| 0063 | [On-call lines: several people on call at once, one person per line](0063-on-call-lines-and-their-invariants.md) | Accepted (direction; not implemented yet); amends 0059 |
+| 0064 | [A check has no type, and a check no version of which runs is "removed"](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) | Accepted (with checks submitted as facts); amends 0043 |
