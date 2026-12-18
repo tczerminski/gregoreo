@@ -33,6 +33,7 @@ from gregoreo.application.page_parts import (
     Assets,
     alert_href,
     as_of_header,
+    badge,
     check_href,
     document,
     group_text,
@@ -227,8 +228,14 @@ def episode_page(
         if evidence["group"]
         else []
     )
+    # A quarantine holding the episode now is its check's state (the check
+    # axis), so its marker stands by the check's crumb, not beside the
+    # alert's state in the h1: an alert is ok or firing, nothing else.
+    held = evidence["quarantined_since"]
+    under = held is not None and held["until"] is None
     heading = path(
-        f'<a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>',
+        f'<a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>'
+        f"{badge('quarantined') if under else ''}",
         *group,
         current=time_html(opened["at"], opened["clock"]) + episode_badges(evidence),
     )

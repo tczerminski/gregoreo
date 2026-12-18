@@ -327,10 +327,12 @@ def told_html(notified: bool) -> str:
 
 def open_alerts(alerts: Sequence[Json], newest: int | None = None) -> str:
     """The open alerts, oldest first (the first is often the cause): each
-    firing, with quarantined beside it while its check's quarantine holds it
-    (an alert is ok or firing, never anything else: the quarantine is its
-    check's state); its value against its threshold; since when, and how
-    long it has fired up to `newest`; and whether anyone was told."""
+    firing (an alert is ok or firing, never anything else), with
+    quarantined beside its check's name while its check's quarantine holds
+    it (the quarantine is the check's state, on the check axis, so it
+    stands by the check, not in the alert's state cell); its value against
+    its threshold; since when, and how long it has fired up to `newest`;
+    and whether anyone was told."""
     rows = []
     for alert in alerts:
         opened = alert["opened"]
@@ -339,9 +341,9 @@ def open_alerts(alerts: Sequence[Json], newest: int | None = None) -> str:
             f'<li class="row" data-notified="{"yes" if alert["notified"] else "no"}"'
             f' data-state="firing" data-key="a-{esc(href)}" title="{esc(alert["identity"])}">'
             f'<div class="name"><a href="{esc(href)}">{esc(alert["check"])}'
-            f" · {esc(screen_text(group_text(alert['group'])))}</a></div>"
-            f'<div class="state">{badge("firing")}'
+            f" · {esc(screen_text(group_text(alert['group'])))}</a>"
             f"{badge('quarantined') if alert['quarantined'] else ''}</div>"
+            f'<div class="state">{badge("firing")}</div>'
             f'<div class="value">{esc(_value_text(opened, alert["threshold"]))}</div>'
             f'<div class="since">{time_html(opened["at"], opened["clock"])}'
             f" {firing_html(opened, None, newest)}</div>"

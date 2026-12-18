@@ -178,18 +178,15 @@ def _series_rows(check: Json, newest: int, number: int, href: str) -> str:
     )
 
 
-def _episode(check: Json, e: Json, quarantined: bool, owed: bool, newest: int | None) -> str:
-    """One episode: its state (firing, with quarantined beside it while its
-    check is quarantined, or closed with its cause), its series, when it
+def _episode(check: Json, e: Json, owed: bool, newest: int | None) -> str:
+    """One episode: its state (firing, or closed with its cause; a
+    quarantine is the check's state, said by the page's h1), its series, when it
     opened, how long it fired (else, on the wall clock, its LSNs), and ✗
     while a decision of it is owed (`owed`: the view's count, open and
     closed episodes alike)."""
     opened, closed = e["opened"], e["closed"]
     href = alert_href(check["name"], e["group_key"], opened["lsn"])
-    if closed is None:
-        state = badge("firing") + (badge("quarantined") if quarantined else "")
-    else:
-        state = badge("closed", cause=closed["cause"])
+    state = badge("firing") if closed is None else badge("closed", cause=closed["cause"])
     lasted = firing_html(opened, closed, newest) or (
         "" if closed is None else esc(f"LSN {opened['lsn']} to {closed['lsn']}")
     )
@@ -230,10 +227,9 @@ def _episodes(
     decided in. Why one order across series and not each series' run: the
     list then reads as time, newest first, and a page boundary falls at one
     place; a series' run gives way where another's closing falls between."""
-    quarantined = check["section"] == "quarantined"
 
     def row(e: Json) -> str:
-        return _episode(check, e, quarantined, (e["group_key"], e["opened"]["lsn"]) in owed, newest)
+        return _episode(check, e, (e["group_key"], e["opened"]["lsn"]) in owed, newest)
 
     every = [e for e in check["episodes"] if e["closed"] is None] + sorted(
         (e for e in check["episodes"] if e["closed"] is not None),

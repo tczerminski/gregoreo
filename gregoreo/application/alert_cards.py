@@ -27,15 +27,14 @@ from gregoreo.application.svg import esc
 
 
 def episode_badges(evidence: Json) -> str:
-    """The episode's badges: firing while open (quarantined beside it while a
-    quarantine holds it now: the check's state, on the check axis), or
-    closed with its cause (`closed · series_dropped`). Never ok: ok is a
-    series' phase and a check's state, and a closed alert is neither."""
+    """The episode's badges: firing while open, or closed with its cause
+    (`closed · series_dropped`). Never ok: ok is a series' phase and a
+    check's state, and a closed alert is neither. Never quarantined: that
+    is the check's state, on the check axis, said by the check's crumb
+    (alert_page.py)."""
     closed = evidence["closed"]
     if closed is None:
-        held = evidence["quarantined_since"]
-        under = held is not None and held["until"] is None
-        return badge("firing") + (badge("quarantined") if under else "")
+        return badge("firing")
     return badge("closed", cause=closed["cause"])
 
 

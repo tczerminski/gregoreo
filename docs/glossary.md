@@ -223,8 +223,8 @@ state of a check as the pages show it: `live` (a config runs it),
 `quarantined` (a *quarantine* holds its identity: nothing decides for it),
 `dead` (a *dead check*), and `removed` for a version a config dropped
 (`CheckRemoved`). An open alert of a `quarantined` check stays `firing`,
-with a `quarantined` marker beside it: the quarantine is the check's
-state, not the alert's. `quarantined` is filled yellow, the palette's
+with a `quarantined` marker beside its check's name, never beside the
+alert's state: the quarantine is the check's state, not the alert's. `quarantined` is filled yellow, the palette's
 quarantine-only colour; `removed` and `dead` are muted. The check page's
 badge says `quarantined`, `dead`, `firing` with its count, or `ok`.
 → `domain/shard_view.py` (`Section`), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)

@@ -1005,8 +1005,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 - **You might expect:** an alert a quarantine holds to show a state of its
   own ("frozen"), and a closed episode to show "resolved", or ok in green.
-- **What happens:** the alert's badge is `firing`, with a yellow
-  `quarantined` badge beside it; `/status` counts it as "1 open alert
+- **What happens:** the alert's badge is `firing`, and a yellow
+  `quarantined` badge stands beside its check's name (the open-alert row's
+  name cell, the alert page's crumb to the check); `/status` counts it as "1 open alert
   quarantined", and its evidence says `quarantined_since`. A closed
   episode's badge is a muted outline, `closed · <cause>` (`sample`,
   `series_dropped` or `removed`), whatever closed it.

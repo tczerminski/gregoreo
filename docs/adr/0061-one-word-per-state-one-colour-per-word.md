@@ -64,8 +64,13 @@ values), on one of three axes:
 | alert and episode | `ok`, `firing` (an alert is never pending); a closed episode `closed` with its cause | `CheckState`, `closed_by` |
 | check | `live`, `quarantined`, `dead`, and `removed` for a version | `Section`, `CheckRemoved` |
 
-- An alert of a quarantined check is `firing`, with a `quarantined` badge
-  beside it: the quarantine is on the check axis. The `/status` impact
+- An alert of a quarantined check is `firing`, and its `quarantined`
+  badge stands beside the check's name, never beside the alert's state:
+  the quarantine is on the check axis. The status page's open-alert row
+  has it in the name cell (in the state cell, `firing quarantined` ran
+  past the cell's 8em at 720 and 1440 px), the alert page in the path's
+  crumb to the check, the check page in its h1; an episode's item, the
+  alert page's h1 and its status card say `firing` alone. The `/status` impact
   says "2 open alerts quarantined"; the evidence's derived claim is
   `quarantined_since`; `gregoreo explain` says `quarantined since LSN …`.
   Nothing is deployed, so the renamed field keeps no old reader (ADR 0042).
