@@ -1948,12 +1948,15 @@ test here, and to the Rust port, which is tested against this version.
 - **What happens:** LazyFS (pinned commit 3edad01) applies
   `strcasestr(arg, "-o")` to the argument after `--config-path`, takes a
   match for a FUSE option, and falls back to the relative
-  `config/default.toml`, then aborts with -6. A suffix starting with "o" in
-  `lazyfs-<suffix>` (1 in 37 per directory) failed about 10% of CI runs of
-  the `lazyfs` job, with a different directory every time.
+  `config/default.toml`, then aborts with -6. The match ignores case
+  (`-O`) and can be anywhere in the path, for example in a `TMPDIR`. A
+  suffix starting with "o" in `lazyfs-<suffix>` (1 in 37 per directory)
+  trips it: about 10% of runs of the `lazyfs` job, calculated as
+  1 - (36/37)^4 over the 4 directories of a job, not measured. A different
+  test fails each time.
 - **The fix:** the driver starts LazyFS with the work directory as its
-  working directory and passes the bare `lazyfs.toml`, and its directories
-  are made with the prefix `lazyfs_`. A test names a work directory
-  `lazyfs-o0000000` and checks the argument for every first character of a
-  suffix.
+  working directory and passes the bare `lazyfs.toml`, so the argument
+  never depends on a directory name. A test names a work directory
+  `lazyfs-o0000000` and checks that the working directory plus the argument
+  resolve to the config written.
 - **Where:** `tests/lazyfs/driver.py`; `tests/test_lazyfs_driver.py`.
