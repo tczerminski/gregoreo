@@ -166,7 +166,10 @@ back its sample's entry starts: the decision's cause is its own LSN minus
 `BACK` (`Recorded.cause`). An offset, not the sample's LSN, so the entry
 stays small (u16) and still names its sample when read alone, as a `.col`
 reads it. Never 0; the record decoder refuses one that does not land on
-the nearest sample before it. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+the nearest sample before it. The *trigger* of a decision's *cause*, the
+one-cause case of ADR 0067, unchanged; context roles, where a kind has
+them, follow it. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Backlog (compaction).** The closed segments, older than the newest closed
 one, that are still `.seg`: waiting to be compacted, oldest first. Normal
@@ -313,12 +316,33 @@ a config no longer lists, at the LSN of that `ConfigApplied`. A receiver
 closes whatever it holds open for it. A check added back later is a new
 check. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
+**Cause (`causes`; `Cause`, `cause` in answers).** What caused a *fact*:
+one *signature* tag from the closed list its kind declares, and one
+ordered tuple of 0..n LSNs of earlier facts, its *roles*: the *trigger*
+first, then the *context*. Exactly one per fact, the one that obtained,
+never alternatives; an empty signature makes a *root fact*. Every cause
+LSN is smaller than the fact's and names a fact of the kind its role
+requires, or the fact is refused; below the retention floor it is
+"beyond retention", not corruption. Not a cause: evidence (the debounce
+window), the definition in force (`check@version`), actors. A
+non-occurrence has no LSN: it is a *derived claim* over the interval
+between the trigger and a context fact. Today's uses of the word are
+parts of one cause, their code names kept: the `Cause` enum (`sample`,
+`config`, `series_dropped`) and `closed_by` are signature tags, which
+the answers' `cause` key carries; `Recorded.cause` and `BACK` are the
+trigger; `QuarantineCause` is the readable copy of a trigger the audit
+does not hold. The audit copies, one hop, each cited fact whose kind it
+does not hold (a sample, a wall-clock tick).
+→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+
 **Clock (of a stream, planned; `"clock"` in evidence).** Which time a
 *stream* of the check language runs on: `data` (sample timestamps and the
 watermark) or `wall` (wall-clock ticks). Both are made of facts; no check
 reads a clock. An operator never mixes the two. → [docs/check-language.md](check-language.md), Section 5
 
-**Closed by (`closed_by`; `cause` in answers).** What closed an episode:
+**Closed by (`closed_by`; `cause` in answers).** The *signature* tag of an
+episode's closing ([ADR 0067](adr/0067-facts-form-a-causal-dag.md); the
+code name stays). What closed an episode:
 the sample that moved its last firing series back to OK (`sample`), the
 drop of that series (`drop`, shown as the cause `series_dropped`), or the
 removal of the check (`removed`). The answers carry it in the one cause
@@ -426,6 +450,13 @@ Definitions have two targets: the *canonical validator* and the
 compiler. A case is required once
 every operator it names is implemented. → [docs/check-language.md](check-language.md), Section 18;
 [ADR 0057](adr/0057-the-check-language-standard.md)
+
+**Context (of a cause).** The *roles* of a *cause* after its *trigger*:
+earlier facts, known when the effect was decided, that put the aggregate
+in the state from which the trigger could act (the notification an
+escalation awaited, an override in force). Each further back than the
+trigger, a fixed u64 distance back on the wire. Not the *relation*
+`"context"` of an episode's fact. → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Contribution (planned).** In continuous aggregation, one series' latest
 value inside an aggregate, with its timestamp. A new sample replaces it;
@@ -683,7 +714,7 @@ same. Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
 
 **Evidence (the evidence contract).** An episode explained from its facts,
 as JSON: what opened and closed it (each decision with its `cause` and
-`inputs`), every fact joined to it with its *role* and position, its
+`inputs`), every fact joined to it with its *relation* and position, its
 deliveries, the `definitions` of every identity it names, and its
 *derived claims*. The one shape `gregoreo explain`, `query`'s API and page,
 and the planned MCP server all show, and the shape every future check
@@ -731,11 +762,15 @@ check's identity. A text syntax, if one comes, compiles to it.
 → [docs/check-language.md](check-language.md), Section 7
 
 **Fact (domain fact).** A domain event written to the WAL: something that
-happened and stays true, which replay must find, such as `ConfigApplied`,
-`RetentionForced`, `SegmentCompacted`, `CheckQuarantined`. Not an alert
-transition: those are derived, not written. Every fact but raw data is
-also audited. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
-[ADR 0038](adr/0038-problems-are-facts.md)
+happened and stays true, which replay must find, such as a sample,
+a *decision entry*, `ConfigApplied`, `RetentionForced`, `SegmentCompacted`,
+`CheckQuarantined`. Everything in the WAL is a fact, and its identity is
+its LSN, never reused and kept by a `.col`. A fact names what caused it
+(its *cause*), so facts form a causal graph. Not an alert transition:
+those are derived, not written. Every fact but raw data is also audited.
+→ [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
+[ADR 0038](adr/0038-problems-are-facts.md),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Fact id (`page_parts.fact_id`).** A fact row's id on every page:
 `f-<lsn>-<index>`, its record's LSN and its place in that record (the
@@ -1297,7 +1332,21 @@ seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a t
 **Recorded cause (`Recorded.cause`).** For a recorded *decision*: the LSN
 of the sample that decided it; None for every other entry. The decision
 itself holds no LSN, so the place and the cause's place live on the
-`Recorded` around it. → [`events.py`](../gregoreo/domain/events.py)
+`Recorded` around it. The *trigger* of the decision's *cause*: the
+one-cause case of ADR 0067, under its kept code name.
+→ [`events.py`](../gregoreo/domain/events.py),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+
+**Relation (`"role"` in today's answers: `"cause"`, `"context"`).** Why
+an episode's fact is in its evidence: `"cause"`, it is about this alert
+(it names it, or ends a problem that named it); `"context"`, it happened
+while the alert was open and is about none of them (an HA leader change
+joins every open episode). The answers' field is still `"role"` and is
+renamed `"relation"` when those answers next change, because a *role* is
+a position of a *cause*. Not the decision's `cause` key (`sample`,
+`config`, `series_dropped`, `removed`), which says what decided, and not
+a cause's *context*. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
 button under a marble diagram that reveals its columns (`data-step`) one
@@ -1357,16 +1406,22 @@ may be tried again, checked at the next trigger. Compaction goes oldest
 first, so newer segments wait behind it (head-of-line blocking).
 → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Role (`"cause"`, `"context"`).** Why an episode's fact is in its
-evidence: `"cause"`, it is about this alert (it names it, or ends a
-problem that named it); `"context"`, it happened while the alert was open
-and is about none of them (an HA leader change joins every open episode).
-Not the decision's `cause` key (`sample`, `config`, `series_dropped`,
-`removed`), which says what decided. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+**Role (of a cause).** One position of a *cause*'s tuple, named by its
+kind's *signature* table, `(tag, [(role name, required kind)])`: the
+*trigger* or one *context* role, such as `tick` or `awaited_since`. On
+the wire a role is its position; answers use its name, never an index.
+A role is named after the fact in it, not after a conclusion. Not the
+answers' `"role"` field, which is the *relation*.
+→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Roll.** Closing the active segment when it is full and starting a new
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
+
+**Root fact.** A *fact* whose *signature* is empty: it names no cause. A
+sample is one. Which kinds are roots is not a closed list; each kind
+declares its signatures, empty ones included.
+→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Sample conflict (`SampleConflict`).** A sample at a time its series
 holds a sample at, with another value: refused, naming both, never
@@ -1500,6 +1555,14 @@ equal. Derived and rebuilt at every start of `query`.
 is no longer what the page's "older facts" button asks for: new rows
 trimmed the live list while it was in flight. The page drops it.
 → `application/fragments.py` (`timeline_page`), `infrastructure/static/shard.js`
+
+**Signature (of a cause).** One shape a fact kind's *cause* may take: a
+tag with an explicit code and a fixed list of *roles*, each with the kind
+of fact it requires. A kind declares a closed list of them in one table,
+which sits on its state machine's transition rows; a fact carries exactly
+one tag, and the tag fixes the count. The `Cause` enum and `closed_by`
+are today's signature tags, under their kept code names.
+→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Single writer.** `ingest` is the only process that writes the WAL. The
 others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
@@ -1679,6 +1742,11 @@ edge*. `edge_of(before, after, cause)` looks a move up and raises an
 `TRANSITIONS`, the follower machine's own table in `query`.
 → [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
 
+**Trigger (of a cause).** The first *role* of a *cause*: the fact whose
+application produced the effect, always in the same record as it. Its
+encoding is `BACK` (u16), and `Recorded.cause` is its LSN, both under
+their kept names. → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+
 **TTL (`Retention.ttl_ms`).** How long a tenant keeps its data, 15 days by
 default (`"retention"` in `tenant.json`). Samples older than the wall clock
 minus the TTL are refused at ingestion, skipped by reads, and deleted with
@@ -1731,7 +1799,10 @@ acknowledged in 15 min") is a check over delivery facts timed by these
 ticks, never by a timer, so it replays and backtests like any decision.
 Not the *watermark*: a tick measures how much time has passed for people,
 the watermark how much data has arrived; a silent tenant still gets
-ticks. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 5: wall-clock ticks"
+ticks. A tick is a data event (`DATA_EVENTS`), not audited: an effect
+it triggers carries its time T in its own audit entry.
+→ [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 5: wall-clock ticks";
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Watermark (planned).** A fact in the log that says a tenant's data time
 has reached T, so no samples older than T minus the allowed lateness are
