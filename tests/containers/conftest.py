@@ -70,9 +70,10 @@ from gregoreo.domain.audit import (
     DeliveryRestoredEntry,
     HaConfigEntry,
     HaLeaderEntry,
+    PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.domain.checks import Cause
+from gregoreo.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
 from gregoreo.domain.delivery import Delivered, Receipt
 from gregoreo.domain.events import ConfigApplied, Recorded
 from gregoreo.infrastructure.compactor import disk_compactor
@@ -878,14 +879,25 @@ def assert_audit_agrees_with_the_wal(contents: WalContents) -> None:
     it (its record holds the change, the sample's definition if any, then the
     sample): the labels as stored, the value by bits, the time `change.at`.
     And every decision delivered (a Delivery in the WAL) is an audited
-    decision of the same check, LSN and state."""
+    decision of the same check, LSN and state.
+
+    A sample's decisions are in the WAL too (docs/adr/0049): each
+    SeriesPhaseChanged and AlertChanged at an LSN of its own, its sample's
+    LSN as its `cause`. The audit holds each at that sample's LSN, its
+    SOURCE_LSN, as a PhaseEntry or a TransitionEntry: so they are compared
+    as decisions, in log order, not as facts at the same LSN."""
     wal_facts = [
-        (r.lsn, r.event) for r in contents.events if not isinstance(r.event, SeriesDefined)
+        (r.lsn, r.event)
+        for r in contents.events
+        if not isinstance(r.event, SeriesDefined | SeriesPhaseChanged | AlertChanged)
     ]
-    audited_facts, decisions = [], []
+    audited_facts, decisions, phases = [], [], []
     for entry in contents.audit:
         if isinstance(entry, TransitionEntry):
             decisions.append(entry)
+            continue
+        if isinstance(entry, PhaseEntry):
+            phases.append(entry)
             continue
         kind = next(e for e, (a, _) in _FACTS.items() if isinstance(entry, a))
         audited_facts.append((entry.lsn, getattr(entry, _FACTS[kind][1])))
@@ -897,7 +909,21 @@ def assert_audit_agrees_with_the_wal(contents: WalContents) -> None:
         assert change.sample.labels.pairs == series
         assert bits(change.sample.value) == bits(value)
         assert change.change.at == timestamp
-    for decision in decisions:
+    recorded_edges = [
+        (r.cause, e.check, e.version, e.from_phase, e.to_phase)
+        for r in contents.events
+        if isinstance(e := r.event, SeriesPhaseChanged)
+    ]
+    assert recorded_edges == [(p.lsn, p.check, p.version, p.from_phase, p.to_phase) for p in phases]
+    recorded_alerts = [
+        (r.cause, e.check, e.version, e.group, e.from_state, e.to_state)
+        for r in contents.events
+        if isinstance(e := r.event, AlertChanged)
+    ]
+    assert recorded_alerts == [
+        (d.lsn, d.check, d.version, d.group, d.from_state, d.to_state) for d in decisions
+    ]
+    for decision in [*phases, *decisions]:
         assert decision.cause is Cause.SAMPLE  # no config announced and nothing dropped here
         series, timestamp, value = contents.sample_at[decision.lsn]
         assert decision.sample is not None

@@ -176,9 +176,20 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     eventually(lambda: states() == [CheckState.FIRING, CheckState.OK], what="OK delivered")
 
     contents = gregoreo.read_back()
+    # One series of the gauge (the pair's samples are one stream), and `hot`
+    # has no debounce: p0's 5.0 takes OK -> FIRING and p1's 0.0 FIRING -> OK,
+    # two edges, each moving the one alert, two alert changes. The samples
+    # at or below 1 stay OK and record nothing.
     assert_events(
         contents,
-        {"ConfigApplied": 1, "HaConfigApplied": 1, "HaLeaderChanged": 2, "Delivered": 2},
+        {
+            "ConfigApplied": 1,
+            "HaConfigApplied": 1,
+            "HaLeaderChanged": 2,
+            "SeriesPhaseChanged": 2,
+            "AlertChanged": 2,
+            "Delivered": 2,
+        },
     )
     assert _changes(contents) == [(None, "p0"), ("p0", "p1")]
     [firing, resolved] = [d for e in contents.of(Delivered) for d in e.deliveries]
