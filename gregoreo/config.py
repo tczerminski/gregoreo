@@ -276,7 +276,7 @@ def _build_check(path: Path) -> Check:
         if old in values:
             # The old keys held milliseconds as a bare integer; the new ones
             # read a bare integer as a count. Said here because a rename by
-            # hand loads without an error (docs/gotchas.md).
+            # hand loads without an error (gregoreo/facts/docs/gotchas.md).
             raise ValueError(
                 f'{path}: {old!r} was renamed, use {new!r} (a count or e.g. "30s"); '
                 "an integer is now a count of samples, not milliseconds"

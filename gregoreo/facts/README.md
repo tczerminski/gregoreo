@@ -39,7 +39,8 @@ the [ADRs](../../docs/adr/README.md).
 The package writes nothing on its own. A fact is written to the WAL by
 `ingest`, the only writer (ADR 0032), and read back by every process
 through the same types and the same `TenantLog`. The one exception to
-"read-only" is `TenantLog` itself: `ingest` opens it as the writer, and
+"read-only" is `TenantLog` itself, until `tenant_log.py` is split into a
+reader and a writer (ADR 0065): `ingest` opens it as the writer, and
 every other process, `verify` and the readers beside `ingest` open it, and
 its `DiskMedium`, with `read_only=True`, which creates, writes and syncs
 nothing.

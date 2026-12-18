@@ -1724,7 +1724,7 @@ class TimeSeriesStore:
         #
         # Every projection warms up from the hot tail, a plain one too
         # (docs/adr/0042, "What a local start trusts, and `verify` checks";
-        # docs/gotchas.md): what a
+        # gregoreo/facts/docs/gotchas.md): what a
         # local restart at this moment replays into it (`replay`, the same
         # call the store's recovery makes), so live equals restart. Before,
         # a plain projection read the whole retained log live, which a
