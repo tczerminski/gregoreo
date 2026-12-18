@@ -58,3 +58,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0057 | [The check language has a normative standard, and the standard is the test input](0057-the-check-language-standard.md) | Accepted; the standard itself is a draft; amended 2026-12-16: five open issues decided; two conformance targets; `all_firing` and `any_firing` |
 | 0058 | [ext4 is the recommended filesystem: many small synced appends, no parallel writes](0058-ext4-is-the-recommended-filesystem.md) | Accepted |
 | 0061 | [One word per state, one colour per word: the domain's words on three axes, a palette derived in OKLCH](0061-one-word-per-state-one-colour-per-word.md) | Accepted; amends 0045 |
+| 0062 | [UI work starts with a prototype on target data](0062-ui-work-starts-with-a-prototype-on-target-data.md) | Accepted; refines 0047 |
