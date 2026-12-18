@@ -684,7 +684,11 @@ def test_a_mismatch_quarantines_the_check_it_names_once():
     sample = Recorded(7, SampleAppended(SeriesId(1), Sample(0, 90.0)))
     fired = SeriesPhaseChanged("b", b.version, SeriesId(1), OK, FIRING, Window(0, 1))
     alert = AlertChanged("b", b.version, Labels(()), SeriesId(1), ALERT_OK, ALERT_FIRING)
-    found = [None, Mismatch(b.identity, sample, None, fired), Mismatch(b.identity, sample, None, alert)]
+    found = [
+        None,
+        Mismatch(b.identity, sample, None, fired),
+        Mismatch(b.identity, sample, None, alert),
+    ]
     quarantined = []
     mismatched(found, checks, lambda *args: quarantined.append(args))
     [(check, at, error)] = quarantined  # its first difference only

@@ -354,9 +354,7 @@ def test_a_routed_check_computes_its_definition_once(tmp_path):
 
 
 @pytest.mark.parametrize("configured", [1, 50])
-def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(
-    tmp_path, configured
-):
+def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(tmp_path, configured):
     _run(tmp_path / "data", configured)
     events = disk_events(tmp_path / "data")
     at = {e.lsn: e.event.sample.timestamp for e in events if isinstance(e.event, SampleAppended)}
