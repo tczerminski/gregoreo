@@ -341,6 +341,20 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `gregoreo/domain/checks/threshold.py`, ADR
   [0056](adr/0056-evaluation-semantics-number.md).
 
+### A check built before `EVALUATION_SEMANTICS` changes keeps its identity
+
+- **You might expect:** a check's identity to follow the semantics number
+  at every read, as `definition()` reads the constant when called.
+- **What happens:** the version is computed once per check, when first
+  asked, and kept. A test that patches the constant gets the new identity
+  only from checks built after the patch; one built before keeps the old.
+- **Why:** the number belongs to the release and never changes within a
+  process. Hashing the definition at every read (a JSON dump and a
+  SHA-256, about 4 µs) was done about 3K + 2R times per sample, K checks
+  configured and R routed.
+- **Where:** `SeriesCheck.version` in `gregoreo/domain/checks/base.py`,
+  `tests/test_evaluation_semantics.py`.
+
 ## Delivery
 
 ### A notification can arrive twice

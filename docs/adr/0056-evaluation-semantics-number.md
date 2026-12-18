@@ -48,9 +48,11 @@ Option 3.
 
 - `gregoreo.domain.checks.threshold.EVALUATION_SEMANTICS`, an int, 1 today.
 - `ThresholdCheck.definition()` holds it as `"semantics"`, right after
-  `"type"`. It is read when `definition()` is called, not when the check is
-  built, so it is what the running release decides. It is hashed with the
-  rest, so it is part of every threshold check's version:
+  `"type"`. It belongs to the release, constant within a process, so it is
+  fixed when the check is built (or first asked): a check's version is
+  computed once and kept, since hashing the definition at every read was
+  work per sample. It is hashed with the rest, so it is part of every
+  threshold check's version:
 
   ```json
   {
