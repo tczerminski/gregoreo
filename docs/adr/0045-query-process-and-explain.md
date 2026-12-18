@@ -6,8 +6,10 @@
   quarantine counts its open alerts "quarantined", not "frozen", and the
   pages spell every state as the domain does (`firing`, `ok`; a closed
   episode is `closed` with its cause, not "resolved"; a quarantined
-  check's alert is `firing` with a `quarantined` marker, not "FROZEN"). The
-  text below is amended in place.
+  check's alert is `firing`, its `quarantined` marker beside the check's
+  name, not "FROZEN"); amended 2026-12-18: the check page is one column at
+  every width, and every page's headed sections are ruled 32 px apart
+  ("The page's layout"). The text below is amended in place.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -1039,12 +1041,19 @@ the page's size.
   is capped only past 2400 px, centred, where lines that long no longer read as one; a cap of 1200 px
   left 700 px of a 1920 px screen empty. A column is `min-width: 0`, so a
   long line in a `<pre>` scrolls inside it instead of widening the page.
-  The check page's columns give their sections to one grid of at most two
-  tracks (`display: contents`): series beside episodes, then definitions
-  beside facts. In two columns, the lists ran hundreds of rows down the
-  left half beside a right half that ended after the definitions and the
-  few facts, about half of a wide screen empty; each list across the page
-  doubled the page's length.
+  The check page is one column at every width: series, episodes,
+  definitions, facts, in the order written, as the status page's lists.
+  Two columns (series and episodes beside definitions and facts) left
+  about half of a wide screen empty beside the shorter one (50, 49 and
+  49% of the sections' area at 1440, 1920 and 2560 px on a 67-series
+  check; one column 0%, for a page 5018 px tall instead of 4860 at 1440);
+  a grid of rows before that opened a hole under the shorter section of
+  each row. Paging (at most 50 rows a list) keeps each list bounded.
+  Every headed section after a page's first opens with a 1 px rule in
+  `--grid`, 32 px under the section above it, and its h2 is in the text's
+  colour, 13 px, weight 500, in capitals: with an h2's 16 px top margin as
+  the only spacing, a long page of one column did not tell its sections
+  apart.
   An open alert's duration has a track as wide as its text where the row
   has room (`minmax(8em, max-content)`): a fixed 10em held "firing 5s"
   and not "firing 20h 47m data so far". Where the row has no room, the

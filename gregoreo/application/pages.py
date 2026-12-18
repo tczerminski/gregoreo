@@ -338,17 +338,16 @@ def check_page(
         # The summary under the path, not in its last crumb: a crumb is never
         # broken (shard.css), and with the summary in it no phone held it.
         + summary(check)
-        # Two columns where the screen holds both (shard.css, `.columns`):
-        # what the check is doing, then what it is and what it did.
-        + f'<div class="columns"><div class="column">'
-        f"{_series_rows(check, now, shown['series_page'], href('series_page'))}"
-        f"{_episodes(check, owed, newest, shown['episodes_page'], href('episodes_page'))}</div>"
-        f'<div class="column">{_definitions(check["definitions"])}'
+        # One column at every width (shard.css, after `.column`): what the
+        # check is doing, then what it is and what it did.
+        + f"{_series_rows(check, now, shown['series_page'], href('series_page'))}"
+        f"{_episodes(check, owed, newest, shown['episodes_page'], href('episodes_page'))}"
+        f"{_definitions(check['definitions'])}"
         f'<section id="audit"><h2>facts · {rows["facts_page"]}</h2><ol class="facts">'
         + "".join(fact_row(row, fact_id(row["lsn"], row["position"]["index"])) for row in facts)
         + "</ol>"
         + pager("facts", rows["facts_page"], shown["facts_page"], href("facts_page"), "audit")
-        + "</section></div></div></main>"
+        + "</section></main>"
     )
     return document(f"{check['name']} · gregoreo", body, assets, newest=newest)
 

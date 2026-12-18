@@ -61,14 +61,30 @@ a:focus-visible, button:focus-visible, svg.chart:focus-visible { outline: 2px so
    a phone has no room for both: kept on one, they ran 20 px past it. */
 h1 { font-size: inherit; margin: 0; display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 h1 time { color: var(--text); }
+/* A section's heading in the text's colour, a little heavier and larger:
+   muted, normal weight and 12 px, it did not stand out from the rows under
+   it on a long page of one column. A card's h2 keeps the quiet one. */
 h2 {
-  font-size: 12px;
-  font-weight: normal;
-  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
   letter-spacing: .08em;
   text-transform: uppercase;
   margin: 16px 0 6px;
 }
+/* A headed section after the page's first opens with a rule, 32 px under
+   the one above it, on every page: with the h2's top margin alone as the
+   spacing (16 px), sections ran into each other. `flow-root` keeps a
+   section's own margins inside its box (its h2's above, its last line's
+   below), so the gap is this one margin: the status page's "no open
+   alerts" line let its 13 px bottom margin out of its section, onto the
+   16 px h2 margin in the column beside it, 29 px instead of 16. */
+main section:has(> h2) {
+  display: flow-root;
+  margin-top: 32px;
+  border-top: 1px solid var(--grid);
+}
+main > section:first-of-type { margin-top: 0; border-top: 0; }
 
 /* The header bar: padded above and below (`padding-block` only, so its left
    edge stays the page's) and ruled off from it; the wordmark beside the
@@ -189,22 +205,14 @@ a.act, .card a { white-space: nowrap; }
 /* A grid item is as wide as its content by default (min-width: auto): a long
    line in a <pre> would widen its column past the screen. */
 .column { min-width: 0; }
-/* The check page's two columns are independent, each stacking its
-   sections one section gap apart (an h2's top margin, as on the status
-   page): series then episodes, definitions then facts. They were one grid
-   of rows (series beside episodes, then definitions beside facts, each
-   column `display: contents`), so a row was as tall as the taller of its
-   two sections: a hole as tall as their difference opened under the
-   shorter one, thousands of px under the series before the definitions,
-   while the rows had no gap and the facts touched the episodes. That grid
-   was there because a list of hundreds of rows ran down one column while
-   the other ended after a few facts, half a 1440 px screen empty; paging
-   (at most 50 rows a list, page_parts.py, `PAGE_ROWS`) bounds that run.
-   The cost: on a check with long lists the column beside still ends early
-   (a 67-series check at 1440 px leaves about half of the sections' area
-   empty beside the lists, measured). So the check page takes `.columns`
-   as every page does: two tracks where they fit, one on a phone in the
-   order written. */
+/* The check page takes no `.columns`: its sections stand in one column at
+   every width, in the order written, as the status page's lists do. Two
+   columns (series, episodes beside definitions, facts) left about half a
+   wide screen empty beside the shorter column: 50, 49 and 49% of the
+   sections' area at 1440, 1920 and 2560 px on a 67-series check, against
+   0% in one column, for a page 5018 px tall instead of 4860 at 1440.
+   Paging (at most 50 rows a list, page_parts.py, `PAGE_ROWS`) keeps each
+   list bounded. */
 /* How long an alert fired: a line of its own under its time, unwrapped
    (the cell is two lines, not four), except in the open alerts' since
    column on a wide screen, which gives way to the name (below). */
@@ -281,7 +289,7 @@ svg.strip.lane { display: block; width: 100%; height: 16px; }
   margin: 8px 0;
 }
 .card { background: var(--panel); border: 1px solid var(--grid); border-radius: 4px; padding: 8px 12px; }
-.card h2 { margin: 0 0 4px; }
+.card h2 { margin: 0 0 4px; font-size: 12px; font-weight: normal; color: var(--muted); }
 .card .v { overflow-wrap: anywhere; }
 /* A bad address's echo: one unbroken value may outgrow a phone (pages.py). */
 .said { overflow-wrap: anywhere; }
