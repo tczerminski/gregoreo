@@ -174,7 +174,8 @@ readable copies of a cited fact (Decision 9).
 Decided: in answers the `cause` key is an object that is exactly a
 fact's cause, `signature` (the tag) and `roles`, a list in the
 signature's order (the trigger first, where the fact is derived), each
-item a role name and an LSN. There is no second key for the LSNs, so
+item a role name and an LSN (plus a reader's `beyond_retention`
+annotation, below). There is no second key for the LSNs, so
 one name means one thing everywhere. A sample's closing of an episode
 reads:
 
@@ -184,7 +185,7 @@ reads:
     "signature": "sample",
     "roles": [
       {
-        "role": "trigger",
+        "role": "sample",
         "lsn": 1000
       }
     ]
@@ -360,7 +361,8 @@ escalation is derived):
       },
       {
         "role": "awaited_since",
-        "lsn": 5388
+        "lsn": 5388,
+        "beyond_retention": true
       }
     ]
   },
@@ -373,9 +375,12 @@ escalation is derived):
 }
 ```
 
-Whether a cited fact is beyond retention is said where the reader
-follows its LSN, by that fact's own answer (from the audit's copy), not
-inside the cause. "Why" walks trigger and context back to roots; the
+A role item may carry `"beyond_retention": true`, present only when
+true: a read-model annotation that the reader adds when it resolves the
+LSN and finds it below the retention floor (the audit's copy then
+stands in for the fact). It is not part of the cause recorded in the
+WAL, and it cannot be left to the cited fact's own answer, because a
+fact below the retention floor has none. "Why" walks trigger and context back to roots; the
 depth is bounded by the model (page, escalation, delivery, alert change,
 phase change, sample). "What did this cause" needs a reverse index,
 derived in `query` from the audit and never stored (ADR 0018).

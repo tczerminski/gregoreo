@@ -1431,11 +1431,13 @@ first, so newer segments wait behind it (head-of-line blocking).
 → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Role (of a cause; planned `cause.roles[].role` in answers).** One
-position of a *cause*'s tuple, named by its
-kind's *signature* table, `(tag, [(role name, required kind)])`: the
-*trigger* or one *context* role, such as `tick` or `awaited_since`. On
-the wire a role is its position; answers use its name, never an index.
-A role is named after the fact in it, not after a conclusion. Not the
+position of a *cause*'s tuple, named by its kind's *signature* table,
+`(tag, [(role name, required kind)])`: the *trigger* or one *context*
+role, such as `tick` or `awaited_since`. On the wire a role is its
+position; answers use its name, never an index. A role is named after
+the fact in it, not after a conclusion. In answers a role item may carry
+`"beyond_retention": true`, only when true: added by the reader
+resolving the LSN, never part of the cause recorded in the WAL. Not the
 answers' `"role"` field, which is the *relation*, and not a process's
 role (`ingest`, `query`, …).
 → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
