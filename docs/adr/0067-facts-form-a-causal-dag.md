@@ -3,7 +3,8 @@
 - Status: Accepted (direction; each fact kind implements it when it is added or changed)
 - Date: 2026-12-18
 - Amends: [0045](0045-query-process-and-explain.md) (the answers' `"role"`
-  field becomes `"relation"`; a cause's positions are its roles),
+  field becomes `"relation"`, its values `"about"` and `"during"`; a
+  cause's positions are its roles),
   [0031](0031-audit-log.md) (what the audit copies of a cause)
 - Builds on: [0001](0001-wal-is-the-source-of-truth.md),
   [0002](0002-wal-record-format.md) (an LSN is a byte position),
@@ -153,7 +154,17 @@ never indexes.
 
 The word for a position is "role". The explorer answers' existing
 `"role"` field (ADR 0045: `"cause"` or `"context"`, why a fact joined an
-episode) is renamed `"relation"` when those answers next change. The seven
+episode) would otherwise collide with it, and its two values with
+*cause* and *context*. Decided: the field becomes `"relation"`, its
+value `"cause"` becomes `"about"` (the fact is about this alert: it
+names it, or ends a problem that named it) and `"context"` becomes
+`"during"` (it happened while the alert was open and is about none). A
+relation is a property of the pair (fact, episode), not of a fact: the
+same HA leader change is `"during"` for every episode open at the time.
+It exists only in an episode's fact list, the read model the timeline,
+the debugger and the lanes render, and never in the WAL or the audit.
+The rename of the field and its values is applied together, when those
+answers next change. The seven
 current names become one vocabulary, all code names kept: a fact's
 **cause** is its signature and roles; the `Cause` enum and `closed_by`
 are signature tags; `Recorded.cause` and `BACK` are the trigger;
@@ -357,8 +368,8 @@ from the audit and never stored (ADR 0018).
   `Cause` enum, `closed_by`, `QuarantineCause`, `DecidingSample` and
   `DropCause` keep their names and bytes, and the answers' `cause` key
   keeps its shape; the glossary states which part of a cause each one is. The
-  answers' `"role"` field is renamed `"relation"` when those answers next
-  change.
+  answers' `"role"` field is renamed `"relation"`, with the values
+  `"about"` and `"during"`, when those answers next change.
 - Each kind with context changes the snapshot format (its state holds the
   LSNs it will cite), and the full-replay versus snapshot machine compares
   causes too.

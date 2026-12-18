@@ -461,7 +461,7 @@ the effect could happen (the notification an escalation awaited, an
 override in force, the notification a `Delivered` reports). Each further
 back than the trigger, or before the fact's own record where there is no
 trigger; a fixed u64 distance back on the wire. Not the *relation*
-`"context"` of an episode's fact. → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+`"context"` of an episode's fact (planned `"during"`). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Contribution (planned).** In continuous aggregation, one series' latest
 value inside an aggregate, with its timestamp. A new sample replaces it;
@@ -1355,13 +1355,17 @@ one-cause case of ADR 0067, under its kept code name.
 → [`events.py`](../gregoreo/domain/events.py),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Relation (`"role"` in today's answers: `"cause"`, `"context"`).** Why
-an episode's fact is in its evidence: `"cause"`, it is about this alert
-(it names it, or ends a problem that named it); `"context"`, it happened
-while the alert was open and is about none of them (an HA leader change
-joins every open episode). The answers' field is still `"role"` and is
-renamed `"relation"` when those answers next change, because a *role* is
-a position of a *cause*. Not the decision's `cause` key (`sample`,
+**Relation (`"role"`: `"cause"`, `"context"` in today's answers; planned
+`"relation"`: `"about"`, `"during"`).** Why an episode's fact is in its
+evidence: `"about"` (today `"cause"`), it is about this alert (it names
+it, or ends a problem that named it); `"during"` (today `"context"`), it
+happened while the alert was open and is about none of them (an HA
+leader change joins every open episode). A property of the pair (fact,
+episode), not of the fact: it exists only in an episode's fact list, the
+read model the timeline, the debugger and the lanes render, never in the
+WAL or the audit. The field and its values are renamed together when
+those answers next change, because a *role* is a position of a *cause*
+and the old values collide with *cause* and *context*. Not the decision's `cause` key (`sample`,
 `config`, `series_dropped`, `removed`), which says what decided, and not
 a cause's *context*. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)

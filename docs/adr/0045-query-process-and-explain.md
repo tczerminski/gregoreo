@@ -12,8 +12,11 @@
   ("The page's layout"). The text below is amended in place. Amended
   2026-12-18 by [0067](0067-facts-form-a-causal-dag.md) (planned; the
   text below not yet changed): the answers' `"role"` field is renamed
-  `"relation"` when those answers next change, because a role is a
-  position of a fact's cause, and a fact's cited LSNs go under a key
+  `"relation"`, its values `"cause"` and `"context"` renamed `"about"`
+  and `"during"`, when those answers next change, because a role is a
+  position of a fact's cause and the old values collide with a cause's
+  words; a relation belongs to the pair (fact, episode) and exists only
+  in an episode's fact list, never in the WAL or the audit; and a fact's cited LSNs go under a key
   `causes` beside the `cause` tag.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
