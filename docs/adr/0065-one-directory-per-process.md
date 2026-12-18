@@ -96,8 +96,8 @@ process, and everything on one host for an end-to-end test.
   formats and their versions, the log's one reading, the check language,
   the problem fold, and the shared JSON shape. `TenantLog`'s writer sits
   in `facts/` too, until `tenant_log.py` is split into a reader (`facts/`)
-  and a writer (`ingest/`) on the next branch: today one class does both,
-  and splitting it is a change of its own.
+  and a writer (`ingest/`): today one class does both, and splitting it
+  is a change of its own.
 
 - **The import rules**, held by `tests/test_architecture.py`, for every
   module under `gregoreo/`. `P` is one of `ingest`, `query`, `compact`,
@@ -161,11 +161,12 @@ process, and everything on one host for an end-to-end test.
       paragraph of `gregoreo/**/README.md` or `gregoreo/**/docs/*.md`
       opens with one.
   12. **`ingest` does not know `.col`.** No module under
-      `gregoreo/ingest/` imports
-      `gregoreo.facts.infrastructure.column_codec` or
-      `gregoreo.facts.infrastructure.compacted`, directly or through
-      another `gregoreo` module (the transitive import graph).
-      `COL_ALLOWED` holds the exceptions, each with its reason string:
+      `gregoreo/ingest/` imports the `.col` codec
+      (`gregoreo.facts.infrastructure.column_codec` or
+      `gregoreo.facts.infrastructure.compacted`), directly or through
+      another `gregoreo` module (the transitive import graph), except the
+      modules allow-listed in `COL_ALLOWED`. It holds two exceptions,
+      each with its reason string:
       `gregoreo/facts/infrastructure/tenant_log.py`, "ADR 0065: TenantLog
       still reads .col on a full read until its reader/writer split", and
       `gregoreo/ingest/infrastructure/compactor.py`, "ADR 0065: compaction
@@ -253,7 +254,7 @@ process, and everything on one host for an end-to-end test.
   checks decide, reads the result through `query`, and reads the
   journal back.
 
-- **The docs split.** One for the system, at the repository root:
+- **The docs split** (rules 10 and 11 check its shape). One for the system, at the repository root:
   `docs/adr/` (decisions often span processes), `docs/glossary.md` (one
   language, no synonyms; a term is defined only here),
   `docs/event-storming.md`, `docs/development.md`, `docs/features.md`,
@@ -267,31 +268,29 @@ process, and everything on one host for an end-to-end test.
   processes stays in the root `docs/gotchas.md`. `docs/checks.md` and
   `docs/check-language.md` move to `gregoreo/facts/docs/` with the check.
 
-- **The single writer, checked.** Outside `gregoreo/ingest/` and the
-  launcher `gregoreo/__main__.py` (which wires the `ingest` role), every
-  `TenantLog(…)` or `DiskMedium(…)` call passes `read_only=True`. The
-  modules outside `ingest/` that implement a writable mode are
-  allow-listed by name, each with its reason:
-  `facts/infrastructure/tenant_log.py`, `wal.py` and `disk_medium.py`,
-  because `TenantLog`'s writer stays in `facts/` until its split on the
-  next branch. An entry is stale, and the test fails, once its module no
-  longer defines a `read_only` parameter.
+- **The single writer, checked** by rule 9. `ingest` stays the log's
+  only writer (ADR 0032), and the allow-list in rule 9 lasts only until
+  `tenant_log.py` is split.
 
 - **`compact` stays inside `ingest`** (ADR 0040): a spawn pool that
   commits through `ingest`'s writer. `compact/` holds a docstring only,
   and the place for its code once it is its own process.
 
-- **`ingest` does not know the `.col` format.** No module under
-  `gregoreo/ingest/` imports the `.col` codec (`column_codec`,
-  `compacted`). Today `TenantLog` (in `facts/`) still reads `.col` on a
-  full read; the architecture test names this one exception with this
-  ADR, and the `TenantLog` reader/writer split on the next branch
-  removes it. The compaction scheduler in `ingest` hands the build to a
-  spawn child and commits its result, so it imports the build directly:
-  a second named exception, removed when `compact` is its own process.
+- **`ingest` does not know the `.col` format**, checked by rule 12. No
+  module under `gregoreo/ingest/` imports the `.col` codec, except the
+  modules allow-listed in `COL_ALLOWED`. There are two named exceptions,
+  each with this ADR as its reason:
+  - `gregoreo/facts/infrastructure/tenant_log.py`: `TenantLog` still
+    reads `.col` on a full read, and `ingest` reaches it through
+    `TenantLog`. Removed once `tenant_log.py` is split into a reader and
+    a writer.
+  - `gregoreo/ingest/infrastructure/compactor.py`: the compaction
+    scheduler in `ingest` hands the build to a spawn child and commits
+    its result, so it imports the build directly. Removed once `compact`
+    runs as its own process.
 
 - **`verify` is a leaf package**, `gregoreo/verify/`, as chosen above.
-  The background scrubber (`verify --watch`) grows from it later.
+  The background scrubber (`verify --watch`), once built, grows from it.
 
 - **The Rust implementation is bound by two criteria only** (amends
   ADR 0036): correctness, the same facts and decisions as the Python
