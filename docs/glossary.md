@@ -343,7 +343,8 @@ a wall-clock tick). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 watermark) or `wall` (wall-clock ticks). Both are made of facts; no check
 reads a clock. An operator never mixes the two. → [docs/check-language.md](check-language.md), Section 5
 
-**Closed by (`closed_by`; `cause` in answers).** The *signature* tag of an
+**Closed by (`closed_by`; today the answers' string `cause`, planned
+`cause.signature`).** The *signature* tag of an
 episode's closing ([ADR 0067](adr/0067-facts-form-a-causal-dag.md); the
 code name stays). What closed an episode:
 the sample that moved its last firing series back to OK (`sample`), the

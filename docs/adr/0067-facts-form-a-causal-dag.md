@@ -377,13 +377,17 @@ escalation is derived):
 
 A role item may carry `"beyond_retention": true`, present only when
 true: a read-model annotation that the reader adds when it resolves the
-LSN and finds it below the retention floor (the audit's copy then
-stands in for the fact). It is not part of the cause recorded in the
-WAL, and it cannot be left to the cited fact's own answer, because a
-fact below the retention floor has none. "Why" walks trigger and context back to roots; the
-depth is bounded by the model (page, escalation, delivery, alert change,
-phase change, sample). "What did this cause" needs a reverse index,
-derived in `query` from the audit and never stored (ADR 0018).
+LSN and finds it below the retention floor. The audit's entry, or its
+copy for a kind the audit does not hold (a sample, a tick), then stands
+in for the fact; an audited kind such as a notification resolves to its
+own audit entry. It is not part of the cause recorded in the WAL, and it
+cannot be left to the cited fact's own answer, because a fact below the
+retention floor has none.
+
+"Why" walks trigger and context back to roots; the depth is bounded by
+the model (page, escalation, delivery, alert change, phase change,
+sample). "What did this cause" needs a reverse index, derived in `query`
+from the audit and never stored (ADR 0018).
 
 ## Consequences
 
