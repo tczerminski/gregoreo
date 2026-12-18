@@ -57,6 +57,21 @@ one gap in the model showed up too.
   goes to the check language's standard (ADR 0057) as an issue: either
   a direction on the threshold, or an operator that negates the series.
 
+### Kept pure, and tested like the rest (ADR 0048, ADR 0024)
+
+- **The rename leaves behaviour unchanged.** The check stays a pure
+  function in `gregoreo/domain/checks/`. The marble diagrams in
+  `docs/checks.md` run unchanged, and the phase machine's equivalence
+  test passes edge by edge before and after.
+- **A differential test** replays one recorded WAL under the old and
+  the new names. Every phase, decision and notification must match;
+  only identities may differ, because the version hash changes.
+- **The language is checked by a test, not by review.** A scan of
+  identifiers and page text fails on `Threshold` as a check's kind, on
+  `dead` as a check's state, and on a definition's `type`, as the scan
+  for `frozen` already does.
+- **Tests by a separate author** (ADR 0047), the test commit first.
+
 ## Consequences
 
 - A rename across the domain, the application, the pages, the glossary

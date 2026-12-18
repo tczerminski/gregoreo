@@ -71,6 +71,43 @@ Decided: option 3.
     line under a combined "on call" row. In the month view, a line's
     layers and overrides are collapsed by default.
 
+### Built in a pure domain, tested like the rest (ADR 0048, ADR 0024)
+
+- **A pure core.** The schedule (its lines, layers and overrides) and
+  the escalation of an alert are aggregates in `gregoreo/domain/`. They
+  use the standard library only: no I/O, no clock, no threads. An
+  instant comes only from facts: wall-clock ticks reported by `deliver`
+  (ADR 0059). A command is decided by the aggregate, which records
+  facts; state changes only in `apply`, the same code live and at
+  recovery. `deliver` reaches people through its port; adapters stay
+  outside the core.
+- **Explicit state machines.** An override, an escalation and an
+  acknowledgement each have their states as an `Enum`, their allowed
+  transitions in one place, every other transition refused, a diagram,
+  and an equivalence test edge by edge.
+- **SQLite-style tests:**
+  - an *equivalence machine* drives schedules through random commands
+    (layers, overrides, ticks, acknowledgements). After every step it
+    checks the on-call set against a model, and checks that live equals
+    a fold of the same facts at a restart;
+  - a *differential test* compares the on-call set with a naive
+    reference that walks a schedule minute by minute, across handovers,
+    midnight, zone changes and overlapping overrides;
+  - *refusal tests*: a refused override, such as one person in two
+    lines or an override in the past, changes nothing, byte for byte;
+  - *property tests* of the invariants: at most one line per person at
+    every instant, and an uncovered line is reported for exactly the
+    instants it has nobody;
+  - *time-lapse scenarios* where the mechanisms meet over time:
+    - a follow-the-sun night covering a weekly layer;
+    - an override that expires and leaves a hole, reported ahead;
+    - an escalation that repeats and is acknowledged mid-repeat;
+  - *crash sweeps* over every new fact's write, and *fuzzing* of every
+    new decoder;
+  - 100% branch coverage with and without the fuzz tests.
+- **Tests by a separate author** (ADR 0047). Before any test, the pages
+  start from a prototype on target data (ADR 0062).
+
 ## Consequences
 
 - The schedule aggregate (ADR 0048) owns the lines, their layers and
