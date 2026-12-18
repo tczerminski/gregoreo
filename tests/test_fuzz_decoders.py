@@ -1435,7 +1435,10 @@ def _problems(draw, below: int):
         return ()
     identities = draw(st.lists(_TEXT, unique=True, max_size=2))
     kinds: list[str | None] = [*identities, *([None] if draw(st.booleans()) else [])]
-    kinds = draw(st.permutations(kinds))
+    # At most one problem per LSN below the snapshot: a narrow range keeps
+    # the first of a shuffled list, so every kind still comes up.
+    kinds = draw(st.permutations(kinds))[: below - 1]
+    event(f"problem kinds {len(kinds)}")
     lsns = draw(
         st.lists(
             st.integers(1, below - 1), unique=True, min_size=len(kinds), max_size=len(kinds)
