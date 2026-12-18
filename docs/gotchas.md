@@ -1940,3 +1940,20 @@ test here, and to the Rust port, which is tested against this version.
   timer. Every page gregoreo serves has a `main`, so a page without one
   (an error page, an API answer) stops the run and names its URL.
 - **Where:** `tests/js/layout_harness.js`; `tests/test_check_page_layout.py`.
+
+### LazyFS reads a config path containing "-o" as a missing one
+
+- **You might expect:** a work directory name is only a name, so any
+  `tempfile.mkdtemp` directory can hold the LazyFS config.
+- **What happens:** LazyFS (pinned commit 3edad01) applies
+  `strcasestr(arg, "-o")` to the argument after `--config-path`, takes a
+  match for a FUSE option, and falls back to the relative
+  `config/default.toml`, then aborts with -6. A suffix starting with "o" in
+  `lazyfs-<suffix>` (1 in 37 per directory) failed about 10% of CI runs of
+  the `lazyfs` job, with a different directory every time.
+- **The fix:** the driver starts LazyFS with the work directory as its
+  working directory and passes the bare `lazyfs.toml`, and its directories
+  are made with the prefix `lazyfs_`. A test names a work directory
+  `lazyfs-o0000000` and checks the argument for every first character of a
+  suffix.
+- **Where:** `tests/lazyfs/driver.py`; `tests/test_lazyfs_driver.py`.
