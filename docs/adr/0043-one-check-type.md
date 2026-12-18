@@ -1,6 +1,6 @@
 # 43. One check type: `threshold`, debounced by a count of samples or a duration
 
-- Status: Accepted
+- Status: Accepted; amended by [0064](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) (the one kind of check has no type name)
 - Date: 2026-12-13
 - Refines: [0005](0005-data-time-in-checks.md) (debounce is `debounce` and
   `resolve_debounce`, each a count of samples or a duration in data time),
