@@ -232,7 +232,13 @@ Option 4.
   applied) and once on replay. That is a constant factor in the readable
   reference (ADR 0022). The Rust port may commit the tentative overlay
   instead, tested against this one. Syncs per batch stay 1, held by an
-  op-count test.
+  op-count test. Per sample and per routed check, measured on a steady
+  workload: 2 `evaluate` calls (1 before), 2 phase-machine steps (0 before),
+  1 ledger comparison; per recorded transition, 2 events encoded and 2
+  audit entries (a lifecycle edge and an alert change). The work per sample
+  depends on the checks a sample is routed to, never on the checks
+  configured: a check's version is computed once, and only routed checks
+  are asked for their identity, held by op-count tests.
 - There is no re-arm yet. A release that changes what `evaluate` decides
   bumps the evaluation-semantics number (ADR
   [0056](0056-evaluation-semantics-number.md)), so every check is a new
