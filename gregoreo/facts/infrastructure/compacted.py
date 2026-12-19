@@ -225,18 +225,6 @@ class ColHeader:
     chain_hash: bytes
 
 
-def _to_int64(t: int) -> int:
-    """A WAL timestamp (u64) as the int64 of the same bits, what the codec holds.
-
-    Options were refusing timestamps of 2**63 and over (the WAL takes them,
-    so compaction would fail on a segment the log accepted) or an offset of
-    2**63 (every real timestamp would then be a large negative number, nine
-    bytes for each block's first one); this keeps every real timestamp as
-    it is and the rest exact.
-    """
-    return t - _U64 if t > _INT64_MAX else t
-
-
 def _head_end(records: Sequence[tuple[int, int, bytes]], at: int) -> int:
     """Where the segment head that starts at `at` ends (after its SNAPSHOT_END).
 
@@ -291,26 +279,6 @@ def _decode_index(stream: bytes) -> tuple[BlockEntry, ...]:
     if len(stream) % _INDEX_ENTRY.size:
         raise WALCorrupted(f"index of {len(stream)} bytes is not whole entries")
     return tuple(BlockEntry(*fields) for fields in _INDEX_ENTRY.iter_unpack(stream))
-
-
-def _blocks(series_id: int, ts: Sequence[int], values: Sequence[float]):
-    """(block with its head, start, stop) per block of one series' samples, in order.
-
-    Cut every MAX_BLOCK_SAMPLES, and a block over COL_RECORD_TARGET (head
-    included) halved until it fits (one sample always does: about 40
-    bytes). Options were sizing by bytes up front (a guess at what zstd
-    will make of them) or this, which measures.
-    """
-    at = 0
-    while at < len(ts):
-        size = min(MAX_BLOCK_SAMPLES, len(ts) - at)
-        while True:
-            block = encode_block([_to_int64(t) for t in ts[at : at + size]], values[at : at + size])
-            if _BLOCK_HEAD.size + len(block) <= COL_RECORD_TARGET:
-                break
-            size //= 2
-        yield _BLOCK_HEAD.pack(series_id, len(block)) + block, at, at + size
-        at += size
 
 
 def _framed_blocks(payload: bytes) -> list[tuple[int, int]]:
@@ -418,6 +386,39 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
         ),
         *((rtype, payload) for _, rtype, payload in records[:head_end]),
     ]
+
+    # The series is passed: the loop below rebinds `series_id`, `ts` and `values`.
+    def _blocks(series_id: int, ts: Sequence[int], values: Sequence[float]):
+        """(block with its head, start, stop) per block of one series' samples, in order.
+
+        Cut every MAX_BLOCK_SAMPLES, and a block over COL_RECORD_TARGET (head
+        included) halved until it fits (one sample always does: about 40
+        bytes). Options were sizing by bytes up front (a guess at what zstd
+        will make of them) or this, which measures.
+        """
+        at = 0
+        while at < len(ts):
+            size = min(MAX_BLOCK_SAMPLES, len(ts) - at)
+            while True:
+                block = encode_block(
+                    [_to_int64(t) for t in ts[at : at + size]], values[at : at + size]
+                )
+                if _BLOCK_HEAD.size + len(block) <= COL_RECORD_TARGET:
+                    break
+                size //= 2
+            yield _BLOCK_HEAD.pack(series_id, len(block)) + block, at, at + size
+            at += size
+
+    def _to_int64(t: int) -> int:
+        """A WAL timestamp (u64) as the int64 of the same bits, what the codec holds.
+
+        Options were refusing timestamps of 2**63 and over (the WAL takes them,
+        so compaction would fail on a segment the log accepted) or an offset of
+        2**63 (every real timestamp would then be a large negative number, nine
+        bytes for each block's first one); this keeps every real timestamp as
+        it is and the rest exact.
+        """
+        return t - _U64 if t > _INT64_MAX else t
 
     def _pack() -> list[bytes]:
         """Blocks (heads included) into COL_BLOCK payloads: greedily, in order, each
