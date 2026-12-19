@@ -13,7 +13,6 @@ from hypothesis import strategies as st
 
 from gregoreo import open_explorer, open_live_shard
 from gregoreo.application import fragments
-from gregoreo.application.delivery import NotifierUnavailable
 from gregoreo.application.evidence import check, evidence, shard, timeline
 from gregoreo.application.fact_text import GLYPHS, glyph, words
 from gregoreo.application.facts import fact
@@ -34,6 +33,7 @@ from gregoreo.domain.shard_view import ShardView
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
 from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.ingest.application.delivery import NotifierUnavailable
 from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
 from tests.board_tools import one, segment_states, strips, tree
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
@@ -751,7 +751,12 @@ def test_the_page_modules_import_nothing_from_infrastructure():
             if isinstance(node, ast.Import)
             for alias in node.names
         ]
-        old_and_moved = ("gregoreo.infrastructure", "gregoreo.facts.infrastructure")
+        old_and_moved = (
+            "gregoreo.infrastructure",
+            "gregoreo.facts.infrastructure",
+            "gregoreo.ingest.infrastructure",
+            "gregoreo.ingest.adapters",
+        )
         assert not [n for n in names if n.startswith(old_and_moved)], module
 
 

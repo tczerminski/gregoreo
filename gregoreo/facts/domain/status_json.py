@@ -1,7 +1,7 @@
 """How `/status` writes a problem and its values, in one place: `GET /status`
-(infrastructure/status.py) and the shard answer (evidence.py, `shard`) both
-build their problem rows here, so one problem has one shape wherever it is
-shown.
+(ingest/adapters/remote_write/status.py) and the shard answer (evidence.py,
+`shard`) both build their problem rows here, so one problem has one shape
+wherever it is shown.
 
 In the application layer, not next to `/status`'s rendering: the shard
 answer is application code, which imports nothing from infrastructure.

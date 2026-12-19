@@ -10,9 +10,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
 from gregoreo.facts.domain import (
     DropReason,
     Labels,
@@ -40,6 +37,9 @@ from gregoreo.facts.infrastructure.tenant_log import (
     encode_catalog_header,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure

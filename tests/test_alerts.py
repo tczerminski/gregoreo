@@ -11,9 +11,6 @@ import json
 
 import pytest
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import load_config
 from gregoreo.facts.domain import (
     Delivered,
     Labels,
@@ -34,6 +31,9 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import load_config
 from tests.faults import for_each_failure
 from tests.test_snapshots import FullReplay, _fork
 

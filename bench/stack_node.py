@@ -4,7 +4,7 @@ gregoreo replaces a TSDB and a rule engine at once, so the benchmark compares
 this whole process with VictoriaMetrics + vmalert. Both get their samples the
 same way: the harness POSTs every scrape as remote write to `/api/v1/write`
 (or, with `--protocol text`, as Prometheus' text format to
-`/api/v1/import/prometheus`), here (gregoreo.infrastructure.http_ingest) and
+`/api/v1/import/prometheus`), here (gregoreo.ingest.adapters.remote_write.http_ingest) and
 at VictoriaMetrics alike. Decoding snappy and protobuf in Python is part of
 what gregoreo costs, so it is measured, not skipped.
 
@@ -24,14 +24,19 @@ import time
 
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
-from gregoreo import open_tenant_store
-from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
 from gregoreo.facts.domain.checks import CheckState, Debounce, Duration, ThresholdCheck
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.compactor import disk_compactor
-from gregoreo.infrastructure.http_ingest import serve
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.adapters.remote_write.http_ingest import serve
+from gregoreo.ingest.application.config import (
+    DEFAULT_SEGMENT_SIZE,
+    DEFAULT_TTL_MS,
+    Config,
+    Retention,
+)
+from gregoreo.ingest.infrastructure.compactor import disk_compactor
 
 
 class _Fired:

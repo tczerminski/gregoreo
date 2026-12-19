@@ -80,7 +80,7 @@ from bench.run import cpu_model
 from bench.tools import VERSION, binary
 from bench.workload import Workload
 from gregoreo.facts.domain.checks import Debounce, Duration, Samples, ThresholdCheck
-from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 
 METRIC = "bench_value"
 SCRAPE_S = 10

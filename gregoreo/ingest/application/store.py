@@ -5,20 +5,6 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Protocol
 
-from gregoreo.application.admission import BatchResult, admit
-from gregoreo.application.deciding import (
-    Deciding,
-    DecisionLedger,
-    audit_order,
-    closings,
-    compared,
-    inert,
-    is_observer,
-    mismatched,
-    wants,
-)
-from gregoreo.application.delivery import Notifier, Silent, delivery_order, identity_of
-from gregoreo.config import Retention
 from gregoreo.facts.domain import (
     CheckQuarantined,
     CompactionFailed,
@@ -60,6 +46,20 @@ from gregoreo.facts.domain.ha import HaConfig, HaLeaders
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.problems import Problem, Problems, StatusView
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.ingest.application.admission import BatchResult, admit
+from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.application.deciding import (
+    Deciding,
+    DecisionLedger,
+    audit_order,
+    closings,
+    compared,
+    inert,
+    is_observer,
+    mismatched,
+    wants,
+)
+from gregoreo.ingest.application.delivery import Notifier, Silent, delivery_order, identity_of
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 
 logger = logging.getLogger(__name__)
@@ -924,7 +924,7 @@ class TimeSeriesStore:
         # rest of the batch. Bad samples are rejected one by one rather than
         # failing the batch, as Prometheus does, so one stale sample doesn't
         # lose a scrape. Per sample, what is written or refused, and why, is
-        # admission's (application/admission.py).
+        # admission's (ingest/application/admission.py).
         # docs/adr/0049. The applied checks decide each sample on the side
         # first (Deciding), so its decisions are written in its unit.
         deciding = Deciding(self._checks, self._check_ids, self._applied, self._routes)

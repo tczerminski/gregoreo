@@ -9,9 +9,6 @@ from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -43,6 +40,9 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.faults import for_each_failure
 from tests.stores import memory_events, open_disk_store
 

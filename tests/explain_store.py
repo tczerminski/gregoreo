@@ -7,11 +7,11 @@ returns a fresh one, for one store or one config.
 
 import math
 
-from gregoreo.application.delivery import NotifierUnavailable
-from gregoreo.config import Config, Retention
 from gregoreo.facts.domain import Labels, SampleAppended
 from gregoreo.facts.domain.checks import ThresholdCheck
 from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.delivery import NotifierUnavailable
 
 WALL = 1_765_000_000_000  # the store's wall clock in these tests, ms
 TEMP = {"__name__": "temp"}

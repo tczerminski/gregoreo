@@ -21,14 +21,15 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import LogKeptMoving, open_tenant_store
 from gregoreo.__main__ import main
-from gregoreo.application.delivery import Refusing
-from gregoreo.config import load_config
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted, parse_records
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application.config import load_config
+from gregoreo.ingest.application.delivery import Refusing
+from gregoreo.verify import LogKeptMoving
 from tests.ingest_process import IngestProcess, run_ingest, series, status, write
 from tests.stores import open_disk_store
 

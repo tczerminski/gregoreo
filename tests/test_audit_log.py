@@ -11,8 +11,6 @@ import typing
 
 import pytest
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -84,6 +82,8 @@ from gregoreo.facts.infrastructure.event_log import RecordType, encode_ha_leader
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests import audit_entries as ae
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure

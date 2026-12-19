@@ -12,7 +12,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from gregoreo.infrastructure.snappy import SnappyError, TooLarge, decompress
+from gregoreo.ingest.adapters.remote_write.snappy import SnappyError, TooLarge, decompress
 
 
 def _varint(value: int) -> bytes:

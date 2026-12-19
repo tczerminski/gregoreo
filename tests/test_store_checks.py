@@ -3,7 +3,6 @@ import random
 
 import pytest
 
-from gregoreo import open_memory_store
 from gregoreo.facts.domain import HaLeaderChanged, Labels, SampleAppended, SeriesId
 from gregoreo.facts.domain.checks import (
     AlertTransition,
@@ -16,6 +15,7 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest import open_memory_store
 from tests.stores import disk_events, open_disk_store
 from tests.test_quarantine import _copy
 from tests.test_tenant_log import _compact

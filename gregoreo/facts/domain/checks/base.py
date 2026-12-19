@@ -433,7 +433,7 @@ class SeriesCheck[S: SeriesState](ABC):
                 # The order closings are emitted in here is not the order
                 # they go out in: the store sorts every decision by (LSN,
                 # closings first, identity, group) before delivery (delivery_order
-                # in application/delivery.py), as it must for decisions of
+                # in ingest/application/delivery.py), as it must for decisions of
                 # several checks at one LSN anyway. Options were emitting by
                 # group here too (a second order to keep in step with the
                 # store's) or leaving delivery order to the one place that

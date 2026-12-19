@@ -5,9 +5,9 @@ Why it matters here: the application layer is the reference a reader and the
 Rust port take the rules from (docs/adr/0022), and `query` reuses it beside
 `ingest`; an application module that opened a file itself would tie the rule
 to the disk, and the fold or the chart could no longer be tested from
-scripted inputs. The composition root, gregoreo/__init__.py (and the
-entry points beside it: __main__.py, explain_cli.py), is where the layers
-meet, and is not held to it.
+scripted inputs. The composition roots, gregoreo/__init__.py and
+gregoreo/ingest/__init__.py (and the entry points beside them: __main__.py,
+explain_cli.py), are where the layers meet, and are not held to it.
 
 Why an AST scan, the same as tests/test_check_purity.py's (whose `imports`
 this reuses): it reads every `import` and `from`, inside functions and
@@ -16,16 +16,20 @@ state the rule in config, as a dependency of the tests).
 
 What is enforced, exactly:
 
-- Every module under gregoreo/application/ and gregoreo/domain/, recursively.
+- Every module under each directory of `LAYERS`, recursively.
 - An import resolves to its absolute name (relative ones against their
   package); then:
   - from the domain: nothing under gregoreo.application,
-    gregoreo.infrastructure or gregoreo.facts.infrastructure;
-  - from the application: nothing under gregoreo.infrastructure or
-    gregoreo.facts.infrastructure;
-  - from either: not the facade itself (`import gregoreo`,
-    `from gregoreo import x`), which imports the infrastructure, and none of
-    the entry points (gregoreo.__main__, gregoreo.explain_cli).
+    gregoreo.ingest.application, gregoreo.infrastructure,
+    gregoreo.facts.infrastructure, gregoreo.ingest.infrastructure or
+    gregoreo.ingest.adapters;
+  - from the application: nothing under gregoreo.infrastructure,
+    gregoreo.facts.infrastructure, gregoreo.ingest.infrastructure or
+    gregoreo.ingest.adapters;
+  - from either: not a facade itself (`import gregoreo`,
+    `from gregoreo import x`, `from gregoreo.ingest import x`), which
+    imports the infrastructure, and none of the entry points
+    (gregoreo.__main__, gregoreo.explain_cli).
 - gregoreo modules outside the three layers (gregoreo.config) are followed:
   what they import is held to the importer's rule, so a helper can't carry
   the infrastructure in.
@@ -42,6 +46,7 @@ LAYERS = (
     "gregoreo/application",
     "gregoreo/domain",
     "gregoreo/facts/domain",
+    "gregoreo/ingest/application",
     "gregoreo/ingest/domain",
 )
 
@@ -49,33 +54,52 @@ LAYERS = (
 FORBIDDEN = {
     "gregoreo.domain": (
         "gregoreo.application",
+        "gregoreo.ingest.application",
         "gregoreo.infrastructure",
         "gregoreo.facts.infrastructure",
+        "gregoreo.ingest.infrastructure",
+        "gregoreo.ingest.adapters",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
     "gregoreo.application": (
         "gregoreo.infrastructure",
         "gregoreo.facts.infrastructure",
+        "gregoreo.ingest.infrastructure",
+        "gregoreo.ingest.adapters",
+        "gregoreo.__main__",
+        "gregoreo.explain_cli",
+    ),
+    "gregoreo.ingest.application": (
+        "gregoreo.infrastructure",
+        "gregoreo.facts.infrastructure",
+        "gregoreo.ingest.infrastructure",
+        "gregoreo.ingest.adapters",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
     "gregoreo.facts.domain": (
         "gregoreo.application",
+        "gregoreo.ingest.application",
         "gregoreo.infrastructure",
         "gregoreo.facts.infrastructure",
+        "gregoreo.ingest.infrastructure",
+        "gregoreo.ingest.adapters",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
     "gregoreo.ingest.domain": (
         "gregoreo.application",
+        "gregoreo.ingest.application",
         "gregoreo.infrastructure",
         "gregoreo.facts.infrastructure",
+        "gregoreo.ingest.infrastructure",
+        "gregoreo.ingest.adapters",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
 }
-FACADE = "gregoreo"
+FACADES = ("gregoreo", "gregoreo.ingest")
 
 
 def _under(name: str, prefix: str) -> bool:
@@ -87,7 +111,7 @@ def _layer_of(module: str) -> str:
 
 
 def _breaks(name: str, layer: str) -> bool:
-    return name == FACADE or any(_under(name, forbidden) for forbidden in FORBIDDEN[layer])
+    return name in FACADES or any(_under(name, forbidden) for forbidden in FORBIDDEN[layer])
 
 
 def violations(root: Path = ROOT) -> list[str]:

@@ -59,7 +59,7 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.series_follower import LogFollower
-from gregoreo.infrastructure.status import render_status
+from gregoreo.ingest.adapters.remote_write.status import render_status
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
 from tests.stores import open_disk_store

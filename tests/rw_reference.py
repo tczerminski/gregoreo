@@ -2,7 +2,7 @@
 
 `encode_write_request(series)` returns the body a Prometheus would POST: a
 WriteRequest, snappy-compressed. It is the oracle for the hand-written decoder
-(gregoreo/infrastructure/remote_write.py): it uses `google.protobuf` and
+(gregoreo/ingest/adapters/remote_write/remote_write.py): it uses `google.protobuf` and
 cramjam, so the encoding is not written by the same hands as the decoding.
 
 Why descriptors and not protoc: a generated `_pb2.py` would be a checked-in
@@ -17,7 +17,7 @@ one byte for byte by tests/test_stack.py.
 import cramjam
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
-from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 
 _F = descriptor_pb2.FieldDescriptorProto
 

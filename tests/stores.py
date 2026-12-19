@@ -8,9 +8,6 @@ test's directory.
 import os
 from collections.abc import Callable, Iterable, Iterator
 
-from gregoreo import _open
-from gregoreo.application import Notifier, TimeSeriesStore
-from gregoreo.config import Config, Retention
 from gregoreo.facts.domain import (
     DomainEvent,
     Projection,
@@ -36,6 +33,9 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.ingest import _open
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application.config import Config, Retention
 
 
 def open_disk_store(
@@ -51,7 +51,7 @@ def open_disk_store(
     """A store on `directory` (made if missing), with the arguments the removed
     `open_store` took (ADR 0039).
 
-    The root's builder (`gregoreo._open`, behind `open_tenant_store`), with
+    The root's builder (`gregoreo.ingest._open`, behind `open_tenant_store`), with
     the settings one by one, for the reason `open_memory_store` takes them
     so: a `Config` always has a retention, and these tests need none.
 
@@ -396,7 +396,7 @@ def open_full_read_store(
     full_read=True)`, which reads every retained segment, checks the chain
     from the oldest, and replays the store from there (docs/adr/0042,
     "Two modes, one recovery: `full_read`"). A snapshot section the store
-    refuses is WalCorrupted, as the root reports it (`gregoreo._open`), so
+    refuses is WalCorrupted, as the root reports it (`gregoreo.ingest._open`), so
     the two starts are compared by exception type too. `log_id`: for a new
     log, as for `open_keeping_store`.
     """

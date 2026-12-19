@@ -28,13 +28,18 @@ from bench.memlog import MemoryEventLog
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.workload import Anomaly, Workload
-from gregoreo import open_tenant_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.application.delivery import Silent
-from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
 from gregoreo.facts.domain.checks import AlertTransition, CheckState
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import (
+    DEFAULT_SEGMENT_SIZE,
+    DEFAULT_TTL_MS,
+    Config,
+    Retention,
+)
+from gregoreo.ingest.application.delivery import Silent
 
 MODES = ("memory", "wal")
 

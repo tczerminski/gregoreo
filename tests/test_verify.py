@@ -21,9 +21,6 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import LogKeptMoving, LogNotCreated, VerifyReport, _verify_pass, verify_log
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Config, Retention
 from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined
 from gregoreo.facts.domain.audit import Audited
 from gregoreo.facts.domain.checks import ThresholdCheck
@@ -34,6 +31,7 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import (
     CatalogHeader,
+    LogNotCreated,
     TenantLog,
     base_of,
     catalog_name,
@@ -44,6 +42,9 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.verify import LogKeptMoving, VerifyReport, _verify_pass, verify_log
 from tests.stores import (
     compact_inline,
     copied,
@@ -619,7 +620,7 @@ def beside_ingest(monkeypatch):
                 state.act("read")
             super()._check_files(leftovers)
 
-    monkeypatch.setattr("gregoreo.TenantLog", Interleaved)
+    monkeypatch.setattr("gregoreo.verify.TenantLog", Interleaved)
     return state
 
 
@@ -835,7 +836,7 @@ def full_reads(monkeypatch):
                 medium.full = full_read
             super().__init__(medium, *args, full_read=full_read, **kwargs)
 
-    monkeypatch.setattr("gregoreo.TenantLog", Marking)
+    monkeypatch.setattr("gregoreo.verify.TenantLog", Marking)
 
 
 def _serving() -> tuple[MemoryMedium, TimeSeriesStore, Clock]:

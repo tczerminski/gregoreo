@@ -15,9 +15,6 @@ from hypothesis import assume, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import invariant, rule
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
 from gregoreo.facts.domain import (
     DropReason,
     HaLeaderChanged,
@@ -43,6 +40,9 @@ from gregoreo.facts.infrastructure.event_log import (
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
 from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure

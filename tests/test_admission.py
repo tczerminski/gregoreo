@@ -13,7 +13,7 @@ expected values are the store's documented contract, never `admit`'s
 output. The undos are seen through what a later sample of the same batch
 gets: a series ID handed out again, a leader elected again.
 
-Imports of `gregoreo.application.admission` sit inside the helpers, so this
+Imports of `gregoreo.ingest.application.admission` sit inside the helpers, so this
 file collects before the module exists.
 """
 
@@ -67,7 +67,7 @@ def _leaders(config: HaConfig | None = HA, *changes: HaLeaderChanged) -> HaLeade
 
 
 def _admit(samples, registry=None, leaders=None, oldest=None, newest=None):
-    from gregoreo.application.admission import admit
+    from gregoreo.ingest.application.admission import admit
 
     registry = SeriesRegistry() if registry is None else registry
     leaders = _leaders() if leaders is None else leaders
@@ -100,7 +100,7 @@ def _encoded_as_the_log_encodes(admitted) -> None:
 def test_admitted_is_a_frozen_value_with_the_outcome_fields():
     import dataclasses
 
-    from gregoreo.application.admission import Admitted
+    from gregoreo.ingest.application.admission import Admitted
 
     assert dataclasses.is_dataclass(Admitted) and Admitted.__dataclass_params__.frozen
     assert [f.name for f in dataclasses.fields(Admitted)] == [

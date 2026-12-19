@@ -18,8 +18,6 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
 from gregoreo.facts.domain import RetentionForced, SegmentCompacted, SeriesId
 from gregoreo.facts.domain.audit import RetentionEntry
 from gregoreo.facts.domain.series import Sample
@@ -41,6 +39,8 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.stores import compact_inline, events_from
 from tests.test_quarantine import _copy
 from tests.test_snapshots import _files

@@ -54,14 +54,14 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.application.store import BatchResult
-from gregoreo.infrastructure import remote_write, snappy
-from gregoreo.infrastructure.compactor import Compactor
-from gregoreo.infrastructure.remote_write import TimeSeries
-from gregoreo.infrastructure.status import CONTENT_TYPE as STATUS_CONTENT_TYPE
-from gregoreo.infrastructure.status import render_status
-from gregoreo.infrastructure.writer import (
+from gregoreo.ingest.adapters.remote_write import remote_write, snappy
+from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.ingest.adapters.remote_write.status import CONTENT_TYPE as STATUS_CONTENT_TYPE
+from gregoreo.ingest.adapters.remote_write.status import render_status
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.store import BatchResult
+from gregoreo.ingest.infrastructure.compactor import Compactor
+from gregoreo.ingest.infrastructure.writer import (
     MAX_QUEUE,
     Post,
     Unavailable,

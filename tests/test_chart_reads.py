@@ -20,12 +20,10 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_explorer, open_series_log, verify_log
-from gregoreo.application import TimeSeriesStore
+from gregoreo import open_explorer, open_series_log
 from gregoreo.application.chart import DEFAULT_SPAN_MS, RETRIES, episode_chart, series_window
 from gregoreo.application.evidence import evidence
 from gregoreo.application.facts import number
-from gregoreo.config import Retention
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.facts.infrastructure import compacted
@@ -40,6 +38,9 @@ from gregoreo.facts.infrastructure.tenant_log import (
 )
 from gregoreo.facts.infrastructure.wal import WalCorrupted
 from gregoreo.infrastructure.series_log import LogSeries
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from gregoreo.verify import verify_log
 from tests.explain_store import WALL, Receipts, hot, tenant, warm
 from tests.explain_store import A as TEMP_A
 from tests.stores import compact_inline, open_disk_store, read_segment

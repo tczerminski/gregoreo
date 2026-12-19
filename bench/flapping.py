@@ -46,7 +46,6 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.domain.checks import AlertChanged, Samples, SeriesPhaseChanged, ThresholdCheck
 from gregoreo.facts.infrastructure import compacted
@@ -55,6 +54,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import decode_segment_header
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, parse_records
+from gregoreo.ingest.application import TimeSeriesStore
 
 SHAPES = ("periodic", "jittered", "random")
 STEP_MS = 15_000

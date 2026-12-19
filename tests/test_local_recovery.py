@@ -25,9 +25,6 @@ from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
-from gregoreo import open_tenant_store, verify_log
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Config, Retention
 from gregoreo.facts.domain import Labels, Sample, SeriesDefined
 from gregoreo.facts.domain.checks import Duration, ThresholdCheck
 from gregoreo.facts.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
@@ -43,6 +40,10 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.verify import verify_log
 from tests.stores import (
     compact_inline,
     copied,

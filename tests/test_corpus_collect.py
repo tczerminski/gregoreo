@@ -27,7 +27,7 @@ from bench.corpus_collect import (
 )
 from bench.images import NODE_EXPORTER_IMAGE, PROMETHEUS_IMAGE, VICTORIA_METRICS_IMAGE
 from bench.remote_write_client import HEADERS, encode_write_request
-from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 
 UP = (("__name__", "up"), ("job", "t"))
 LOAD = (("__name__", "load"), ("job", "t"))

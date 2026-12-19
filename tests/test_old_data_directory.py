@@ -28,7 +28,6 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import verify_log
 from gregoreo.facts.domain.checks import Samples, ThresholdCheck
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
@@ -37,6 +36,7 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.stores import open_disk_store
 

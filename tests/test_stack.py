@@ -122,7 +122,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(tmp_path, mo
     import sys
 
     from bench import stack_node
-    from gregoreo.infrastructure.compactor import Compactor
+    from gregoreo.ingest.infrastructure.compactor import Compactor
 
     served = {}
 
@@ -208,7 +208,7 @@ def test_the_meter_counts_a_process_and_its_children():
 
 def test_bench_encoder_matches_the_reference_byte_for_byte():
     from bench import remote_write_client
-    from gregoreo.infrastructure.remote_write import TimeSeries
+    from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
     from tests import rw_reference
 
     series = [
@@ -324,7 +324,7 @@ def _run_both(tmp_path, workload, ticks, **cfg):
 
 
 def _decoded(request):
-    from gregoreo.infrastructure.http_ingest import decode_write_request
+    from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request
 
     _, headers, body = request
     samples, errors = decode_write_request(headers, body)

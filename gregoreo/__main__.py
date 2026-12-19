@@ -117,32 +117,27 @@ from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
-from gregoreo import (
-    LogKeptMoving,
-    LogNotCreated,
-    open_explorer,
-    open_live_shard,
-    open_tenant_store,
-    verify_log,
-)
 from gregoreo import explain_cli as explain_text
-from gregoreo.application.delivery import Refusing
+from gregoreo import open_explorer, open_live_shard
 from gregoreo.application.evidence import check as check_answer
 from gregoreo.application.evidence import evidence
 from gregoreo.application.explorer import Explorer, config_definitions
 from gregoreo.application.fragments import page_renderers
 from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES
-from gregoreo.config import Config, load_config
 from gregoreo.domain.episodes import Episode
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, base_of
 from gregoreo.facts.infrastructure.wal import WalCorrupted
-from gregoreo.infrastructure.compactor import disk_compactor
-from gregoreo.infrastructure.http_ingest import serve
 from gregoreo.infrastructure.query_http import DEFAULT_PORT, serve_query
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.adapters.remote_write.http_ingest import serve
+from gregoreo.ingest.application.config import Config, load_config
+from gregoreo.ingest.application.delivery import Refusing
+from gregoreo.ingest.infrastructure.compactor import disk_compactor
+from gregoreo.verify import LogKeptMoving, verify_log
 
 EXIT_USAGE = 2
 EXIT_LOG_FAILURE = 70  # writer.exit_process's code

@@ -66,7 +66,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **What to do:** write the old value as a duration string:
   `"debounce": "30s"` (or `"30000ms"`).
 - **Where:** `_RENAMED_KEYS` and `_parse_debounce` in
-  [`config.py`](../../config.py), ADR [0043](../../../docs/adr/0043-one-check-type.md).
+  [`config.py`](../../ingest/application/config.py), ADR [0043](../../../docs/adr/0043-one-check-type.md).
 
 ### A check warms up from the hot tail only, not from all retained data
 
@@ -128,7 +128,7 @@ root [gotchas](../../../docs/gotchas.md).
   just before the restart.
 - **Why it's accepted:** it can't happen through config, and at-least-once
   delivery makes the possible repeated notification harmless.
-- **Where:** ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail"); `subscribe` in `gregoreo/application/store.py`.
+- **Where:** ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("The hot tail"); `subscribe` in `gregoreo/ingest/application/store.py`.
 
 ### Where the hot tail starts depends on where segments rolled
 
@@ -167,7 +167,7 @@ root [gotchas](../../../docs/gotchas.md).
   samples without them) or committing the tentative state (a second path
   that changes a check). A constant factor in the reference; counted as
   operations, never timed.
-- **Where:** `gregoreo/application/deciding.py`, ADR
+- **Where:** `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
 ### A check that raises only while deciding is quarantined at that sample
@@ -182,8 +182,8 @@ root [gotchas](../../../docs/gotchas.md).
   happened.
 - **Why:** the earlier decisions came from a state still trusted, and a
   replay reproduces them, then stops the check at the same sample.
-- **Where:** `Deciding` in `gregoreo/application/deciding.py`,
-  `append_batch` in `gregoreo/application/store.py`.
+- **Where:** `Deciding` in `gregoreo/ingest/application/deciding.py`,
+  `append_batch` in `gregoreo/ingest/application/store.py`.
 
 ### A WAL can hold decisions the audit never shows
 
@@ -199,7 +199,7 @@ root [gotchas](../../../docs/gotchas.md).
   resolved would contradict the store, which holds it firing. Only a check
   whose tentative side and `apply` disagree gets here, which the check
   contract forbids.
-- **Where:** `inert` in `gregoreo/application/deciding.py`, ADR
+- **Where:** `inert` in `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
 ### A check whose replay decides other than the log recorded is quarantined
@@ -216,7 +216,7 @@ root [gotchas](../../../docs/gotchas.md).
   reports it and exits 0.
 - **Why:** a check that doesn't reproduce its own record can't be trusted;
   one such check is its own problem, not the shard's.
-- **Where:** `mismatched` in `gregoreo/application/deciding.py`, ADR
+- **Where:** `mismatched` in `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
 ### A mismatch's own recorded decisions are audited, an apply raise's are not
@@ -227,7 +227,7 @@ root [gotchas](../../../docs/gotchas.md).
   decisions stay in the audit: they are what ran live, and may have gone
   out. At the sample where `apply` raised, they are inert: the check broke
   on that sample. Later samples' decisions are inert either way.
-- **Where:** `inert` in `gregoreo/application/deciding.py`, ADR
+- **Where:** `inert` in `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
 ### An environmental error and a crash before its fact can quarantine at the next start
@@ -253,7 +253,7 @@ root [gotchas](../../../docs/gotchas.md).
   decisions are compared only past the last `ConfigApplied` that left it
   out. A check warming up, held until its snapshot, before the hot tail or
   quarantined is not compared at all.
-- **Where:** `compared` in `gregoreo/application/deciding.py`.
+- **Where:** `compared` in `gregoreo/ingest/application/deciding.py`.
 
 ### The replay comparison sees the active segment only, and a quarantine has no re-arm
 
@@ -272,7 +272,7 @@ root [gotchas](../../../docs/gotchas.md).
   0042); the comparison runs where replay runs. The release test is the
   suite's own: every fixture log replayed, none quarantined.
 - **Where:** `DecisionLedger` and `compared` in
-  `gregoreo/application/deciding.py`, ADR
+  `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
 ### A release that bumps `EVALUATION_SEMANTICS` announces every firing alert again

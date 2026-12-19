@@ -48,11 +48,11 @@ from concurrent.futures import BrokenExecutor, Executor, Future, ProcessPoolExec
 from dataclasses import dataclass
 from functools import partial
 
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.infrastructure.compacted import Built, build_from_path
 from gregoreo.facts.infrastructure.tenant_log import segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
-from gregoreo.infrastructure.writer import Post
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.infrastructure.writer import Post
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +220,7 @@ class Compactor:
         end (a roll happens in one), a job's end (the next of a backlog), and
         ingest's start (a backlog left by the last run). So a failed job's
         retry waits for the first trigger after its delay: a tenant that went
-        idle retries when it writes again (docs/gotchas.md).
+        idle retries when it writes again (gregoreo/ingest/docs/gotchas.md).
         """
         if self._job is not None or self._closed or self._clock() < self._retry_at:
             return
@@ -364,8 +364,8 @@ class Compactor:
         `.seg` older than the hot tail that a local start never read may be
         the damage the build failed on, which then repeats at every retry
         until retention deletes the segment; `gregoreo verify` names it
-        (docs/gotchas.md, "A damaged `.seg` older than the hot tail holds up
-        compaction, not the start").
+        (gregoreo/ingest/docs/gotchas.md, "A damaged `.seg` older than the hot
+        tail holds up compaction, not the start").
         Options were an ERROR (nothing is lost, and nobody must act unless
         it repeats; a monitor can count these lines) or silence (a segment
         that never compacts would go unnoticed: the disk it costs is the

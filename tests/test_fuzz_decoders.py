@@ -166,13 +166,13 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
-from gregoreo.infrastructure.http_ingest import Refused, TextParser, normalize_labels
-from gregoreo.infrastructure.http_ingest import decode_write_request as decode_request
 from gregoreo.infrastructure.query_http import Stream, respond
-from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
-from gregoreo.infrastructure.remote_write import decode as decode_write_request
-from gregoreo.infrastructure.snappy import SnappyError, decompress
-from gregoreo.infrastructure.status import series_text
+from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser, normalize_labels
+from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request as decode_request
+from gregoreo.ingest.adapters.remote_write.remote_write import ProtobufError, TimeSeries
+from gregoreo.ingest.adapters.remote_write.remote_write import decode as decode_write_request
+from gregoreo.ingest.adapters.remote_write.snappy import SnappyError, decompress
+from gregoreo.ingest.adapters.remote_write.status import series_text
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.hypothesis_profiles import examples
 from tests.rw_reference import encode_write_request

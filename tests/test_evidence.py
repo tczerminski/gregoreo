@@ -45,7 +45,6 @@ from gregoreo.application.facts import (
     number,
 )
 from gregoreo.application.live_shard import delta_text
-from gregoreo.config import Config
 from gregoreo.domain.episodes import ClosedBy, Position, group_key
 from gregoreo.domain.shard_view import ShardView
 from gregoreo.facts.domain import (
@@ -78,7 +77,8 @@ from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.status import render_status
+from gregoreo.ingest.adapters.remote_write.status import render_status
+from gregoreo.ingest.application.config import Config
 from tests.audit_entries import (
     DOWN,
     WEB,

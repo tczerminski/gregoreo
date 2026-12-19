@@ -16,7 +16,6 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_memory_store
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -71,6 +70,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.ingest import open_memory_store
 from tests.hypothesis_profiles import examples
 
 LOG = bytes(range(16))

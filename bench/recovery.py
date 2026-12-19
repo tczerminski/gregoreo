@@ -31,7 +31,7 @@ line is how to tell which code was measured.
 
 What it leaves out, and why:
 - `.seg` segments only, never compacted: compaction runs in `ingest`'s
-  writer and child (gregoreo/infrastructure/compactor.py), not in the store, and the
+  writer and child (gregoreo/ingest/infrastructure/compactor.py), not in the store, and the
   bench drives the store alone. A start before local recovery expands
   every `.col` it reads, so compacted segments would cost it more, not
   less: the numbers here are its lower bound.
@@ -54,10 +54,10 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import gregoreo
-from gregoreo import open_tenant_store
-from gregoreo.config import Config, Retention
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application.config import Config, Retention
 
 EPOCH = 1_800_000_000_000  # an ordinary wall time in ms, as the time-lapses use
 SCRAPE = 15_000

@@ -1,7 +1,7 @@
 """Builds a spawned compaction child can run: module-level, so they pickle by name.
 
 A spawn child imports the module a function lives in to unpickle it
-(gregoreo/infrastructure/compactor.py, "spawn"). Options were defining
+(gregoreo/ingest/infrastructure/compactor.py, "spawn"). Options were defining
 them in the test module (the child would then import pytest, Hypothesis and
 every test helper to run three lines) or a module that imports nothing but
 the standard library (this): the child starts as fast as it can.

@@ -4,8 +4,6 @@ import struct
 import pytest
 
 import gregoreo.facts.infrastructure.wal as wal_module
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import (
     Delivered,
     Labels,
@@ -20,6 +18,8 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
 from gregoreo.facts.infrastructure.wal import WriteAheadLog
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
 from tests import test_snapshots as snap
 from tests.stores import disk_events, fd_path, log_bytes, memory_events, open_disk_store
 

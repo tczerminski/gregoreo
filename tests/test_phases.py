@@ -9,10 +9,10 @@ import itertools
 
 import pytest
 
-from gregoreo import open_memory_store
 from gregoreo.facts.domain import CheckQuarantined, Sample
 from gregoreo.facts.domain.checks import Cause, ThresholdCheck, ThresholdPhase, ThresholdState
 from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.ingest import open_memory_store
 from tests.stores import memory_events
 
 P = ThresholdPhase

@@ -22,7 +22,6 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -64,6 +63,7 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
+from gregoreo.ingest.application import TimeSeriesStore
 from tests import test_snapshots as snap
 from tests.hypothesis_profiles import examples
 from tests.stores import compact_inline, disk_events, memory_events, open_disk_store
@@ -1284,7 +1284,7 @@ def _entry(decision, lsn: int, cause: int) -> Recorded:
 
 
 def test_the_ledger_matches_what_was_recomputed_in_order():
-    from gregoreo.application.deciding import DecisionLedger
+    from gregoreo.ingest.application.deciding import DecisionLedger
 
     ledger = DecisionLedger()
     assert ledger.applied(_sample(7), {_HOT.identity: [_FIRED, _OPENED]}) is None
@@ -1300,7 +1300,7 @@ def test_opening_a_sample_reports_nothing_its_end_does():
     # applied only opens: what the previous sample left unmatched is said by
     # ended (at the first entry that is not one of its decisions) or close,
     # never by the next applied, which the store calls after ended.
-    from gregoreo.application.deciding import DecisionLedger, Mismatch
+    from gregoreo.ingest.application.deciding import DecisionLedger, Mismatch
 
     identity = _HOT.identity
     ledger = DecisionLedger()
@@ -1312,7 +1312,7 @@ def test_opening_a_sample_reports_nothing_its_end_does():
 
 
 def test_the_ledger_reports_each_way_to_differ():
-    from gregoreo.application.deciding import DecisionLedger, Mismatch
+    from gregoreo.ingest.application.deciding import DecisionLedger, Mismatch
 
     identity = _HOT.identity
     # Recomputed but not recorded: said once the sample's decisions end, at
@@ -1342,7 +1342,7 @@ def test_the_ledger_reports_each_way_to_differ():
 
 
 def test_the_ledger_ignores_an_identity_that_did_not_apply_the_sample():
-    from gregoreo.application.deciding import DecisionLedger
+    from gregoreo.ingest.application.deciding import DecisionLedger
 
     ledger = DecisionLedger()
     ledger.applied(_sample(7), {})

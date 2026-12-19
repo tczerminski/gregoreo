@@ -31,7 +31,6 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import SegmentCompacted
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -43,6 +42,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     compacted_name,
     segment_name,
 )
+from gregoreo.ingest.application import TimeSeriesStore
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import forget

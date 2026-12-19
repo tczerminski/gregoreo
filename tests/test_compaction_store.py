@@ -24,8 +24,6 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_memory_store, open_tenant_store, verify_log
-from gregoreo.config import Config, Retention
 from gregoreo.facts.domain import (
     Labels,
     RetentionForced,
@@ -56,6 +54,9 @@ from gregoreo.facts.infrastructure.audit_log import (
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.ingest import open_memory_store, open_tenant_store
+from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import (
@@ -83,7 +84,7 @@ def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
 
 
 def _store(m: MemoryMedium, clock=None, retention=None, projections=(), log=TenantLog):
-    from gregoreo.application import TimeSeriesStore
+    from gregoreo.ingest.application import TimeSeriesStore
 
     tenant = log(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
     return TimeSeriesStore(tenant, projections, clock=clock or Clock(0), retention=retention)

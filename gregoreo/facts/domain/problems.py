@@ -56,9 +56,9 @@ class StatusView:
     Built by the store (TimeSeriesStore.status_view) on the writer thread and
     published whole, by swapping one reference (Writer.status); the HTTP
     handler only reads it. So it is immutable: `quarantined_alerts` is a read-only
-    mapping. Here, in the domain, and not in infrastructure/status.py next to
-    its rendering: the store builds it, and the application layer imports
-    nothing from infrastructure.
+    mapping. Here, in the domain, and not in
+    ingest/adapters/remote_write/status.py next to its rendering: the store
+    builds it, and the application layer imports nothing from infrastructure.
 
     `durable_lsn`: the LSN of the newest durable record the store has applied
     (an event, or a restored snapshot's segment start), -1 for an empty log.

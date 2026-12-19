@@ -29,8 +29,6 @@ from dataclasses import dataclass, field, replace
 
 import pytest
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
 from gregoreo.facts.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
 from gregoreo.facts.domain.checks import Duration, ThresholdCheck
 from gregoreo.facts.domain.series import (
@@ -44,6 +42,8 @@ from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import compact_inline, copied

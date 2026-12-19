@@ -29,14 +29,20 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 import gregoreo.facts.infrastructure.wal as wal_module
-from gregoreo import open_memory_store
-from gregoreo.application.store import BatchResult
 from gregoreo.facts.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
 from gregoreo.facts.domain.checks import Samples, ThresholdCheck
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, handler, serve
-from gregoreo.infrastructure.writer import (
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.adapters.remote_write.http_ingest import (
+    PATH,
+    TextParser,
+    _Server,
+    handler,
+    serve,
+)
+from gregoreo.ingest.application.store import BatchResult
+from gregoreo.ingest.infrastructure.writer import (
     MAX_BATCH_SAMPLES,
     MAX_QUEUE,
     LogFailed,
@@ -775,7 +781,9 @@ def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(caplog, c
     server = _Server(("127.0.0.1", 0), handler(Writer(open_memory_store(MemoryMedium())), 1), 1)
     try:
         for gone in (ConnectionResetError("reset"), BrokenPipeError("pipe"), TimeoutError("slow")):
-            with caplog.at_level(logging.INFO, logger="gregoreo.infrastructure.http_ingest"):
+            with caplog.at_level(
+                logging.INFO, logger="gregoreo.ingest.adapters.remote_write.http_ingest"
+            ):
                 try:
                     raise gone
                 except OSError:

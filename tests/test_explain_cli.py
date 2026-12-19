@@ -17,7 +17,6 @@ import pytest
 from gregoreo import open_explorer
 from gregoreo.__main__ import main
 from gregoreo.application.evidence import check, evidence
-from gregoreo.config import load_config
 from gregoreo.domain.episodes import group_key
 from gregoreo.explain_cli import changed_line, delivery_line, parse_group
 from gregoreo.facts.domain import Labels
@@ -25,6 +24,7 @@ from gregoreo.facts.domain.checks import ThresholdCheck
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.ingest.application.config import load_config
 from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot
 from tests.stores import open_disk_store
 

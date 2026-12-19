@@ -158,7 +158,7 @@ Limits and refusals:
   no label, a label name sent twice or no `__name__` is refused (ADR
   [0037](adr/0037-labels-normalized-at-ingest.md)).
 
-See `gregoreo.infrastructure.http_ingest.serve`.
+See `gregoreo.ingest.adapters.remote_write.http_ingest.serve`.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
@@ -422,7 +422,7 @@ A duration is one number and one unit (`"90s"`, not `"1m30s"`; no days in
 a check: `"24h"`). `0`, `null` and a zero duration are refused with "omit
 it for no debounce". The old keys `for_duration` and `resolve_for`, and
 `"type": "n_of_m"`, are refused with a message naming the replacement (ADR
-[0043](adr/0043-one-check-type.md)). See `gregoreo/config.py`.
+[0043](adr/0043-one-check-type.md)). See `gregoreo/ingest/application/config.py`.
 
 ### Running `ingest`
 
@@ -655,8 +655,8 @@ The same composition as `ingest`, with a notifier that prints:
 ```python
 import time
 
-from gregoreo import open_tenant_store
-from gregoreo.config import load_config
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application.config import load_config
 from gregoreo.facts.domain import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of

@@ -29,7 +29,6 @@ from gregoreo.application.series_cache import (
     DEFAULT_CACHE_BYTES,
     SeriesCache,
 )
-from gregoreo.config import Retention
 from gregoreo.facts.domain import (
     Labels,
 )
@@ -38,6 +37,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     base_of,
 )
 from gregoreo.infrastructure.series_follower import LogFollower
+from gregoreo.ingest.application.config import Retention
 from tests.stores import compact_inline, open_disk_store
 from tests.test_chart_reads import CPU, A, B, Spying, _fill, _ingest, _tree
 from tests.test_retention import Clock

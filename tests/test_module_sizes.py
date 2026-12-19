@@ -12,7 +12,7 @@ commit, so the space freed is not quietly filled again.
 
 The ceilings:
 - `store.py`: 2453 lines, 60 below the 2513 it had before a batch's
-  admission moved to `gregoreo/application/admission.py`;
+  admission moved to `gregoreo/ingest/application/admission.py`;
 - `tenant_log.py`: 2819, what it has;
 - `audit_log.py`: 600, the new-module bound, once the scanner moved to
   `gregoreo/facts/infrastructure/audit_scanner.py` and the codec to
@@ -28,15 +28,15 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 SPLIT_DUE = {
-    "gregoreo/application/store.py": 2513 - 60,
+    "gregoreo/ingest/application/store.py": 2513 - 60,
     "gregoreo/facts/infrastructure/tenant_log.py": 2819,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
 }
 
 NEW_MODULE_LIMIT = 600
 NEW_MODULES = [
-    "gregoreo/application/admission.py",
-    "gregoreo/application/deciding.py",
+    "gregoreo/ingest/application/admission.py",
+    "gregoreo/ingest/application/deciding.py",
     "gregoreo/facts/domain/checks/batch.py",
     "gregoreo/facts/domain/checks/decisions.py",
     "gregoreo/facts/domain/checks/kinds.py",

@@ -17,9 +17,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from gregoreo.config import Config
 from gregoreo.domain.shard_view import ShardView
 from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.ingest.application.config import Config
 
 
 class AuditSource(Protocol):

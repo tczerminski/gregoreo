@@ -23,8 +23,6 @@ from dataclasses import replace
 
 import pytest
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.application.deciding import DecisionMismatch, Mismatch, mismatched
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -51,6 +49,8 @@ from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.deciding import DecisionMismatch, Mismatch, mismatched
 from tests import test_snapshots as snap
 from tests.stores import compact_inline, copied, memory_events
 from tests.test_drop_series import _store

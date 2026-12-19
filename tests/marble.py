@@ -63,7 +63,6 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from gregoreo.config import _parse_debounce, _parse_duration
 from gregoreo.facts.domain import (
     Labels,
     Recorded,
@@ -74,6 +73,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import CheckState, ThresholdCheck, ThresholdPhase
 from gregoreo.facts.domain.checks.debounce import Debounce
+from gregoreo.ingest.application.config import _parse_debounce, _parse_duration
 
 # The order rows are drawn in: inputs, then what the check is expected to do.
 ROWS = ("check", "series", "t", "value", "count", "phase", "fact", "notify")

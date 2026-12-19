@@ -17,8 +17,6 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
@@ -61,6 +59,8 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from tests.faults import for_each_failure
 from tests.stores import KeepingLog, delete_oldest, read_segment

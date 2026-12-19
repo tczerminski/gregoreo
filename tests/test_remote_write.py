@@ -13,8 +13,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo.infrastructure import snappy
-from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries, decode
+from gregoreo.ingest.adapters.remote_write import snappy
+from gregoreo.ingest.adapters.remote_write.remote_write import ProtobufError, TimeSeries, decode
 from tests.rw_reference import decode_write_request, encode_write_request
 
 _LABELS = st.lists(st.tuples(st.text(max_size=20), st.text(max_size=20)), max_size=5)

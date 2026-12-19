@@ -7,15 +7,15 @@ One write path: the same root over a `DiskMedium` (what `ingest` runs) and a
 
 import pytest
 
-from gregoreo import open_tenant_store
-from gregoreo.application.delivery import NotifierUnavailable, Refusing
-from gregoreo.config import Config, Retention
 from gregoreo.facts.domain import ConfigApplied, Delivered, DeliveryFailing, SampleAppended, TooOld
 from gregoreo.facts.domain.checks import AlertTransition, CheckState, ThresholdCheck
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.status import render_status
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.adapters.remote_write.status import render_status
+from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.delivery import NotifierUnavailable, Refusing
 from tests.stores import disk_events, memory_events
 
 CPU = {"__name__": "cpu"}

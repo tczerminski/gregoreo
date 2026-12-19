@@ -2,8 +2,6 @@ import logging
 
 import pytest
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import (
     Delivered,
     Delivery,
@@ -17,6 +15,8 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import AlertTransition, CheckRemoved, CheckState, ThresholdCheck
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
 from tests.faults import for_each_failure
 from tests.stores import disk_events, memory_events, open_disk_store
 from tests.test_drop_series import _store as _tenant_store
@@ -99,7 +99,7 @@ def test_a_failing_notifier_logs_one_warning_per_outage(caplog):
     notifier = FlakyNotifier(down=True)
     with (
         open_memory_store(MemoryMedium(), [cpu_high()], notifier) as store,
-        caplog.at_level(logging.DEBUG, logger="gregoreo.application.store"),
+        caplog.at_level(logging.DEBUG, logger="gregoreo.ingest.application.store"),
     ):
         store.append(CPU, timestamp=1, value=1.0)  # FIRING: the outage starts
         store.append(CPU, timestamp=2, value=1.0)
@@ -124,7 +124,7 @@ def test_a_restart_into_an_open_outage_logs_one_warning(caplog):
         assert store.problems()  # delivery_failing is open
     caplog.clear()
     with (
-        caplog.at_level(logging.DEBUG, logger="gregoreo.application.store"),
+        caplog.at_level(logging.DEBUG, logger="gregoreo.ingest.application.store"),
         open_memory_store(medium.crash(), [cpu_high()], FlakyNotifier(down=True)) as store,
     ):
         store.append(CPU, timestamp=2, value=1.0)

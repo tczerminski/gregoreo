@@ -51,8 +51,6 @@ import docker
 import pytest
 from testcontainers.core.container import DockerContainer
 
-from gregoreo import open_tenant_store
-from gregoreo.config import Config, load_config
 from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
@@ -78,9 +76,15 @@ from gregoreo.facts.domain.delivery import Delivered, Receipt
 from gregoreo.facts.domain.events import ConfigApplied, Recorded
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
-from gregoreo.infrastructure.compactor import disk_compactor
-from gregoreo.infrastructure.http_ingest import WRITE_PATH, decode_write_request, serve
-from gregoreo.infrastructure.writer import Unavailable
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.adapters.remote_write.http_ingest import (
+    WRITE_PATH,
+    decode_write_request,
+    serve,
+)
+from gregoreo.ingest.application.config import Config, load_config
+from gregoreo.ingest.infrastructure.compactor import disk_compactor
+from gregoreo.ingest.infrastructure.writer import Unavailable
 from tests.containers.targets import MetricsTarget
 
 # Pinned by version and digest, as the actions in ci.yml are: a tag can be

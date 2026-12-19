@@ -31,13 +31,13 @@ from pathlib import Path
 import pytest
 
 from gregoreo import open_live_shard
-from gregoreo.application.delivery import NotifierUnavailable
 from gregoreo.application.fragments import delta_fragments
 from gregoreo.application.page_parts import alert_href, check_href
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
 from gregoreo.infrastructure.query_http import ASSETS, respond
 from gregoreo.infrastructure.static_files import COPIED, DIRECTORY, VENDORED
+from gregoreo.ingest.application.delivery import NotifierUnavailable
 from tests.audit_entries import DOWN, WEB, config, firing, quarantined, resolved
 from tests.board_store import (
     FLAPS,

@@ -10,8 +10,6 @@ never left with an alert nobody will resolve.
 
 import pytest
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
@@ -34,6 +32,8 @@ from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
 from tests.faults import for_each_failure
 
 OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING

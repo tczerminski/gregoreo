@@ -8,8 +8,6 @@ from typing import NamedTuple
 
 import pytest
 
-from gregoreo import open_memory_store, verify_log
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import (
     Delivered,
     Delivery,
@@ -48,6 +46,9 @@ from gregoreo.facts.infrastructure.tenant_log import (
     encode_catalog_header,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import events_from, forget

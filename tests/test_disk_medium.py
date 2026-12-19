@@ -9,8 +9,6 @@ import os
 
 import pytest
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
 from gregoreo.facts.domain import SegmentCompacted
 from gregoreo.facts.domain.audit import OperatorDropEntry
 from gregoreo.facts.infrastructure import compacted
@@ -24,6 +22,8 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}

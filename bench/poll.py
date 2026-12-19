@@ -4,9 +4,9 @@ import time
 from collections.abc import Sequence
 
 from bench.rules import Rule
-from gregoreo.application import TimeSeriesStore
 from gregoreo.facts.domain import Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.facts.domain.checks import AlertTransition
+from gregoreo.ingest.application import TimeSeriesStore
 
 
 class PollingEvaluator:

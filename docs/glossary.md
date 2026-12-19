@@ -31,7 +31,7 @@ duplicate, or accepted with its events encoded, its *tentative decisions*
 (*deciding*) after it in its unit. It writes and applies nothing, undoing
 what a refused sample decided; `Admitted` is what `append_batch` then
 makes durable.
-→ [`application/admission.py`](../gregoreo/application/admission.py)
+→ [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
 **Aggregating shard (planned).** A full shard whose input is facts that
 other shards report: each written to its own WAL with its *provenance*,
@@ -309,7 +309,7 @@ file. There is one: `threshold` (`ThresholdCheck`). A type defines its
 initial state, how one sample moves it, and a codec for its snapshot
 section. New expressiveness is planned as operators feeding this type, not
 as new types. → [ADR 0043](adr/0043-one-check-type.md),
-[`config.py`](../gregoreo/config.py)
+[`ingest/application/config.py`](../gregoreo/ingest/application/config.py)
 
 **`CheckRemoved`.** The notification that closes every alert of an identity
 a config no longer lists, at the LSN of that `ConfigApplied`. A receiver
@@ -434,7 +434,7 @@ and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
 the store for a `compactable` segment, sends the build to its spawn pool,
 and posts the slices and the commit to the writer thread. Enforces
 `TIMEOUT_S` and `RETRY_AFTER_S`. Not the builder; it writes nothing itself.
-→ [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/infrastructure/compactor.py)
+→ [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
 
 **Config compiler, analyzer (planned).** The library that checks a config
 and its checks and returns every diagnostic at once, compiler-style, in
@@ -544,7 +544,7 @@ is silent for the rest of the batch and quarantined at that sample once it
 is durable (`raised`); a refused sample quarantines nothing and silences
 nothing.
 → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
-[`application/deciding.py`](../gregoreo/application/deciding.py)
+[`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
 **Deciding sample (`DecidingSample`).** The audit's readable copy of the
 sample that decided a transition: its series' labels and its value, its
@@ -571,7 +571,7 @@ decided again, decided again but not recorded, or both and unequal.
 Only identities whose history is continuous with the record's are held to
 it (applied, and past the last `ConfigApplied` that left them out). A
 mismatch quarantines its check (`mismatched`, a *decision mismatch*).
-→ [`application/deciding.py`](../gregoreo/application/deciding.py)
+→ [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
 **Decision mismatch (`DecisionMismatch`).** The error a check is
 quarantined with when it does not reproduce its recorded decisions: at the
@@ -584,7 +584,7 @@ Only decisions from the newest snapshot on are compared. There is no
 re-arm: the way back is removing the check, a restart, adding it, a
 restart.
 → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
-[`application/deciding.py`](../gregoreo/application/deciding.py)
+[`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
 **Decision entry (`EntryType.SERIES_PHASE_CHANGED` = 3,
 `EntryType.ALERT_CHANGED` = 4).** A *decision* a sample caused, written
@@ -912,7 +912,7 @@ a raise by the error's class name, `"DecisionMismatch"`, which the
 quarantine fact stores too: the name is a wire constant, and a check
 whose own `apply` raised a class of that name would count as a
 mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
-[`application/deciding.py`](../gregoreo/application/deciding.py)
+[`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
 **Ingest port (planned).** `ingest`'s one inbound port: typed
 submissions (sample batches, check definitions, wall-clock ticks, TTL
@@ -1251,7 +1251,7 @@ sample its transition, cause and LSN (the marker's `data-decision`).
 **Posted item (`Writer.post`).** Work queued to the writer thread from any
 thread, run in order between batches. How compaction's slices and commit
 reach the log without a lock. Never refused for a full queue; dropped once
-the writer stopped. → [ADR 0040](adr/0040-compacted-segments.md), [`writer.py`](../gregoreo/infrastructure/writer.py)
+the writer stopped. → [ADR 0040](adr/0040-compacted-segments.md), [`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
 
 **Predecessor check (`_predecessor`).** The first replayed segment's
 `PREV_HASH` must equal the chain hash its own snapshot's manifest lists
@@ -1885,7 +1885,7 @@ decision codec do not import each other; `event_log` re-exports them.
 **Writer thread.** The one thread that calls the store: it merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between
 them. Only it changes the medium. → [ADR 0033](adr/0033-remote-write-ingestion.md),
-[`writer.py`](../gregoreo/infrastructure/writer.py)
+[`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
 
 **Zone toggle (`page_parts.ZONE_TOGGLE`, `static/zone.js`).** The `local |
 UTC` pair of buttons at the end of every page's header bar: which zone the

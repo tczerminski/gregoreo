@@ -4,14 +4,14 @@ import json
 
 import pytest
 
-from gregoreo import open_memory_store
-from gregoreo.config import Config, Retention, load_config
 from gregoreo.facts.domain import Delivered
 from gregoreo.facts.domain.checks import Duration, Samples, ThresholdCheck
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application.config import Config, Retention, load_config
 
 CPU = {"__name__": "cpu"}
 DAY_MS = 24 * 3600 * 1000

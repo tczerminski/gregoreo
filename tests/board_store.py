@@ -36,9 +36,9 @@ Every data time is a whole second, so the marble engine's `t:` row
 import math
 from pathlib import Path
 
-from gregoreo.application.delivery import NotifierUnavailable
 from gregoreo.facts.domain.checks import ThresholdCheck
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
+from gregoreo.ingest.application.delivery import NotifierUnavailable
 from tests.explain_store import TEMP, WALL, NanBuggy, Receipts, hot, nanny, tenant, warm
 from tests.stores import open_disk_store
 
