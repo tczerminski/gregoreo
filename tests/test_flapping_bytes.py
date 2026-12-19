@@ -14,13 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.domain import SampleAppended
-from gregoreo.domain.checks import Samples, SeriesPhaseChanged, ThresholdCheck
-from gregoreo.domain.checks.phases import PhaseEdge
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of
+from gregoreo.facts.domain import SampleAppended
+from gregoreo.facts.domain.checks import Check, Samples, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.phases import PhaseEdge
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
 from tests.stores import memory_events
 from tests.test_drop_series import _store
 from tests.test_retention import Clock
@@ -50,10 +50,10 @@ assert AUDIT_EDGE == 65 + 8 + L
 FLAPS = 100  # 2 * 100 * (25 + 53) bytes of WAL, 2 * 100 * 115 of audit: one record each
 
 
-def _check() -> ThresholdCheck:
+def _check() -> Check:
     # A debounce of 3 samples: a sample above enters PENDING, the next one
     # below cancels it, so every sample is an edge and no alert ever opens.
-    return ThresholdCheck(NAME, {"__name__": "cpu"}, 50.0, debounce=Samples(3))
+    return Check(NAME, {"__name__": "cpu"}, 50.0, debounce=Samples(3))
 
 
 class _Flapping:

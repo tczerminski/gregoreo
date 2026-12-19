@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.application.evidence import check, evidence
-from gregoreo.application.status_json import iso_time
-from gregoreo.application.strips import (
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.status_json import iso_time
+from gregoreo.query.application.evidence import check, evidence
+from gregoreo.query.application.strips import (
     episode_strip,
     history_spans,
     placed,
@@ -19,8 +20,7 @@ from gregoreo.application.strips import (
     version_spans,
     when,
 )
-from gregoreo.application.svg import GLYPH_WIDTH
-from gregoreo.domain.checks import ThresholdCheck
+from gregoreo.query.application.svg import GLYPH_WIDTH
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.page_tools import segments
 from tests.stores import open_disk_store
@@ -184,8 +184,8 @@ def test_a_quarantine_lays_frozen_over_the_firing_alert(data):
         store.append(A, 2_000, math.nan)
     found = explained(data, "nanny", tenant(nanny()))
     states = assert_every_state_segment_has_text(episode_strip(found, 0, 10_000, 800))
-    assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-frozen"]
-    assert "FROZEN" in states[-1]["title"] and "(derived)" in states[-1]["title"]
+    assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-quarantined"]
+    assert "quarantined" in states[-1]["title"] and "(derived)" in states[-1]["title"]
 
 
 def test_a_frozen_alert_closed_by_its_removal_ends_removed(data):
@@ -196,7 +196,7 @@ def test_a_frozen_alert_closed_by_its_removal_ends_removed(data):
         pass
     found = explained(data, "nanny")
     spans = state_spans(found, placed(found), 0, 10_000)
-    assert [s.kind for s in spans] == ["ok", "firing", "frozen", "removed"]
+    assert [s.kind for s in spans] == ["ok", "firing", "quarantined", "removed"]
     assert spans[2].end == spans[3].start  # frozen until the removal closed it
 
 
@@ -255,7 +255,7 @@ def fixture_evidence(*transitions: tuple[str, str, int]) -> dict:
         "group_key": "0" * 16,
         "opened": {k: opening[k] for k in ("lsn", "at", "clock", "cause", "identity", "inputs")},
         "closed": None,
-        "frozen_since": None,
+        "quarantined_since": None,
         "blocked_by": None,
         "facts": rows,
         "deliveries": [],
@@ -281,7 +281,7 @@ def test_pending_and_resolving_draw_hatched_in_their_destinations_colour():
     ]
     assert states[1]["fill"] == "url(#hatch-pending)"
     assert states[3]["fill"] == "url(#hatch-resolving)"
-    assert states[1]["text"] == "PENDING" and states[3]["text"] == "RESOLVING"
+    assert states[1]["text"] == "pending" and states[3]["text"] == "resolving"
 
 
 def test_without_pending_facts_no_pending_segment_is_drawn(data):
@@ -325,13 +325,13 @@ def test_a_quarantined_check_is_frozen_to_now_and_a_dead_one_dead(data):
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
     spans, _, _ = history_spans(answer_of(data, "nanny"))
-    assert [s.kind for s in spans] == ["ok", "firing", "frozen"]
+    assert [s.kind for s in spans] == ["ok", "firing", "quarantined"]
     assert "quarantined" in spans[-1].title
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
     found = answer_of(data, "nanny")
     spans, _, _ = history_spans(found)
-    assert [s.kind for s in spans] == ["ok", "firing", "frozen", "dead"]
+    assert [s.kind for s in spans] == ["ok", "firing", "quarantined", "dead"]
 
 
 def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant():
@@ -358,13 +358,13 @@ def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant():
         ],
     }
     spans, lo, hi = history_spans(found)
-    assert [(s.kind, s.start, s.end) for s in spans] == [("frozen", 10, 11), ("dead", 11, 21)]
+    assert [(s.kind, s.start, s.end) for s in spans] == [("quarantined", 10, 11), ("dead", 11, 21)]
 
 
 def test_a_version_change_is_one_live_period_and_a_marker(data):
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL):
         pass
-    moved = ThresholdCheck("hot", TEMP, 0.8, independent_by=["host"])
+    moved = Check("hot", TEMP, 0.8, independent_by=["host"])
     with open_disk_store(data, [moved], Receipts(), lambda: WALL):
         pass
     found = answer_of(data, "hot")
@@ -402,12 +402,12 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two():
     }
     closing = {**found["facts"][1], "lsn": 4}
     found["facts"] = [found["facts"][0], quarantine, leader, closing]
-    found["frozen_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
+    found["quarantined_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
     spans = state_spans(found, placed(found), 0, 1_000)
     assert [(s.kind, s.start, s.end) for s in spans] == [
         ("ok", 0, 100),
         ("firing", 100, 200),
-        ("frozen", 200, 300),
+        ("quarantined", 200, 300),
         ("firing", 300, 500),
         ("ok", 500, 1_000),
     ]
@@ -434,13 +434,13 @@ def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span():
 
 
 def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail():
-    from gregoreo.application.strips import Span, _overlay
+    from gregoreo.query.application.strips import Span, _overlay
 
     spans = [Span(0, 250, "firing", "f"), Span(250, 1_000, "ok", "o")]
-    laid = _overlay(spans, Span(200, 300, "frozen", "z"))
+    laid = _overlay(spans, Span(200, 300, "quarantined", "z"))
     assert [(s.kind, s.start, s.end) for s in laid] == [
         ("firing", 0, 200),
-        ("frozen", 200, 300),
+        ("quarantined", 200, 300),
         ("ok", 300, 1_000),
     ]
 
@@ -472,13 +472,13 @@ def test_two_groups_taking_turns_are_a_lane_each_not_one_series_flapping():
     assert [s.kind for s in whole] == ["ok", "firing", "ok", "firing", "ok"]
     h0 = history_spans(found, found["episodes"][:1])[0]
     assert [(s.kind, s.start, s.end) for s in h0] == [("ok", 1, 2), ("firing", 2, 8), ("ok", 8, 31)]
-    assert "FIRING: host=h0" in h0[1].title
+    assert "firing: host=h0" in h0[1].title
 
 
 def test_the_dead_whole_history_strip_is_gone():
     """The check page draws its history as row strips (row_strips.py); the
     old one-figure strip of a lane per group had no caller left."""
-    from gregoreo.application import strips
+    from gregoreo.query.application import strips
 
     assert not hasattr(strips, "history_strip")
     assert not hasattr(strips, "GROUP_LANES")
@@ -527,12 +527,12 @@ def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(
     # a's last data-time fact on: a's FIRING is covered, never pushed back.
     assert spans[0].kind == "ok" and spans[0].end == DAY + 1_000
     frozen = spans[-1]
-    assert frozen.kind == "frozen" and frozen.start >= last_data
+    assert frozen.kind == "quarantined" and frozen.start >= last_data
     assert all(s.start >= last_data for s in spans[1:]), spans
 
     drawn = episode_strip(found, 0, 2 * DAY, 800)
     states = assert_every_state_segment_has_text(drawn)
-    assert states[0]["class"] == "seg s-ok" and states[-1]["class"] == "seg s-frozen"
+    assert states[0]["class"] == "seg s-ok" and states[-1]["class"] == "seg s-quarantined"
     marks = re.findall(r'<g class="mark wall"[^>]*><title>([^<]*)</title>', drawn)
     [title] = [html.unescape(m) for m in marks if m.startswith("quarantined")]
     # Its failing sample, by its labels, and that sample's own (data) time.

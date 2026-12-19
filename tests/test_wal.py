@@ -4,8 +4,8 @@ import struct
 
 import pytest
 
-from gregoreo.infrastructure.disk_medium import FileOps
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, WriteAheadLog
+from gregoreo.facts.infrastructure.disk_medium import FileOps
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, WriteAheadLog
 
 
 @pytest.fixture
@@ -67,7 +67,7 @@ def test_recover_rejects_corruption_before_tail(path, wal):
     data[25] ^= 0xFF  # flip a byte in the first record: not tail, so fatal
     path.write_bytes(bytes(data))
 
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(wal.recover())
 
 
@@ -79,7 +79,7 @@ def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path,
     data[lsns[95] + 20] ^= 0xFF  # corrupt the 96th of 100 records
     path.write_bytes(bytes(data))
 
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(wal.recover())
 
 
@@ -107,12 +107,12 @@ def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch):
     import importlib.util
     import sys
 
-    import gregoreo.infrastructure as infrastructure
+    import gregoreo.facts.infrastructure as infrastructure
 
     monkeypatch.setattr(fcntl, "F_FULLFSYNC", 51, raising=False)  # macOS' value
     loaded = []
     for name in ("wal", "disk_medium"):  # disk_medium imports wal: wal first
-        qualified = f"gregoreo.infrastructure.{name}"
+        qualified = f"gregoreo.facts.infrastructure.{name}"
         spec = importlib.util.spec_from_file_location(qualified, sys.modules[qualified].__file__)
         module = importlib.util.module_from_spec(spec)
         monkeypatch.setitem(sys.modules, qualified, module)
@@ -188,7 +188,7 @@ def test_a_directory_is_synced_with_fsync_even_where_fcntl_offers_f_fullfsync(
 
 
 def test_sync_directory_accepts_a_directory(tmp_path):
-    from gregoreo.infrastructure.wal import sync_directory
+    from gregoreo.facts.infrastructure.wal import sync_directory
 
     sync_directory(tmp_path)  # must not raise
 
@@ -200,7 +200,7 @@ def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(tmp_p
     # fsync, through an fd opened as a directory and closed on exec.
     import fcntl
 
-    from gregoreo.infrastructure.wal import sync_directory
+    from gregoreo.facts.infrastructure.wal import sync_directory
 
     calls = []
     real_open, real_fcntl, real_fsync = os.open, fcntl.fcntl, os.fsync
@@ -230,7 +230,7 @@ def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(tmp_p
 
 
 def test_a_file_is_not_synced_as_a_directory(tmp_path):
-    from gregoreo.infrastructure.wal import sync_directory
+    from gregoreo.facts.infrastructure.wal import sync_directory
 
     (tmp_path / "f").write_bytes(b"x")
     before = _open_fds()
@@ -390,7 +390,7 @@ def test_records_carry_their_lsn_from_the_base(path):
     # would take them for a torn tail.)
     size = os.path.getsize(path)
     other = WriteAheadLog(path, 0)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(other.recover(strict=True))
     other.close()
     assert os.path.getsize(path) == size

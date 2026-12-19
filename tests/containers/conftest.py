@@ -51,36 +51,40 @@ import docker
 import pytest
 from testcontainers.core.container import DockerContainer
 
-from gregoreo import open_tenant_store
-from gregoreo.config import Config, load_config
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
     DeliveryRestored,
-    HaConfigApplied,
-    HaLeaderChanged,
+    HAConfigApplied,
+    HALeaderChanged,
     SampleAppended,
     SeriesDefined,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     CheckQuarantinedEntry,
     ConfigEntry,
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HaConfigEntry,
-    HaLeaderEntry,
+    HAConfigEntry,
+    HALeaderEntry,
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
-from gregoreo.domain.delivery import Delivered, Receipt
-from gregoreo.domain.events import ConfigApplied, Recorded
-from gregoreo.infrastructure.compactor import disk_compactor
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.http_ingest import WRITE_PATH, decode_write_request, serve
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of
-from gregoreo.infrastructure.writer import Unavailable
+from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
+from gregoreo.facts.domain.delivery import Delivered, Receipt
+from gregoreo.facts.domain.events import ConfigApplied, Recorded
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.adapters.remote_write.http_ingest import (
+    WRITE_PATH,
+    decode_write_request,
+    serve,
+)
+from gregoreo.ingest.application.config import Config, load_config
+from gregoreo.ingest.infrastructure.compactor import disk_compactor
+from gregoreo.ingest.infrastructure.writer import Unavailable
 from tests.containers.targets import MetricsTarget
 
 # Pinned by version and digest, as the actions in ci.yml are: a tag can be
@@ -217,7 +221,7 @@ def bits(value: float) -> bytes:
 
 
 @dataclass
-class WalContents:
+class WALContents:
     """What a fresh store recovered from the log a test's gregoreo wrote.
 
     `samples`: per series' stored labels, its (timestamp, value) in LSN order.
@@ -246,7 +250,7 @@ class WalContents:
         return [r.event for r in self.events if isinstance(r.event, kind)]
 
 
-def _contents(entries: Iterator[Recorded], audit: list[Any]) -> WalContents:
+def _contents(entries: Iterator[Recorded], audit: list[Any]) -> WALContents:
     labels: dict[int, LabelKey] = {}
     samples: dict[LabelKey, list[tuple[int, float]]] = {}
     sample_at: dict[int, tuple[LabelKey, int, float]] = {}
@@ -262,7 +266,7 @@ def _contents(entries: Iterator[Recorded], audit: list[Any]) -> WalContents:
                 events.append(entry)
             case _:
                 events.append(entry)
-    return WalContents(samples, events, sample_at, audit)
+    return WALContents(samples, events, sample_at, audit)
 
 
 # --- the server under test ------------------------------------------------------------
@@ -485,7 +489,7 @@ class Gregoreo:
     def acked_values(self, name: str) -> set[float]:
         return {value for _, _, value in self.acked(name)}
 
-    def read_back(self) -> WalContents:
+    def read_back(self) -> WALContents:
         """What is actually in the log: stop, then recover it as a new process would.
 
         The events are read straight from the log (`recover`: every CRC, the
@@ -778,7 +782,7 @@ def prometheus_raw_samples(
 # --- assertions shared by the tests ----------------------------------------------------
 
 
-def assert_wal_equals_prometheus(contents: WalContents, oracle: dict) -> int:
+def assert_wal_equals_prometheus(contents: WALContents, oracle: dict) -> int:
     """gregoreo's samples equal Prometheus' own, exactly, over the steady window.
 
     The window is (start, cut]: `start` is the first scrape of the series
@@ -804,7 +808,7 @@ def assert_wal_equals_prometheus(contents: WalContents, oracle: dict) -> int:
 
 
 def assert_counter_has_no_gap_and_no_repeat(
-    contents: WalContents, name: str, first: int | None = 1
+    contents: WALContents, name: str, first: int | None = 1
 ) -> list[float]:
     """The counter's values in the WAL: consecutive integers, at strictly increasing
     times, from `first` (the target's first scrape is 1), so a loss at the head
@@ -824,7 +828,7 @@ def assert_counter_has_no_gap_and_no_repeat(
 
 def assert_acked_are_in_the_wal(
     gregoreo: Gregoreo,
-    contents: WalContents,
+    contents: WALContents,
     keep: Callable[[dict[str, str], int], bool] = lambda labels, timestamp: True,
 ) -> int:
     """Every sample gregoreo answered 204 is in the log: a 204 promises it is durable.
@@ -846,13 +850,13 @@ def assert_acked_are_in_the_wal(
     return checked
 
 
-def assert_one_definition_per_series(contents: WalContents) -> None:
+def assert_one_definition_per_series(contents: WALContents) -> None:
     defined = [r.event.labels.pairs for r in contents.events if isinstance(r.event, SeriesDefined)]
     assert len(defined) == len(set(defined)), "a series defined twice"
     assert set(defined) >= set(contents.samples), "a sample of a series never defined"
 
 
-def assert_events(contents: WalContents, expected: dict[str, int]) -> None:
+def assert_events(contents: WALContents, expected: dict[str, int]) -> None:
     """The non-sample events are exactly `expected` (definitions checked apart)."""
     assert_one_definition_per_series(contents)
     assert contents.kinds() == Counter(expected), contents.kinds()
@@ -861,15 +865,15 @@ def assert_events(contents: WalContents, expected: dict[str, int]) -> None:
 _FACTS = {
     ConfigApplied: (ConfigEntry, "config"),
     Delivered: (DeliveredEntry, "delivered"),
-    HaLeaderChanged: (HaLeaderEntry, "change"),
-    HaConfigApplied: (HaConfigEntry, "applied"),
+    HALeaderChanged: (HALeaderEntry, "change"),
+    HAConfigApplied: (HAConfigEntry, "applied"),
     CheckQuarantined: (CheckQuarantinedEntry, "fact"),
     DeliveryFailing: (DeliveryFailingEntry, "fact"),
     DeliveryRestored: (DeliveryRestoredEntry, "fact"),
 }
 
 
-def assert_audit_agrees_with_the_wal(contents: WalContents) -> None:
+def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
     """ADR 0031: every non-sample event in the WAL is in the audit at its LSN, and
     every audited fact and decision has its source in the WAL at the same LSN.
 
@@ -902,7 +906,7 @@ def assert_audit_agrees_with_the_wal(contents: WalContents) -> None:
         kind = next(e for e, (a, _) in _FACTS.items() if isinstance(entry, a))
         audited_facts.append((entry.lsn, getattr(entry, _FACTS[kind][1])))
     assert audited_facts == wal_facts
-    for change in (e for e in contents.audit if isinstance(e, HaLeaderEntry)):
+    for change in (e for e in contents.audit if isinstance(e, HALeaderEntry)):
         series, timestamp, value = contents.sample_at[
             min(lsn for lsn in contents.sample_at if lsn > change.lsn)
         ]

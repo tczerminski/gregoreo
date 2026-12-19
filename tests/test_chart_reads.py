@@ -1,6 +1,6 @@
 """The chart of an alert, read: its series' samples over a window, read read-only
-beside `ingest`, on real stores in `tmp_path` (gregoreo/infrastructure/
-series_log.py, through gregoreo/application/chart.py's rule; the rule itself,
+beside `ingest`, on real stores in `tmp_path` (gregoreo/query/infrastructure/
+series_log.py, through gregoreo/query/application/chart.py's rule; the rule itself,
 against a scripted log, is in tests/test_chart.py).
 
 What was written in the window comes back, from a `.seg` or a `.col` alike
@@ -20,30 +20,27 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_explorer, open_series_log, verify_log
-from gregoreo.application import TimeSeriesStore
-from gregoreo.application.chart import (
-    DEFAULT_SPAN_MS,
-    RETRIES,
-    Layout,
-    episode_chart,
-    series_window,
-)
-from gregoreo.application.evidence import evidence
-from gregoreo.application.facts import number
-from gregoreo.config import Retention
-from gregoreo.domain import Labels
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.series_log import LogSeries, read_layout
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain.layout import Layout
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
+from gregoreo.facts.infrastructure.layout_read import read_layout
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     TenantLog,
     base_of,
     compacted_name,
     segment_name,
 )
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from gregoreo.query import open_explorer, open_series_log
+from gregoreo.query.application.chart import DEFAULT_SPAN_MS, RETRIES, episode_chart, series_window
+from gregoreo.query.application.evidence import evidence
+from gregoreo.query.application.facts import number
+from gregoreo.query.infrastructure.series_log import LogSeries
+from gregoreo.verify import verify_log
 from tests.explain_store import WALL, Receipts, hot, tenant, warm
 from tests.explain_store import A as TEMP_A
 from tests.stores import compact_inline, open_disk_store, read_segment
@@ -601,7 +598,7 @@ def test_a_segment_without_a_whole_snapshot_is_refused_when_its_snapshot_is_aske
     oldest = log.segments()[0].start
     file = m._files[segment_name(oldest)]
     file.entries[:] = file.entries[:1]  # the header only: frames fine, no snapshot
-    with pytest.raises(WalCorrupted, match=f"segment {oldest} has no complete snapshot"):
+    with pytest.raises(WALCorrupted, match=f"segment {oldest} has no complete snapshot"):
         log.snapshot_of(oldest)
     log.close()
 

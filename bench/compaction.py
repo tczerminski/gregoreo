@@ -38,13 +38,13 @@ import tempfile
 import time
 from pathlib import Path
 
-from gregoreo.domain import SampleAppended
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure import wal as wal_module
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import RecordType, decode_record, decode_segment_header
-from gregoreo.infrastructure.tenant_log import base_of, compacted_name
-from gregoreo.infrastructure.wal import parse_records
+from gregoreo.facts.domain import SampleAppended
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure import wal as wal_module
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType, decode_record, decode_segment_header
+from gregoreo.facts.infrastructure.tenant_log import base_of, compacted_name
+from gregoreo.facts.infrastructure.wal import parse_records
 
 DEFAULT_TARGETS = (compacted.COL_RECORD_TARGET,)
 

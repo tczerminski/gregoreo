@@ -10,14 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.application.evidence import shard
-from gregoreo.application.explorer import Explorer
-from gregoreo.application.live_shard import LiveShard
-from gregoreo.application.series_cache import SeriesCache
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.infrastructure.series_follower import LogFollower
-from gregoreo.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.query.application.evidence import shard
+from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.live_shard import LiveShard
+from gregoreo.query.application.series_cache import SeriesCache
+from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.stores import open_disk_store
 from tests.test_live_shard import KEY_A, fresh, live_of

@@ -4,10 +4,12 @@ decision: its green dot stood unexplained. Each decision's dot carries one
 word, in one style (`text.label`).
 
 A dot is a fact, an event, so its word is its edge's name, in the past
-tense: FIRED for a decision to FIRING, RESOLVED for one back to OK,
-PENDING ENTERED and RESOLVING ENTERED for a debounce's wait. FIRING beside
-a dot read as the state the check is in; the state words (FIRING, OK,
-PENDING, RESOLVING) stay with what lasts, the strip's segments.
+tense and in lowercase, as every state word on the page: `fired` for a
+decision to firing, `closed` for one back to ok (the episode's own word
+for its end: "resolved" was the page's alone), `pending entered` and
+`resolving entered` for a debounce's wait. `firing` beside a dot read as
+the state the check is in; the state words (firing, ok, pending,
+resolving) stay with what lasts, the strip's segments.
 
 A word sits at its dot: its x is the dot's, within NEAR px, at every width
 the chart is shown at. Placed by a share of the plot plus a px offset (as
@@ -23,8 +25,8 @@ a monospace advance per character; no browser.
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
-from gregoreo.application.svg import chart_svg
+from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
+from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import (
     Node,
     charts,
@@ -39,10 +41,10 @@ from tests.hypothesis_profiles import examples
 from tests.test_status_board import SCALES, board  # noqa: F401  (the module's fixture)
 
 WORDS = {
-    "firing": "FIRED",
-    "ok": "RESOLVED",
-    "pending": "PENDING ENTERED",
-    "resolving": "RESOLVING ENTERED",
+    "firing": "fired",
+    "ok": "closed",
+    "pending": "pending entered",
+    "resolving": "resolving entered",
 }
 """A decision's word on the chart, by the state it moves to: its edge's
 name, in the past tense."""
@@ -163,7 +165,7 @@ def test_each_decisions_word_is_its_edges_name_in_the_past_tense():
         (550, 0.5, "resolving", "LSN 3 · decision FIRING -> RESOLVING"),
         (750, 0.5, "ok", "LSN 4 · decision RESOLVING -> OK"),
     ]
-    words = ["PENDING ENTERED", "FIRED", "RESOLVING ENTERED", "RESOLVED"]
+    words = [WORDS["pending"], WORDS["firing"], WORDS["resolving"], WORDS["ok"]]
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         svg = tree(chart_svg(window, width, height, markers=markers)).tagged("svg")[0]
         said = [t.text() for m in _markers(svg) for t in m.tagged("text")]
@@ -174,13 +176,14 @@ def test_each_decisions_word_is_its_edges_name_in_the_past_tense():
 
 
 STATE_WORDS = {
-    "ok": "OK",
-    "firing": "FIRING",
-    "pending": "PENDING",
-    "resolving": "RESOLVING",
-    "frozen": "FROZEN",
+    "ok": "ok",
+    "firing": "firing",
+    "pending": "pending",
+    "resolving": "resolving",
+    "quarantined": "quarantined",
 }
-"""A strip segment's word, by its state: the state's name, which lasts."""
+"""A strip segment's word, by its state: the state's name, which lasts,
+spelled as the domain spells it."""
 
 
 def test_a_strips_segments_keep_the_state_words(board):  # noqa: F811
@@ -202,11 +205,12 @@ def test_a_strips_segments_keep_the_state_words(board):  # noqa: F811
                 if key is None or key not in states:
                     continue
                 word = text.text()
-                assert "FIRED" not in word and "ENTERED" not in word, (i, word)
+                assert word not in (WORDS["firing"], WORDS["ok"]), (i, word)
+                assert "entered" not in word, (i, word)
                 if word.isalpha():  # else its glyph (○, ●, ◐, ◔, ◕)
                     assert word == STATE_WORDS[states[key]], (i, states[key], word)
                     seen.add(word)
-    assert {"FIRING", "OK"} <= seen, seen
+    assert {"firing", "ok"} <= seen, seen
 
 
 def _edge_chart(width: int, height: int, markers) -> Node:
@@ -373,7 +377,7 @@ def test_a_word_where_the_least_scale_decides_its_side_is_never_clipped():
     that least scale, so it holds at every width."""
     opened = [(935, 0.95, "firing", "LSN 1 · decision OK -> FIRING")]
     svg = _edge_chart(CHART_WIDTH, CHART_HEIGHT, opened)
-    assert_each_dot_carries_its_word(svg, ["FIRED"], ("t = 935", CHART_WIDTH))
+    assert_each_dot_carries_its_word(svg, [WORDS["firing"]], ("t = 935", CHART_WIDTH))
 
 
 JUST_UNDER = 0.9 - 1e-6
@@ -438,9 +442,9 @@ def test_a_just_resolved_episodes_resolved_word_is_drawn_and_the_threshold_label
             assert_drawn_words_sit_at_their_dots(svg, said)
             assert_no_text_overprints_another(svg, said)
             last = _markers(svg)[-1]
-            assert [t.text() for t in last.tagged("text")] == ["RESOLVED"], said
+            assert [t.text() for t in last.tagged("text")] == [WORDS["ok"]], said
             first = _markers(svg)[0]
-            assert [t.text() for t in first.tagged("text")] == ["FIRED"], said
+            assert [t.text() for t in first.tagged("text")] == [WORDS["firing"]], said
             _threshold_said(svg)
     # The probe's own case, a closing that left the threshold's label no room.
     svg = _just_resolved(CHART_WIDTH, CHART_HEIGHT, episodes["resolved"])
@@ -574,7 +578,7 @@ def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_dra
         svg = tree(chart_svg(window, CHART_WIDTH, CHART_HEIGHT, markers=markers)).tagged("svg")[0]
         assert_drawn_words_sit_at_their_dots(svg, name)
         for scale in (LEAST, 1.0, *WIDTHS[CHART_WIDTH]):
-            boxes = [b for b in text_boxes(svg, scale) if b[0] in ("FIRED", "RESOLVED")]
+            boxes = [b for b in text_boxes(svg, scale) if b[0] in (WORDS["firing"], WORDS["ok"])]
             for i, (a, al, ar, at, ab) in enumerate(boxes):
                 for b, bl, br, bt, bb in boxes[i + 1 :]:
                     apart = ar <= bl + EPS or br <= al + EPS or ab <= bt + EPS or bb <= at + EPS

@@ -71,13 +71,13 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application.fragments import delta_fragments
-from gregoreo.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
-from gregoreo.application.svg import chart_svg
-from gregoreo.domain import DeliveryFailing
-from gregoreo.domain.audit import DeliveryFailingEntry
-from gregoreo.infrastructure.query_http import ASSETS
-from gregoreo.infrastructure.static_files import DIRECTORY, FILES
+from gregoreo.facts.domain import DeliveryFailing
+from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.query.adapters.http.query_http import ASSETS
+from gregoreo.query.adapters.http.static_files import DIRECTORY, FILES
+from gregoreo.query.application.fragments import delta_fragments
+from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
+from gregoreo.query.application.svg import chart_svg
 from tests.audit_entries import DOWN, WEB, config, firing
 from tests.board_tools import AGE, Node, charts, one, tree, view_box
 from tests.hypothesis_profiles import examples

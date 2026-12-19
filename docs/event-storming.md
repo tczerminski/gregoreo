@@ -3,7 +3,7 @@
 The domain model of gregoreo as an event storm: who does what, which
 facts that leaves in the log, and which rules react to those facts. One
 diagram per process, read left to right. The names are the code's names:
-events from `gregoreo/domain/events.py` and `gregoreo/domain/checks/base.py`,
+events from `gregoreo/facts/domain/events.py` and `gregoreo/facts/domain/checks/base.py`,
 commands from `TimeSeriesStore`.
 
 | Colour | Sticky | Here |
@@ -16,12 +16,26 @@ commands from `TimeSeriesStore`.
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
 A dashed border means planned, not built yet: escalations, cold storage,
-the `compact`, `downsample`, `audit` and `deliver` processes reporting events to `ingest`, decisions recorded as
-WAL events, hash-linked audit chunks, the query side's PromQL (ADR 0032,
+the `compact`, `downsample`, `audit` and `deliver` processes reporting
+events to `ingest` (`deliver` exists and only journals), decisions
+recorded as WAL events, hash-linked audit chunks, the query side's PromQL (ADR 0032,
 ADR 0019 and ADR 0031, amendments of 2026-12-13), the check language
 with its watermark and config compiler (ADR 0044), notification adapters,
 on-call schedules, overrides and escalation policies (ADR 0059), and
 aggregating shards (ADR 0020's amendment of 2026-12-17).
+
+Behind the arrows, the facts form a causal graph (ADR 0067): every fact
+names the earlier facts that caused it. A derived fact (decided while
+another fact was applied) cites a trigger in the same record (today
+`BACK`, a decision's sample) and, for kinds that need them, context roles
+further back (an escalation's `awaited_since`); a reported fact
+(submitted through the ingest port, such as a planned `Delivered`) has no
+trigger, only context roles (the notification it delivered). A sample is
+a root. Evidence (a debounce window), the definition in force and actors
+are not edges. Today only a decision's edge to its sample is recorded;
+a config's announcements and a drop's closings become entries, and so
+citable, with checks submitted as facts, and the delivery, escalation and
+on-call facts carry their causes from the start.
 
 The big picture, every process on one page, is in the [README](../README.md#architecture).
 
@@ -64,14 +78,14 @@ active one) and each series' newest sample (ADR 0042), so a resend of an
 older sample is refused as late (`OutOfOrderSample`), live and after a
 restart alike.
 
-HA pairs (ADR 0034): before the registry sees a sample, `HaLeaders`
+HA pairs (ADR 0034): before the registry sees a sample, `HALeaders`
 decides whether it is its cluster's leader's. A non-leader's is dropped and
 answered as accepted; the first replica of a cluster is elected, and one
 whose sample comes more than `failover_timeout` after the leader's last
-takes over, each change a `HaLeaderChanged` in the same record as the sample
+takes over, each change a `HALeaderChanged` in the same record as the sample
 it lets in. Only a sample the registry takes elects: a refused one or a
 duplicate undoes its decision. The HA configuration the store is opened with
-is a `HaConfigApplied` whenever it differs from the log's last one, so replay
+is a `HAConfigApplied` whenever it differs from the log's last one, so replay
 decides with the one in force then.
 
 Decisions are recorded facts (ADR 0049). Before a batch is written, each
@@ -97,10 +111,10 @@ flowchart LR
   client([HTTP client, text format]):::actor --> writer
   writer --> append[append_batch]:::command
   append --> ha{{"HA pair: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
-  ha --> leaders[HaLeaders]:::aggregate
-  leaders --> changed[HaLeaderChanged]:::event
+  ha --> leaders[HALeaders]:::aggregate
+  leaders --> changed[HALeaderChanged]:::event
   operator([operator, tenant.json ha]):::actor --> open[open the store]:::command
-  open --> haconfig[HaConfigApplied]:::event
+  open --> haconfig[HAConfigApplied]:::event
   haconfig --> leaders
   ha --> registry[SeriesRegistry]:::aggregate
   registry --> resend{{"same series, time and value, bit for bit, as a held sample (hot tail, or the series' newest) → duplicate: accepted, nothing written, no event; another value → SampleConflict; older than the hot tail → late (OutOfOrderSample)"}}:::policy
@@ -132,9 +146,14 @@ flowchart LR
 
 At least once (ADR 0006). Who was told, how, where and when is a domain
 fact (ADR 0017), so delivery progress lives in the log, not in a file.
-Planned: delivery moves to its own `deliver` process, which reads decisions
-from the WAL's tail and reports `Delivered` back to `ingest`, the single
-writer. That keeps every wall-clock timer (retries) out of `ingest`,
+`deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
+read-only, through its `AuditSource` port, and whenever an alert
+transition or a check removal is audited, hands it to its
+`NotificationSink` port, today the `Journal` (one synced line each),
+resuming after the journal's last line. It reports nothing back yet.
+Planned: delivery moves to `deliver` alone, which reports `Delivered`
+back to `ingest`, the single writer, through the ingest port over UDS.
+That keeps every wall-clock timer (retries) out of `ingest`,
 whose checks run on data time (ADR 0032's amendment of 2026-12-13);
 later escalations are checks timed by the wall-clock ticks `deliver`
 reports (ADR 0044).
@@ -164,6 +183,11 @@ flowchart LR
   schedule -.-> policy[escalation policy: levels, timeouts; acknowledge, resolve]:::planned
   escalated -.-> policy
   policy -.-> adapters
+  audited[TransitionEntry · CheckRemovedEntry in audit.log]:::event --> follow[Deliverer.poll, through AuditSource]:::command
+  follow --> journalit{{"whenever an alert transition or a check removal is audited, journal it (after the journal's last audit position)"}}:::policy
+  journalit --> journal[Journal: one synced line per notification]:::read
+  journal --> reader([reader of the journal: the end-to-end test, an operator]):::actor
+  journal -.-> reported[Delivered, reported through the ingest port over UDS]:::planned
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -332,7 +356,7 @@ Its progress comes back to `ingest` as a fact, and retention waits for it.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · HaLeaderChanged · HaConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · HALeaderChanged · HAConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   decided[SeriesPhaseChanged · AlertChanged, recorded in the WAL: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, at the sample's LSN]:::event --> keep
   keep --> auditlog[TenantLog: audit.log]:::aggregate
@@ -363,7 +387,7 @@ the audit keeps them past retention.
 flowchart LR
   check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
   check -. decided other than its record, DecisionMismatch .-> quarantined
-  quarantined --> frozen{{"its open alerts stay open, frozen: nothing resolved"}}:::policy
+  quarantined --> held{{"its open alerts stay open and firing, quarantined: nothing closes them"}}:::policy
   notifier[notifier] -. round ends failed, none open .-> failing[DeliveryFailing]:::event
   notifier --> restored[DeliveryRestored]:::event
   restored --> okround{{"round ends without a failure, a problem open → restored, even with nothing pending"}}:::policy
@@ -408,7 +432,7 @@ flowchart LR
   finish --> live[live mode: the store may write from here on]:::aggregate
   live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
   settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up or did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
-  missing --> ha[HaConfigApplied, if the HA config changed]:::event
+  missing --> ha[HAConfigApplied, if the HA config changed]:::event
   ha --> config[ConfigApplied, if the identities changed or something must close]:::event
   config --> deliver[first delivery round and its fact; no roll, as live]:::command
   operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
@@ -461,7 +485,7 @@ the files `ingest` writes, into read models; nothing here becomes a fact.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailing · DeliveryRestored · HaLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[TenantLog: audit.log]:::aggregate
+  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailing · DeliveryRestored · HALeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[TenantLog: audit.log]:::aggregate
   auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
   second{{"second look: damage believed when seen again at the same place, then problem; an OSError never (a doubt, retried every poll)"}}:::policy --> follower
   follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; notifications owed; Problems; timeline]:::read
@@ -497,7 +521,7 @@ flowchart LR
 ## 11. Check language, watermark, wall-clock ticks and config compiler (planned, ADR 0044)
 
 Nothing here is built. A check becomes a pipeline of operators over log
-events, not only samples, ending in the one threshold phase machine (ADR
+events, not only samples, ending in the one series phase machine (ADR
 0043). Time comes only from facts in the log: samples; the watermark,
 which says how much data has arrived (late samples, `absent`); and
 wall-clock ticks, which `deliver` reports and which say how much time
@@ -513,7 +537,7 @@ flowchart LR
   watermark[Watermark: tenant data time reached T]:::planned --> ops
   ticks[WallClockTick: the wall clock read T, reported by deliver]:::planned --> ops
   ops --> stale{{"series silent past stale_after in data time → leaves the aggregate, named in the evidence"}}:::planned
-  ops --> machine[threshold phase machine, debounce]:::aggregate
+  ops --> machine[series phase machine, debounce]:::aggregate
   machine --> transition[AlertTransition with evidence]:::event
   dag{{"the check graph is a DAG: a cycle is refused at load; a batch is evaluated in topological order"}}:::planned --> ops
   repo([config repo, pull request]):::actor --> analyzer[analyzer: every diagnostic at once, code, severity, location, hint]:::planned

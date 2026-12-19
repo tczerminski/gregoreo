@@ -1,7 +1,8 @@
 """`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`,
 `python -m gregoreo verify --data <dir> [--config <dir>]`,
-`python -m gregoreo explain <check> --data <dir> [...]` and
-`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]`.
+`python -m gregoreo explain <check> --data <dir> [...]`,
+`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]` and
+`python -m gregoreo deliver --data <dir> --journal <file>`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 tenant's config from `--config` (`load_config`), its log on a `DiskMedium` in
@@ -23,7 +24,7 @@ Exit codes:
   recovery replays the log. The same for any other system call that fails
   while the medium or the store opens (ENOSPC, EIO), with one line on
   stderr.
-- 65 (EX_DATAERR) when the log is corrupted (WalCorrupted while the store
+- 65 (EX_DATAERR) when the log is corrupted (WALCorrupted while the store
   opens): one line on stderr naming the data directory and the damage.
   Restarting can't repair it, so a supervisor must stop and page a human,
   not loop; a code of its own lets it tell this from 70 (ADR 0039).
@@ -62,7 +63,7 @@ the codec level only, and the line says so. Exit codes:
 
 `explain CHECK --data DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`
 explains a check's alerts from the audit in `--data` (Explorer, the evidence
-contract in gregoreo/application/evidence.py), read-only and without a
+contract in gregoreo/query/application/evidence.py), read-only and without a
 lock, as `verify` reads: it runs beside `ingest`. Without `--group` it lists
 the check's episodes, newest first, one line each with its group key; with
 `--group` it explains that group's newest episode, or the one that opened
@@ -88,7 +89,7 @@ identity, else a note saying it is not recorded. Exit codes:
 
 `query --data DIR [--config DIR] [--host 127.0.0.1] [--port 9091]
 [--cache-bytes N]` serves the shard explorer's API and live stream
-(infrastructure/query_http.py) from the audit and the log in `--data`,
+(query/adapters/http/query_http.py) from the audit and the log in `--data`,
 read-only and without a lock, as `explain` and `verify` read: it starts
 whether `ingest` runs or not, and before `ingest` ever wrote. `--config`
 gives definitions, as for `explain`; `--cache-bytes` bounds the decoded
@@ -101,6 +102,10 @@ cold segments the series cache keeps (256 MiB by default). It prints
 - 1, with Python's traceback, for anything else.
 A damaged audit or log is not an exit: `query` keeps what it folded and
 says why it stopped following in `/api/shard`'s `reader`.
+
+`deliver --data DIR --journal FILE` journals the notifications in the
+audit in `--data` (read-only) into FILE; its wiring and exit codes are its
+composition root's, gregoreo/deliver/compose.py.
 
 Every command, on a platform other than Linux (ADR 0052), exits 2 before it
 opens anything, with one line on stderr naming the container to run it in.
@@ -117,32 +122,28 @@ from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
-from gregoreo import (
-    LogKeptMoving,
-    LogNotCreated,
-    open_explorer,
-    open_live_shard,
-    open_tenant_store,
-    verify_log,
-)
-from gregoreo import explain_cli as explain_text
-from gregoreo.application.delivery import Refusing
-from gregoreo.application.evidence import check as check_answer
-from gregoreo.application.evidence import evidence
-from gregoreo.application.explorer import Explorer, config_definitions
-from gregoreo.application.fragments import page_renderers
-from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES
-from gregoreo.application.status_json import series_text
-from gregoreo.config import Config, load_config
-from gregoreo.domain.episodes import Episode
-from gregoreo.domain.labels import Labels
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.compactor import disk_compactor
-from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium
-from gregoreo.infrastructure.http_ingest import serve
-from gregoreo.infrastructure.query_http import DEFAULT_PORT, serve_query
-from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.deliver import compose
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.status_json import series_text
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, base_of
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.adapters.remote_write.http_ingest import serve
+from gregoreo.ingest.application.config import Config, load_config
+from gregoreo.ingest.application.delivery import Refusing
+from gregoreo.ingest.infrastructure.compactor import disk_compactor
+from gregoreo.query import open_explorer, open_live_shard
+from gregoreo.query.adapters.cli import explain_cli as explain_text
+from gregoreo.query.adapters.http.query_http import DEFAULT_PORT, serve_query
+from gregoreo.query.application.evidence import check as check_answer
+from gregoreo.query.application.evidence import evidence
+from gregoreo.query.application.explorer import Explorer, config_definitions
+from gregoreo.query.application.fragments import page_renderers
+from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES
+from gregoreo.query.domain.episodes import Episode
+from gregoreo.verify import LogKeptMoving, verify_log
 
 EXIT_USAGE = 2
 EXIT_LOG_FAILURE = 70  # writer.exit_process's code
@@ -215,7 +216,12 @@ def main(
         default=DEFAULT_CACHE_BYTES,
         help="decoded cold segments kept in memory, in bytes (default 256 MiB)",
     )
+    deliver = commands.add_parser("deliver", help="journal the audit's notifications")
+    deliver.add_argument("--data", required=True, help="the data directory, read-only")
+    deliver.add_argument("--journal", required=True, help="the journal file, appended to")
     args = parser.parse_args(argv)
+    if args.command == "deliver":
+        return compose.run(Path(args.data), Path(args.journal), on_signal)
     try:
         if args.command == "verify":
             config = None if args.config is None else Path(args.config)
@@ -263,7 +269,7 @@ def _verify(data: Path, config_dir: Path | None) -> str:
             raise _Refused(f"data directory {data}: {error}", EXIT_TEMPFAIL) from None
         except OSError as error:
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-        except WalCorrupted as error:
+        except WALCorrupted as error:
             # As ingest reports a log it can't start on (65), with the segment
             # and the check verify_log names.
             raise _Refused(
@@ -462,7 +468,7 @@ def _ingest(
             # is the test. Nothing was created, since the create is what
             # failed; recovery creates no file before its first one.
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-        except WalCorrupted as error:
+        except WALCorrupted as error:
             # Recovery found a log it can't trust (a bad CRC, a gap between
             # segments). Options were 1 with the traceback (what this was:
             # a supervisor that restarts on any failure restarts into the

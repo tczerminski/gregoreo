@@ -14,7 +14,7 @@ from bench.presets import Job, Preset, plan
 from bench.rules import checks_per_series, make_rules
 from bench.runner import RunResult, run_poll, run_push
 from bench.workload import Workload
-from gregoreo.infrastructure.wal import SYNC_METHOD
+from gregoreo.facts.infrastructure.wal import SYNC_METHOD
 
 RESULTS = Path(__file__).parent / "results"
 MAX_POLL_STATES = 1_000_000  # split the poll pass by K above this many per-series check states

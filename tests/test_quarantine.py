@@ -9,10 +9,7 @@ from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -26,32 +23,35 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.audit import CheckQuarantinedEntry
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.audit import CheckQuarantinedEntry
+from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
+    Check,
     CheckRemoved,
-    CheckState,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import Window
-from gregoreo.domain.open_alerts import OpenAlerts
-from gregoreo.domain.problems import Problem
-from gregoreo.domain.snapshot import Snapshot
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
-from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.open_alerts import OpenAlerts
+from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.domain.snapshot import Snapshot
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.faults import for_each_failure
 from tests.stores import memory_events, open_disk_store
 
-OK, FIRING = CheckState.OK, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
 POISON = 666.0
 
 
-class BuggyCheck(ThresholdCheck):
+class BuggyCheck(Check):
     """A check with a bug: it crashes on one particular value."""
 
     def __init__(self) -> None:
@@ -96,7 +96,7 @@ def write(store) -> int:
 
 
 def test_failing_check_is_quarantined_and_the_others_keep_working(path, caplog):
-    buggy, healthy = BuggyCheck(), ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    buggy, healthy = BuggyCheck(), Check("cpu_high", CPU, threshold=0.9)
     notifier = RecordingNotifier()
     with open_disk_store(path, projections=[buggy, healthy], notifier=notifier) as store:
         with caplog.at_level(logging.ERROR):
@@ -126,11 +126,11 @@ def test_quarantined_check_receives_no_further_events(path):
 
 
 def test_restart_quarantines_at_the_same_lsn_and_the_store_starts(path):
-    healthy = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    healthy = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[BuggyCheck(), healthy]) as store:
         poisoned = write(store)
 
-    rebuilt = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    rebuilt = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[BuggyCheck(), rebuilt]) as store:
         assert [(q.projection.name, q.lsn) for q in store.quarantined] == [("buggy", poisoned)]
         assert rebuilt.states() == healthy.states()
@@ -183,9 +183,7 @@ def test_a_projection_failing_on_a_delivery_round_is_quarantined():
                 raise RuntimeError("bug on Delivered")
 
     buggy = FailsOnDelivered()
-    store = _memory_store(
-        [buggy, ThresholdCheck("cpu_high", CPU, threshold=0.9)], RecordingNotifier()
-    )
+    store = _memory_store([buggy, Check("cpu_high", CPU, threshold=0.9)], RecordingNotifier())
     store.append(CPU, timestamp=1, value=1.0)  # fires, is delivered: a Delivered record
     [q] = store.quarantined
     assert (q.projection, q.error.type) == (buggy, "RuntimeError")
@@ -207,7 +205,7 @@ def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(caplog)
                 raise RuntimeError("drain broken as well")
             return super().drain()
 
-    healthy = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    healthy = Check("cpu_high", CPU, threshold=0.9)
     notifier = RecordingNotifier()
     store = _memory_store([BrokenThrough(), healthy], notifier)
     with caplog.at_level(logging.ERROR):
@@ -230,7 +228,7 @@ def _facts(medium: MemoryMedium) -> list:
 
 def test_a_raising_check_writes_one_fact_with_its_cause():
     medium, buggy = MemoryMedium(), BuggyCheck()
-    store = _memory_store([buggy, ThresholdCheck("cpu_high", CPU, threshold=0.9)], medium=medium)
+    store = _memory_store([buggy, Check("cpu_high", CPU, threshold=0.9)], medium=medium)
     poisoned = write(store)
     store.append(CPU, timestamp=4, value=POISON)  # the check is out: no second fact
     [fact] = _facts(medium)
@@ -336,7 +334,7 @@ def test_a_config_without_the_identity_closes_the_quarantine_problem():
 
     # The check is fixed, so it has a new identity; the old one goes.
     medium = medium.crash()
-    healthy = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    healthy = Check("cpu_high", CPU, threshold=0.9)
     store = _memory_store([healthy], notifier, medium)
     assert store.problems() == ()
     # Its frozen alert is closed by the same config, honestly now: the check is gone.
@@ -349,7 +347,7 @@ def test_a_config_keeping_the_identity_keeps_the_problem():
     store = _memory_store([BuggyCheck()], medium=medium)
     write(store)
     medium = medium.crash()
-    store = _memory_store([BuggyCheck(), ThresholdCheck("cpu_high", CPU, 0.9)], medium=medium)
+    store = _memory_store([BuggyCheck(), Check("cpu_high", CPU, 0.9)], medium=medium)
     assert [p.kind for p in store.problems()] == ["check_quarantined"]
 
 
@@ -405,7 +403,7 @@ def test_a_fact_written_between_two_records_of_a_batch_is_seen_between_them(monk
         for index, encoded in enumerate(batch):
             yield range(index, index + 1), encoded.data
 
-    monkeypatch.setattr("gregoreo.infrastructure.tenant_log.pack_events", one_per_record)
+    monkeypatch.setattr("gregoreo.facts.infrastructure.tenant_log.pack_events", one_per_record)
     medium, seen = MemoryMedium(), Seen()
     store = _memory_store([BuggyCheck(), seen], medium=medium)
     store.append_batch([(CPU, 1, 0.5), (CPU, 2, POISON), *((CPU, t, 0.1) for t in range(3, 9))])
@@ -415,7 +413,7 @@ def test_a_fact_written_between_two_records_of_a_batch_is_seen_between_them(monk
     assert seen.lsns == [r.lsn for r in events]
 
 
-class FailsOnConfig(ThresholdCheck):
+class FailsOnConfig(Check):
     """A check with a bug on every ConfigApplied."""
 
     def __init__(self) -> None:
@@ -465,7 +463,7 @@ def test_a_plain_projection_raising_on_a_fact_is_quarantined_without_one():
 
 
 def _quarantine_scenario(medium: MemoryMedium) -> None:
-    store = _memory_store([BuggyCheck(), ThresholdCheck("cpu_high", CPU, 0.9)], medium=medium)
+    store = _memory_store([BuggyCheck(), Check("cpu_high", CPU, 0.9)], medium=medium)
     write(store)
     store.append(CPU, timestamp=4, value=1.0)
 
@@ -492,7 +490,7 @@ def test_a_crash_appending_the_quarantine_fact_stops_the_store():
 # --- recovery obeys the facts (problems as facts, "Recovery") ----------------------
 
 
-class Flaky(ThresholdCheck):
+class Flaky(Check):
     """A check that raises while its environment is bad (`Flaky.bad`), as an out
     of memory would: the same record applies cleanly on another run."""
 
@@ -595,7 +593,7 @@ def test_an_environmental_error_stays_quarantined_at_the_same_lsn_after_restart(
     # The reason quarantines are written down: replay does not hit the error
     # again, yet the check stays out from L on, as it was live.
     medium = MemoryMedium()
-    healthy = lambda: ThresholdCheck("cpu_high", CPU, 0.9)  # noqa: E731
+    healthy = lambda: Check("cpu_high", CPU, 0.9)  # noqa: E731
     store = _open(kind, medium, [Flaky(), healthy()], Down())
     store.append(CPU, 1, 1.0)  # both fire, owed
     with _bad_environment():
@@ -689,8 +687,8 @@ def test_an_environmental_error_and_a_crash_before_f_quarantine_as_a_mismatch():
         "flaky",
         Flaky().version,
         SeriesId(1),
-        ThresholdPhase.OK,
-        ThresholdPhase.FIRING,
+        SeriesPhase.OK,
+        SeriesPhase.FIRING,
         Window(2, 1),
     )
     error = ErrorValue("DecisionMismatch", f"recorded nothing / recomputed {fired}")
@@ -713,14 +711,14 @@ def test_an_environmental_error_and_a_crash_before_f_quarantine_as_a_mismatch():
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_restart_while_delivery_fails_keeps_the_problem_open(kind):
     medium = MemoryMedium()
-    store = _open(kind, medium, [ThresholdCheck("cpu_high", CPU, 0.9)], Down())
+    store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], Down())
     store.append(CPU, 1, 1.0)  # fires, can't go out: DeliveryFailing
     for t in range(2, 8):
         store.append(CPU, t, 1.0)
     [failing] = _of(medium, DeliveryFailing)
     store.close()
     medium = medium.crash()
-    store = _open(kind, medium, [ThresholdCheck("cpu_high", CPU, 0.9)], Down())
+    store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], Down())
     [problem] = store.problems()
     assert (problem.id, problem.kind) == (failing.lsn, "delivery_failing")
     assert len(_of(medium, DeliveryFailing)) == 1  # still down: no second one
@@ -740,7 +738,7 @@ def test_a_restart_past_the_failing_fact_s_segment_keeps_the_problem_open():
         return _open(
             "tenant",
             m,
-            [ThresholdCheck("cpu_high", CPU, 0.9)],
+            [Check("cpu_high", CPU, 0.9)],
             Down(),
             lambda: now[0],
             segment_size=64,
@@ -1124,7 +1122,7 @@ def test_a_quarantine_no_retained_record_reaches_is_obeyed_still():
 @pytest.mark.parametrize("past", [0, 1])
 def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past):
     medium = MemoryMedium()
-    _open("tenant", medium, [ThresholdCheck("cpu_high", CPU, 0.9)]).close()
+    _open("tenant", medium, [Check("cpu_high", CPU, 0.9)]).close()
     medium = medium.crash()
     log = TenantLog(medium, _SEGMENT)
     list(log.recover()[1])
@@ -1137,8 +1135,8 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past):
     [active] = [n for n in medium.names() if n.startswith("wal/")][-1:]
     medium.tear(active)
     before = _files(medium)
-    with pytest.raises(WalCorrupted, match="not below its own"):
-        _open("tenant", medium, [ThresholdCheck("cpu_high", CPU, 0.9)])
+    with pytest.raises(WALCorrupted, match="not below its own"):
+        _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
     assert _files(medium) == before
 
 
@@ -1149,7 +1147,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old):
     # threshold state counted its window's samples (4), or before decisions
     # were entries of their sample's record (5).
     medium = MemoryMedium()
-    store = _open("tenant", medium, [ThresholdCheck("cpu_high", CPU, 0.9)])
+    store = _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
     for t in range(1, 6):
         store.append(CPU, t, 1.0)
     store.close()
@@ -1161,8 +1159,8 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old):
     assert payload[0] == 6
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     before = _files(medium)
-    with pytest.raises(WalCorrupted, match=f"unknown snapshot version {old}"):
-        _open("tenant", medium, [ThresholdCheck("cpu_high", CPU, 0.9)])
+    with pytest.raises(WALCorrupted, match=f"unknown snapshot version {old}"):
+        _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
     assert _files(medium) == before
 
 
@@ -1170,7 +1168,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old):
 
 
 def _tenant_checks():
-    return [BuggyCheck(), ThresholdCheck("cpu_high", CPU, 0.9)]
+    return [BuggyCheck(), Check("cpu_high", CPU, 0.9)]
 
 
 def _live_quarantine(medium: MemoryMedium) -> None:
@@ -1252,7 +1250,7 @@ class Toggle:
         return ()
 
 
-class Eager05(ThresholdCheck):
+class Eager05(Check):
     """hot's definition, so its identity, but 0.5 counts as above: a release
     that changed what evaluate decides without changing the definition."""
 
@@ -1267,9 +1265,9 @@ class Eager05(ThresholdCheck):
 
 _MACHINE_CONFIGS = [
     # Each one raising: in a bad environment (flaky), or on a value (buggy).
-    lambda: [Flaky(), BuggyCheck(), ThresholdCheck("hot", CPU, 0.9)],
+    lambda: [Flaky(), BuggyCheck(), Check("hot", CPU, 0.9)],
     # Both gone: their problems close, and coming back they are new checks.
-    lambda: [ThresholdCheck("hot", CPU, 0.9)],
+    lambda: [Check("hot", CPU, 0.9)],
     # hot's evaluate changed: what hot recorded at 0.5 does not replay
     # (a DecisionMismatch), also when the series was dropped right after.
     lambda: [Eager05()],

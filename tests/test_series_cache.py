@@ -1,6 +1,6 @@
 """The series cache of `query`: one long-lived reader whose chart answers are
-exactly a fresh read's (gregoreo/application/series_cache.py, followed by
-gregoreo/infrastructure/series_follower.py).
+exactly a fresh read's (gregoreo/query/application/series_cache.py, followed by
+gregoreo/query/infrastructure/series_follower.py).
 
 The oracle is a fresh read, `series_window` over `open_series_log`: a local
 start per chart. Every answer here is compared with it on real stores in
@@ -19,25 +19,25 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_series_cache, open_series_log
-from gregoreo.application.chart import (
+from gregoreo.facts.domain import (
+    Labels,
+)
+from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import (
+    base_of,
+)
+from gregoreo.ingest.application.config import Retention
+from gregoreo.query import open_series_cache, open_series_log
+from gregoreo.query.application.chart import (
     Selector,
     episode_chart,
     series_window,
 )
-from gregoreo.application.series_cache import (
+from gregoreo.query.application.series_cache import (
     DEFAULT_CACHE_BYTES,
     SeriesCache,
 )
-from gregoreo.config import Retention
-from gregoreo.domain import (
-    Labels,
-)
-from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.infrastructure.series_follower import LogFollower
-from gregoreo.infrastructure.tenant_log import (
-    base_of,
-)
+from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.stores import compact_inline, open_disk_store
 from tests.test_chart_reads import CPU, A, B, Spying, _fill, _ingest, _tree
 from tests.test_retention import Clock
@@ -228,27 +228,29 @@ def test_series_cache_ignores_decisions(data):
     # followed in the active segment, read in a closed `.seg`, and read from
     # a `.col` that holds them in its RECORDS, it answers as a fresh read
     # answers, with exactly the samples written.
-    from gregoreo.domain import Sample, SampleAppended, SeriesDefined, SeriesId
-    from gregoreo.domain.checks import (
+    from gregoreo.facts.domain import Sample, SampleAppended, SeriesDefined, SeriesId
+    from gregoreo.facts.domain.checks import (
+        Alert,
         AlertChanged,
-        CheckState,
+        SeriesPhase,
         SeriesPhaseChanged,
-        ThresholdPhase,
     )
-    from gregoreo.domain.checks.phases import Window
-    from gregoreo.infrastructure.tenant_log import TenantLog
+    from gregoreo.facts.domain.checks.phases import Window
+    from gregoreo.facts.infrastructure.tenant_log import TenantLog
 
     series, version = SeriesId(1_000), "0123456789abcdef"
 
     def decided(t: int) -> list:
         """C's sample at `t`, and the decisions it caused, in its record:
         past the store's admission, which does not record decisions yet."""
-        edge = (ThresholdPhase.PENDING, ThresholdPhase.FIRING, Window(t, 3))
+        edge = (SeriesPhase.PENDING, SeriesPhase.FIRING, Window(t, 3))
         return [
             *([SeriesDefined(series, Labels.of(C))] if t == 0 else []),
             SampleAppended(series, Sample(t, t / 10)),
             SeriesPhaseChanged("cpu_high", version, series, *edge),
-            AlertChanged("cpu_high", version, Labels(()), series, CheckState.OK, CheckState.FIRING),
+            AlertChanged(
+                "cpu_high", version, Labels(()), series, Alert.State.OK, Alert.State.FIRING
+            ),
             SeriesPhaseChanged("disk_full", version, series, *edge),
         ]
 

@@ -28,7 +28,7 @@ common denominator.
 import cramjam
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
-from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 
 # What Prometheus' remote write 1.0 sends with every request. VictoriaMetrics
 # and gregoreo both need Content-Encoding (without it the body is not known

@@ -1,17 +1,17 @@
 from collections.abc import Callable, Iterator, Sequence
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
     DeliveryFailing,
     DeliveryRestored,
     DomainEvent,
-    HaConfigApplied,
+    HAConfigApplied,
     Recorded,
 )
-from gregoreo.domain.audit import Audited, AuditEntry
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.snapshot import Snapshot
 
 
 class MemoryEventLog:
@@ -35,7 +35,7 @@ class MemoryEventLog:
         E: (
             Delivered,
             ConfigApplied,
-            HaConfigApplied,
+            HAConfigApplied,
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,

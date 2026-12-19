@@ -1,6 +1,6 @@
 """Decoders against arbitrary and damaged bytes (docs/adr/0024).
 
-Whatever is on disk, a decoder either refuses it with WalCorrupted or
+Whatever is on disk, a decoder either refuses it with WALCorrupted or
 returns records that are really there. Any other exception would stop a
 restart with a confusing error; a wrong record would be worse.
 """
@@ -25,9 +25,7 @@ import zstandard
 from hypothesis import assume, event, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_live_shard
-from gregoreo.application.live_shard import event_id, parse_event_id
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -36,8 +34,8 @@ from gregoreo.domain import (
     DeliveryRestored,
     DropReason,
     ErrorValue,
-    HaConfigApplied,
-    HaLeaderChanged,
+    HAConfigApplied,
+    HALeaderChanged,
     Labels,
     QuarantineCause,
     Recorded,
@@ -49,7 +47,7 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -58,34 +56,32 @@ from gregoreo.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HaConfigEntry,
-    HaLeaderEntry,
+    HAConfigEntry,
+    HALeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TransitionEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     AlertTransition,
     Cause,
+    Check,
     CheckRemoved,
-    CheckState,
     Duration,
     MalformedState,
     Samples,
     SeriesPhaseChanged,
-    ThresholdCheck,
 )
-from gregoreo.domain.episodes import group_key
-from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.explain_cli import parse_group
-from gregoreo.infrastructure import snapshot_codec
-from gregoreo.infrastructure.audit_codec import (
+from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.audit_codec import (
     AuditKind,
     decode_audit_record,
     decode_body,
@@ -95,12 +91,12 @@ from gregoreo.infrastructure.audit_codec import (
     encode_write,
     kind_of,
 )
-from gregoreo.infrastructure.audit_log import (
+from gregoreo.facts.infrastructure.audit_log import (
     decode_audit_header,
     encode_audit_header,
     write_records,
 )
-from gregoreo.infrastructure.column_codec import (
+from gregoreo.facts.infrastructure.column_codec import (
     decode_block,
     decode_timestamps,
     decode_values,
@@ -109,7 +105,7 @@ from gregoreo.infrastructure.column_codec import (
     encode_values,
     varint,
 )
-from gregoreo.infrastructure.compacted import (
+from gregoreo.facts.infrastructure.compacted import (
     _encode_index,
     _framed_blocks,
     _index_records,
@@ -125,7 +121,7 @@ from gregoreo.infrastructure.compacted import (
     select,
     skim,
 )
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure.event_log import (
     _DELIVERED,
     RecordType,
     _encode_delivery,
@@ -141,15 +137,8 @@ from gregoreo.infrastructure.event_log import (
     encode_segment_compacted,
     encode_series_dropped,
 )
-from gregoreo.infrastructure.http_ingest import Refused, TextParser, normalize_labels
-from gregoreo.infrastructure.http_ingest import decode_write_request as decode_request
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.query_http import Stream, respond
-from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
-from gregoreo.infrastructure.remote_write import decode as decode_write_request
-from gregoreo.infrastructure.snappy import SnappyError, decompress
-from gregoreo.infrastructure.status import series_text
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     FRAMING,
     CatalogHeader,
     SegmentHeader,
@@ -165,14 +154,25 @@ from gregoreo.infrastructure.tenant_log import (
     encode_catalog_header,
     encode_segment_header,
 )
-from gregoreo.infrastructure.wal import (
+from gregoreo.facts.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,
-    WalCorrupted,
+    WALCorrupted,
     WriteAheadLog,
     encode_record,
     parse_records,
 )
+from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser, normalize_labels
+from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request as decode_request
+from gregoreo.ingest.adapters.remote_write.remote_write import ProtobufError, TimeSeries
+from gregoreo.ingest.adapters.remote_write.remote_write import decode as decode_write_request
+from gregoreo.ingest.adapters.remote_write.snappy import SnappyError, decompress
+from gregoreo.ingest.adapters.remote_write.status import series_text
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.cli.explain_cli import parse_group
+from gregoreo.query.adapters.http.query_http import Stream, respond
+from gregoreo.query.application.live_shard import event_id, parse_event_id
+from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.hypothesis_profiles import examples
 from tests.rw_reference import encode_write_request
@@ -214,7 +214,7 @@ def _encode(events) -> bytes:
     if len(events) == 1 and isinstance(events[0], SeriesDropped):
         [payload] = encode_series_dropped(events[0])  # decoded from one payload: one back
         return payload
-    if len(events) == 1 and isinstance(events[0], HaConfigApplied):
+    if len(events) == 1 and isinstance(events[0], HAConfigApplied):
         return encode_ha_config_applied(events[0])
     if len(events) == 1 and isinstance(events[0], CheckQuarantined):
         return encode_check_quarantined(events[0])
@@ -222,7 +222,7 @@ def _encode(events) -> bytes:
         return encode_delivery_failing(events[0])
     if len(events) == 1 and isinstance(events[0], DeliveryRestored):
         return encode_delivery_restored(events[0])
-    entries = SampleAppended | SeriesDefined | HaLeaderChanged | SeriesPhaseChanged | AlertChanged
+    entries = SampleAppended | SeriesDefined | HALeaderChanged | SeriesPhaseChanged | AlertChanged
     assert all(isinstance(e, entries) for e in events)
     return encode_events(events).data
 
@@ -230,7 +230,7 @@ def _encode(events) -> bytes:
 def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
     try:
         recorded = list(decode_record(_LSN, rtype, payload))
-    except WalCorrupted:
+    except WALCorrupted:
         return
     # Decoding is exact: what came out encodes back to the same bytes, and
     # every event's LSN points inside the record it came from.
@@ -304,7 +304,7 @@ def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, dat
     wal = WriteAheadLog(path)
     try:
         recovered = list(wal.recover())
-    except WalCorrupted:
+    except WALCorrupted:
         return
     finally:
         wal.close()
@@ -322,7 +322,7 @@ def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, dat
 def test_any_bytes_parse_as_whole_records_or_are_corruption(data, base):
     try:
         records = parse_records(data, base)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert b"".join(encode_record(*record) for record in records) == data
     assert [lsn for lsn, _, _ in records][:1] in ([], [base])
@@ -374,7 +374,7 @@ def test_a_damaged_record_file_parses_a_prefix_or_is_corruption(records, base, d
         raw[at] ^= data.draw(st.integers(1, 255), label="xor")
     try:
         parsed = parse_records(bytes(raw), base)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert parsed == written[: len(parsed)] and len(parsed) < len(written)
 
@@ -402,17 +402,17 @@ def test_parse_records_accepts_exactly_what_recovery_accepts_whole(
     path.write_bytes(bytes(raw))
     try:
         parsed = parse_records(bytes(raw), base)
-    except WalCorrupted:
+    except WALCorrupted:
         parsed = None
     wal = WriteAheadLog(path, base)
     try:
         strict = list(wal.recover(strict=True))
-    except WalCorrupted:
+    except WALCorrupted:
         strict = None
     try:
         whole = list(wal.recover(cut=False))
         torn = wal._torn_at is not None
-    except WalCorrupted:
+    except WALCorrupted:
         whole, torn = None, False
     finally:
         wal.close()
@@ -453,7 +453,7 @@ def test_the_torn_tail_search_finds_a_record_exactly_where_parse_records_does(
             try:
                 if len(parse_records(bytes(raw[pos:stop]), base + pos)) == 1:
                     return True
-            except WalCorrupted:
+            except WALCorrupted:
                 continue
         return False
 
@@ -465,7 +465,7 @@ def test_the_torn_tail_search_finds_a_record_exactly_where_parse_records_does(
 def test_a_damaged_closed_segment_builds_or_is_corruption(tmp_path_factory, data):
     # The child's whole read: bytes on disk to a `.col`. A damaged segment
     # either builds (damage that cut it at a record's end, its head whole:
-    # a shorter segment, built losslessly) or is WalCorrupted; never another
+    # a shorter segment, built losslessly) or is WALCorrupted; never another
     # exception, and never a `.col` of records that weren't there.
     batches = data.draw(st.integers(1, 4), label="batches")
     segment = _closed_segment(
@@ -483,13 +483,13 @@ def test_a_damaged_closed_segment_builds_or_is_corruption(tmp_path_factory, data
     path.write_bytes(bytes(raw))
     try:
         built = build_from_path(str(path), LOG, 0)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     rebuilt = list(expand(_on_medium(built.records)))
     assert rebuilt == segment[: len(rebuilt)] and len(rebuilt) < len(segment)
 
 
-_OK, _FIRING = CheckState.OK, CheckState.FIRING
+_OK, _FIRING = Alert.State.OK, Alert.State.FIRING
 _WORD = st.text(max_size=4)
 _INT64 = st.integers(-(2**63), 2**63 - 1)
 # Label names from a small alphabet: Labels.of sorts them, so a group is
@@ -616,12 +616,12 @@ _HA_NAMES = st.text(min_size=1, max_size=6) | st.just("__name__")
 _HA_CONFIGS = (
     st.tuples(_HA_NAMES, _HA_NAMES, st.integers(1, 2**64 - 1))
     .filter(lambda t: t[0] != t[1] and "__name__" not in t[:2])
-    .map(lambda t: HaConfig(*t))
+    .map(lambda t: HAConfig(*t))
 )
 _HA_CHANGES = (
     st.tuples(st.text(max_size=6), st.none() | st.text(max_size=3), st.text(max_size=3), _U64)
     .filter(lambda t: t[1] != t[2])
-    .map(lambda t: HaLeaderChanged(*t))
+    .map(lambda t: HALeaderChanged(*t))
 )
 
 
@@ -633,7 +633,7 @@ def test_a_valid_leader_change_round_trips(changes):
 
 @given(st.none() | _HA_CONFIGS, st.integers(-(2**63), 2**63 - 1))
 def test_a_valid_ha_config_record_round_trips(config, at):
-    event = HaConfigApplied(config, at)
+    event = HAConfigApplied(config, at)
     payload = encode_ha_config_applied(event)
     assert [r.event for r in decode_record(_LSN, RecordType.HA_CONFIG_APPLIED, payload)] == [event]
 
@@ -1147,7 +1147,7 @@ def test_decision_shaped_events_payload_decodes_exactly_or_is_corruption(drawn):
     payload, _, how = drawn
     try:
         recorded = list(decode_record(_LSN, RecordType.EVENTS, payload))
-    except WalCorrupted:
+    except WALCorrupted:
         event("refused")
         assert how != "none"  # valid units, undamaged, are read
         return
@@ -1160,12 +1160,12 @@ def test_decision_shaped_events_payload_decodes_exactly_or_is_corruption(drawn):
 
 
 def _entry_decodes_exactly_or_refuses(lsn: int, item: bytes) -> None:
-    from gregoreo.infrastructure import decision_codec
-    from gregoreo.infrastructure.event_log import decode_entry
+    from gregoreo.facts.infrastructure import decision_codec
+    from gregoreo.facts.infrastructure.event_log import decode_entry
 
     try:
         recorded = decode_entry(lsn, item)
-    except WalCorrupted:
+    except WALCorrupted:
         event("refused")
         return
     event("accepted")
@@ -1246,7 +1246,7 @@ def _catalog_payload(draw):
 def test_any_catalog_record_decodes_exactly_or_is_corruption(payload, rtype):
     try:
         entries = decode_catalog(rtype, payload)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert rtype == RecordType.DEFINITIONS
     assert encode_catalog(entries) == payload
@@ -1272,7 +1272,7 @@ def _catalog_drops_payload(draw):
 def test_any_catalog_drops_record_decodes_exactly_or_is_corruption(payload, rtype):
     try:
         lsn, ids = decode_catalog_drops(rtype, payload)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert rtype == RecordType.CATALOG_DROPS
     assert encode_catalog_drops(lsn, ids) == payload
@@ -1286,32 +1286,32 @@ def test_any_catalog_drops_record_decodes_exactly_or_is_corruption(payload, rtyp
 # exactly is not enough: a PENDING state without a window round-trips, and
 # only the next sample under a Duration debounce finds out it has no start.
 _ONE_OF_EACH_DEBOUNCE = [
-    ThresholdCheck("c", {}, 1.0, debounce=d, resolve_debounce=d, max_gap=60)
+    Check("c", {}, 1.0, debounce=d, resolve_debounce=d, max_gap=60)
     for d in (Samples(3), Duration(30))
 ]
 
 
-def _threshold_state_holds(data, timestamp, value):
+def _series_state_holds(data, timestamp, value):
     try:
-        state = ThresholdCheck.decode_state(data)
+        state = Check.decode_state(data)
     except MalformedState:
         return
-    assert ThresholdCheck.encode_state(state) == data
+    assert Check.encode_state(state) == data
     for check in _ONE_OF_EACH_DEBOUNCE:
         after = check.evaluate(state, Sample(timestamp, value))
-        assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(after)) == after
+        assert Check.decode_state(Check.encode_state(after)) == after
 
 
 _NEXT_VALUE = st.sampled_from([0.5, 1.0, 2.0])  # below, at and above the threshold
 
 
 @given(st.binary(max_size=40), _U64, _NEXT_VALUE)
-def test_any_threshold_state_decodes_exactly_or_is_refused(data, timestamp, value):
-    _threshold_state_holds(data, timestamp, value)
+def test_any_series_state_decodes_exactly_or_is_refused(data, timestamp, value):
+    _series_state_holds(data, timestamp, value)
 
 
 @st.composite
-def _threshold_state_bytes(draw):
+def _series_state_bytes(draw):
     """23 bytes (PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN) with every
     field drawn around its valid values: a count of 0, 1 or the most, so
     both mixes of count and since that are refused are drawn too."""
@@ -1329,9 +1329,9 @@ def _threshold_state_bytes(draw):
     )
 
 
-@given(_threshold_state_bytes(), st.sampled_from([0, 1, 100, 2**64 - 1]) | _U64, _NEXT_VALUE)
+@given(_series_state_bytes(), st.sampled_from([0, 1, 100, 2**64 - 1]) | _U64, _NEXT_VALUE)
 def test_threshold_shaped_state_decodes_exactly_or_is_refused(data, timestamp, value):
-    _threshold_state_holds(data, timestamp, value)
+    _series_state_holds(data, timestamp, value)
 
 
 class _AllLabels(dict):
@@ -1342,7 +1342,7 @@ class _AllLabels(dict):
 @st.composite
 def _check_snapshot_bytes(draw):
     """A check snapshot's shape: COUNT, then SERIES_ID|LENGTH|state per series."""
-    states = st.binary(max_size=8) | st.just(ThresholdCheck.encode_state(_THRESHOLD_STATE))
+    states = st.binary(max_size=8) | st.just(Check.encode_state(_THRESHOLD_STATE))
     entries = [
         struct.pack("<QI", draw(st.integers(0, 4)), n) + body
         for body in draw(st.lists(states, max_size=3))
@@ -1354,12 +1354,12 @@ def _check_snapshot_bytes(draw):
     return data[:cut] if draw(st.booleans()) else data
 
 
-_THRESHOLD_STATE = ThresholdCheck.decode_state(bytes(23))
+_THRESHOLD_STATE = Check.decode_state(bytes(23))
 
 
 @given(st.binary(max_size=64) | _check_snapshot_bytes())
 def test_any_check_snapshot_restores_exactly_or_is_refused(data):
-    check = ThresholdCheck("c", {}, 1.0)
+    check = Check("c", {}, 1.0)
     try:
         check.restore(data, _AllLabels())
     except MalformedState:
@@ -1369,7 +1369,7 @@ def test_any_check_snapshot_restores_exactly_or_is_refused(data):
 
 
 _TEXT = st.text(max_size=6)
-_ALERT_STATES = st.sampled_from([CheckState.OK, CheckState.FIRING])
+_ALERT_STATES = st.sampled_from([Alert.State.OK, Alert.State.FIRING])
 _LABELS = st.dictionaries(_TEXT, _TEXT, max_size=3).map(Labels.of)
 _IDENTITIES = st.lists(_TEXT, max_size=4, unique=True).map(sorted)
 
@@ -1380,7 +1380,7 @@ _ALERTS = _ALERT_STATES.flatmap(
             _TEXT,
             _TEXT,
             _LABELS,
-            st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+            st.just(Alert.State.FIRING if to is Alert.State.OK else Alert.State.OK),
             st.just(to),
             _I64,
             _U64,
@@ -1394,7 +1394,7 @@ _ALERTS = _ALERT_STATES.flatmap(
             _TEXT,
             _TEXT,
             _LABELS,
-            st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+            st.just(Alert.State.FIRING if to is Alert.State.OK else Alert.State.OK),
             st.just(to),
             _I64,
             _U64,
@@ -1408,8 +1408,8 @@ _ALERTS = _ALERT_STATES.flatmap(
             _TEXT,
             _TEXT,
             _LABELS,
-            st.just(CheckState.FIRING),
-            st.just(CheckState.OK),
+            st.just(Alert.State.FIRING),
+            st.just(Alert.State.OK),
             _I64,
             _U64,
             _U64.map(SeriesId),
@@ -1435,7 +1435,10 @@ def _problems(draw, below: int):
         return ()
     identities = draw(st.lists(_TEXT, unique=True, max_size=2))
     kinds: list[str | None] = [*identities, *([None] if draw(st.booleans()) else [])]
-    kinds = draw(st.permutations(kinds))
+    # At most one problem per LSN below the snapshot: a narrow range keeps
+    # the first of a shuffled list, so every kind still comes up.
+    kinds = draw(st.permutations(kinds))[: below - 1]
+    event(f"problem kinds {len(kinds)}")
     lsns = draw(
         st.lists(
             st.integers(1, below - 1), unique=True, min_size=len(kinds), max_size=len(kinds)
@@ -1476,6 +1479,19 @@ def _problems(draw, below: int):
                 Recorded(second, quarantine(identity, draw(st.integers(0, failed - 1))))
             )
     return tuple(sorted(problems, key=lambda entry: entry.lsn))
+
+
+@pytest.mark.parametrize("below", [2, 3, 4])
+@settings(derandomize=True, max_examples=300, deadline=None)
+@given(st.data())
+def test_problems_never_ask_for_more_lsns_than_the_range_holds(below, data):
+    """A small snapshot LSN leaves few distinct LSNs below it: the strategy
+    must draw as many problems as fit, never fail with InvalidArgument.
+    Derandomized, so the narrow ranges are always exercised."""
+    problems = data.draw(_problems(below))
+    lsns = [entry.lsn for entry in problems]
+    assert len(set(lsns)) == len(lsns)
+    assert all(1 <= lsn < below for lsn in lsns)
 
 
 _HASHES = st.binary(min_size=32, max_size=32)
@@ -1597,7 +1613,7 @@ def test_a_valid_snapshot_round_trips(snapshot):
 def _decodes_exactly_or_is_corruption(payloads) -> None:
     try:
         snapshot = snapshot_codec.decode(payloads)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert snapshot_codec.encode(snapshot) == list(payloads)
 
@@ -1639,7 +1655,7 @@ def _manifest_shaped(draw):
 def _manifest_decodes_exactly_or_is_corruption(data: bytes) -> None:
     try:
         entries = snapshot_codec.decode_manifest(data)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert snapshot_codec.encode_manifest(entries) == data
 
@@ -1699,7 +1715,7 @@ def test_damaged_snapshot_decodes_exactly_or_is_corruption(snapshot, data):
 def test_any_segment_header_decodes_exactly_or_is_corruption(payload, rtype):
     try:
         header = decode_segment_header(rtype, payload)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert rtype == RecordType.SEGMENT_HEADER
     assert encode_segment_header(header) == payload
@@ -1709,7 +1725,7 @@ def test_any_segment_header_decodes_exactly_or_is_corruption(payload, rtype):
 def test_any_catalog_header_decodes_exactly_or_is_corruption(payload, rtype):
     try:
         header = decode_catalog_header(rtype, payload)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert rtype == RecordType.CATALOG_HEADER
     assert isinstance(header, CatalogHeader)
@@ -1720,7 +1736,7 @@ def test_any_catalog_header_decodes_exactly_or_is_corruption(payload, rtype):
 def test_any_catalog_end_decodes_exactly_or_is_corruption(payload, rtype):
     try:
         count, digest = decode_catalog_end(rtype, payload)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert rtype == RecordType.CATALOG_END
     assert encode_catalog_end(count, digest) == payload
@@ -1743,7 +1759,7 @@ _FRAME_RECORDS = st.lists(
 def test_any_segment_frames_exactly_or_is_corruption(records):
     """A segment's records: header, snapshot records, end, then no framing record.
 
-    Either WalCorrupted, or what was read is exactly the records: an
+    Either WALCorrupted, or what was read is exactly the records: an
     incomplete head is a prefix of a valid one; a complete one gives the
     header, the snapshot's payloads and the rest unchanged. The hash is of
     every record read, LSN|TYPE|LENGTH|payload each.
@@ -1753,7 +1769,7 @@ def test_any_segment_frames_exactly_or_is_corruption(records):
     try:
         complete = reader.read_head()
         rest = list(reader.rest()) if complete else []
-    except WalCorrupted:
+    except WALCorrupted:
         return
     expected = hashlib.sha256()
     if not complete:
@@ -1787,8 +1803,8 @@ _AUDIT_ENTRIES = st.one_of(
         _TEXT,
         _TEXT,
         _LABELS,
-        st.just(CheckState.OK),
-        st.just(CheckState.FIRING),
+        st.just(Alert.State.OK),
+        st.just(Alert.State.FIRING),
         _U64,
         st.just(Cause.SAMPLE),
         st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
@@ -1800,7 +1816,11 @@ _AUDIT_ENTRIES = st.one_of(
             t[1],
             t[2],
             t[3],
-            *((CheckState.OK, CheckState.FIRING) if t[4] else (CheckState.FIRING, CheckState.OK)),
+            *(
+                (Alert.State.OK, Alert.State.FIRING)
+                if t[4]
+                else (Alert.State.FIRING, Alert.State.OK)
+            ),
             t[5],
             Cause.CONFIG,
             None,
@@ -1813,8 +1833,8 @@ _AUDIT_ENTRIES = st.one_of(
         _TEXT,
         _TEXT,
         _LABELS,
-        st.just(CheckState.FIRING),
-        st.just(CheckState.OK),
+        st.just(Alert.State.FIRING),
+        st.just(Alert.State.OK),
         _U64,
         st.just(Cause.SERIES_DROPPED),
         st.none(),
@@ -1827,7 +1847,7 @@ _AUDIT_ENTRIES = st.one_of(
         OperatorDropEntry, _U64, _I64, _NOTES, st.lists(_LABELS, min_size=1, max_size=3).map(tuple)
     ),
     st.tuples(_U64, _I64, st.integers(0, 2**63), st.integers(1, 5), st.integers(0, 5)).map(
-        lambda t: TtlDropEntry(
+        lambda t: TTLDropEntry(
             t[0],
             t[1],
             1 if t[4] == 0 else max(2, min(t[3], t[4] + 1)),
@@ -1854,12 +1874,12 @@ _AUDIT_ENTRIES = st.one_of(
     ),
     st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
     st.builds(
-        HaLeaderEntry,
+        HALeaderEntry,
         _U64,
         _HA_CHANGES,
         st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
     ),
-    st.builds(HaConfigEntry, _U64, st.builds(HaConfigApplied, st.none() | _HA_CONFIGS, _I64)),
+    st.builds(HAConfigEntry, _U64, st.builds(HAConfigApplied, st.none() | _HA_CONFIGS, _I64)),
     st.builds(
         CheckQuarantinedEntry,
         _U64,
@@ -1904,7 +1924,7 @@ def test_a_valid_audit_write_round_trips(entries):
 def _audit_body_decodes_exactly_or_refuses(kind: int, body: bytes) -> None:
     try:
         entry = decode_body(kind, body, _LSN)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert (kind_of(entry), encode_body(entry)) == (kind, body)
 
@@ -1930,7 +1950,7 @@ def test_a_damaged_audit_body_decodes_exactly_or_is_corruption(entry, data):
 def test_any_audit_record_decodes_exactly_or_is_corruption(payload):
     try:
         more, chunk = decode_audit_record(payload)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert encode_audit_record(more, chunk) == payload
 
@@ -1938,7 +1958,7 @@ def test_any_audit_record_decodes_exactly_or_is_corruption(payload):
 def _audit_write_decodes_exactly_or_refuses(stream: bytes) -> None:
     try:
         entries = decode_write(stream)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert encode_write(entries) == stream
 
@@ -1966,9 +1986,9 @@ _PHASES = dict(enumerate(["OK", "PENDING", "FIRING", "RESOLVING"]))
 def _phase_entries(draw):
     """A valid PhaseEntry: any edge of the table, a sample's or a drop's, with
     the window its edge has."""
-    from gregoreo.domain.audit import PhaseEntry
-    from gregoreo.domain.checks import ThresholdPhase
-    from gregoreo.domain.checks.phases import Window
+    from gregoreo.facts.domain.audit import PhaseEntry
+    from gregoreo.facts.domain.checks import SeriesPhase
+    from gregoreo.facts.domain.checks.phases import Window
 
     lsn, check, version, timestamp = draw(_U64), draw(_TEXT), draw(_TEXT), draw(_U64)
     if draw(st.booleans()):
@@ -1990,8 +2010,8 @@ def _phase_entries(draw):
         check,
         version,
         series,
-        ThresholdPhase[_PHASES[frm]],
-        ThresholdPhase[_PHASES[to]],
+        SeriesPhase[_PHASES[frm]],
+        SeriesPhase[_PHASES[to]],
         timestamp,
         window,
         cause,
@@ -2117,7 +2137,7 @@ def test_phase_shaped_body_decodes_exactly_or_is_corruption(drawn):
     body, how = drawn
     try:
         entry = decode_body(AuditKind.SERIES_PHASE_CHANGED, body, _LSN)
-    except WalCorrupted:
+    except WALCorrupted:
         event("refused")
         assert how != "none"  # a body built as the layout says is read
         return
@@ -2132,7 +2152,7 @@ def test_phase_shaped_body_decodes_exactly_or_is_corruption(drawn):
 def test_any_audit_header_decodes_exactly_or_is_corruption(payload, rtype):
     try:
         log_id = decode_audit_header(rtype, payload)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert (rtype, encode_audit_header(log_id)) == (RecordType.AUDIT_HEADER, payload)
 
@@ -2222,9 +2242,9 @@ def test_an_ha_leader_entry_keeps_any_value_bit_for_bit(lsn, change, labels, bit
     # NaN included, with any payload: a staleness marker can elect, so the
     # entry keeps it. Compared by bits, as NaN != NaN.
     value = struct.unpack("<d", struct.pack("<Q", bits))[0]
-    entry = HaLeaderEntry(lsn, change, DecidingSample(labels, value))
+    entry = HALeaderEntry(lsn, change, DecidingSample(labels, value))
     [back] = decode_write(encode_write([entry]))
-    assert isinstance(back, HaLeaderEntry)
+    assert isinstance(back, HALeaderEntry)
     assert (back.lsn, back.change, back.sample.labels) == (lsn, change, labels)
     assert struct.pack("<d", back.sample.value) == struct.pack("<d", value)
 
@@ -2311,7 +2331,7 @@ def _damaged(data: bytes, draw) -> bytes:
 def _timestamps_exact_or_refused(data: bytes, count: int) -> None:
     try:
         timestamps = decode_timestamps(data, count)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert encode_timestamps(timestamps) == data
 
@@ -2319,7 +2339,7 @@ def _timestamps_exact_or_refused(data: bytes, count: int) -> None:
 def _values_exact_or_refused(data: bytes, count: int) -> None:
     try:
         values = decode_values(data, count)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     assert encode_values(values) == data
 
@@ -2327,7 +2347,7 @@ def _values_exact_or_refused(data: bytes, count: int) -> None:
 def _block_exact_or_refused(payload: bytes) -> None:
     try:
         timestamps, values = decode_block(payload)
-    except WalCorrupted:
+    except WALCorrupted:
         return
     # zstd frames are not canonical (levels, checksums), the streams are.
     assert zstd.decompress(encode_block(timestamps, values)) == zstd.decompress(payload)
@@ -2399,7 +2419,7 @@ def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
     segments = [
         [[_defined(0), _defined(1), _sample(0, 2, float("nan"))], ConfigApplied("", ("a@1",), 1)],
         [[_sample(0, t, t / 10) for t in range(1, 12)]],
-        [[[HaLeaderChanged("c", None, "r1", 3), *_sample(5, 3, -0.0)]]],
+        [[[HALeaderChanged("c", None, "r1", 3), *_sample(5, 3, -0.0)]]],
         [RetentionForced(0, 9, "x", 4)],
     ]
     # Big enough for real layouts of several records: 3500 series of one
@@ -2431,11 +2451,11 @@ def _col_exact_or_refused(col) -> None:
     # raises is a bug the fuzz finds here.
     try:
         skimmed = skim(col)
-    except WalCorrupted:
+    except WALCorrupted:
         skimmed = None
     try:
         out = list(expand(col))
-    except WalCorrupted:
+    except WALCorrupted:
         pass
     else:
         header = decode_segment_header(out[0][1], out[0][2])
@@ -2447,7 +2467,7 @@ def _col_exact_or_refused(col) -> None:
         assert skimmed.events == _expanded_answer(out)
     try:
         index = read_index(col)
-    except WalCorrupted:
+    except WALCorrupted:
         pass
     else:
         frame = b"".join(p for _, _, p in _index_records(col))
@@ -2458,12 +2478,12 @@ def _col_exact_or_refused(col) -> None:
             continue
         try:
             places = _framed_blocks(payload)
-        except WalCorrupted:
+        except WALCorrupted:
             continue
         for within, length in places:
             try:
                 series_id, ts, values = read_block(payload, within, length)
-            except WalCorrupted:
+            except WALCorrupted:
                 continue
             block = payload[within : within + length]
             assert struct.pack("<QI", series_id, length - 12) == block[:12]
@@ -2634,11 +2654,11 @@ def test_a_col_whose_records_hold_a_damaged_decision_is_refused(data):
     items[at] = bytes(item)
     streams[RecordType.COL_RECORDS] = b"".join(varint(len(i)) + i for i in items)
     damaged = _assemble(head, blocks, streams)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(expand(damaged))
     try:
         skim(damaged)
-    except WalCorrupted:
+    except WALCorrupted:
         event("skim refused")
     else:
         event("skim read it")
@@ -2652,7 +2672,7 @@ def test_a_col_whose_records_hold_a_damaged_decision_is_refused(data):
 # accepts, exactly the samples the segment holds, in the read's order; for
 # one it refuses (damage a selective read doesn't read, or an index it can't
 # check without decoding what it skips), only samples the file's blocks
-# hold, of the series and times asked for. Otherwise WalCorrupted.
+# hold, of the series and times asked for. Otherwise WALCorrupted.
 def _segment_samples(records) -> list[tuple[int, int, int]]:
     """(series, time, bits) a segment's records hold, by series id then log
     order: the read API's order, from the records, not from any read code."""
@@ -2679,9 +2699,9 @@ def _block_samples(col) -> set[tuple[int, int, int]]:
     for _, rtype, payload in col:
         if rtype != RecordType.COL_BLOCK:
             continue
-        with contextlib.suppress(WalCorrupted):
+        with contextlib.suppress(WALCorrupted):
             for within, length in _framed_blocks(payload):
-                with contextlib.suppress(WalCorrupted):
+                with contextlib.suppress(WALCorrupted):
                     series_id, ts, values = read_block(payload, within, length)
                     held.update(
                         (series_id, t, _float_bits(v)) for t, v in zip(ts, values, strict=True)
@@ -2701,12 +2721,12 @@ def _selected_exactly_or_refused(col, series_ids, start_ts: int, end_ts: int) ->
             (sid, t, _float_bits(v))
             for sid, t, v in select(index.blocks, file.read, series_ids, start_ts, end_ts)
         ]
-    except WalCorrupted:
+    except WALCorrupted:
         event("selective read: refused")
         return
     try:
         records = list(expand(col))
-    except WalCorrupted:
+    except WALCorrupted:
         event(f"selective read: read {'some' if rows else 'none'}, expand refused")
         held = _block_samples(col)
         assert all(r in held and r[0] in series_ids and start_ts <= r[1] < end_ts for r in rows)
@@ -3071,3 +3091,55 @@ def test_every_refused_request_line_gets_a_status_line(
     for separator in sorted({c for c in line if c.isspace()}):
         event(f"separator {separator!r}")
     assert_status_line_and_json(raw_answer(query_url, request))
+
+
+# The journal's reader (gregoreo/deliver/adapters/journal/journal.py) over
+# bytes it did not write: arbitrary bytes mixed with the hostile lines of
+# tests/test_journal.py, valid lines and their torn prefixes.
+
+
+def _journal_lines() -> st.SearchStrategy[bytes]:
+    from tests.test_journal import HOSTILE
+
+    valid = st.builds(
+        lambda offset, index: (
+            json.dumps({"audit_offset": offset, "audit_index": index}, separators=(",", ":")) + "\n"
+        ).encode(),
+        st.integers(0, 2**64 - 1),
+        st.integers(0, 2**10),
+    )
+    return st.one_of(
+        valid,
+        valid.flatmap(lambda line: st.integers(0, len(line) - 1).map(lambda cut: line[:cut])),
+        st.sampled_from(HOSTILE),
+        st.binary(max_size=48),
+    )
+
+
+@settings(deadline=None)
+@given(st.lists(_journal_lines(), max_size=6).map(b"".join))
+@example(b"{}\n")
+@example(b'{"audit_offset":10,"audit_index":0}\n[1]\n{"audit_off')
+def test_a_journal_opens_at_a_valid_line_or_is_refused_unchanged(tmp_path_factory, raw):
+    from gregoreo.deliver.adapters.journal.journal import Journal
+    from tests.test_journal import reference_last_position
+
+    path = tmp_path_factory.mktemp("journal") / "journal"
+    path.write_bytes(raw)
+    try:
+        expected = reference_last_position(raw)
+    except Journal.Refused as refusal:
+        event("refused")
+        with pytest.raises(Journal.Refused) as refused:
+            Journal(path)
+        assert str(refused.value) == str(refusal)
+        assert path.read_bytes() == raw
+        return
+    event("no position" if expected is None else "a position")
+    journal = Journal(path)
+    try:
+        assert journal.last_position() == expected
+    finally:
+        journal.close()
+    sealed = raw if raw == b"" or raw.endswith(b"\n") else raw + b"\n"
+    assert path.read_bytes() == sealed

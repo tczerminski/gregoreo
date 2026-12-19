@@ -1,7 +1,7 @@
 """Builds a spawned compaction child can run: module-level, so they pickle by name.
 
 A spawn child imports the module a function lives in to unpickle it
-(gregoreo/infrastructure/compactor.py, "spawn"). Options were defining
+(gregoreo/ingest/infrastructure/compactor.py, "spawn"). Options were defining
 them in the test module (the child would then import pytest, Hypothesis and
 every test helper to run three lines) or a module that imports nothing but
 the standard library (this): the child starts as fast as it can.
@@ -33,7 +33,7 @@ def dies_once(path: str, log_id: bytes, start: int):
     try:
         fd = os.open(os.environ[DIES_ONCE], os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        from gregoreo.infrastructure.compacted import build_from_path
+        from gregoreo.facts.infrastructure.compacted import build_from_path
 
         return build_from_path(path, log_id, start)
     os.close(fd)

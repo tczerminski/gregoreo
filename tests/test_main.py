@@ -21,14 +21,15 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import LogKeptMoving, open_tenant_store
 from gregoreo.__main__ import main
-from gregoreo.application.delivery import Refusing
-from gregoreo.config import load_config
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, parse_records
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, parse_records
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application.config import load_config
+from gregoreo.ingest.application.delivery import Refusing
+from gregoreo.verify import LogKeptMoving
 from tests.ingest_process import IngestProcess, run_ingest, series, status, write
 from tests.stores import open_disk_store
 
@@ -237,7 +238,7 @@ def test_an_io_error_while_the_medium_opens_exits_70(capsys, monkeypatch, tmp_pa
     def failing(self, path):
         raise OSError(errno.EIO, "Input/output error")
 
-    monkeypatch.setattr("gregoreo.infrastructure.disk_medium.FileOps.sync_directory", failing)
+    monkeypatch.setattr("gregoreo.facts.infrastructure.disk_medium.FileOps.sync_directory", failing)
     before = tree(tmp_path)
     err = refused(capsys, ingest_argv(config, data), code=70)
     assert err == f"data directory {data}: Input/output error\n"
@@ -293,7 +294,7 @@ def test_data_in_the_config_directory_exits_2_and_creates_nothing(capsys, tmp_pa
 def test_a_corrupted_log_exits_65_with_one_line(monkeypatch, capsys, config, data):
     # EX_DATAERR, not 70: a restart can't repair it, so a supervisor must
     # be able to tell it from a disk failure and stop (ADR 0039).
-    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(WalCorrupted("bad CRC")))
+    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(WALCorrupted("bad CRC")))
     err = refused(capsys, ingest_argv(config, data), code=65)
     assert err == f"data directory {data}: corrupted log: bad CRC\n"
     with DiskMedium(data, base_of):  # the medium was closed: the lock is free
@@ -383,11 +384,11 @@ def test_verify_reports_each_quarantine_its_replay_finds(capsys, config, data):
     # one line per check after the range: identity, LSN, error type and
     # message. It writes nothing, and exits 0: a check that does not
     # reproduce its record is a check's problem, not damage to the log.
-    from gregoreo.domain import SeriesId
-    from gregoreo.domain.checks import SeriesPhaseChanged, ThresholdCheck, ThresholdPhase
-    from gregoreo.domain.checks.phases import Window
+    from gregoreo.facts.domain import SeriesId
+    from gregoreo.facts.domain.checks import Check, SeriesPhase, SeriesPhaseChanged
+    from gregoreo.facts.domain.checks.phases import Window
 
-    class Numb(ThresholdCheck):
+    class Numb(Check):
         def evaluate(self, current, sample):
             return current if sample.value == 0.95 else super().evaluate(current, sample)
 
@@ -400,7 +401,7 @@ def test_verify_reports_each_quarantine_its_replay_finds(capsys, config, data):
         store.append({"__name__": "temp"}, 3, 0.1)
     before = contents(data)
     recomputed = SeriesPhaseChanged(
-        "hot", configured.version, SeriesId(1), ThresholdPhase.OK, ThresholdPhase.FIRING,
+        "hot", configured.version, SeriesId(1), SeriesPhase.OK, SeriesPhase.FIRING,
         Window(2, 1),
     )  # fmt: skip
     assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
@@ -418,10 +419,10 @@ def test_verify_reports_each_quarantine_its_replay_finds(capsys, config, data):
 def test_verify_reports_a_quarantine_its_facts_say_too(capsys, config, data):
     # A check of hot's identity that raised live on 0.5: its CheckQuarantined
     # is in the log, the replay obeys it, and verify reports it the same way.
-    from gregoreo.domain import SampleAppended
-    from gregoreo.domain.checks import ThresholdCheck
+    from gregoreo.facts.domain import SampleAppended
+    from gregoreo.facts.domain.checks import Check
 
-    class Buggy(ThresholdCheck):
+    class Buggy(Check):
         def apply(self, entry):
             if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 0.5:
                 raise ZeroDivisionError("bug in hot")

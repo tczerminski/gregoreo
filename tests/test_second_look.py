@@ -2,7 +2,7 @@
 log's), deciding what a poll's failure means.
 
 A poll ends clean, unreadable (an OSError: the environment), damaged (a
-WalCorrupted: the bytes) or changed (another file than the one followed).
+WALCorrupted: the bytes) or changed (another file than the one followed).
 Damage is believed on the second look only, at the same place with the same
 verdict (a restart's cut and re-append can show "damage" once); an OSError is
 never believed (too many open files, a permission during a deploy, a network
@@ -18,7 +18,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo.infrastructure.second_look import (
+from gregoreo.facts.infrastructure.second_look import (
     TRANSITIONS,
     IllegalLook,
     Look,
@@ -141,8 +141,8 @@ def test_a_judgement_is_a_new_state():
 
 
 def test_the_audit_follower_is_the_machine(tmp_path):
-    from gregoreo.infrastructure.audit_follower import AuditFollower
-    from gregoreo.infrastructure.disk_medium import DiskMedium
+    from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+    from gregoreo.facts.infrastructure.disk_medium import DiskMedium
     from tests.test_audit_follower import EMFILE, _facts, _NoOpen, _writer
 
     medium, audit = _writer(tmp_path)

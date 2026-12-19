@@ -37,6 +37,8 @@ DOCUMENTS = [
     ROOT / "README.md",
     *sorted((ROOT / "docs").glob("*.md")),
     *sorted((ROOT / "docs" / "adr").glob("*.md")),
+    *sorted(ROOT.glob("gregoreo/*/README.md")),
+    *sorted(ROOT.glob("gregoreo/*/docs/*.md")),
 ]
 
 _FENCE = re.compile(r"^ {0,3}(```|~~~)")

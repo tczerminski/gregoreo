@@ -1,7 +1,7 @@
 """The evaluation-semantics number in a threshold check's definition.
 
 A release that changes what `evaluate` decides, for the same parameters,
-bumps `gregoreo.domain.checks.threshold.EVALUATION_SEMANTICS`. The number is
+bumps `gregoreo.facts.domain.checks.check.EVALUATION_SEMANTICS`. The number is
 in `definition()`, as `"semantics": <int>` right after `"type"`, so it is
 hashed into the version: every check gets a new identity, warms up and is
 announced as a new check, instead of meeting its own recorded decisions and
@@ -22,9 +22,9 @@ import sys
 
 import pytest
 
-from gregoreo.domain import CheckQuarantined, ConfigApplied
-from gregoreo.domain.checks import Duration, ThresholdCheck
-from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.facts.domain import CheckQuarantined, ConfigApplied
+from gregoreo.facts.domain.checks import Check, Duration
+from gregoreo.facts.infrastructure.medium import MemoryMedium
 from tests.test_decision_mismatch import CPU, Eager33, _log, _open, double, host
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -36,8 +36,8 @@ def _version(definition: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
-def _cpu_high() -> ThresholdCheck:
-    return ThresholdCheck("cpu_high", {"job": "api"}, 90, debounce=Duration(10_000))
+def _cpu_high() -> Check:
+    return Check("cpu_high", {"job": "api"}, 90, debounce=Duration(10_000))
 
 
 # cpu_high's definition, written out by hand with the first semantics number.
@@ -54,14 +54,14 @@ CPU_HIGH = {
 
 
 def _semantics(monkeypatch, number: int) -> None:
-    from gregoreo.domain.checks import threshold
+    from gregoreo.facts.domain.checks import check
 
-    assert isinstance(threshold.EVALUATION_SEMANTICS, int)
-    monkeypatch.setattr(threshold, "EVALUATION_SEMANTICS", number)
+    assert isinstance(check.EVALUATION_SEMANTICS, int)
+    monkeypatch.setattr(check, "EVALUATION_SEMANTICS", number)
 
 
 def test_the_semantics_number_is_in_the_definition_right_after_its_type():
-    from gregoreo.domain.checks.threshold import EVALUATION_SEMANTICS
+    from gregoreo.facts.domain.checks.check import EVALUATION_SEMANTICS
 
     assert EVALUATION_SEMANTICS == 1
     definition = _cpu_high().definition()
@@ -93,8 +93,8 @@ def test_the_identity_holds_no_clock_and_no_environment():
     # The same code in two processes, with another hash seed, time zone and
     # working directory, gives the identity derived by hand here.
     code = (
-        "from gregoreo.domain.checks import Duration, ThresholdCheck;"
-        "print(ThresholdCheck('cpu_high', {'job': 'api'}, 90,"
+        "from gregoreo.facts.domain.checks import Duration, Check;"
+        "print(Check('cpu_high', {'job': 'api'}, 90,"
         " debounce=Duration(10_000)).identity)"
     )
     found = set()
@@ -114,9 +114,9 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(monkey
     # (its ConfigApplied lists only the new identity), warms up, and nothing
     # is compared against what the old identity recorded.
     m = MemoryMedium()
-    with _open(m, [double(ThresholdCheck)]) as s:
+    with _open(m, [double(Check)]) as s:
         s.append_batch([(host("a"), 1, 33.0), (host("b"), 2, 10.0)])
-    old = double(ThresholdCheck).identity
+    old = double(Check).identity
     # The contrast: the same release without the bump is a mismatch.
     contrast = m.crash()
     with _open(contrast, [double(Eager33)]) as s:
@@ -139,8 +139,8 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(monkey
 
 @pytest.mark.parametrize("number", [0, 2, 7])
 def test_every_check_of_a_config_moves_with_the_number(monkeypatch, number):
-    def checks() -> list[ThresholdCheck]:
-        return [_cpu_high(), ThresholdCheck("hot", CPU, 50.0, independent_by=["host"])]
+    def checks() -> list[Check]:
+        return [_cpu_high(), Check("hot", CPU, 50.0, independent_by=["host"])]
 
     before = [c.identity for c in checks()]
     _semantics(monkeypatch, number)

@@ -46,9 +46,9 @@ import time
 
 import pytest
 
-from gregoreo.domain import CheckQuarantined, SampleAppended, SeriesDefined
-from gregoreo.domain.checks import SeriesPhaseChanged, ThresholdPhase
-from gregoreo.domain.checks.phases import Window
+from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefined
+from gregoreo.facts.domain.checks import SeriesPhase, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.phases import Window
 from tests.ingest_process import IngestProcess
 from tests.kill_rule import CHECK, check, recovered, sent_batches, write_config
 from tests.stores import disk_events
@@ -100,7 +100,7 @@ def decisions_whole(kill: int, data, out: dict) -> None:
         elif isinstance(event, SeriesPhaseChanged):
             sample = events[i - 1] if events[i - 1].lsn == recorded.cause else None
             assert sample is not None, f"kill {kill}: a decision away from its sample"
-            assert (event.from_phase, event.to_phase) == (ThresholdPhase.OK, ThresholdPhase.FIRING)
+            assert (event.from_phase, event.to_phase) == (SeriesPhase.OK, SeriesPhase.FIRING)
             assert event.window == Window(sample.event.sample.timestamp, 1)
             found.append((recorded.cause, event.series_id, event.window.since))
     assert found == expected, f"kill {kill}: samples without their decisions"

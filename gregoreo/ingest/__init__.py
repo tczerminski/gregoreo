@@ -1,0 +1,143 @@
+from collections.abc import Callable, Iterable
+
+from gregoreo.facts.domain import Projection
+from gregoreo.facts.domain.checks import MalformedState
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application.config import Config, Retention
+
+
+def open_tenant_store(
+    medium: Medium,
+    config: Config,
+    notifier: Notifier,
+    clock: Callable[[], int] | None = None,
+    *,
+    projections: Iterable[Projection] = (),
+) -> TimeSeriesStore:
+    """The composition root: a tenant's store over a medium, recovered on construction.
+
+    `TenantLog` over `medium` (a `DiskMedium` in production, docs/adr/0039):
+    segments of `config.segment_size`, the series catalog, a snapshot at each
+    segment's start and the audit log (docs/adr/0025, 0027, 0031).
+    `config.retention` is the TTL and disk limit (docs/adr/0029), `config.ha`
+    the HA pairs policy (docs/adr/0034), and `config.checks` the projections
+    the store runs, before `projections`.
+
+    A config other than the one the log last applied recovers as on the
+    model: the store writes a ConfigApplied for changed checks, and a new
+    `segment_size` takes effect at the next roll (a segment is closed by
+    the size the running log has, never resized).
+
+    `notifier` has no default, and None is refused (TypeError). Options were
+    `Silent` as the default (what `TimeSeriesStore` does for tests), None
+    passed through to it, or neither (this): `Silent` marks every decision
+    delivered to nobody, which is permanent, so the root makes the caller
+    say what delivers (`ingest` passes `Refusing`,
+    ingest/application/delivery.py).
+
+    A `Config`'s checks are stateful (each check keeps its series' states,
+    `SeriesCheck._states`, and its alerts): a store replays the log into
+    them. Each store needs a fresh `Config` from `load_config`; one shared
+    by two stores, or reused across a restart, mixes their states.
+
+    The store does not own `medium`: closing the store closes the log's
+    files, and whoever opened the medium closes it (a `DiskMedium` releases
+    its directory lock then), typically `with DiskMedium(...) as medium,
+    open_tenant_store(medium, ...) as store:`. Options were the store taking
+    ownership, with a flag (then the `Medium` port needs a `close` that
+    `MemoryMedium` doesn't have, and every caller must know which way the
+    flag points), or this: one rule, the opener closes, as for any file.
+    """
+    if notifier is None:
+        raise TypeError("open_tenant_store needs a notifier; ingest uses Refusing")
+    return _open(
+        medium,
+        [*config.checks, *projections],
+        notifier,
+        clock,
+        segment_size=config.segment_size,
+        retention=config.retention,
+        ha=config.ha,
+    )
+
+
+def open_memory_store(
+    medium: MemoryMedium,
+    projections: Iterable[Projection] = (),
+    notifier: Notifier | None = None,
+    clock: Callable[[], int] | None = None,
+    *,
+    segment_size: int = 64 << 20,
+    retention: Retention | None = None,
+    ha: HAConfig | None = None,
+) -> TimeSeriesStore:
+    """`open_tenant_store` over a memory medium, with each setting its own argument.
+
+    For tests and the model (docs/adr/0023): the same builder as
+    `open_tenant_store`, so the two can't drift apart, but no `Config`,
+    because the tests that use it need what a config can't say: no
+    retention at all (`retention` None keeps everything and refuses no
+    sample for its age) and no notifier (`Silent`). `projections` are
+    stateful as a `Config`'s checks are (see `open_tenant_store`): give
+    each store its own. Closing the store writes
+    nothing, so leaving a `with` block after a simulated crash only closes
+    handles. `ha`: the tenant's HA pairs policy (docs/adr/0034); None, the
+    default, is HA off.
+    """
+    return _open(
+        medium,
+        projections,
+        notifier,
+        clock,
+        segment_size=segment_size,
+        retention=retention,
+        ha=ha,
+    )
+
+
+def _open(
+    medium: Medium,
+    projections: Iterable[Projection],
+    notifier: Notifier | None,
+    clock: Callable[[], int] | None,
+    *,
+    segment_size: int,
+    retention: Retention | None,
+    ha: HAConfig | None,
+) -> TimeSeriesStore:
+    """The one builder behind both roots: a TenantLog and a store over it.
+
+    Tests on real files call it directly (tests/stores.py), for the same
+    reason `open_memory_store` takes its settings one by one.
+    """
+    log = TenantLog(medium, segment_size)
+    try:
+        if clock is None:
+            return TimeSeriesStore(log, projections, notifier, retention=retention, ha=ha)
+        return TimeSeriesStore(log, projections, notifier, clock, retention=retention, ha=ha)
+    except MalformedState as error:
+        log.close()
+        # A check's section in the snapshot is not what its type writes, or
+        # the snapshot names a series the log never defined: the snapshot is
+        # damaged, which is corruption like any bad record. The
+        # check decodes its own section (the codec can't, it doesn't know
+        # check types), in the application layer, which doesn't know about
+        # the log's errors. Options were the store importing WALCorrupted
+        # (the application depending on infrastructure) or translating here,
+        # where both layers meet (this).
+        raise WALCorrupted(f"snapshot: {error}") from error
+    except BaseException:
+        log.close()
+        raise
+
+
+__all__ = [
+    "Notifier",
+    "TimeSeriesStore",
+    "open_memory_store",
+    "open_tenant_store",
+]

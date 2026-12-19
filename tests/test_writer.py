@@ -28,15 +28,21 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-import gregoreo.infrastructure.wal as wal_module
-from gregoreo import open_memory_store
-from gregoreo.application.store import BatchResult
-from gregoreo.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
-from gregoreo.domain.checks import Samples, ThresholdCheck
-from gregoreo.domain.ha import HaConfig
-from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, handler, serve
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.writer import (
+import gregoreo.facts.infrastructure.wal as wal_module
+from gregoreo.facts.domain import HAConfigApplied, HALeaderChanged, SampleAppended, SeriesDefined
+from gregoreo.facts.domain.checks import Check, Samples
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.adapters.remote_write.http_ingest import (
+    PATH,
+    TextParser,
+    _Server,
+    handler,
+    serve,
+)
+from gregoreo.ingest.application.store import BatchResult
+from gregoreo.ingest.infrastructure.writer import (
     MAX_BATCH_SAMPLES,
     MAX_QUEUE,
     LogFailed,
@@ -53,8 +59,8 @@ WAIT = 10  # seconds: only ever reached when a test is already failing
 
 def _checks():
     return [
-        ThresholdCheck("hot", CPU, 70.0, independent_by=["host"]),
-        ThresholdCheck("late", CPU, 50.0, debounce=Samples(2)),
+        Check("hot", CPU, 70.0, independent_by=["host"]),
+        Check("late", CPU, 50.0, debounce=Samples(2)),
     ]
 
 
@@ -194,14 +200,14 @@ def _outcome(result: BatchResult) -> tuple:
     )
 
 
-_DATA = SeriesDefined | SampleAppended | HaLeaderChanged | HaConfigApplied
+_DATA = SeriesDefined | SampleAppended | HALeaderChanged | HAConfigApplied
 
 
 def _data(store) -> list:
     """The data events in order, the HA leader changes and configuration included
     (an HA configuration without its wall-clock time: when each store opened)."""
     return [
-        dataclasses.replace(r.event, at=0) if isinstance(r.event, HaConfigApplied) else r.event
+        dataclasses.replace(r.event, at=0) if isinstance(r.event, HAConfigApplied) else r.event
         for r in store._log.replay(0)
         if isinstance(r.event, _DATA)
     ]
@@ -229,7 +235,7 @@ _SAMPLE = st.tuples(
     st.sampled_from(_SENDERS),
 )
 _REQUEST = st.lists(_SAMPLE, max_size=4)
-_HA = HaConfig(failover_timeout_ms=3)
+_HA = HAConfig(failover_timeout_ms=3)
 
 
 def _labels(host: int, sender: str) -> dict[str, str]:
@@ -775,7 +781,9 @@ def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(caplog, c
     server = _Server(("127.0.0.1", 0), handler(Writer(open_memory_store(MemoryMedium())), 1), 1)
     try:
         for gone in (ConnectionResetError("reset"), BrokenPipeError("pipe"), TimeoutError("slow")):
-            with caplog.at_level(logging.INFO, logger="gregoreo.infrastructure.http_ingest"):
+            with caplog.at_level(
+                logging.INFO, logger="gregoreo.ingest.adapters.remote_write.http_ingest"
+            ):
                 try:
                     raise gone
                 except OSError:
@@ -898,7 +906,7 @@ def test_no_store_call_off_the_writer_thread():
         (None, 'm{a="1"}'),
         # HA on, and a replica's sample: the one path that removes a label
         # (the replica label, ADR 0034) on its way into the store.
-        (HaConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
+        (HAConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
     ],
 )
 def test_cached_label_sets_are_not_changed_by_writing(ha, line):

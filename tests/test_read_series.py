@@ -24,14 +24,14 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
-from gregoreo.domain import Labels, Sample
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, compacted_name
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.domain import Labels, Sample
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, compacted_name
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.stores import KeepingLog, compact_inline, events_from
 from tests.test_compacted import _seal
 from tests.test_quarantine import _copy
@@ -271,7 +271,7 @@ def test_a_col_whose_index_lies_about_a_block_is_corruption():
     assert list(compacted.select([good], read, {0, 7}, 0, 100)) == [(0, 10, 1.0), (0, 20, 2.0)]
     for field, value in [("series_id", 7), ("count", 3), ("min_ts", 11), ("max_ts", 19)]:
         lying = dataclasses.replace(good, **{field: value})
-        with pytest.raises(WalCorrupted, match="index"):
+        with pytest.raises(WALCorrupted, match="index"):
             list(compacted.select([lying], read, {0, 7}, 0, 100))
 
 
@@ -320,7 +320,7 @@ def test_a_block_record_that_is_not_where_the_index_says_is_corruption(where):
         "another type": [(64, RecordType.COL_INDEX, payload)],
         "nothing there": [],
     }[where]
-    with pytest.raises(WalCorrupted, match="block record"):
+    with pytest.raises(WALCorrupted, match="block record"):
         list(compacted.select([entry], lambda at: iter(records), {0}, 0, 100))
 
 
@@ -369,7 +369,7 @@ def test_a_damaged_tail_is_corruption(damage):
             col = [*body, (at, rtype, struct.pack("<QI32s", index_offset, count + 1, digest))]
         case "not index":
             col = [*body, (at, rtype, struct.pack("<QI32s", body[0][0], count, digest))]
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         compacted.read_tail(_col_reader(col), end)
 
 
@@ -404,7 +404,7 @@ def test_an_index_out_of_order_is_corruption_before_any_block_is_read(lie, monke
     real = compacted.read_block
     monkeypatch.setattr(compacted, "read_block", lambda *a: decoded.append(a) or real(*a))
     end = forged[-1][0] + HEADER_SIZE + len(forged[-1][2])
-    with pytest.raises(WalCorrupted, match="out of order"):
+    with pytest.raises(WALCorrupted, match="out of order"):
         compacted.read_tail(_col_reader(forged), end)
     assert decoded == []
 
@@ -412,7 +412,7 @@ def test_an_index_out_of_order_is_corruption_before_any_block_is_read(lie, monke
 def test_a_damaged_col_block_on_the_medium_is_corruption():
     # Through the log: a COL_BLOCK record whose bytes the medium returns
     # differently from what the index says (here: its block cut short) is
-    # WalCorrupted, never a short answer.
+    # WALCorrupted, never a short answer.
     m = MemoryMedium()
     store = _filled(m)
     _compact_all(store)
@@ -421,7 +421,7 @@ def test_a_damaged_col_block_on_the_medium_is_corruption():
     i = next(i for i, e in enumerate(entries) if e[1] == RecordType.COL_BLOCK)
     offset, rtype, payload = entries[i]
     entries[i] = (offset, rtype, payload[:-1])
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(store._log.read_series({1, 2, 3}, 0, 1000))
     store.close()
 

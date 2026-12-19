@@ -5,7 +5,7 @@ revision before decisions were recorded (15b95dd, snapshot version 5, an
 audit header holding the log id alone), run from an export of that
 revision:
 
-    check = ThresholdCheck("hot", {"__name__": "cpu"}, 50.0,
+    check = Check("hot", {"__name__": "cpu"}, 50.0,
                            debounce=Samples(2), independent_by=["host"])
     with open_disk_store(d, [check], None, lambda: 1000) as s:
         for t, v in [(1, 10.0), (2, 99.0), (3, 99.0), (4, 10.0)]:
@@ -28,15 +28,15 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import verify_log
-from gregoreo.domain.checks import Samples, ThresholdCheck
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.domain.checks import Check, Samples
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.stores import open_disk_store
 
@@ -60,13 +60,13 @@ def _copy(tmp_path: Path) -> Path:
     return data
 
 
-def _hot() -> ThresholdCheck:
-    return ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
+def _hot() -> Check:
+    return Check("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
 
 
 def test_a_directory_from_before_decisions_is_refused_by_its_number(tmp_path):
     data = _copy(tmp_path)
-    with pytest.raises(WalCorrupted, match=BY_NUMBER):
+    with pytest.raises(WALCorrupted, match=BY_NUMBER):
         open_disk_store(data, [_hot()], None, lambda: 1000)
     assert _tree(data) == _tree(FIXTURE)  # the torn tail and the catalog as found
 
@@ -75,7 +75,7 @@ def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path
     data = _copy(tmp_path)
     with (
         DiskMedium(data, base_of, read_only=True) as medium,
-        pytest.raises(WalCorrupted, match=BY_NUMBER),
+        pytest.raises(WALCorrupted, match=BY_NUMBER),
     ):
         verify_log(medium, None)
     assert _tree(data) == _tree(FIXTURE)
@@ -97,7 +97,7 @@ def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path):
 def test_the_audit_header_carries_its_format_version():
     # AUDIT_HEADER: FORMAT_VERSION u8 | LOG_ID, as a `.col` begins with its
     # own: what a reader of the audit alone refuses an unknown format by.
-    from gregoreo.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
+    from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
     assert isinstance(AUDIT_FORMAT_VERSION, int) and AUDIT_FORMAT_VERSION >= 1
     assert encode_audit_header(snap.LOG_A) == struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A
@@ -113,16 +113,16 @@ def test_the_audit_header_carries_its_format_version():
 
 
 def test_an_audit_of_an_unknown_format_version_is_refused():
-    from gregoreo.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
+    from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
     # Below, just above and at the top of the byte: only the one version
     # this code writes is read, an older number as much as a newer one.
     unknown = (0, AUDIT_FORMAT_VERSION + 1, 255)
     for version in unknown:
-        with pytest.raises(WalCorrupted, match=f"unknown audit format version {version}$"):
+        with pytest.raises(WALCorrupted, match=f"unknown audit format version {version}$"):
             decode_audit_header(RecordType.AUDIT_HEADER, struct.pack("<B", version) + snap.LOG_A)
     # An audit from before the number: its header is the log id alone.
-    with pytest.raises(WalCorrupted, match="audit format version"):
+    with pytest.raises(WALCorrupted, match="audit format version"):
         decode_audit_header(RecordType.AUDIT_HEADER, snap.LOG_A)
     # At a start, as found: refused, the medium byte for byte as it was.
     for version in unknown:

@@ -1,7 +1,7 @@
 """`python -m gregoreo explain`: one alert explained from its facts, in the terminal.
 
 The command is a thin client of `Explorer` and the evidence contract: its
-`--json` must be exactly what `gregoreo/application/evidence.py` builds, and
+`--json` must be exactly what `gregoreo/query/application/evidence.py` builds, and
 its text must say nothing the JSON doesn't. Every test runs `main(argv)` in
 this process over a store a test wrote in `tmp_path`.
 """
@@ -14,17 +14,17 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_explorer
 from gregoreo.__main__ import main
-from gregoreo.application.evidence import check, evidence
-from gregoreo.config import load_config
-from gregoreo.domain import Labels
-from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.episodes import group_key
-from gregoreo.domain.ha import HaConfig
-from gregoreo.explain_cli import changed_line, delivery_line, parse_group
-from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
-from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.ingest.application.config import load_config
+from gregoreo.query import open_explorer
+from gregoreo.query.adapters.cli.explain_cli import changed_line, delivery_line, parse_group
+from gregoreo.query.application.evidence import check, evidence
+from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot
 from tests.stores import open_disk_store
 
@@ -188,11 +188,12 @@ def test_the_json_round_trips_to_the_evidence(capsys, data, config):
 
 
 def test_the_text_marks_derived_claims_and_context(capsys, tmp_path):
-    """A frozen, blocked alert with an HA leader change inside it: each derived
-    line names the fact it rests on, the context row is marked."""
+    """A quarantined, blocked alert with an HA leader change inside it: each
+    derived line names the fact it rests on, the context row is marked. The
+    quarantine is said with the domain's word, in the text and the JSON."""
     data = tmp_path / "data"
     cluster = {"gregoreo_cluster": "eu"}
-    with open_disk_store(data, [NanBuggy()], Switch(), lambda: WALL, ha=HaConfig()) as store:
+    with open_disk_store(data, [NanBuggy()], Switch(), lambda: WALL, ha=HAConfig()) as store:
         opened = store.append({**A, **cluster, "__replica__": "x"}, 1_000, 0.95)
         failed = store.append({**A, **cluster, "__replica__": "y"}, 40_000, math.nan)
     with open_explorer(data, None) as explorer:
@@ -203,16 +204,18 @@ def test_the_text_marks_derived_claims_and_context(capsys, tmp_path):
     code, out, _ = run(capsys, "nanny", "--group", episode.group_key, "--data", str(data))
     assert code == 0
     lines = out.splitlines()
-    frozen, blocked = found["frozen_since"], found["blocked_by"]
-    assert (
-        f"frozen      since LSN {failed} (derived from the fact at LSN {frozen['fact']})" in lines
-    )
+    held, blocked = found["quarantined_since"], found["blocked_by"]
+    assert f"quarantined since LSN {failed} (derived from the fact at LSN {held['fact']})" in lines
     assert (
         f"blocked     decisions at LSN {opened} wait behind the failing delivery"
         f" (derived from the fact at LSN {blocked['fact']})"
     ) in lines
     assert any(" ha_leader_changed (context) " in line and '"NaN"' in line for line in lines)
     assert "deliveries  none" in lines
+    assert "frozen" not in out.lower(), out
+    code, out, _ = run(capsys, "nanny", "--group", episode.group_key, "--data", str(data), "--json")
+    assert code == 0 and "frozen" not in out.lower(), out
+    assert json.loads(out)["quarantined_since"]["fact"] == held["fact"]
 
 
 def test_a_repeated_delivery_shows_where_it_was_repeated():
@@ -468,7 +471,7 @@ def test_a_series_without_a_grouping_label_is_found_by_name_equals_nothing(capsy
 
 def test_a_check_grouping_by_no_label_has_one_group_and_says_so(capsys, tmp_path):
     data = tmp_path / "data"
-    alone = ThresholdCheck("hot", {"__name__": "temp"}, 0.9)
+    alone = Check("hot", {"__name__": "temp"}, 0.9)
     with open_disk_store(data, [alone], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     code, _, err = run(capsys, "hot", "--group", "host=a", "--data", str(data))
@@ -486,7 +489,7 @@ def test_versions_that_group_differently_are_each_named(capsys, tmp_path):
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, 0.1)
-    by_job = ThresholdCheck("hot", {"__name__": "temp"}, 0.9, independent_by=["host", "job"])
+    by_job = Check("hot", {"__name__": "temp"}, 0.9, independent_by=["host", "job"])
     with open_disk_store(data, [by_job], Receipts(), lambda: WALL) as store:
         store.append(A, 3_000, 0.95)
     code, _, err = run(capsys, "hot", "--group", "host=b", "--data", str(data))
@@ -685,7 +688,7 @@ def test_the_text_of_a_change_says_what_changed_and_of_a_removal_to_nothing():
     assert gone == "  LSN 300  config removed hot@a (cause)  wall time 2025-12-06T05:46:40.000Z"
 
 
-def test_a_frozen_alert_that_closed_reads_as_was_frozen(capsys, tmp_path):
+def test_a_quarantined_alert_that_closed_reads_quarantined_from_to(capsys, tmp_path):
     data = tmp_path / "data"
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -701,8 +704,9 @@ def test_a_frozen_alert_that_closed_reads_as_was_frozen(capsys, tmp_path):
     assert found is not None
     code, out, _ = run(capsys, "nanny", "--group", "host=a", "--data", str(data))
     assert code == 0
-    frozen = found["frozen_since"]
+    held = found["quarantined_since"]
     assert (
-        f"frozen      was frozen from LSN {failed} to LSN {episode.closing_lsn}"
-        f" (derived from the fact at LSN {frozen['fact']})"
+        f"quarantined from LSN {failed} to LSN {episode.closing_lsn}"
+        f" (derived from the fact at LSN {held['fact']})"
     ) in out.splitlines()
+    assert "frozen" not in out.lower(), out

@@ -1,0 +1,428 @@
+"""The write path's decisions (docs/adr/0049): decided before a batch is
+durable, written after each sample in its record, and compared again once
+the sample is applied, live and on replay.
+
+`Deciding` is the tentative side. Per batch it asks each applied check's
+`CheckBatch` what a sample will make it decide, on an overlay that leaves
+the check as it was, so the decisions can be encoded with their sample:
+one record holds both, durable together or not at all, with no second sync
+and no recovery state "a sample without its decisions". The check itself
+changes only in `apply`, after the record is durable, and decides the same
+again; `DecisionLedger` holds the two to each other.
+
+The store keeps the wiring; what a decision is in the audit (`fact`,
+`closings`, `audit_order`) is here, next to how it was decided.
+"""
+
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+from gregoreo.facts.domain import (
+    Labels,
+    Projection,
+    Recorded,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+)
+from gregoreo.facts.domain.audit import Audited, DecidingSample
+from gregoreo.facts.domain.checks import (
+    AlertTransition,
+    Cause,
+    CheckRemoved,
+    DecidingProjection,
+    Notification,
+)
+from gregoreo.facts.domain.checks.batch import CheckBatch
+from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.facts.domain.events import DomainEvent, ErrorValue, SeriesDropped
+
+
+class Deciding:
+    """One batch's tentative decisions, across the checks whose identities are
+    applied (only theirs are recorded, as only theirs are audited).
+
+    A series the store knows goes to the checks of its route, as its sample
+    will after the write; one defined earlier in this batch has no route
+    yet, so it goes to the checks that observe it (all of them for a check
+    with no `observes`). Asking the store's own question (`wants`, which
+    routes its samples too) keeps the tentative route the applied one.
+
+    Per sample the decisions come in the canonical order the log refuses
+    any other in (decision_codec.CanonicalOrder): by identity, the string
+    `check@version`, each check's own in the order it decided them. Sorted
+    here, not in the store's projection order: the config's order must not
+    change the bytes.
+
+    A check whose `decide` raises is silent for the rest of the batch: its
+    overlay may be half written, and undoing a unit of a check no longer
+    trusted is code for nothing. Its decisions from the samples before stay:
+    they came from a state still trusted, and a replay reproduces them. The
+    store quarantines it at the raising sample, once that sample is durable
+    (`raised`); a sample the log then refuses quarantines nothing, and lifts
+    the silence (`undo`), since nothing of it happened. Options were undoing
+    the check's whole batch (its earlier decisions are encoded with their
+    samples already) or this.
+    """
+
+    def __init__(
+        self,
+        checks: Sequence[DecidingProjection],
+        ids: Collection[int],
+        applied: Collection[str],
+        routes: Mapping[SeriesId, Sequence[Projection]],
+    ) -> None:
+        # The store's own collections, not a copy filtered here: filtering
+        # all `checks` per batch is work for every check configured, and with
+        # one sample per batch (the push model) that is per sample. A sample's
+        # work must grow with the checks it is routed to only, so a check is
+        # asked whether it is applied when a sample reaches it. `ids` are the
+        # `checks`' (a route holds plain projections too).
+        self._checks, self._ids, self._applied = checks, ids, applied
+        self._routes = routes
+        self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
+        self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
+        self._silent: set[int] = set()
+        self._raised: dict[SampleAppended, list[tuple[DecidingProjection, Exception]]] = {}
+        # The last unit's definition, sample and the batches that decided it: undo's.
+        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = None
+
+    def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
+        """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
+        SampleAppended]`, `labels` its series' as stored), in canonical order."""
+        defined, appended, undo, by_identity = None, None, [], []
+        for event in events:
+            match event:
+                case SeriesDefined(series_id):
+                    defined = series_id
+                    self._defined[series_id] = [
+                        c for c in self._checks if wants(c, labels) and self._decides(c)
+                    ]
+                case SampleAppended(series_id, sample):
+                    appended = event
+                    route = self._defined.get(series_id)
+                    if route is None:
+                        route = [p for p in self._routes[series_id] if self._decides(p)]
+                    # In route order, as apply will meet them: the store
+                    # quarantines the checks that raised in that order.
+                    for check in route:
+                        if id(check) in self._silent:
+                            continue
+                        try:
+                            batch = self._batch(check)
+                            if defined is not None:
+                                batch.define(series_id, labels)
+                            decisions = batch.decide(series_id, sample)
+                        except Exception as error:
+                            self._silent.add(id(check))
+                            self._raised.setdefault(event, []).append((check, error))
+                            continue
+                        undo.append(batch)
+                        by_identity.append((check.identity, decisions))
+        self._last = (defined, appended, undo)
+        return [d for _, decisions in sorted(by_identity, key=lambda p: p[0]) for d in decisions]
+
+    def undo(self) -> None:
+        """Take back the last unit, which the log refused: each batch that decided
+        it, its definition, and a raise in it (nothing durable, nothing to
+        quarantine), with the silence that raise began."""
+        assert self._last is not None, "undo follows a decide"
+        defined, sample, batches = self._last
+        for batch in batches:
+            batch.undo()
+        # A raise at a sample that never happened silences nothing: apply
+        # never meets that sample, so it decides the batch's later samples
+        # as if the raise never was, and their records must hold the
+        # check's decisions too, or the write and every replay mismatch.
+        # What the raising batch left open (a definition written before
+        # decide raised) is not taken back: its entry is the refused
+        # series', and nothing reads it. The registry may reuse that series
+        # ID in the batch, but a define the check doesn't observe writes
+        # nothing over it, so what keeps it unread is the route: a series
+        # defined in the batch goes only to the checks that observe it
+        # (wants), and a check that does defines it afresh. The batch,
+        # stale entry included, dies with the batch. Options were reverting
+        # it too (code no test can tell from this) or this.
+        for check, _ in self._raised.pop(sample, []):  # type: ignore[arg-type]
+            self._silent.discard(id(check))
+        if defined is not None:
+            del self._defined[defined]
+        self._last = None
+
+    def raised(self, sample: SampleAppended) -> list[tuple[DecidingProjection, Exception]]:
+        """The checks whose `decide` raised at this sample, now durable, and why."""
+        return self._raised.pop(sample, [])
+
+    def _decides(self, projection: Projection) -> bool:
+        return id(projection) in self._ids and projection.identity in self._applied  # type: ignore[attr-defined]
+
+    def _batch(self, check: DecidingProjection) -> CheckBatch:
+        if (batch := self._batches.get(id(check))) is None:
+            batch = self._batches[id(check)] = check.batch()
+        return batch
+
+
+def wants(projection: Projection, labels: Labels) -> bool:
+    """Whether samples of a series with these labels go to the projection."""
+    # getattr, not isinstance(projection, Observer): isinstance against a
+    # runtime-checkable Protocol inspects every member on every call, and this
+    # runs for each projection on each new series (9,000 at once in a spike).
+    observes = getattr(projection, "observes", None)
+    return observes is None or observes(labels)
+
+
+def is_observer(projection: Projection) -> bool:
+    """Whether the projection declares the series it wants (an Observer)."""
+    return getattr(projection, "observes", None) is not None
+
+
+@dataclass(frozen=True)
+class Mismatch:
+    """A recorded decision and the one `apply` decided again for `sample`, of
+    `identity`, that differ: `recorded` None when it was not recorded,
+    `recomputed` None when it was not decided again."""
+
+    identity: str
+    sample: Recorded[SampleAppended]
+    recorded: Decision | None
+    recomputed: Decision | None
+
+
+class DecisionLedger:
+    """Recorded decisions against those `apply` just decided, sample by sample.
+
+    The store opens each sample with what the identities that applied it
+    decided (`applied`), then hands it each recorded decision that follows
+    the sample in the log (`recorded`), until the first entry that is not
+    one of them ends it (`ended`; `close` at the end of a batch or of the
+    log). Compared in order, by `==`: the canonical order is part of what
+    was recorded, so a set would let a reordered record through. An
+    identity not among those that applied the sample is not compared:
+    before the hot tail, held until its snapshot, warming up, quarantined
+    or removed, its check decided nothing to hold the record to.
+    """
+
+    def __init__(self) -> None:
+        self._sample: Recorded[SampleAppended] | None = None
+        self._expected: dict[str, list[Decision]] = {}
+
+    def applied(
+        self, sample: Recorded[SampleAppended], decided: Mapping[str, list[Decision]]
+    ) -> None:
+        """Open `sample`, decided as `decided` by identity.
+
+        Precondition: the caller has ended the previous sample with `ended`
+        (at this sample) or `close`. What that sample left unmatched is
+        overwritten here, unchecked."""
+        self._sample, self._expected = sample, {i: list(d) for i, d in decided.items()}
+
+    def recorded(self, entry: Recorded[Decision]) -> Mismatch | None:
+        """A recorded decision of the open sample, against the next one its
+        identity decided again; None when they are equal or it is not compared."""
+        identity = f"{entry.event.check}@{entry.event.version}"
+        expected = self._expected.get(identity)
+        if expected is None:
+            return None
+        recomputed = expected.pop(0) if expected else None
+        if recomputed == entry.event:
+            return None
+        assert self._sample is not None  # an identity is expected only once opened
+        return Mismatch(identity, self._sample, entry.event, recomputed)
+
+    def ended(self, entry: Recorded[DomainEvent]) -> list[Mismatch]:
+        """What the open sample left unmatched, once `entry` is not one of its
+        decisions (those alone have a cause); nothing while it is."""
+        # The comparison ends at the first entry after the sample's decisions,
+        # before that entry applies: a drop would take the sample's labels,
+        # which a quarantine's cause names, and a later sample would move the
+        # check past the state a quarantine at this sample must keep. Options
+        # were ending it when the next sample opens, after its checks applied
+        # it (both of those go wrong) or carrying the labels in the mismatch
+        # (fixes the first only). Cost: a check of every entry.
+        return [] if entry.cause is not None else self.close()
+
+    def close(self) -> list[Mismatch]:
+        """What the open sample decided and its record does not hold, by identity."""
+        assert self._sample is not None or not self._expected
+        left = [
+            Mismatch(identity, self._sample, None, decision)  # type: ignore[arg-type]
+            for identity in sorted(self._expected)
+            for decision in self._expected[identity]
+        ]
+        self._expected = {}
+        return left
+
+    def fact(self, entry: Recorded[Decision], labels: Labels) -> Audited:
+        """The audit's entry for a recorded decision of the open sample: at the
+        sample's LSN (its SOURCE_LSN, `entry.cause`), with the sample, as the
+        audit names a decision's cause; `labels` the sample's series'."""
+        assert self._sample is not None and entry.cause == self._sample.lsn
+        sample = self._sample.event.sample
+        return Audited(
+            self._sample.lsn,
+            entry.event,
+            sample=DecidingSample(labels, sample.value),
+            timestamp=sample.timestamp,
+        )
+
+
+class Stopped(Protocol):
+    """A projection out of dispatch from `lsn` on (the store's Quarantine)."""
+
+    @property
+    def projection(self) -> Projection: ...
+    @property
+    def lsn(self) -> int: ...
+    @property
+    def error(self) -> ErrorValue: ...
+
+
+def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
+    """Whether a recorded decision is inert (docs/adr/0049): its check was
+    quarantined before the sample that caused it, or at that sample for any
+    reason but a `DecisionMismatch`. An inert decision stays in the WAL and
+    is nothing else: not compared, not audited, given to no projection."""
+    # Decided before the write, a sample's decisions can't know that apply
+    # will raise at that sample or an earlier one of the batch; once the record is
+    # durable they can't be unwritten either. A quarantined check is frozen,
+    # its open alerts with it, so its decisions past that point must not
+    # reach the audit (which would say an alert resolved that the store
+    # holds firing) nor a projection. Only a check whose tentative side and
+    # apply disagree gets here, which the check contract forbids. Options
+    # were also refusing such an entry in the decoders or flagging it for
+    # readers (more code, for no reader that needs it) or this. Cost: dead
+    # bytes in the WAL for a broken check. Live, the quarantine is in place
+    # by the time its decisions are dispatched; on replay, _obey has run.
+    #
+    # But at the sample of the check's own DecisionMismatch: the decisions
+    # recorded there are what ran live, and may have gone out; the WAL is
+    # the truth, and the mismatch says only that replay no longer agrees
+    # with it. After an apply raise, the check broke on that very sample, so
+    # what it decided there is not trusted. Options were making them inert
+    # as well (an audit missing what was delivered, and a restart that obeys
+    # the fact after a crash before the write's audit would audit other
+    # entries than the live write) or this. Cost: the audit shows decisions
+    # a fixed check would not make; the quarantine beside them says why.
+    identity = f"{entry.event.check}@{entry.event.version}"
+    assert entry.cause is not None  # a recorded decision always has its sample
+    return any(
+        getattr(q.projection, "identity", None) == identity
+        and (
+            q.lsn < entry.cause
+            or (q.lsn == entry.cause and q.error.type != DecisionMismatch.__name__)
+        )
+        for q in quarantined
+    )
+
+
+def compared(
+    identity: str, lsn: int, applied: Collection[str], left_out: Mapping[str, int]
+) -> bool:
+    """Whether what a check decides at `lsn` is held to the record (docs/adr/0049):
+    its identity applied, and its history continuous with the one that
+    recorded it, which is past the last ConfigApplied leaving it out
+    (`left_out`, by identity)."""
+    # Applied alone is not enough. Re-added by a ConfigApplied, or with a
+    # quarantine a ConfigApplied closed, a check warms up over the hot
+    # tail and decides where the record holds nothing of it (or what a
+    # check whose state was never this one recorded), so it is held to
+    # the record only from that ConfigApplied on. Live, every check is
+    # past it. Options were comparing every applied identity (a check
+    # coming back would be refused at the next start) or this.
+    return identity in applied and lsn > left_out.get(identity, -1)
+
+
+class DecisionMismatch(Exception):
+    """A check that does not reproduce its recorded decisions: `recorded <decision
+    or "nothing"> / recomputed <decision or "nothing">`, the first difference
+    at its sample in canonical order (docs/adr/0049)."""
+
+    def __init__(self, mismatch: Mismatch) -> None:
+        recorded, recomputed = (
+            "nothing" if d is None else str(d) for d in (mismatch.recorded, mismatch.recomputed)
+        )
+        super().__init__(f"recorded {recorded} / recomputed {recomputed}")
+
+
+def mismatched(
+    found: Iterable[Mismatch | None],
+    checks: Iterable[DecidingProjection],
+    quarantine: Callable[[DecidingProjection, Recorded[SampleAppended], Exception], None],
+) -> None:
+    """Quarantine the check of each mismatch at its sample (`quarantine`, the
+    store's), once: a check already out, or out by an earlier one of `found`,
+    is skipped, so its first difference is the one its fact names."""
+    # A quarantine, not a stop: one check that doesn't reproduce its record
+    # is that check's problem, and the others go on deciding, as for a
+    # check whose apply raises (docs/adr/0007). Options were stopping the
+    # store (one check's bug stops every tenant's alerts, at every start)
+    # or logging it (silent: what the record exists to prevent).
+    #
+    # The identities only once a mismatch is found: this runs at every
+    # dispatched entry and every batch's end, and almost always finds
+    # nothing, so reading every check's identity first was work per sample
+    # for every check configured.
+    running: dict[str, DecidingProjection] | None = None
+    for m in found:
+        if m is None:
+            continue
+        if running is None:
+            running = {c.identity: c for c in checks}
+        if (check := running.pop(m.identity, None)) is not None:
+            quarantine(check, m.sample, DecisionMismatch(m))
+
+
+def closings(
+    drop: Recorded[SeriesDropped],
+    checks: Iterable[DecidingProjection],
+    applied: Collection[str],
+    labels: Mapping[SeriesId, Labels],
+) -> list[Audited]:
+    """The phase closings a drop made the checks decide, drained from each, as the
+    audit holds them: those of applied identities, with the dropped series'
+    `labels` (the registry's, taken before it forgot them) and the drop.
+
+    Derived at the drop's LSN, never recorded in the WAL: only a sample's
+    decisions are, and a drop's closings follow from the drop the way a
+    drop's alert closing always has (docs/adr/0049)."""
+    return [
+        Audited(drop.lsn, change, (labels[change.series_id],), drop=drop.event)
+        for check in checks
+        for change in check.decided()
+        if check.identity in applied
+    ]
+
+
+def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> list[Audited]:
+    """Facts and decisions as the audit holds them: by SOURCE_LSN, at one LSN the
+    fact first, then its decisions: a removed check's closing, then per
+    identity its series' phase entries (by series), then its alert's
+    transitions (by group), as AuditScanner refuses any other order.
+
+    A sample's AlertTransition is left out: the audit has that decision from
+    the recorded AlertChanged (`DecisionLedger.fact`), what the log says was
+    decided, not what this process decided again. A drop's closing goes with
+    its drop, for the reason and the note."""
+    drops = {a.lsn: a.event for a in facts if isinstance(a.event, SeriesDropped)}
+    derived = [
+        Audited(n.lsn, n, drop=drops.get(n.lsn))
+        for n in decisions
+        if not (isinstance(n, AlertTransition) and n.cause is Cause.SAMPLE)
+    ]
+    return sorted([*facts, *derived], key=_audit_key)
+
+
+def _audit_key(audited: Audited) -> tuple:
+    # By identity as a string, `check@version`, as the scanner ranks and as
+    # the WAL orders a sample's decisions (decision_codec.CanonicalOrder).
+    match event := audited.event:
+        case CheckRemoved():
+            return (audited.lsn, 1, 0, f"{event.check}@{event.version}")
+        case SeriesPhaseChanged():
+            sample = audited.sample
+            series = sample.labels if sample is not None else audited.labels[0]
+            return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 0, series.pairs)
+        case AlertTransition() | AlertChanged():
+            return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 1, event.group.pairs)
+    return (audited.lsn, 0)

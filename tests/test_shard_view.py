@@ -12,31 +12,31 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     Delivery,
     DeliveryFailing,
     DeliveryRestored,
-    HaConfigApplied,
+    HAConfigApplied,
     Labels,
     RetentionForced,
     SegmentCompacted,
     SeriesId,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HaConfigEntry,
+    HAConfigEntry,
     OperatorDropEntry,
     RetentionEntry,
     SegmentCompactedEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
-from gregoreo.domain.checks.base import Cause, CheckState
-from gregoreo.domain.problems import Problem
-from gregoreo.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.query.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
 from tests.audit_entries import (
     BOOM,
     DB,
@@ -505,21 +505,21 @@ def test_deliveries_differing_in_any_part_of_their_identity_are_kept():
     base = delivery(7)
     others = (
         delivery(7, recipient="bob"),
-        Delivery("cpu", "v1", WEB, 7, CheckState.FIRING, "alice", "pager", "#ops", "", 1),
-        Delivery("cpu", "v1", WEB, 7, CheckState.FIRING, "alice", "slack", "#sre", "", 1),
+        Delivery("cpu", "v1", WEB, 7, Alert.State.FIRING, "alice", "pager", "#ops", "", 1),
+        Delivery("cpu", "v1", WEB, 7, Alert.State.FIRING, "alice", "slack", "#sre", "", 1),
     )
     view = fold(config(3, "cpu@v1"), firing(7), delivered(8, base, *others))
     assert len(view.episodes("cpu")[0].deliveries) == 4
 
 
 def test_a_delivery_of_the_closing_transition_lands_on_its_episode():
-    closing = delivery(12, state=CheckState.OK)
+    closing = delivery(12, state=Alert.State.OK)
     view = fold(config(3, "cpu@v1"), firing(7), resolved(12), delivered(13, closing))
     assert view.episodes("cpu")[0].deliveries == (delivered(13, closing, up_to=12),)
 
 
 def test_a_removal_delivery_lands_on_every_episode_it_closed():
-    closing = delivery(12, group=None, state=CheckState.OK)
+    closing = delivery(12, group=None, state=Alert.State.OK)
     view = fold(
         config(3, "cpu@v1"),
         firing(7),
@@ -535,7 +535,7 @@ def test_a_removal_delivery_lands_on_every_episode_it_closed():
 
 
 def test_a_removal_delivery_lands_on_the_episode_a_version_change_continued():
-    closing = delivery(12, group=None, state=CheckState.OK)
+    closing = delivery(12, group=None, state=Alert.State.OK)
     view = fold(
         config(3, "cpu@v1"),
         firing(7),
@@ -550,7 +550,7 @@ def test_a_removal_delivery_lands_on_the_episode_a_version_change_continued():
 def test_a_delivery_with_no_transition_shows_on_the_check():
     # A subscribed check's decisions are not audited; its deliveries are.
     orphan = delivery(7, check="probe")
-    removal = delivery(9, group=None, state=CheckState.OK)  # nothing was open
+    removal = delivery(9, group=None, state=Alert.State.OK)  # nothing was open
     view = fold(config(3, "cpu@v1"), config(9), removed(9), delivered(10, orphan, removal))
     assert view.check_facts("probe") == (delivered(10, orphan, up_to=9),)
     assert view.check_facts("cpu")[-1] == delivered(10, removal, up_to=9)
@@ -572,10 +572,10 @@ def test_a_delivered_with_no_deliveries_is_on_the_timeline():
 def test_the_timeline_holds_only_facts_of_no_check_and_no_alert():
     shard_facts = (
         OperatorDropEntry(4, 9_000, "decommissioned", (DB,)),
-        TtlDropEntry(5, 9_100, 2, SeriesId(3), SeriesId(4)),
+        TTLDropEntry(5, 9_100, 2, SeriesId(3), SeriesId(4)),
         RetentionEntry(6, RetentionForced(0, 100, "ttl", 9_200)),
         SegmentCompactedEntry(10, SegmentCompacted(100, 200, b"\x01" * 32, 512)),
-        HaConfigEntry(11, HaConfigApplied(None, 9_300)),
+        HAConfigEntry(11, HAConfigApplied(None, 9_300)),
         leader(13),
     )
     check_facts = (config(3, "cpu@v1"), firing(7), delivered(8, delivery(7)), quarantined(12))
@@ -676,7 +676,7 @@ def test_answers_are_values_not_views_of_the_fold():
 
 
 def test_the_fold_imports_only_pure_modules():
-    domain = Path(__file__).resolve().parent.parent / "gregoreo" / "domain"
+    domain = Path(__file__).resolve().parent.parent / "gregoreo" / "query" / "domain"
     allowed = {"bisect", "collections.abc", "dataclasses", "hashlib", "typing"}
     trees = [ast.parse((domain / name).read_text()) for name in ("shard_view.py", "episodes.py")]
     for node in (node for tree in trees for node in ast.walk(tree)):
@@ -687,7 +687,9 @@ def test_the_fold_imports_only_pure_modules():
         else:
             continue
         for name in names:
-            assert name in allowed or name.startswith("gregoreo.domain."), name
+            assert name in allowed or name.startswith(
+                ("gregoreo.query.domain.", "gregoreo.facts.domain.")
+            ), name
 
 
 # Evidence: the facts that explain an episode are in it.
@@ -782,7 +784,7 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place():
     view.apply(config(12, "cpu@v2"), 60)
     view.apply(removed(12), 60)
     view.apply(firing(12, version="v2", cause=Cause.CONFIG), 60)
-    view.apply(delivered(13, delivery(12, group=None, state=CheckState.OK)), 64)
+    view.apply(delivered(13, delivery(12, group=None, state=Alert.State.OK)), 64)
     (episode,) = view.episodes("cpu")
     assert episode.facts == (
         firing(7),
@@ -804,9 +806,9 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place():
 def test_the_guard_refuses_what_the_scanner_refuses():
     # Decisions of one LSN out of group order, a fact twice at one LSN, and
     # an LSN over two writes: shapes no audit holds, so no test may build one.
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         fold(config(3, "cpu@v1"), firing(7), firing(7, group=DB))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         fold(leader(4), RetentionEntry(4, RetentionForced(0, 1, "ttl", 1)))
     view = CheckedView()
     view.apply(config(3, "cpu@v1"), 40)

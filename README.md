@@ -262,6 +262,24 @@ answer, built once from the facts, which is the shape a planned MCP server
 will give agents ([ADR 0045](docs/adr/0045-query-process-and-explain.md);
 [docs/features.md](docs/features.md#the-shard-explorer-query-and-explain)).
 
+### Three processes on one host
+
+`ingest` writes, `query` answers and `deliver` hands notifications on, each
+its own process over the same data directory; the two readers open it
+read-only, without a lock, beside `ingest`. In a third terminal:
+
+```sh
+uv run python -m gregoreo deliver --data data --journal journal.jsonl
+```
+
+It appends one JSON line per alert transition and check removal in the
+audit to `journal.jsonl`, and resumes after its last complete line when restarted
+([gregoreo/deliver/README.md](gregoreo/deliver/README.md)). The end-to-end
+path, held by the `-m process` tests: a sample enters `ingest` by remote
+write, its check decides in the write path, `query` shows the alert with
+the LSN it opened at, and `deliver`'s journal holds the notification with
+that same LSN.
+
 ## Architecture
 
 One repository, several processes, each with its own job and its own SLA
@@ -277,7 +295,7 @@ rebuilt.
 | `query` | the shard explorer: explains alerts from the audit, with charts, as a page, an API and a live stream; later dashboards and the Prometheus query API, from its own read-optimized indexes | a command, read-only beside `ingest` ([ADR 0045](docs/adr/0045-query-process-and-explain.md)); PromQL planned |
 | `downsample` | reads closed `.col`, writes derived tiers (5 min, 1 h) that `query` reads | planned ([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)) |
 | `audit` | copies the WAL's events (no samples) into hash-linked audit chunks | `ingest` writes `audit.log` today; its own process is planned ([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)) |
-| `deliver` | notifiers, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | inside `ingest` today; its own process is planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
+| `deliver` | notifiers, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | a command, read-only beside `ingest`: follows the audit and journals each notification on the host ([ADR 0065](docs/adr/0065-one-directory-per-process.md)); it reports no `Delivered` yet, so `ingest`'s own delivery still refuses; notifiers to other hosts planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
 
 The split goes down to the data structures: the planned writer holds only
 what deciding a sample needs (series and check state; the hot tail of the
@@ -286,7 +304,13 @@ files and cold storage
 ([ADR 0032, amendment of 2026-12-13](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-serve-is-now-ingest-and-the-split-goes-down-to-the-data-structures)).
 A heavy dashboard query can never delay an alert. A dashed border is
 planned; each process in detail, as an event storm:
-[docs/event-storming.md](docs/event-storming.md).
+[docs/event-storming.md](docs/event-storming.md). In the code, one package
+per process, each with its own README
+([ADR 0065](docs/adr/0065-one-directory-per-process.md)):
+[facts](gregoreo/facts/README.md) (the language they share),
+[ingest](gregoreo/ingest/README.md), [query](gregoreo/query/README.md),
+[compact](gregoreo/compact/README.md), [deliver](gregoreo/deliver/README.md) and the read-only tool
+[verify](gregoreo/verify/README.md).
 
 ```mermaid
 flowchart LR
@@ -346,7 +370,7 @@ Each line in detail in [docs/features.md](docs/features.md).
   a duration in data time, never the wall clock
   ([ADR 0043](docs/adr/0043-one-check-type.md),
   [0005](docs/adr/0005-data-time-in-checks.md),
-  [docs/checks.md](docs/checks.md)). Rates, aggregation across series and
+  [gregoreo/facts/docs/checks.md](gregoreo/facts/docs/checks.md)). Rates, aggregation across series and
   absence are planned as a check language
   ([ADR 0044](docs/adr/0044-the-check-language-and-the-config-compiler.md)).
 - **HA pairs of scrapers**: one leader per cluster, failover in data time

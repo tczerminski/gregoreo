@@ -1,6 +1,6 @@
 # 36. The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle
 
-- Status: Accepted; amended 2026-12-12 (each version's role; data-oriented design in Rust) and 2026-12-13 (two goals; byte-identical files per batch sequence; a deterministic core)
+- Status: Accepted; amended 2026-12-12 (each version's role; data-oriented design in Rust) and 2026-12-13 (two goals; byte-identical files per batch sequence; a deterministic core); amended by [0065](0065-one-directory-per-process.md) (the Rust implementation is bound only by correctness against the Python oracle and by performance)
 - Date: 2026-12-11
 - Refines: 0022 (which named Rust without weighing the alternatives)
 

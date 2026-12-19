@@ -7,13 +7,13 @@ import re
 
 import pytest
 
-from gregoreo.application import fragments
-from gregoreo.application.evidence import timeline
-from gregoreo.application.fragments import delta_fragments, problem_count
-from gregoreo.application.page_parts import alert_href, check_href
-from gregoreo.application.timeline_html import timeline_page
-from gregoreo.domain import DeliveryFailing, DeliveryRestored
-from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
+from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.query.application import fragments
+from gregoreo.query.application.evidence import timeline
+from gregoreo.query.application.fragments import delta_fragments, problem_count
+from gregoreo.query.application.page_parts import alert_href, check_href
+from gregoreo.query.application.timeline_html import timeline_page
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -27,7 +27,7 @@ from tests.audit_entries import (
     removed,
     writes,
 )
-from tests.board_tools import tree
+from tests.board_tools import one, tree
 from tests.page_tools import apply_swaps, every_kind, shown
 from tests.test_fragments import folded, page_of, sections_in
 
@@ -143,7 +143,7 @@ def test_rows_of_one_delta_are_prepended_newest_first():
     assert page == fresh
 
 
-def test_an_open_alert_held_by_a_quarantine_shows_frozen_on_its_row():
+def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_row():
     rows = tree(page_of(every_kind())).by_id("open-alerts").having("data-notified")
     by_check = {
         a.attrs["href"].split("/")[2]: row
@@ -152,9 +152,17 @@ def test_an_open_alert_held_by_a_quarantine_shows_frozen_on_its_row():
         if a.attrs.get("href", "").startswith("/alerts/")
     }
     assert set(by_check) == {"cpu", "mem"}
-    assert by_check["mem"].attrs["data-state"] == "frozen"
+    assert by_check["mem"].attrs["data-state"] == "firing"
+    # The alert's state in its state cell; the quarantine, its check's state,
+    # beside the check's name.
+    cells = {
+        name: one([n for n in by_check["mem"].walk() if name in n.classes()], f"{name} cells")
+        for name in ("state", "name")
+    }
+    assert [b.attrs["data-badge"] for b in cells["state"].having("data-badge")] == ["firing"]
+    assert [b.attrs["data-badge"] for b in cells["name"].having("data-badge")] == ["quarantined"]
     assert by_check["cpu"].attrs["data-state"] == "firing"
-    assert "FROZEN" not in by_check["cpu"].text()
+    assert "quarantined" not in by_check["cpu"].text()
 
 
 # The live list: at most PAGE_ROWS rows; what falls out is deleted by id.
@@ -251,7 +259,7 @@ def test_a_link_quotes_every_part_and_routes_dot_names_by_query():
 
 
 def test_a_duration_says_its_two_coarsest_units():
-    from gregoreo.application.pages import duration_text
+    from gregoreo.query.application.pages import duration_text
 
     assert duration_text(250) == "250 ms"
     assert duration_text(12_000) == "12s"

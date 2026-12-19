@@ -31,7 +31,7 @@ duplicate, or accepted with its events encoded, its *tentative decisions*
 (*deciding*) after it in its unit. It writes and applies nothing, undoing
 what a refused sample decided; `Admitted` is what `append_batch` then
 makes durable.
-→ [`application/admission.py`](../gregoreo/application/admission.py)
+→ [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
 **Aggregating shard (planned).** A full shard whose input is facts that
 other shards report: each written to its own WAL with its *provenance*,
@@ -40,36 +40,50 @@ duplicates dropped by it, and global checks (*`all_firing`*,
 of checks. Not a query over other shards: it reads only its own log.
 See *leaf shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
-**Alert.** What a check tells the world about: one per check, or one per
-group with `independent_by`. It is FIRING while at least one series of its
-group fires, OK otherwise. Not a series' state: a series can be PENDING,
-an alert never is. → [ADR 0028](adr/0028-a-check-is-one-alert.md)
+**Alert (`Alert`).** What a check tells the world about: one per check, or one per
+group with `independent_by`. It is `firing` while at least one series of
+its group fires, `ok` otherwise (its *alert state*). Not a series' state:
+a series can be `pending`, an alert never is. `Alert` holds one group's
+alert: its state and a series of the group that shows it, what a new
+identity announces (`DecidingProjection.alerts()`).
+→ [ADR 0028](adr/0028-a-check-is-one-alert.md),
+[`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
+
+**Alert state (`Alert.State`; ok, firing).** The state an *alert* is
+in, as the pages show it: `ok` or `firing`, never `pending` (ADR 0028), by
+its type: pending is a *series phase*, and an alert state has no member
+for it. Stored as explicit codes, `ok` 0 and `firing` 2 (`STATE_CODE`); a
+stored 1 is refused as an unknown code. An
+open *episode* shows its alert's state; a closed one shows `closed`. One
+of the three axes a page's state word is on (with the *series phase* and
+the *check state*): filled in its colour, `ok` green and `firing` red.
+→ `facts/domain/checks/base.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Alert change (`AlertChanged`).** A *decision*: the alert of one group
-went OK → FIRING or back, as the log records it. It holds the check, its
+went ok → firing or back, as the log records it. It holds the check, its
 version, the group, the series whose sample moved the alert, and the two
 states; no LSN and no sample, so the same decision made again on replay
 compares equal. The *alert transition* is the same decision as delivered,
 built from it; the audit holds a sample's as the `TransitionEntry` made
 from the recorded one, not from the decision made again. A drop's alert
-closing has none: it stays a derived `AlertTransition`. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
+closing has none: it stays a derived `AlertTransition`. → [`checks/decisions.py`](../gregoreo/facts/domain/checks/decisions.py)
 
-**Alert transition (`AlertTransition`).** A decision: an alert went OK →
-FIRING or back, at the LSN of the record that caused it (a sample, a
+**Alert transition (`AlertTransition`).** A decision: an alert went ok →
+firing or back, at the LSN of the record that caused it (a sample, a
 config, a drop: its `cause`). Derived from the log, never written to it;
 replay makes the same ones again. One kind of *notification*.
 → [ADR 0028](adr/0028-a-check-is-one-alert.md),
-[`checks/base.py`](../gregoreo/domain/checks/base.py)
+[`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
 **`all_firing` (planned).** An *operator* of the check language over two
 or more named checks: `1` while every one's alert is firing, else `0`,
 per key. Its arguments are check references (a name and a version),
 never streams, in order and with no two equal, so the check's identity
 does not depend on the order an author wrote them in. A named check is
-OK for a key from the first sample it evaluated for it; one that has
+ok for a key from the first sample it evaluated for it; one that has
 never evaluated the key gives *no value*. A check over it
 has one condition, `above 0.5`. See *`any_firing`*.
-→ [docs/check-language.md](check-language.md), Section 9.14;
+→ [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 9.14;
 [ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Anchoring (audit, planned).** Keeping the newest audit chunk's hash
@@ -91,7 +105,7 @@ then it gives *no value*. Nesting ("a and (b or
 c)") goes through a named check; that check writes its own
 `AlertChanged`, and what it notifies is its *severity*, declared outside
 its identity (`silent` for none), never inferred from being read.
-→ [docs/check-language.md](check-language.md), Section 9.14 and
+→ [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 9.14 and
 Appendix A.19; [ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Audit chunk (planned).** A closed, immutable piece of the audit log whose
@@ -107,7 +121,7 @@ process that never writes it (`query`, `gregoreo explain`): read-only,
 by offset, returning the entries of whole audit writes only (a write cut
 by `ingest`'s next start would be entries the audit never held). Damage or
 an `OSError` is believed on the second poll that meets it at the same
-place, then `problem`, sticky. → `infrastructure/audit_follower.py`,
+place, then `problem`, sticky. → `facts/infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
@@ -116,7 +130,7 @@ format with phase entries (kind 13) and an alert transition after its
 sample's phase change. An unknown number, or a header of the log id
 alone, is refused by number, never as damage: by a start, `gregoreo
 verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
-[`audit_codec.py`](../gregoreo/infrastructure/audit_codec.py)
+[`audit_codec.py`](../gregoreo/facts/infrastructure/audit_codec.py)
 
 **Audit log (`audit.log`).** A second file beside the segments, holding
 every domain fact except raw data (samples, definitions), each decision
@@ -127,6 +141,34 @@ today; planned: hash-linked *audit chunks* built by the *audit process*
 from decisions recorded in the WAL.
 → [ADR 0031](adr/0031-audit-log.md)
 
+**Audit damaged (`AuditDamaged`).** What `deliver`'s `Deliverer` raises
+once its *audit source* has a `problem`: the audit cannot be followed past
+a point. Raised after every notification before that point was handed
+on; the `Deliverer` is then FAILED, and the remedy is a restart.
+→ [`deliver/application/deliverer.py`](../gregoreo/deliver/application/deliverer.py), [ADR 0065](adr/0065-one-directory-per-process.md)
+
+**Audit position (`AuditPosition`).** Where an audit entry is in
+`audit.log`: the pair of the audit LSN of the write it came in (its byte
+offset, `AuditFollower.last_offsets`) and its index within that write,
+compared as pairs. Stable, because the audit is only appended to and a
+write is handed out only once it is whole. Each *journal* line carries
+one (`audit_offset`, `audit_index`), and `deliver` resumes after the last.
+`ShardView.position` is the same pair on the read side.
+→ [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py), [ADR 0065](adr/0065-one-directory-per-process.md)
+
+**Audit source (`AuditSource`).** `deliver`'s inbound port: the audit's
+entries as whole writes arrive, each with its *audit position*, and a
+`problem` once damage is believed. Implemented by `FollowedAudit` over the
+*audit follower*. `query`'s explorer has a port of the same name over the
+same follower, without positions (it counts them in `ShardView`).
+→ [`deliver/application/ports.py`](../gregoreo/deliver/application/ports.py), [ADR 0065](adr/0065-one-directory-per-process.md)
+
+**Audited notification (`AuditedNotification`).** A *notification* as the
+audit holds it: a `TransitionEntry` or a `CheckRemovedEntry`. What
+`deliver` hands to its *notification sink*. Not `Notification`, the facts'
+`AlertTransition | CheckRemoved` that the store hands its *notifier*.
+→ [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py)
+
 **Audit scanner (`AuditScanner`).** The one definition of a valid
 `audit.log`: reads its records in file order into whole writes' entries
 and refuses an order the store never writes. SOURCE_LSN never goes down;
@@ -134,7 +176,7 @@ at one LSN, at most one fact, first, then only the decisions it caused,
 in delivery order; a sample's alert transition right after its series'
 phase entry. Used by recovery (which cuts an unfinished write) and by the
 *audit follower* (which never cuts).
-→ `infrastructure/audit_scanner.py`, [ADR 0031](adr/0031-audit-log.md),
+→ `facts/infrastructure/audit_scanner.py`, [ADR 0031](adr/0031-audit-log.md),
 [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md)
 
 **Audit process (`audit`, planned).** A process of its own that builds the
@@ -159,7 +201,10 @@ back its sample's entry starts: the decision's cause is its own LSN minus
 `BACK` (`Recorded.cause`). An offset, not the sample's LSN, so the entry
 stays small (u16) and still names its sample when read alone, as a `.col`
 reads it. Never 0; the record decoder refuses one that does not land on
-the nearest sample before it. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+the nearest sample before it. The *trigger* of a decision's *cause*, the
+one-cause case of ADR 0067, unchanged; context roles, where a kind has
+them, follow it. → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Backlog (compaction).** The closed segments, older than the newest closed
 one, that are still `.seg`: waiting to be compacted, oldest first. Normal
@@ -183,7 +228,7 @@ reader of a block checks (`read_block`). Not a record.
 
 **Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
 most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
-(`SEVERITY`: FROZEN, FIRING, OK, dead), neighbours of one state joined: a
+(`SEVERITY`: quarantined, firing, ok, dead), neighbours of one state joined: a
 row is at most 64 segments however long its history.
 
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
@@ -191,7 +236,7 @@ proving them lossless by expanding them back and comparing byte for byte.
 Done by a child process of `ingest` (`compacted.build_from_path`), never by
 the writer thread; it only reads.
 → [ADR 0040](adr/0040-compacted-segments.md),
-[`compacted.py`](../gregoreo/infrastructure/compacted.py)
+[`compacted.py`](../gregoreo/facts/infrastructure/compacted.py)
 
 **Builder.** What builds a `.col`: `compacted.build`, run by `ingest`'s
 child process over a closed `.seg` read by path (`build_from_path`); in
@@ -204,8 +249,8 @@ check identity as one string, `check@version`, strictly ascending
 (code-point order; the audit's order too), and for one identity the phase change, then its alert change if the alert
 moved. It starts again at each sample. The encoder (`encode_events`)
 refuses a list out of it with `ValueError`, the decoder (`decode_record`)
-refuses a record out of it as `WalCorrupted`: the same decisions are
-always the same bytes. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+refuses a record out of it as `WALCorrupted`: the same decisions are
+always the same bytes. → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
 **Canonical validator (planned).** The part of `ingest` that takes bytes
 claiming to be the canonical form of a check definition and accepts or
@@ -215,7 +260,7 @@ for definitions; the other is the compiler, which starts from the
 *source form*. Their agreement: every output of the compiler is accepted
 by the validator, and the compiler refuses, with the same code, what the
 validator would refuse for its value.
-→ [docs/check-language.md](check-language.md), Sections 7.5 and 7.6;
+→ [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Sections 7.5 and 7.6;
 [ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Catalog (series catalog).** The files `series.<lsn>.catalog` that hold
@@ -232,11 +277,18 @@ segment changed, lost or reordered breaks the chain. A `.col` carries its
 hash to it. Integrity, not authentication (unkeyed). Not the physical hash.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), [ADR 0040](adr/0040-compacted-segments.md)
 
-**Check.** A projection that decides: it follows the series its matcher
-selects, keeps a state per series (OK, PENDING, FIRING) and emits alert
-transitions. It judges each sample in the write path, as soon as the
-sample is durable. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
-[`checks/base.py`](../gregoreo/domain/checks/base.py)
+**Check (`Check`).** A projection that decides (a *deciding
+projection*): it follows the series its matcher selects, keeps a *series
+state* per series and emits alert transitions. It judges each sample in
+the write path, as soon as the sample is durable. The one kind of check,
+with no type name. An extended finite state machine (eFSM): the *series
+phase* is its finite state, the series state's window and last seen time
+its extended variables, the debounces and `max_gap` its guards, and the
+*transition table* (`TRANSITIONS`) the one place its transitions live.
+→ [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
+[ADR 0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md),
+[`checks/check.py`](../gregoreo/facts/domain/checks/check.py),
+[`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
 **Check batch (`CheckBatch`, `SeriesCheck.batch()`).** What a check will
 decide for a batch's samples, known before they are durable, with the
@@ -248,7 +300,7 @@ sample, `define` adds a series defined earlier in the batch, and `undo`
 takes back the last unit (one `decide`, with its `define`), once. It
 decides through the check's one pure step (`SeriesCheck._decide`), the
 same step `apply` uses. The registry's `RecordBatch` is its precedent.
-→ [`checks/batch.py`](../gregoreo/domain/checks/batch.py)
+→ [`checks/batch.py`](../gregoreo/facts/domain/checks/batch.py)
 
 **Check contract.** What every check is: a pure in-memory function
 `(state, event) -> (new state, decisions)`, with no I/O, no clock, no
@@ -269,39 +321,75 @@ two versions of `cpu_high` are two identities.
 **Check language (planned).** gregoreo's own rule language, not PromQL
 (PromQL lives only in the `query` process). A check is a pipeline of
 operators over log events (samples and other facts, such as other checks'
-decisions or deliveries) ending in the threshold phase machine with its
+decisions or deliveries) ending in the series phase machine with its
 debounce. Written as a JSON expression tree first; a text syntax later
 compiles to the same tree. Specified by the *check language standard*.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
-[docs/check-language.md](check-language.md)
+[gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md)
 
 **Check language standard.** The normative specification of the check
-language, [docs/check-language.md](check-language.md): the canonical form,
+language, [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md): the canonical form,
 every operator, the phase machine, limits, diagnostics and floating-point
 rules. It binds the Python reference and the Rust port, and its diagrams,
 trees, refusals and step tables are the *conformance cases* both must
 pass. A draft: its open issues are its Appendix A.
 → [ADR 0057](adr/0057-the-check-language-standard.md)
 
+**Check state (`Check.State`; `live`, `quarantined`, `dead`; `removed` for a dropped version).** The
+state of a check as the pages show it: `live` (a config runs it),
+`quarantined` (a *quarantine* holds its identity: nothing decides for it),
+`dead` (a *dead check*), and `removed` for a version a config dropped
+(`CheckRemoved`). An open alert of a `quarantined` check stays `firing`,
+with a `quarantined` marker beside its check's name, never beside the
+alert's state: the quarantine is the check's state, not the alert's. `quarantined` is filled yellow, the palette's
+quarantine-only colour; `removed` and `dead` are muted. The check page's
+badge says `quarantined`, `dead`, `firing` with its count, or `ok`.
+→ `facts/domain/checks/check.py` (`Check.State`), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
+
 **Check type.** The rule a check follows, the `"type"` of a check's JSON
-file. There is one: `threshold` (`ThresholdCheck`). A type defines its
+file. There is one: `threshold` (`Check`). A type defines its
 initial state, how one sample moves it, and a codec for its snapshot
 section. New expressiveness is planned as operators feeding this type, not
 as new types. → [ADR 0043](adr/0043-one-check-type.md),
-[`config.py`](../gregoreo/config.py)
+[`ingest/application/config.py`](../gregoreo/ingest/application/config.py)
 
 **`CheckRemoved`.** The notification that closes every alert of an identity
 a config no longer lists, at the LSN of that `ConfigApplied`. A receiver
 closes whatever it holds open for it. A check added back later is a new
 check. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
+**Cause (today none; planned: the `cause` object in answers).** What
+caused a *fact*: one *signature* tag from the closed list its kind
+declares, and one ordered tuple of 0..n LSNs of earlier facts, its
+*roles*: the *trigger* first, where the fact is derived (decided while
+another fact was applied), then the *context*; a reported fact
+(submitted through the ingest port) has context only. In answers it is
+the `cause` object, `signature` and `roles` (each a `role` and an
+`lsn`), from when those answers next change. Exactly one per fact, the
+one that obtained, never alternatives; an empty signature makes a *root
+fact*. Every cause LSN is smaller than the fact's and names a fact of
+the kind its role requires, or the fact is refused; below the retention
+floor it is "beyond retention", not corruption. Not a cause: evidence
+(the debounce window), the definition in force (`check@version`),
+actors. A non-occurrence has no LSN: it is a *derived claim* over the
+interval between the trigger and a context fact. Today's names are parts
+of one cause, their code names kept: the `Cause` enum, `closed_by` and
+the answers' string `cause` key are *signature* tags; `Recorded.cause`
+and `BACK` are the *trigger*; `QuarantineCause`, *`DecidingSample`* and
+*`DropCause`* are the audit's readable copies of a cited fact. The audit
+copies, one hop, each cited fact whose kind it does not hold (a sample,
+a wall-clock tick). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+
 **Clock (of a stream, planned; `"clock"` in evidence).** Which time a
 *stream* of the check language runs on: `data` (sample timestamps and the
 watermark) or `wall` (wall-clock ticks). Both are made of facts; no check
-reads a clock. An operator never mixes the two. → [docs/check-language.md](check-language.md), Section 5
+reads a clock. An operator never mixes the two. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5
 
-**Closed by (`closed_by`; `cause` in answers).** What closed an episode:
-the sample that moved its last firing series back to OK (`sample`), the
+**Closed by (`closed_by`; today the answers' string `cause`, planned
+`cause.signature`).** The *signature* tag of an
+episode's closing ([ADR 0067](adr/0067-facts-form-a-causal-dag.md); the
+code name stays). What closed an episode:
+the sample that moved its last firing series back to ok (`sample`), the
 drop of that series (`drop`, shown as the cause `series_dropped`), or the
 removal of the check (`removed`). The answers carry it in the one cause
 vocabulary (`facts.cause_of_closing`); the page writes it as
@@ -312,7 +400,17 @@ the cause words `series_dropped` and `removed` are renamed `dropped_series`
 and `removed_check` in the answers when the page changes, so the page and
 the answers keep one word. It names
 what did the closing, not a label beside it, which is why the page does
-not write "closed · sample". → `domain/episodes.py`, `application/facts.py`
+not write "closed · sample". → `query/domain/episodes.py`, `query/application/facts.py`
+
+**Closed episode (`closed`, `closed_by`).** An *episode* that ended: its
+badge says `closed` and its cause, `closed · <cause>`, the cause in the
+words a transition's cause already uses (`facts.cause_of_closing`):
+`closed_by` `sample` reads `sample`, `drop` reads `series_dropped`, and
+`removed` reads `removed`. A muted outline, no fill: it is past, no state
+that lasts, and green would say "all is well", which a closing by a
+removal or a dropped series is not. The chart's word at a decision back
+to ok is `closed` too. Not "resolved", which was the pages' word alone.
+→ `alert_cards.episode_badges`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Closed segment.** Any segment but the active one: complete, synced and
 never written again. Only closed segments are deleted by retention or
@@ -375,14 +473,21 @@ downsampling. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **`CompactionFailed`.** The builder's own check failed: the `.col` does not
 expand to the segment, or does not seal. A bug in the builder or the
-slices, never damage on disk (that is `WalCorrupted`). The job is cancelled
+slices, never damage on disk (that is `WALCorrupted`). The job is cancelled
 and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **`Compactor`.** What drives compaction in `ingest`: after each batch it asks
 the store for a `compactable` segment, sends the build to its spawn pool,
 and posts the slices and the commit to the writer thread. Enforces
 `TIMEOUT_S` and `RETRY_AFTER_S`. Not the builder; it writes nothing itself.
-→ [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/infrastructure/compactor.py)
+→ [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
+
+**Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`).**
+The one module of a process that builds its adapters and hands them to
+its core through the ports; the only modules that import a process's
+adapters. `__main__.py` wires `ingest`, `query`, `verify` and `explain`,
+and calls `deliver`'s own, `compose.run`. Not a port and not an adapter.
+→ [ADR 0065](adr/0065-one-directory-per-process.md)
 
 **Config compiler, analyzer (planned).** The library that checks a config
 and its checks and returns every diagnostic at once, compiler-style, in
@@ -392,6 +497,11 @@ that match nothing, cost estimates, the backtest; its own process reading
 the logs). `ingest` refuses an invalid config through the same library.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
+**Configured checks (`ConfiguredChecks`).** What `query` needs from a
+config: only its `checks`, a protocol `ingest`'s `Config` satisfies, so
+`query` gets definitions without depending on `ingest`. →
+[gregoreo/query/README.md](../gregoreo/query/README.md)
+
 **Conformance case (planned).** One block of the check language standard
 that is a test: a marble diagram, a step table, a canonical tree with its
 identity, a refusal with its diagnostic code, a warning, or a source for
@@ -400,13 +510,22 @@ Each has a stable id in a comment line above it; an extractor reads them
 from the document, and an implementation reports pass or fail per id.
 Definitions have two targets: the *canonical validator* and the
 compiler. A case is required once
-every operator it names is implemented. → [docs/check-language.md](check-language.md), Section 18;
+every operator it names is implemented. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 18;
 [ADR 0057](adr/0057-the-check-language-standard.md)
+
+**Context (of a cause).** The *roles* of a *cause* after its *trigger*,
+or all of them for a reported fact: earlier facts, known when the effect
+was decided or submitted, that put the aggregate in the state from which
+the effect could happen (the notification an escalation awaited, an
+override in force, the notification a `Delivered` reports). Each further
+back than the trigger, or before the fact's own record where there is no
+trigger; a fixed u64 distance back on the wire. Not the *relation*
+`"context"` of an episode's fact (planned `"during"`). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Contribution (planned).** In continuous aggregation, one series' latest
 value inside an aggregate, with its timestamp. A new sample replaces it;
 it stops counting when it goes stale, and is forgotten when its series is
-dropped. → [docs/check-language.md](check-language.md), Section 9.3
+dropped. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 9.3
 
 **`ConfigApplied`.** The fact that says which check identities the store
 runs from its LSN on (and the config repo's commit). Written when the set
@@ -452,12 +571,12 @@ some `ConfigApplied` listed an identity of it and the newest lists none
 (or only a fact outside any config named it). It stays listed, in the
 `dead` section, with its whole history, since the audit outlives
 retention. Not a removed *version*: a name with a newer version live is a
-live check. → `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+live check. → `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Debounce (`debounce`, `resolve_debounce`; `Samples`, `Duration`).** How
 long a `threshold` check's condition must hold before the series fires
 (`debounce`) or resolves (`resolve_debounce`). Meanwhile the series is
-PENDING (or RESOLVING, still FIRING to the outside), with a window: its
+pending (or resolving, still firing to the outside), with a window: its
 first sample's time and its count of samples. Each debounce is `None` (no
 wait), `Samples(n)` (the n-th sample in a row on the same side, the one
 that opened the window counted as the first, so `Samples(1)` is the same
@@ -470,8 +589,8 @@ at 1. A window counts at most `MAX_SAMPLES` (2^32 - 1, a u32 in the
 snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 `Duration` window's count stops there. → [ADR 0043](adr/0043-one-check-type.md),
 [ADR 0005](adr/0005-data-time-in-checks.md),
-[`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
-[`checks/threshold.py`](../gregoreo/domain/checks/threshold.py)
+[`checks/debounce.py`](../gregoreo/facts/domain/checks/debounce.py),
+[`checks/check.py`](../gregoreo/facts/domain/checks/check.py)
 
 **Deciding (`Deciding`).** The write path's tentative side: per batch,
 each applied check's *check batch*, asked for a sample's decisions before
@@ -483,7 +602,23 @@ is silent for the rest of the batch and quarantined at that sample once it
 is durable (`raised`); a refused sample quarantines nothing and silences
 nothing.
 → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
-[`application/deciding.py`](../gregoreo/application/deciding.py)
+[`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
+
+**Deciding projection (`DecidingProjection`).** The protocol a store
+tells checks from other projections by (`isinstance(p,
+DecidingProjection)`): a projection with a name, a version and an
+identity, which records decisions in outboxes (`drain`, `decided`),
+decides a batch before it is durable (`batch`) and says where its alerts
+stand (`alerts`). Every *check* is one; test doubles that decide without
+being a `SeriesCheck` are one too. Not a term of its own beside *check*:
+the protocol's name, kept apart from `Check`, the one kind of check.
+→ [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
+
+**Deciding sample (`DecidingSample`).** The audit's readable copy of the
+sample that decided a transition: its series' labels and its value, its
+time the transition's own. A readable copy of a cited fact (the
+*trigger*) in the one *cause* vocabulary. → `facts/domain/audit.py`,
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Decision (`Decision`, `SeriesCheck.decided()`).** What a check decided,
 as a domain event: a *series phase change* or an *alert change*
@@ -491,7 +626,7 @@ as a domain event: a *series phase change* or an *alert change*
 them in the order they were made (per sample, the phase change and then
 the alert change it caused; per drop, one closing per series in ID order).
 It is an outbox of its own, apart from `drain()`, which hands the
-notifier its *alert transitions*. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py), [`checks/base.py`](../gregoreo/domain/checks/base.py)
+notifier its *alert transitions*. → [`checks/decisions.py`](../gregoreo/facts/domain/checks/decisions.py), [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
 **Decision ledger (`DecisionLedger`, `Mismatch`).** Holds a sample's
 recorded *decisions* to the ones `apply` just decided again, live and on
@@ -504,7 +639,7 @@ decided again, decided again but not recorded, or both and unequal.
 Only identities whose history is continuous with the record's are held to
 it (applied, and past the last `ConfigApplied` that left them out). A
 mismatch quarantines its check (`mismatched`, a *decision mismatch*).
-→ [`application/deciding.py`](../gregoreo/application/deciding.py)
+→ [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
 **Decision mismatch (`DecisionMismatch`).** The error a check is
 quarantined with when it does not reproduce its recorded decisions: at the
@@ -517,7 +652,7 @@ Only decisions from the newest snapshot on are compared. There is no
 re-arm: the way back is removing the check, a restart, adding it, a
 restart.
 → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
-[`application/deciding.py`](../gregoreo/application/deciding.py)
+[`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
 **Decision entry (`EntryType.SERIES_PHASE_CHANGED` = 3,
 `EntryType.ALERT_CHANGED` = 4).** A *decision* a sample caused, written
@@ -525,8 +660,9 @@ as an entry of that sample's EVENTS record, after the sample, so the two
 are durable together or not at all. It holds `BACK`, the series, the
 moved phases or alert states (explicit codes), the window for a phase
 change, the check's name and version, and the group for an alert change.
-A drop's closings and a config's announcements are not entries.
-→ [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+A drop's closings and a config's announcements are not entries (until
+checks are submitted as facts, ADR 0067).
+→ [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
 **`decode_entry`.** Reads one non-sample entry alone, its TYPE byte
 included, at the entry's own LSN: what a `.col` keeps outside its sample
@@ -535,15 +671,35 @@ window, the alert pair, the strings, no trailing bytes); the place in a
 record is checked by `decode_record`. A sample, no entry, two entries,
 or a decision whose cause would be before the log's start (LSN 0) are
 refused. A `.col`'s non-sample items are read through it, by `skim` and
-`expand` alike. → [`event_log.py`](../gregoreo/infrastructure/event_log.py)
+`expand` alike. → [`event_log.py`](../gregoreo/facts/infrastructure/event_log.py)
 
 **Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
-dot on an alert's chart, since a dot is an event: FIRED, RESOLVED,
-PENDING ENTERED or RESOLVING ENTERED. It is looked up by the state the
-decision enters, so it names the edge in the past tense for every edge
-recorded today (OK to FIRING and back); a RESOLVING to FIRING dot would
-read FIRED. A state word (FIRING, OK; `STATE_LABELS`) names what lasts, a
-strip's segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+dot on an alert's chart, since a dot is an event: fired, closed,
+pending entered or resolving entered, in lowercase as every state word
+on the page. It is looked up by the state the decision enters, so it
+names the edge in the past tense for every edge recorded today: ok to
+firing reads fired, firing back to ok reads closed (the episode it
+ends). A resolving to firing dot would read fired. A state word (firing, ok) names what lasts, a strip's
+segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+
+**Deliver (`gregoreo/deliver`).** The process that follows `audit.log`
+read-only and hands each *audited notification* to its *notification
+sink*, today the *journal*. Minimal: it reports no `Delivered` yet, as the
+ingest port over UDS does not exist, so `ingest` keeps its `Refusing`
+notifier. → [gregoreo/deliver](../gregoreo/deliver/README.md), [ADR 0065](adr/0065-one-directory-per-process.md)
+
+**Deliverer (`Deliverer`).** `deliver`'s use case: each `poll` reads its
+*audit source* once and hands what is *owed* after its last position to
+its *notification sink*, in order, resuming from the sink's
+`last_position()`. Fail-stop: a sink error propagates at once.
+→ [`deliver/application/deliverer.py`](../gregoreo/deliver/application/deliverer.py)
+
+**Deliverer state (`Deliverer.State`; `RESUMING`, `FOLLOWING`, `STOPPED`, `FAILED`).**
+The `Deliverer`'s lifecycle: RESUMING until its first poll, FOLLOWING
+after, STOPPED when asked, FAILED on a sink error or *audit damaged*;
+the last two are final. Its events are `Deliverer.Event` (`POLLED`,
+`STOP_ASKED`, `FAILED`) and its table `Deliverer.TRANSITIONS`.
+→ [gregoreo/deliver/docs/lifecycle.md](../gregoreo/deliver/docs/lifecycle.md)
 
 **`Delivered`.** The domain fact a delivery round writes: each notification
 sent, to whom, how, where and when, and the LSN up to which everything
@@ -552,8 +708,9 @@ went out. A restart resumes delivery after it.
 
 **Delivery.** Handing pending notifications to the notifier, in LSN order,
 in rounds (after each batch, and at start). A failing notifier stops the
-round and never fails ingestion. Planned: its own `deliver` process, so
-that wall-clock timers stay out of `ingest`.
+round and never fails ingestion. Planned: delivery in the `deliver`
+process alone, so that wall-clock timers stay out of `ingest`; today
+`deliver` only journals (see *deliver*) and reports no `Delivered`.
 → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
 **Delivery problem (`DeliveryFailing`, `DeliveryRestored`).** Facts written
@@ -564,9 +721,9 @@ at `/status`. → [ADR 0038](adr/0038-problems-are-facts.md)
 **Derived claim.** A claim in an evidence answer computed from facts
 rather than read from one: an object with `"derived": true` and `"fact"`,
 the LSN of the fact it rests on, so a reader can check it. Two exist:
-`frozen_since` (a quarantine of the episode's identity: nothing evaluates
+`quarantined_since` (a quarantine of the episode's identity: nothing evaluates
 it from the failed LSN on) and `blocked_by` (its decisions owed behind an
-open delivery problem). → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+open delivery problem). → `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Diagnostic (planned).** One finding of the config analyzer: a stable
 code (for example `GRG0102`), a severity (error, warning, info), a
@@ -593,7 +750,7 @@ follower doubts, a chart whose selection finds no series says `the series
 log could not be read on the last poll (<the error>); it is read again on
 the next one` (`LogInDoubt`), not "no series", and a series held answers
 its points with the note `…; the chart may end short`.
-→ `infrastructure/second_look.py`, `application/series_cache.py`,
+→ `facts/infrastructure/second_look.py`, `query/application/series_cache.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Downsampling (`downsample`, planned).** Aggregating raw samples into
@@ -602,6 +759,12 @@ window, for long-range dashboards. A process of its own reads closed
 segments' `.col` files and writes the tiers as derived files, which `query`
 reads. `ingest` never sees them, and checks never read them. It never
 deletes raw data: that is retention's job. See *tier*. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md)
+
+**Drop cause (`DropCause`).** The audit's readable copy of the drop that
+closed an alert: its reason, the operator's note (empty for a TTL) and
+the dropped series' labels, kept because a TTL drop's own entry holds
+only a count and an ID range. A readable copy of a cited fact in the
+one *cause* vocabulary. → `facts/domain/audit.py`, [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Dropped series (`SeriesDropped`, `drop_series`).** A series forgotten for
 good: by an operator (`store.drop_series(matcher, note)`) or by retention
@@ -614,15 +777,15 @@ deleted. Its ID is never reused. → [ADR 0030](adr/0030-dropping-series.md)
 store has applied, shown at `/status`. Ahead of `as_of_lsn` means the
 writer is stuck (a notifier blocking a delivery round).
 → [ADR 0038](adr/0038-problems-are-facts.md),
-[`problems.py`](../gregoreo/domain/problems.py)
+[`problems.py`](../gregoreo/facts/domain/problems.py)
 
 **Episode (`Episode`).** One alert of a check, (check name, group), from
-the FIRING that opens it to the transition or removal that closes it
+the firing that opens it to the transition or removal that closes it
 (`closed_by`: `sample`, `drop` or `removed`), addressed by (check,
 `group_key`, opening LSN). A version change while it is open (the old
-identity removed, the new one announcing FIRING at the config's LSN)
+identity removed, the new one announcing firing at the config's LSN)
 continues it. `group_key` is the first 16 hex digits of the sha256 of the
-group's labels. → `domain/episodes.py`, `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+group's labels. → `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Episode timeline (`alert_cards.episode_timeline`).** An alert page's list of
 its episode's facts in audit order (`#episode-timeline`), each row with
@@ -631,7 +794,7 @@ Fact id), beside the
 definitions of the versions the episode ran under. What the shard
 timeline is to the status page, this is to one episode. Headed "timeline"
 on the alert page, where "episode" says nothing the page does not. →
-`application/alert_cards.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+`query/application/alert_cards.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Equivalence machine.** A Hypothesis state machine (`RuleBasedStateMachine`)
 that runs random sequences of operations on two things that must agree,
@@ -649,21 +812,21 @@ machine whose every transition is a fact, and whose timeouts are decided
 by *wall-clock ticks*, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **Evaluation semantics number (`EVALUATION_SEMANTICS`).** The number of
-what `ThresholdCheck.evaluate` and its phase machine decide, 1 today. It
-is the second key of every threshold check's definition (`"semantics"`,
+what `Check.evaluate` and its phase machine decide, 1 today. It
+is the second key of every check's definition (`"semantics"`,
 after `"type"`), so it is hashed into every version. Bumped by a change
 that decides differently for some input, it gives every check a new
 identity instead of a `DecisionMismatch`; kept by one that decides the
 same. Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
-[`threshold.py`](../gregoreo/domain/checks/threshold.py)
+[`check.py`](../gregoreo/facts/domain/checks/check.py)
 
 **Evidence (the evidence contract).** An episode explained from its facts,
 as JSON: what opened and closed it (each decision with its `cause` and
-`inputs`), every fact joined to it with its *role* and position, its
+`inputs`), every fact joined to it with its *relation* and position, its
 deliveries, the `definitions` of every identity it names, and its
 *derived claims*. The one shape `gregoreo explain`, `query`'s API and page,
 and the planned MCP server all show, and the shape every future check
-operator's facts must read as. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+operator's facts must read as. → `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Evidence line (`alert_cards._evidence`).** The last line of an alert page's
 card that states a fact (why, status once closed, who knows when
@@ -671,7 +834,7 @@ someone was told or a failing delivery holds the decisions): `LSN n`, the
 fact's LSN, linked to its row in the episode timeline; a delivery, which
 has no row there, to the time strip; a fact older than the episode to the
 status page's shard timeline. The same in every card.
-→ `application/alert_cards.py`
+→ `query/application/alert_cards.py`
 
 **Eviction by position (`SeriesRegistry.roll`).** What keeps memory at the
 hot tail: at every roll each series drops its samples older than the new
@@ -687,31 +850,35 @@ checking everything on the way: CRCs, physical hash, chain hash, format
 bounds, the index against the blocks, the canonical packing. Used by the
 builder to prove its output and by the full read (`gregoreo verify`); a
 local start expands no `.col`. Strict: any deviation is
-`WalCorrupted`. → [ADR 0040](adr/0040-compacted-segments.md), "Lossless, proven by the builder"
+`WALCorrupted`. → [ADR 0040](adr/0040-compacted-segments.md), "Lossless, proven by the builder"
 
 **Explain (`gregoreo explain`).** `python -m gregoreo explain CHECK --data
 DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`: a check's
 episodes, or one episode's evidence, from the audit, read-only, beside
 `ingest`; as text, or with `--json` the answer `query`'s API serves. GROUP
-is a group key or the group's labels. → `gregoreo/explain_cli.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+is a group key or the group's labels. → `gregoreo/query/adapters/cli/explain_cli.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Explorer (`Explorer`).** The shard as a reader holds it: an *audit
 follower* folded into a `ShardView`, plus the definitions a config gives
 (`definition(identity)`). `gregoreo explain` and `query` each hold one;
-`gregoreo.open_explorer` builds it over a read-only medium.
-→ `application/explorer.py`
+`gregoreo.query.open_explorer` builds it over a read-only medium.
+→ `query/application/explorer.py`
 
 **Expression tree (planned).** The operators of one check as nested JSON
 objects: the canonical form of a definition, and what is hashed into the
 check's identity. A text syntax, if one comes, compiles to it.
-→ [docs/check-language.md](check-language.md), Section 7
+→ [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 7
 
 **Fact (domain fact).** A domain event written to the WAL: something that
-happened and stays true, which replay must find, such as `ConfigApplied`,
-`RetentionForced`, `SegmentCompacted`, `CheckQuarantined`. Not an alert
-transition: those are derived, not written. Every fact but raw data is
-also audited. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
-[ADR 0038](adr/0038-problems-are-facts.md)
+happened and stays true, which replay must find, such as a sample,
+a *decision entry*, `ConfigApplied`, `RetentionForced`, `SegmentCompacted`,
+`CheckQuarantined`. Everything in the WAL is a fact, and its identity is
+its LSN, never reused and kept by a `.col`. A fact names what caused it
+(its *cause*), so facts form a causal graph. Not an alert transition:
+those are derived, not written. Every fact but raw data is also audited.
+→ [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
+[ADR 0038](adr/0038-problems-are-facts.md),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Fact id (`page_parts.fact_id`).** A fact row's id on every page:
 `f-<lsn>-<index>`, its record's LSN and its place in that record (the
@@ -740,7 +907,7 @@ the medium exactly as found. The log takes writes only after it.
 or more rows alternating `delivery_failing` and `delivery_restored`,
 collapsed into one line (`delivery failing ↔ restored ×N`, N the failures,
 from when to when) that opens to every one of its facts. On a check's
-page, three or more resolved episodes of one series next to each other
+page, three or more closed episodes of one series next to each other
 in the newest-first list are collapsed the same way (`pages.EPISODE_RUN`), saying how long each lasted (`each 15s`). A delta that would group the live timeline
 otherwise than a fresh render re-sends the whole list.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
@@ -774,8 +941,8 @@ records. Each sample still has its own LSN.
 → [ADR 0013](adr/0013-group-commit-one-record-per-batch.md)
 
 **History strip (`row_strips.row_strip`, `row_strips.shared_axis`, `strips.history_spans`).** A check's
-state by LSN (audit order, no clock): FROZEN where a quarantine held it,
-FIRING where an alert was open, OK where a config ran it, else dead. The
+state by LSN (audit order, no clock): quarantined where a quarantine held
+it, firing where an alert was open, ok where a config ran it, else dead. The
 status page draws one per check row, a check's page one per series row;
 every row strip of a page shares one axis (`data-from`, `data-to`; the
 status page's to just past the checks' newest fact, so an entry of no
@@ -810,13 +977,16 @@ an *aggregating shard*, written there as a fact, so that the
 aggregating shard's *watermark* is not held back for ever and "shard N
 is silent" is an ordinary check. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
-**Illegal transition (`IllegalTransition`).** A move of a series between
-phases that the *transition table* has no row for: OK → RESOLVING, PENDING →
-RESOLVING, FIRING → PENDING, RESOLVING → PENDING, staying in OK or FIRING,
-or any move a config causes. It is refused, never ignored: `edge_of` raises
-it, and so does a threshold check's `evaluate` if its match ever produced
-such a move, which quarantines the check. A `ValueError`.
-→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+**Illegal transition (`IllegalTransition`).** A state/event pair a
+machine's table has no row for. It is refused, never ignored, and is a
+`ValueError`. Two uses: in facts, a move of a series between phases that
+the *transition table* has no row for (ok → resolving, pending →
+resolving, firing → pending, resolving → pending, staying in ok or firing,
+or any move a config causes): `edge_of` raises it, and so does a check's
+`evaluate` if its match ever produced such a move, which quarantines the
+check. In `deliver`, its two machines (`Deliverer.TRANSITIONS`,
+`Journal.TRANSITIONS`): `step` raises it, and the object changes nothing.
+→ [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py), [`deliver/domain/lifecycle.py`](../gregoreo/deliver/domain/lifecycle.py)
 
 **Index (`COL_INDEX`).** The `.col`'s table of blocks: per block its series,
 record offset, place within the record, count, time and value ranges. A
@@ -834,7 +1004,7 @@ a raise by the error's class name, `"DecisionMismatch"`, which the
 quarantine fact stores too: the name is a wire constant, and a check
 whose own `apply` raised a class of that name would count as a
 mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
-[`application/deciding.py`](../gregoreo/application/deciding.py)
+[`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
 **Ingest port (planned).** `ingest`'s one inbound port: typed
 submissions (sample batches, check definitions, wall-clock ticks, TTL
@@ -859,10 +1029,28 @@ amendment, "What `ingest` keeps in memory"). The hot tail itself stays on
 disk.
 → [ADR 0039](adr/0039-the-disk-medium.md)
 
+**Journal (`Journal`).** `deliver`'s *notification sink* today: a local
+file with one compact JSON line per notification, each synced, carrying
+its *audit position*. Where `deliver` resumes from (its last complete
+line), not a second source of truth: deleted, it is rebuilt from the
+audit. A journal whose last JSON line is no notification line (an object
+whose `audit_offset` and `audit_index` are integers in [0, 2**64)) is a
+file this writer did not write: its open is refused (`Journal.Refused`)
+and changes no byte, and `deliver` exits 65.
+→ [gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md)
+
+**Journal tail (`Journal.Tail`; `EMPTY`, `COMPLETE`, `TORN`, `UNSYNCED`).**
+The state of the journal's last bytes: no bytes, a last line ended by
+`\n`, a torn last line (sealed at open), or a line written and not yet
+synced (a failed sync leaves it there, and the next `notify` is refused
+until a reopen). Its events are `Journal.Event` (`SEALED`, `APPENDED`,
+`SYNCED`) and its table `Journal.TRANSITIONS`.
+→ [gregoreo/deliver/docs/lifecycle.md](../gregoreo/deliver/docs/lifecycle.md)
+
 **Key (of a stream, planned).** What tells the parts of a *stream* apart:
 a series (all its labels), or the values of a list of label names after
 an aggregation. The phase machine runs once per key of a check's final
-stream. → [docs/check-language.md](check-language.md), Section 4.5
+stream. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.5
 
 **Label normalization (`normalize_labels`).** The one rule every ingest
 path applies to turn labels into a series: an empty value is no label; a
@@ -883,7 +1071,7 @@ baseline does. Not a range read (`read_series`).
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
 **Leader (HA).** The one replica of a cluster whose samples are kept now.
-State, not a label; every change is a `HaLeaderChanged` fact, decided from
+State, not a label; every change is a `HALeaderChanged` fact, decided from
 sample timestamps (another replica takes over after the leader is silent
 for `failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
 
@@ -911,7 +1099,7 @@ every step of `LocalEqualsFullRead`.
 `SeriesCache`, polled by one thread (`tick`: read the audit, poll the
 series, apply the audit read) and read by many; it keeps the live deltas
 the stream resumes from and the *reader state*.
-→ `application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+→ `query/application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Local start.** How a start reads the log by default: the catalog, the
 hot tail and its snapshots, and every older segment checked against the
@@ -921,7 +1109,7 @@ segments*). It never rolls. Its opposite is the *full read*, which
 
 **`LogKeptMoving`.** What `verify_log` raises when the log moved under every
 one of its passes (a busy `ingest`), so none could finish: not a
-`WalCorrupted`, nothing was found damaged. Its message says to run it
+`WALCorrupted`, nothing was found damaged. Its message says to run it
 again and names the last pass's refusal; `gregoreo verify` exits 75
 (`EX_TEMPFAIL`). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
@@ -931,7 +1119,7 @@ cataloged, segment 0 without a whole snapshot, a partial first catalog
 generation; and what `verify_log` raises for a medium with none of the
 log's files. Nothing was acknowledged there, so `gregoreo verify` exits 2
 ("no log"), not 65. A catalog of definitions with every segment gone is
-`WalCorrupted` (65), not this.
+`WALCorrupted` (65), not this.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **LSN.** A record's log sequence number: its byte offset in the log
@@ -956,15 +1144,15 @@ in a Markdown file: a fenced block with the language `marble`, one row per
 line (`check:`, `series:`, `t:`, `value:`, then the expected `count:`,
 `phase:`, `notify:`; `●` the alert fired, `○` it resolved), one column
 per sample. A test feeds the `value:` row
-to a real `ThresholdCheck` and fails, naming file, line and column, when
+to a real `Check` and fails, naming file, line and column, when
 the diagram claims something the check does not do. →
-[checks.md](checks.md#the-phase-machine-drawn),
+[checks.md](../gregoreo/facts/docs/checks.md#the-phase-machine-drawn),
 [ADR 0043](adr/0043-one-check-type.md),
 [`tests/marble.py`](../tests/marble.py),
 [`tests/test_marble_docs.py`](../tests/test_marble_docs.py).
 The same rows are drawn on an alert's page around each edge (its opening,
 and its resolving when a sample closed it), folded from the check's own
-`evaluate` over the chart's samples (`application/marbles.py`); `✗` there
+`evaluate` over the chart's samples (`query/application/marbles.py`); `✗` there
 is a decision not sent. Each edge's diagram comes in two layouts: the wide
 one (at most 12 columns, `MAX_COLUMNS`) and the **phone diagram**
 (`data-phone`, at most 5, `PHONE_COLUMNS`), whose text is 11 px on a
@@ -1003,7 +1191,7 @@ page's episode: its check (`data-fact-check`, beside the indicator's
 or no group key for a fact of every episode of the check (a removal, a
 quarantine; `fragments._fact_marker`). Nothing else is swapped: the page
 stays the evidence as of the LSN its header names. A closed episode's
-page opens no stream. → `application/alert_page.py`,
+page opens no stream. → `query/application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
@@ -1019,18 +1207,30 @@ no value now: a missing side of a join, an aggregate with no live
 contribution, a window with too few points, a NaN result. Not zero and
 not an alert: it changes no phase. Not silence either, which emits
 nothing; `absent` is what turns silence into a value.
-→ [docs/check-language.md](check-language.md), Section 4.6
+→ [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.6
 
 **Notification (`Notification`).** What the store hands the notifier: an
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
-recorded as `Delivered`. → [`checks/base.py`](../gregoreo/domain/checks/base.py)
+recorded as `Delivered`. → [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
 **Notification adapter (planned).** An output adapter behind the
 delivery port that `deliver` owns: email over SMTP, a generic webhook,
 Slack, PagerDuty, Opsgenie, and `gregoreo` (to an *aggregating shard*).
-Each lives in `gregoreo/adapters/notifier/<name>/`, is an optional extra
+Each lives in `gregoreo/deliver/adapters/<name>/`, is an optional extra
 and is imported only when the config names it. Not the *notification*,
 which is what it sends. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
+
+**Notification sink (`NotificationSink`).** `deliver`'s outbound port:
+`notify` hands on one *audited notification* at its *audit position* and
+raises when it could not; `last_position()` says where the sink's held
+notifications end. Implemented by the *journal*. Not the *notifier*.
+→ [`deliver/application/ports.py`](../gregoreo/deliver/application/ports.py)
+
+**Notifier (`Notifier`).** `ingest`'s outbound port for *delivery*: the
+store hands it a *notification* and gets receipts back. Today `Refusing`,
+so every decision stays *pending*. Not `deliver`'s *notification sink*,
+which is fed from the audit and returns nothing.
+→ [`ingest/application/delivery.py`](../gregoreo/ingest/application/delivery.py)
 
 **Now cap (`row_strips.NOW_CAP`).** A row strip's last segment, 12 units wide,
 in the state now: always visible after any length of history, and the
@@ -1044,7 +1244,7 @@ holds, the sample is a duplicate (the same value) or a *sample conflict*.
 A resent sample no longer held (past the hot tail, past the TTL) is out of
 order too: it can no longer be told from a late one.
 → [ADR 0033](adr/0033-remote-write-ingestion.md),
-[`domain/registry.py`](../gregoreo/domain/registry.py)
+[`ingest/domain/registry.py`](../gregoreo/ingest/domain/registry.py)
 
 **Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: one
 at or after a failing delivery's LSN that no delivery has acknowledged,
@@ -1054,7 +1254,9 @@ view keeps them as it folds (cleared by `DeliveryRestored`); the failing
 delivery's banner counts them (`N notifications owed`, `data-owed`), a
 check page's episode one tells of says "not sent ✗". It equals `ingest`'s
 own pending count, not the sum of the episodes' `blocked_by`.
-→ `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+`deliver`'s `owed` is its own case of the word: the *audited
+notifications* of a poll after the *journal*'s last *audit position*.
+→ `query/domain/shard_view.py`, [`deliver/domain/owed.py`](../gregoreo/deliver/domain/owed.py), [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **On-call schedule (planned).** Who is on call when: layers, each a
 rotation of people with its hand-off times, combined into the final
@@ -1063,22 +1265,22 @@ Each change is a fact, so who was on call at a past instant is a fold
 over the log stopped at that LSN. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **One alert per check (`independent_by`).** A check evaluates each series on
-its own, but reports one alert: FIRING when its first series fires,
-resolved when its last stops. `independent_by: ["cluster"]` makes one
+its own, but reports one alert: firing when its first series fires,
+ok again when its last stops. `independent_by: ["cluster"]` makes one
 alert per value of the listed labels (a *group*).
-→ [ADR 0028](adr/0028-a-check-is-one-alert.md), [docs/checks.md](checks.md)
+→ [ADR 0028](adr/0028-a-check-is-one-alert.md), [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md)
 
 **Operator (planned).** One step of a check's expression in the check
 language, for example `increase`/`rate`, `ratio` by a key, or `absent`.
 Each declares its data-time semantics, its state bound per key (so a
 check's cost is known at load, and one over budget is refused) and the
 evidence it contributes to an explanation. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
-[docs/check-language.md](check-language.md), Section 9
+[gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 9
 
 **Operator registry (planned).** The table in the check language standard
 of what a definition may name: each operator with its version and its
 status, `planned` or `implemented`. An operator enters the language only
-through it. → [docs/check-language.md](check-language.md), Section 17
+through it. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 17
 
 **Override (planned).** "This person instead, from then until then",
 laid on top of an *on-call schedule*. A fact in the WAL, never an edit of
@@ -1094,6 +1296,20 @@ included; an end with nowhere to go is a `<span aria-disabled="true">`. A page h
 `PAGE_ROWS` rows; the page is in the URL (`series_page`,
 `episodes_page`, `facts_page`, from 1). → [ADR 0045](adr/0045-query-process-and-explain.md)
 
+**Palette (`svg_parts`; `--background`, `--panel`, `--grid`, `--muted`,
+`--text`, `--green`, `--red`, `--yellow`, `--problem`, `--info`, `--link`,
+`--problem-ground`, `--problem-border`, `--quarantined-ground`,
+`--quarantined-border`).**
+The explorer's colours, one token per meaning, held in `svg_parts.py` and
+carried name for name by shard.css's `:root` (`LINK` is `--link`).
+Derived in OKLCH: the neutrals one hue on a rising lightness ramp, the six
+semantic hues one lightness and one chroma, the definition versions' hues
+(`NEUTRAL_HUES`) likewise, a banner's ground and border tints of its
+state's hue at a neutral's lightness; every pair used meets WCAG AA, and
+no colour is written in the stylesheet outside `:root`. A state is
+filled where settled, hatched where on its way, a muted outline where past.
+→ `query/application/svg_parts.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
+
 **Path (`page_parts.path`, `.crumbs`).** The heading of every page:
 `status › <check> › <group> › <opening> <state>` on an alert's page (no
 group crumb for a check that groups nothing), `status › <check>` on a
@@ -1103,35 +1319,35 @@ Each crumb above the page is muted, a link where there is a page to go to
 (`status` to `/`, the check to its page); the last crumb is the page
 itself (`aria-current="page"`) and its one h1. "status" is lowercase, as
 the rest of the path is. Its markup is ARIA's breadcrumb navigation
-(`nav aria-label="breadcrumb"`). → `application/page_parts.py`
+(`nav aria-label="breadcrumb"`). → `query/application/page_parts.py`
 
 **Pending (`store.pending`).** Notifications decided but not yet accepted by
 the notifier, in LSN order. Kept in every snapshot, so a restart still owes
-them. Not the PENDING series state of a check (a series waiting out its
+them. Not the pending series state of a check (a series waiting out its
 `debounce`). → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
 **Phase edge (`PhaseEdge`).** The name of one allowed move of a series in
-the threshold phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
+the series phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
 `RESOLVING_ENTERED`, `RESOLVING_CANCELLED`, `RESOLVED`, `WINDOW_RESTARTED`
 (a sample past `max_gap` restarts the running *window* and keeps the
 phase) and `DROPPED` (the series was dropped). Named for what happened, not
-for the pair of phases: OK → FIRING and PENDING → FIRING are both `FIRED`.
-`ThresholdCheck.edge(before, after)` names the edge one sample took, or
+for the pair of phases: ok → firing and pending → firing are both `FIRED`.
+`Check.edge(before, after)` names the edge one sample took, or
 None when the phase is the same and no window restarted (a count going up).
-→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+→ [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
 **Phase entry (`PhaseEntry`, audit kind 13).** The audit's entry for one
 *series phase change*: the check and version, the series by its labels,
 the two phases, the time (the sample's, or the drop's `at`), the *window*
-(None only for a drop out of FIRING) and its cause, the sample (labels and
+(None only for a drop out of firing) and its cause, the sample (labels and
 value) or the drop (reason, note). Checked as `SeriesPhaseChanged` checks
 itself. At one SOURCE_LSN, per check identity, its phase entries (by
 series) come before its alert's transitions, as in the WAL. A recorded
 *alert change* audits as the `TransitionEntry` (kind 0) its *alert
 transition* makes, byte for byte. A lifecycle edge is no fact row: `NOT_FACT_ROWS`
-(`application/facts.py`) names the audit kinds that have no row, and it holds
-this one alone. → [`domain/audit.py`](../gregoreo/domain/audit.py),
-[`infrastructure/phase_entry_codec.py`](../gregoreo/infrastructure/phase_entry_codec.py)
+(`query/application/facts.py`) names the audit kinds that have no row, and it holds
+this one alone. → [`facts/domain/audit.py`](../gregoreo/facts/domain/audit.py),
+[`facts/infrastructure/phase_entry_codec.py`](../gregoreo/facts/infrastructure/phase_entry_codec.py)
 
 **Physical hash.** The sha256 over a `.col`'s records as written, carried
 in `COL_END` and named by its `SegmentCompacted`. Integrity of the file,
@@ -1145,7 +1361,7 @@ data-clocked fact before it in audit order, with a dashed tick, and
 "placed …" in its title next to its own time and clock. A quarantine is
 placed at its failing sample's time, or at the place before it when that is
 later (never back along the axis), and its title names that sample.
-→ `application/strips.py`
+→ `query/application/strips.py`
 
 **Point readout (`static/chart.js`, `[data-readout-dot]`,
 `[data-readout-label]`).** What the alert page's chart shows at the point
@@ -1159,7 +1375,7 @@ sample its transition, cause and LSN (the marker's `data-decision`).
 **Posted item (`Writer.post`).** Work queued to the writer thread from any
 thread, run in order between batches. How compaction's slices and commit
 reach the log without a lock. Never refused for a full queue; dropped once
-the writer stopped. → [ADR 0040](adr/0040-compacted-segments.md), [`writer.py`](../gregoreo/infrastructure/writer.py)
+the writer stopped. → [ADR 0040](adr/0040-compacted-segments.md), [`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
 
 **Predecessor check (`_predecessor`).** The first replayed segment's
 `PREV_HASH` must equal the chain hash its own snapshot's manifest lists
@@ -1170,7 +1386,7 @@ anchored though the segment before it is gone or not read.
 **Problem banner (`fragments.problems_section`).** The status page's first
 section, under its path: one banner per open problem, with its impact
 counted from the rows the page lists below it (`data-not-notified`: open alerts a failing
-delivery left not notified; `data-frozen`: alerts a quarantine froze),
+delivery left not notified; `data-quarantined`: alerts a quarantine holds),
 its age with its clock, its error, and a link that lands on its fact. A
 log the reader can't read is a banner too (`fragments.log_banner`,
 `data-problem="log_unreadable"`), after them, carried by the `reader`
@@ -1195,7 +1411,8 @@ permalink to its explorer. → [ADR 0020](adr/0020-sharding-kubernetes-native-op
 
 **Quarantine (`CheckQuarantined`).** A check whose `apply` raised is taken
 out of dispatch at that LSN, by a fact, so a restart quarantines it at the
-same place; its open alerts stay open, frozen. Other checks and ingestion
+same place; its open alerts stay open and `firing`, quarantined (the
+*check state*). Other checks and ingestion
 carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Query process (`gregoreo query`).** `python -m gregoreo query --data DIR
@@ -1234,7 +1451,7 @@ the sign of -0.0 are unchecked (the export writes `null` and `0`).
 why following stopped). Every stream gets one on connect, after its
 catch-up, and one at each change of the state after that. A browser's own
 reconnect carries only the last event's id, so the state can't be named in
-the URL: it is re-sent on every connect. → `application/live_shard.py`
+the URL: it is re-sent on every connect. → `query/application/live_shard.py`
 (`follow`)
 
 **Reader state (`reader`).** How `query` follows the shard, in
@@ -1242,7 +1459,7 @@ the URL: it is re-sent on every connect. → `application/live_shard.py`
 its end), `audit_problem` and `series_problem` (the followers' sticky
 problems), `audit_doubt` and `series_doubt` (their *doubts*: "retrying"),
 `poller_failure` (a bug in a tick; the answers stay those of
-the last good fold). → `application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+the last good fold). → `query/application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **`read_series`.** The range read: samples of some series within a time
 range. `TenantLog.read_series` takes series ids and is lazy (not held
@@ -1258,7 +1475,27 @@ seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a t
 **Recorded cause (`Recorded.cause`).** For a recorded *decision*: the LSN
 of the sample that decided it; None for every other entry. The decision
 itself holds no LSN, so the place and the cause's place live on the
-`Recorded` around it. → [`events.py`](../gregoreo/domain/events.py)
+`Recorded` around it. The *trigger* of the decision's *cause*: the
+one-cause case of ADR 0067, under its kept code name.
+→ [`events.py`](../gregoreo/facts/domain/events.py),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+
+**Relation (`"role"`: `"cause"`, `"context"` in today's answers; planned
+`"relation"`: `"about"`, `"during"`).** Why an episode's fact is in its
+evidence: `"about"` (today `"cause"`), it is about this alert (it names
+it, or ends a problem that named it); `"during"` (today `"context"`), it
+happened while the alert was open and is about none of them (an HA
+leader change joins every open episode). A property of the pair (fact,
+episode), not of the fact: it exists only in an episode's fact list, the
+read model the timeline, the debugger and the lanes render, never in the
+WAL or the audit. The field and its values are renamed together when
+those answers next change, because a *role* is a position of a *cause*
+and the old values collide with *cause* and *context*. Not the
+decision's `cause` key (`sample`, `config`, `series_dropped`,
+`removed`), which says what decided, and not a cause's *context*.
+→ `query/application/evidence.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md),
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
 button under a marble diagram that reveals its columns (`data-step`) one
@@ -1318,23 +1555,33 @@ may be tried again, checked at the next trigger. Compaction goes oldest
 first, so newer segments wait behind it (head-of-line blocking).
 → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Role (`"cause"`, `"context"`).** Why an episode's fact is in its
-evidence: `"cause"`, it is about this alert (it names it, or ends a
-problem that named it); `"context"`, it happened while the alert was open
-and is about none of them (an HA leader change joins every open episode).
-Not the decision's `cause` key (`sample`, `config`, `series_dropped`,
-`removed`), which says what decided. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+**Role (of a cause; planned `cause.roles[].role` in answers).** One
+position of a *cause*'s tuple, named by its kind's *signature* table,
+`(tag, [(role name, required kind)])`: the *trigger* or one *context*
+role, such as `tick` or `awaited_since`. On the wire a role is its
+position; answers use its name, never an index. A role is named after
+the fact in it, not after a conclusion. In answers a role item may carry
+`"beyond_retention": true`, only when true: added by the reader
+resolving the LSN, never part of the cause recorded in the WAL. Not the
+answers' `"role"` field, which is the *relation*, and not a process's
+role (`ingest`, `query`, …).
+→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Roll.** Closing the active segment when it is full and starting a new
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
+
+**Root fact.** A *fact* whose *signature* is empty: it names no cause. A
+sample is one. Which kinds are roots is not a closed list; each kind
+declares its signatures, empty ones included.
+→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Sample conflict (`SampleConflict`).** A sample at a time its series
 holds a sample at, with another value: refused, naming both, never
 written. The same time and the same value (bit for bit) is a duplicate
 instead, accepted and written nowhere.
 → [ADR 0033](adr/0033-remote-write-ingestion.md),
-[`domain/series.py`](../gregoreo/domain/series.py)
+[`facts/domain/series.py`](../gregoreo/facts/domain/series.py)
 
 **Samples per series per segment (`samples_per_series`, `measured_samples_per_series`, `full_measured_samples_per_series`).**
 How many samples one series has in one segment, and so the most one of its
@@ -1354,7 +1601,7 @@ and STOPPED (a `problem`), its edges in one table, a look from STOPPED
 refused (`IllegalLook`). Damage is believed on the second look at the
 same place; an OSError is never believed; another log, rewritten bytes
 or a shorter file is believed at once.
-→ `infrastructure/second_look.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+→ `facts/infrastructure/second_look.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Seal (`seal_compaction`).** A check before a compaction commits: the `.col`
 ends in `COL_END`, the hash it carries matches what the log wrote and
@@ -1376,7 +1623,7 @@ outside the check's identity (not in the hashed definition), loaded from
 the config as a fact of the log, and never inferred from references. Its
 design, with routing, has its own ADR to come; the check language
 standard covers detection only.
-→ [docs/check-language.md](check-language.md), Appendix A.19;
+→ [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Appendix A.19;
 [ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Segment.** A piece of the log, from a start LSN to the next segment's start,
@@ -1395,8 +1642,8 @@ copy of the WAL's series for charts: the hot tail always in memory
 `--cache-bytes` (`cold_bytes`), followed by a `LogFollower` at O(new
 records) per poll. Answers exactly what a fresh read (`LogSeries`) of the
 same files answers. The fold of the log's changes into the state it
-holds is `application/series_state.py`. → `application/series_cache.py`,
-`infrastructure/series_follower.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+holds is `query/application/series_state.py`. → `query/application/series_cache.py`,
+`query/infrastructure/series_follower.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Series id (`SeriesId`).** A series' number, given once by its definition
 (`SeriesDefined`); samples carry it instead of their labels. Never reused,
@@ -1408,13 +1655,35 @@ of a check took one *phase edge* of its lifecycle, from `from_phase` to
 or a dropped series). Its `edge` is looked up in the *transition table*,
 and a pair the table lacks, or a window the edge cannot have, is refused.
 One class for every edge, so the phase between two of them is constant.
-→ [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
+→ [`checks/decisions.py`](../gregoreo/facts/domain/checks/decisions.py)
 
 **`SeriesRegistry`.** The aggregate of all series and their in-memory
 samples, the hot tail's and each series' newest (eviction by position):
 `record` decides which events a command produces, `apply` is the only
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
+
+**Series phase (`SeriesPhase`; `ok`, `pending`, `firing`, `resolving`).**
+Where one series of a check stands in its debounce machine:
+`ok`, `pending` (above the threshold, waiting out its debounce), `firing`,
+`resolving` (back under it, waiting out its resolve debounce). The strips
+draw it: `ok` green and `firing` red, filled; `pending` and `resolving`
+hatched in their destination's hue (on its way to `firing`, to `ok`).
+Spelled lowercase everywhere a reader reads it; the marble notation's
+codes (`OK`, `PEND`, `FIRE`, `RESOLV`) are shown only in a diagram's
+legend, beside their words. The finite state of the check's eFSM; its
+moves are the *transition table*'s (`TRANSITIONS`). Outward, as its
+alert sees it, a series only fires or does not: `SeriesState.firing` is
+true in `firing` and `resolving`, false in `ok` and `pending`; anything
+else about a series is asked of its phase.
+→ `facts/domain/checks/check.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md),
+[`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
+
+**Series state (`SeriesState`).** One series' place in a check's
+automaton: its *series phase*, the window of a `pending` or `resolving`
+phase (`since`, `count`) and the time of its last sample (`last_seen`,
+for `max_gap`). What a check's snapshot section holds per series, in the
+check's own codec. → [`checks/check.py`](../gregoreo/facts/domain/checks/check.py)
 
 **Shard.** One WAL and its one writer, `ingest`: the unit that orders
 facts. Every page of the shard explorer is one shard's. Today a shard is
@@ -1436,7 +1705,7 @@ lists it from below an LSN down (`timeline_html.timeline_from`), where a
 failing delivery's banner links once its row left the status page
 (`page_parts.timeline_place`), and an alert's who knows card always (a
 permalink: the log below an LSN never changes).
-→ `application/fragments.py`
+→ `query/application/fragments.py`
 
 **`ShardView`.** The shard as its audit tells it: checks by name (live,
 quarantined, dead), alert *episodes*, deliveries, problems (through
@@ -1444,13 +1713,27 @@ quarantined, dead), alert *episodes*, deliveries, problems (through
 `audit.log`. A pure fold of the audit entries applied so far: no clock, no
 file, no store, so a view followed live and one folded at a restart are
 equal. Derived and rebuilt at every start of `query`.
-→ `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+→ `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Stale older page.** An older page of the shard timeline
 (`/fragments/timeline?before=N`) whose `before` (carried as `data-before`)
 is no longer what the page's "older facts" button asks for: new rows
 trimmed the live list while it was in flight. The page drops it.
-→ `application/fragments.py` (`timeline_page`), `infrastructure/static/shard.js`
+→ `query/application/fragments.py` (`timeline_page`), `query/adapters/http/static/shard.js`
+
+**Signature (of a cause; today `Cause`, `closed_by`, the answers' string
+`cause` key; planned `cause.signature`).** One shape a fact kind's
+*cause* may take: a tag with an explicit code and a fixed list of
+*roles*, each with the kind of fact it requires. A kind declares a
+closed list of them in one table, which sits on its state machine's
+transition rows; a fact carries exactly one tag, and the tag fixes the
+count, and whether the first role is a *trigger*. The `Cause` enum
+(`sample`, `config`, `series_dropped`) and `closed_by` are today's
+signature tags, under their kept code names; the answers' string
+`cause` key carries the tag until those answers next change, when it
+becomes `cause.signature`. The page reads "closed by <signature>" from
+it either way.
+→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Single writer.** `ingest` is the only process that writes the WAL. The
 others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
@@ -1483,14 +1766,14 @@ sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.m
 its state, from its type's codec. A check with a section is restored from
 it; one without warms up from the hot tail.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
-[`snapshot.py`](../gregoreo/domain/snapshot.py)
+[`snapshot.py`](../gregoreo/facts/domain/snapshot.py)
 
 **Source form (of a check definition, planned).** What the config
 compiler's front end hands on: a JSON text whose value is a definition,
 with nothing left out, in any spelling. The compiler changes spelling
 only (whitespace, the order of members, the token of a float, string
 escapes) to make the canonical bytes; it never repairs a value.
-→ [docs/check-language.md](check-language.md), Section 7.6;
+→ [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 7.6;
 [ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Spawn pool (`spawn_pool`).** The compactor's default executor: one worker
@@ -1509,8 +1792,8 @@ evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-com
 at first glance (the status page: is anything wrong, and does anyone know?;
 a check's: how is it behaving?; an alert's: why, and who knows?), problems
 first with their impact, every state a colour, an icon and a word, every
-time with its clock. → `application/fragments.py`, `application/pages.py`,
-`application/alert_page.py`,
+time with its clock. → `query/application/fragments.py`, `query/application/pages.py`,
+`query/application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Status card (`alert_cards.status`, `data-card="status"`).** The alert page's
@@ -1519,7 +1802,7 @@ cards (why, status, who knows). Headed "current status" while the episode
 is open (how long it has fired so far), and "status" once it is closed
 (when, how long it lasted, and the closing's evidence line): its state
 will not change again.
-→ `application/alert_cards.py`
+→ `query/application/alert_cards.py`
 
 **Status page (`fragments.status_page`).** (named Shard page until
 2026-12-15) The explorer's page: open alerts, problems, checks by section,
@@ -1530,12 +1813,12 @@ new timeline rows prepended. The live timeline holds the newest
 `PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>-<index>`), the rows it pushes
 out. Rendered at a position its stream starts from (`/events?after=`); its
 own script (`static/shard.js`) moves that URL to each event's id. The
-header counts the open problems. → `application/fragments.py`
+header counts the open problems. → `query/application/fragments.py`
 
 **Stream (of the check language, planned).** What an operator produces:
 updates `(key, time, value or none)`, with a key schema and a *clock*.
 Not the `.col` *stream* below, which is a storage term.
-→ [docs/check-language.md](check-language.md), Section 4.5
+→ [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.5
 
 **Stream (`COL_RECORDS`, `COL_FRAME`).** The `.col`'s non-sample parts, each
 one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
@@ -1549,8 +1832,8 @@ what lies on the data's axes (rects, lines, the series); every word, icon
 and dot, and whatever is hatched, is in the outer SVG, at the page's size,
 its x a share (%) of the width (an icon's plus an offset in px, so its
 centre stays on its fact). A wider screen draws the picture wider, never
-taller. → `application/svg_parts.py`,
-[gotcha](gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
+taller. → `query/application/svg_parts.py`,
+[gotcha](../gregoreo/query/docs/gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
 
 **Tenant.** One log, one config, one TTL: a data directory and the config
 repo that goes with it. One `ingest` per tenant. Two retention policies
@@ -1565,7 +1848,7 @@ tenant chosen at ingestion by an HTTP path or a header such as
 **Tenant time (planned).** How far a tenant's clock has reached, by facts
 only: data time moves with a *watermark*, wall time with a *wall-clock
 tick*; a sample moves neither. Its rise (time advance) is how an operator
-learns that time passed with no data. → [docs/check-language.md](check-language.md), Section 5.3
+learns that time passed with no data. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5.3
 
 **Tentative decision.** A *decision* a *check batch* returns for a sample
 not yet durable, so it can be written in the same record as its sample.
@@ -1573,7 +1856,7 @@ After the record is durable, `apply` decides the same one again and
 changes the check, and the *decision ledger* holds the two to each other;
 a refused sample's tentative decisions are taken back with `undo`, and a
 discarded batch leaves nothing behind. *Deciding* asks each check for them.
-→ [`checks/batch.py`](../gregoreo/domain/checks/batch.py)
+→ [`checks/batch.py`](../gregoreo/facts/domain/checks/batch.py)
 
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`
@@ -1585,16 +1868,16 @@ holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-re
 
 **Time strip (`strips.episode_strip`).** An episode's lanes
 under its chart, on the chart's data-time axis: versions (neutral hues,
-hatched when the definition is not recorded), state (OK green, FIRING red,
-FROZEN yellow; PENDING and RESOLVING hatched once their facts exist), and
+hatched when the definition is not recorded), state (ok green, firing red,
+quarantined yellow; pending and resolving hatched once their facts exist), and
 events, each the sprite's icon for its kind (*placed* ones over a dashed
 tick). No legend: each segment and each event icon is an image of its own
 (`role="img"`) whose title names its state or its fact. A check's
 *history strip* is by LSN instead. Never colour alone: every segment carries a title with
 its state, its LSN and its clock, and a word or a glyph where one fits; a
 narrower segment, and every row strip's column, says its state in its title
-(a row strip's also in its height). → `application/strips.py`,
-`application/row_strips.py`
+(a row strip's also in its height). → `query/application/strips.py`,
+`query/application/row_strips.py`
 
 **Time-lapse (test).** A scenario test that drives a store through
 simulated days on a fake clock (scrapes, rolls, compactions, retention,
@@ -1614,21 +1897,29 @@ after `RETRY_AFTER_S`. → [ADR 0040](adr/0040-compacted-segments.md)
 **Too old (`TooOld`).** A sample older than its tenant's TTL: refused at
 admission, since retention would delete it right away.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md),
-[`domain/series.py`](../gregoreo/domain/series.py)
+[`facts/domain/series.py`](../gregoreo/facts/domain/series.py)
 
 **Torn tail vs corruption.** A torn tail is a last record cut short by a
 crash mid-write: recovery cuts it off, since it was never acknowledged.
 Anything else that doesn't read as valid records is corruption: recovery
-refuses (`WalCorrupted`, exit 65) and changes nothing.
+refuses (`WALCorrupted`, exit 65) and changes nothing.
 → [ADR 0003](adr/0003-sync-every-record-and-torn-tail-recovery.md)
 
 **Transition table (`phases.TRANSITIONS`, `edge_of`).** The one place the
-threshold phase machine's rule lives: 13 rows keyed (before, after, cause),
+series phase machine's rule lives: 13 rows keyed (before, after, cause),
 10 caused by a sample and 3 by a dropped series, each naming its *phase
 edge*. `edge_of(before, after, cause)` looks a move up and raises an
 *illegal transition* for anything else. Not the *second look*'s
 `TRANSITIONS`, the follower machine's own table in `query`.
-→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+→ [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
+
+**Trigger (of a cause).** The first *role* of a derived fact's *cause*:
+the fact whose application produced the effect, always in the same
+record as it. A reported fact, submitted through the ingest port, has
+none: it is itself the fact applied. Its encoding is `BACK` (u16), and
+`Recorded.cause` is its LSN, both under their kept names. Not
+compaction's trigger (a batch's end, a job's end or `ingest`'s start,
+when the compactor looks for a segment to build). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **TTL (`Retention.ttl_ms`).** How long a tenant keeps its data, 15 days by
 default (`"retention"` in `tenant.json`). Samples older than the wall clock
@@ -1644,8 +1935,9 @@ and checks its frames, CRCs and header; its physical hash and chain are
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
 a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
 reads every retained segment as a full read, read-only, beside `ingest`.
+Its code is the read-only tool `gregoreo/verify/`.
 `verify_log(medium, config)` returns `VerifyReport(segments, start, end,
-sections_restored)` or raises `WalCorrupted` naming the segment and the
+sections_restored)` or raises `WALCorrupted` naming the segment and the
 check. A segment that goes after the pass opened it (`TenantLog.gone`) is
 accepted when the manifest, read again, says a fact deleted or retired
 it, without reading again; a pass the log moved under in another way is
@@ -1682,7 +1974,10 @@ acknowledged in 15 min") is a check over delivery facts timed by these
 ticks, never by a timer, so it replays and backtests like any decision.
 Not the *watermark*: a tick measures how much time has passed for people,
 the watermark how much data has arrived; a silent tenant still gets
-ticks. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 5: wall-clock ticks"
+ticks. A tick is a data event (`DATA_EVENTS`), not audited: an effect
+it triggers carries its time T in its own audit entry.
+→ [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 5: wall-clock ticks";
+[ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Watermark (planned).** A fact in the log that says a tenant's data time
 has reached T, so no samples older than T minus the allowed lateness are
@@ -1697,37 +1992,37 @@ people (escalation). Today there is none: samples must arrive in strict
 order per series (vmagent with `-remoteWrite.queues=1`). Its own ADR is
 planned. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 4: the watermark"
 
-**Window (`Window`).** A running debounce window of a PENDING or RESOLVING
+**Window (`Window`).** A running debounce window of a pending or resolving
 series: `since`, the data time of its first sample, and `count`, the samples
 in it, at least 1 (a window opens with its first sample, so an empty one is
-refused). OK and FIRING have none. See *debounce*.
-→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+refused). ok and firing have none. See *debounce*.
+→ [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
 **Window (of an operator, planned).** The points an operator keeps per
 key: the last `n` samples, or the points of the last `d` of data time
 (at most `max_samples` of them, so the state bound is known at load). The
 same two forms as a debounce, whose window is `Window` in the code.
-→ [docs/check-language.md](check-language.md), Section 5.5
+→ [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5.5
 
 **Window rule (`phases.check_window`).** Which *window* a *phase edge*
-records: none only for a `DROPPED` out of FIRING, every other edge one;
+records: none only for a `DROPPED` out of firing, every other edge one;
 an edge that opens a window (`PENDING_ENTERED`, `RESOLVING_ENTERED`,
 `WINDOW_RESTARTED`) with a count of 1. Next to `edge_of`, the other half
 of what makes a phase change possible; `SeriesPhaseChanged` and
 `PhaseEntry` both call it, so the rule lives in one place.
-→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+→ [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
 **Wire primitives (`wire`).** The log's one string format (u16 length,
 UTF-8: `_encode_str`, `_decode_str`), its one labels format (`encode_labels`,
 `decode_labels`) and the codes of the entries in an EVENTS record
 (`EntryType`). A leaf module every codec imports, so the log's codec and the
 decision codec do not import each other; `event_log` re-exports them.
-→ [`infrastructure/wire.py`](../gregoreo/infrastructure/wire.py)
+→ [`facts/infrastructure/wire.py`](../gregoreo/facts/infrastructure/wire.py)
 
 **Writer thread.** The one thread that calls the store: it merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between
 them. Only it changes the medium. → [ADR 0033](adr/0033-remote-write-ingestion.md),
-[`writer.py`](../gregoreo/infrastructure/writer.py)
+[`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
 
 **Zone toggle (`page_parts.ZONE_TOGGLE`, `static/zone.js`).** The `local |
 UTC` pair of buttons at the end of every page's header bar: which zone the

@@ -18,10 +18,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Labels,
     OutOfOrderSample,
     RetentionForced,
@@ -30,14 +27,16 @@ from gregoreo.domain import (
     SampleConflict,
     SeriesDefined,
     SeriesId,
-    SeriesRegistry,
-    UnknownSeries,
 )
-from gregoreo.domain.checks.base import MalformedState
-from gregoreo.domain.snapshot import Snapshot
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.snapshot import Snapshot
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from tests.test_manifest import _head
 from tests.test_snapshots import _files
 
@@ -559,7 +558,7 @@ def test_a_newest_sample_of_an_undefined_series_is_corruption():
         _store(m)
     # ...and opening a store reports it as a damaged log, changing nothing.
     before = _files(m)
-    with pytest.raises(WalCorrupted, match="newest samples: .*undefined series 99"):
+    with pytest.raises(WALCorrupted, match="newest samples: .*undefined series 99"):
         open_memory_store(m, [], segment_size=32)
     assert _files(m) == before
 

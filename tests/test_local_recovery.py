@@ -25,24 +25,25 @@ from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
-from gregoreo import open_tenant_store, verify_log
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Config, Retention
-from gregoreo.domain import Labels, Sample, SeriesDefined
-from gregoreo.domain.checks import Duration, ThresholdCheck
-from gregoreo.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
-from gregoreo.infrastructure import compacted, snapshot_codec
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.domain import Labels, Sample, SeriesDefined
+from gregoreo.facts.domain.checks import Check, Duration
+from gregoreo.facts.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
     compacted_name,
     segment_name,
 )
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.verify import verify_log
 from tests.stores import (
     compact_inline,
     copied,
@@ -255,7 +256,7 @@ def test_start_reads_constant_in_the_ttl():
 
 def _refused(m: MemoryMedium, match: str) -> None:
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         open_tenant_store(m, _config(), _down(), Clock())
     assert _files(m) == before
 
@@ -465,7 +466,7 @@ def test_an_older_segment_of_another_log_is_found_by_its_first_reader():
     before = _files(m)
     store = _store(m)
     try:
-        with pytest.raises(WalCorrupted, match=f"segment {start} belongs to another log"):
+        with pytest.raises(WALCorrupted, match=f"segment {start} belongs to another log"):
             list(store.read_series({}, -(2**62), 2**62))
     finally:
         store.close()
@@ -489,7 +490,7 @@ def test_a_damaged_older_segment_is_found_by_its_first_reader(tmp_path):
     path.write_bytes(data)
     store = open_disk_store(tmp_path, segment_size=256)
     try:
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             store.read_series({}, 0, 2**62)
     finally:
         store.close()
@@ -506,7 +507,7 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone(
     m._files[name] = copied(other.m)._files[name]
     open_tenant_store(copied(m), _config(), _down(), Clock()).close()
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=f"segment {base.older[2]} does not follow"):
+    with pytest.raises(WALCorrupted, match=f"segment {base.older[2]} does not follow"):
         verify_log(m, None)
     assert _files(m) == before
 
@@ -741,7 +742,7 @@ HOSTS = ("a", "b", "c")
 VALUES = (0.0, 0.25, 1.0)
 
 
-class Poisoned(ThresholdCheck):
+class Poisoned(Check):
     """A check with a bug: it raises on one value, so it is quarantined there."""
 
     def __init__(self, poison: float) -> None:
@@ -754,15 +755,15 @@ class Poisoned(ThresholdCheck):
         return super().evaluate(current, sample)
 
 
-def _hot() -> ThresholdCheck:
-    return ThresholdCheck("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))
+def _hot() -> Check:
+    return Check("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))
 
 
 # The check sets a `config` step moves between: none, one, one more.
 CHECK_SETS = (
     lambda: [],
     lambda: [_hot()],
-    lambda: [_hot(), ThresholdCheck("warm", CPU, threshold=0.2)],
+    lambda: [_hot(), Check("warm", CPU, threshold=0.2)],
 )
 
 

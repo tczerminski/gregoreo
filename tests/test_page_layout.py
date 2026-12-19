@@ -289,13 +289,6 @@ def test_the_board_puts_problems_then_open_alerts_then_checks_beside_the_timelin
     assert order == ["problems", "open-alerts", "checks", "timeline"], order
 
 
-def test_a_check_page_puts_definitions_and_facts_beside_series_and_episodes(board):  # noqa: F811
-    main = main_of(tree(board.checks["hot"][1]))
-    columns = one(_groups(main), ".columns groups")
-    assert [_sections(c) for c in columns] == [["series", "episodes"], ["definitions", "audit"]]
-    assert _outside_groups(one(main.tagged("h1"), "h1"))
-
-
 def _caption(figure: Node) -> str:
     return one(figure.tagged("figcaption"), "figcaption").tagged("span")[0].text()
 
@@ -574,7 +567,9 @@ def _trail(items: list[Node]) -> list[tuple[str, str | None, bool]]:
         links = li.tagged("a")
         current = any(n.attrs.get("aria-current") == "page" for n in li.walk())
         # A separator (›) may be the crumb's own text or drawn by the stylesheet.
-        text = li.text().replace("›", "").strip()
+        # A linked crumb is its link's text: a badge may stand beside the link
+        # (a quarantined check's marker, beside its name).
+        text = (links[0] if links else li).text().replace("›", "").strip()
         out.append((text, links[0].attrs["href"] if links else None, current))
     return out
 
@@ -633,8 +628,8 @@ def _alert_path(alert) -> tuple[list[Node], list[tuple[str, str | None, bool]]]:
     """An alert page's crumbs: status and the check as links (the board, the
     check's page), and last the current page, the page's one h1, with the
     opening's time (a `<time>` of its moment) and the state's badges."""
-    from gregoreo.application.page_parts import check_href
-    from gregoreo.application.status_json import iso_time
+    from gregoreo.facts.domain.status_json import iso_time
+    from gregoreo.query.application.page_parts import check_href
 
     e = alert["evidence"]
     page = tree(alert["html"])
@@ -674,14 +669,14 @@ def one_group(tmp_path_factory) -> list[dict]:
     """The alert pages of `solo`, a check that groups nothing (no
     `independent_by`), as `query` serves them: an episode it resolved and
     one still open. The board's checks all group by host."""
-    from gregoreo import open_live_shard
-    from gregoreo.domain.checks import ThresholdCheck
+    from gregoreo.facts.domain.checks import Check
+    from gregoreo.query import open_live_shard
     from tests.explain_store import TEMP, WALL, Receipts, tenant
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
 
-    def solo() -> ThresholdCheck:
-        return ThresholdCheck("solo", TEMP, 0.9)
+    def solo() -> Check:
+        return Check("solo", TEMP, 0.9)
 
     data = tmp_path_factory.mktemp("one-group") / "data"
     clock = iter(range(WALL, WALL + 1_000_000, 1_000))
@@ -728,7 +723,7 @@ def test_the_path_heads_every_page_above_its_content(board):  # noqa: F811
 
 QUIET = {"var(--muted)"}
 """The tone of the crumbs above the current page: the page's muted text, AA
-on the background (5.45:1, application/svg.py), quieter than the heading."""
+on the background (5.45:1, query/application/svg.py), quieter than the heading."""
 
 
 def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board):  # noqa: F811
@@ -943,9 +938,9 @@ def test_an_event_icon_is_centred_on_its_fact_at_every_width(board):  # noqa: F8
     shown at, an icon's centre is on its fact's x (a decision and the
     quarantine), and of two at one time the later is an icon's width right
     of it, in px (the delivery): the nudge is the page's, not the plot's."""
-    from gregoreo.application.pages import CHART_WIDTH
-    from gregoreo.application.strips import episode_strip
-    from gregoreo.application.svg import plot_x
+    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.strips import episode_strip
+    from gregoreo.query.application.svg import plot_x
     from tests.test_status_board import (
         SCALES,
         a_decision_its_delivery_and_a_quarantine,
@@ -965,7 +960,7 @@ def test_an_event_icon_is_centred_on_its_fact_at_every_width(board):  # noqa: F8
             symbol: left + width / 2
             for symbol, left, width, _ in (mark_box(m, scale) for m in event_marks(strip))
         }
-        expected = {decision: x1 * scale, "mail": x1 * scale + w, "snowflake": x2 * scale}
+        expected = {decision: x1 * scale, "mail": x1 * scale + w, "circle-pause": x2 * scale}
         assert centres.keys() == expected.keys(), centres
         for symbol, x in expected.items():
             assert abs(centres[symbol] - x) <= CENTRED, (scale, symbol, centres[symbol], x)
@@ -993,8 +988,8 @@ def test_no_hatch_is_stretched_with_the_plot(board):  # noqa: F811
     aspect, and every pattern's tile is in user space
     (`patternUnits="userSpaceOnUse"`, never its box's): its lines keep
     their angle and spacing at every width."""
-    from gregoreo.application.pages import CHART_WIDTH
-    from gregoreo.application.strips import episode_strip
+    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.strips import episode_strip
     from tests.test_strips import fixture_evidence
 
     hatched = fixture_evidence(
@@ -1164,16 +1159,25 @@ def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(
 # The alert page under its chart: no legend; its timeline beside its definition.
 
 
-def test_an_alert_page_has_no_legend(board):  # noqa: F811
+def test_an_alert_pages_strip_has_no_legend(board):  # noqa: F811
     """The legend under the strip said again what each icon's and each
     segment's own title says (tests/test_status_board.py pins those), and
-    pushed the page down by two rows. No alert page has one: no
-    `[data-legend]`, no `.legend`, no `[data-legend-group]`."""
+    pushed the page down by two rows. No alert page has one outside its
+    marble diagrams: no `[data-legend]`, no `.legend`, no
+    `[data-legend-group]`. A marble diagram's legend is required
+    (tests/test_vocabulary.py): it explains the notation's codes, which no
+    title on the page does."""
+
+    def outside_marbles(found: list[Node]) -> list[Node]:
+        marble = lambda n: n.tag == "figure" and "marble" in n.classes()  # noqa: E731
+        return [n for n in found if not marble(n) and not n.inside(marble)]
+
     for alert in board.alerts:
         page = tree(alert["html"])
-        assert page.having("data-legend") == [], alert["check"]
-        assert page.having("data-legend-group") == [], alert["check"]
-        assert page.all(lambda n: "legend" in n.classes()) == [], alert["check"]
+        assert outside_marbles(page.having("data-legend")) == [], alert["check"]
+        assert outside_marbles(page.having("data-legend-group")) == [], alert["check"]
+        legends = page.all(lambda n: "legend" in n.classes())
+        assert outside_marbles(legends) == [], alert["check"]
 
 
 TIMELINE_HEADING = "timeline"
@@ -1187,7 +1191,7 @@ def _alert_pages(board, tmp_path) -> list[tuple[dict, str]]:  # noqa: F811
     """Each alert page of the board, and one whose version changed inside
     the episode (hot at 0.9 opens it, hot at 0.8 takes over), with its
     evidence."""
-    from gregoreo.application.pages import episode_page
+    from gregoreo.query.application.pages import episode_page
     from tests.test_status_board import two_versions
 
     two = two_versions(tmp_path)

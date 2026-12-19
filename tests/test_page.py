@@ -11,12 +11,12 @@ import urllib.parse
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_live_shard
-from gregoreo.application.fragments import PAGE_ROWS, page_renderers
-from gregoreo.application.live_shard import START, UNKNOWN, Event, event_id, parse_event_id
-from gregoreo.infrastructure import static_files
-from gregoreo.infrastructure.query_http import ASSETS, Stream, respond
-from gregoreo.infrastructure.static_files import COPIED, DIRECTORY, FILES, VENDORED
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.http import static_files
+from gregoreo.query.adapters.http.query_http import ASSETS, Stream, respond
+from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, FILES, VENDORED
+from gregoreo.query.application.fragments import PAGE_ROWS, page_renderers
+from gregoreo.query.application.live_shard import START, UNKNOWN, Event, event_id, parse_event_id
 from tests.board_tools import charts, series_lines, tree, view_box
 from tests.explain_store import WALL, A, B, Receipts, hot
 from tests.page_tools import (
@@ -63,7 +63,7 @@ def test_the_vendored_files_are_the_pinned_releases():
 def test_the_logo_files_are_copies_of_the_projects_own(tmp_path):
     """Copied from docs/assets, never redrawn: both the copy and its source hash
     to the one sha256 in static_files.COPIED."""
-    root = DIRECTORY.parents[2]
+    root = DIRECTORY.parents[4]
     assert {c.name for c in COPIED} == {"favicon.svg", "favicon.ico", "mark-dark.svg"}
     for copied in COPIED:
         for path in (DIRECTORY / copied.name, root / copied.source):
@@ -247,10 +247,10 @@ def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path):
     data = tmp_path / "data"
     name = "a/b ?%&+ż<x>"
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        from gregoreo.domain.checks import ThresholdCheck
+        from gregoreo.facts.domain.checks import Check
         from tests.explain_store import TEMP
 
-        store.subscribe(ThresholdCheck(name, TEMP, 0.9))
+        store.subscribe(Check(name, TEMP, 0.9))
         store.append(A, 1_000, 0.95)
     with open_live_shard(data, None) as live:
         live.tick()
@@ -457,10 +457,10 @@ def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path):
 def test_a_check_named_dot_dot_has_reachable_pages(tmp_path):
     """A browser resolves `/checks/..` to `/`: such a name is linked by query."""
     data = tmp_path / "data"
-    from gregoreo.domain.checks import ThresholdCheck
+    from gregoreo.facts.domain.checks import Check
     from tests.explain_store import TEMP
 
-    dots = ThresholdCheck("..", TEMP, 0.9, independent_by=["host"])
+    dots = Check("..", TEMP, 0.9, independent_by=["host"])
     with open_disk_store(data, [dots], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
     with open_live_shard(data, None) as live:

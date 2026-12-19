@@ -49,7 +49,7 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 | Suite | In the container (`gates`, `dev`) | CI |
 | --- | --- | --- |
 | The gates: `pytest` with and without the fuzzer, `ruff` | yes, `gates` | `test` job, same image |
-| `-m process` | yes, `dev` | `test` job, same image |
+| `-m process`, the end-to-end test of `ingest`, `query` and `deliver` included | yes, `dev` | `test` job, same image |
 | The deep profile | yes, `dev` | nightly, `deep`, same image |
 | `-m timelapse` | yes, `dev` | nightly, `timelapse`, same image |
 | `-m js` | no: the image has no node and no Chrome | `js` job, runner's CPython |
@@ -90,7 +90,7 @@ speed later ([ADR 0022](adr/0022-python-prototype-correctness-first-rust-later.m
 - **Every decoder fuzzed.** Each decoder of bytes from disk or from the
   network (snappy, protobuf, zstd) has a Hypothesis test: any bytes,
   damaged or random, give either exactly what was written (it re-encodes to
-  the same bytes) or `WalCorrupted`, never another exception. The first run
+  the same bytes) or `WALCorrupted`, never another exception. The first run
   found two real bugs.
 - **A power cut at every system call.** On disk, every system call goes
   through an injectable `FileOps`. A model of it with a page cache for file
@@ -174,10 +174,14 @@ or harness, or the corpora
 
 Four more markers are left out of the plain run too:
 
-- `process` starts and `kill -9`s real `python -m gregoreo ingest`
-  processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it,
-  in the gates' image.
-- `js` runs the status page's script (`gregoreo/infrastructure/static/shard.js`)
+- `process` starts and kills real `python -m gregoreo` processes:
+  `ingest`, `query` and `deliver` (about 30 s):
+  `uv run pytest -m process --no-cov`. CI runs it, in the gates' image.
+  Its end-to-end test (`tests/test_end_to_end.py`) runs all three on one
+  host: samples enter `ingest` by remote write, `query` shows the alert,
+  and `deliver`'s journal is read back, also after a restart and after a
+  torn last line.
+- `js` runs the status page's script (`gregoreo/query/adapters/http/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about
   1 s): `uv run pytest -m js --no-cov`. Skipped without `node`, so a
@@ -219,7 +223,7 @@ change ([`bench.yml`](../.github/workflows/bench.yml), ADR
 
 `bench/` compares checks evaluated in the write path (push) with a
 Prometheus-like evaluator that polls the store every T seconds (poll). Both
-run the same `ThresholdCheck` over the same seeded data; only the
+run the same `Check` over the same seeded data; only the
 evaluation model differs (ADR [0012](adr/0012-benchmark-methodology.md)).
 
 ```sh

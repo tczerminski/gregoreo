@@ -192,7 +192,7 @@ this change are not directly comparable (ADR 0014's note of 2026-12-13).
 
 ### The phase machine is drawn as marble diagrams, and a test runs them
 
-The one phase machine is explained in [docs/checks.md](../checks.md) by
+The one phase machine is explained in [docs/checks.md](../../gregoreo/facts/docs/checks.md) by
 pictures, not prose, and each picture is executed. A diagram is a fenced
 block with the language `marble`: one row per line, one column per sample.
 

@@ -1,0 +1,482 @@
+/* The shard explorer, a status board: dark, dense, monospace; colour carries
+   state, and every state also carries an icon and a word
+   (gregoreo/query/application/svg_parts.py has the palette and its contrast
+   ratios). No inline styles anywhere: the page's CSP allows this file only.
+
+   The palette is gregoreo/query/application/svg_parts.py's, token for
+   token: `--link` is LINK there, with the same value, and
+   tests/test_palette.py holds the two equal. Its values are derived in OKLCH, not picked (svg_parts.py shows
+   each token's lightness, chroma and hue; docs/adr/0061). A state is
+   filled where it is settled (ok, firing, quarantined), hatched where it
+   is on its way (pending, resolving: the hatch in its destination's hue),
+   and a muted outline where it is past (a closed episode).
+
+   Laid out for a phone first (375 px, nothing fixed wider), and wider from
+   720 px: the rows' columns, the wide chart instead of the phone's. The page
+   is as wide as the screen, less a gutter that grows with it; its groups of
+   sections (`.columns`) and the alert page's cards flow into as many columns
+   as fit, with no breakpoint deciding how many. */
+
+:root {
+  --background: #0b1020;
+  --panel: #131a33;
+  --grid: #212a48;
+  --muted: #7988b8;
+  --text: #c7d3f5;
+  --green: #98c06d;
+  --red: #f290a0;
+  --yellow: #dda652;
+  --problem: #ee9a68;
+  --info: #8ab0fe;
+  --link: #5bbdf3;
+  --problem-ground: #2c1c13;
+  --problem-border: #623e29;
+  --quarantined-ground: #291e10;
+  --quarantined-border: #5a4320;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 12px 16px;
+  background: var(--background);
+  color: var(--text);
+  font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Underlined: the link colour alone is 1.15:1 against the text around it. */
+a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+a:hover, a:focus { text-decoration-thickness: 2px; }
+a.home { text-decoration: none; color: var(--text); display: inline-flex; gap: 6px; align-items: center; }
+a#problem-count.none { color: var(--muted); }
+a#problem-count.problem { color: var(--problem); }
+a:focus-visible, button:focus-visible, svg.chart:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+
+/* The top of a page has a hierarchy: the header bar, then the path, which is
+   the page's heading (`.crumbs`, its last crumb the h1), the largest text
+   above the content, 24 px over it. The h1 takes the path's size. Its time
+   is in the text's colour: muted, the largest text above the chart was the
+   least emphasised. Its time and its badges wrap onto a second line where
+   a phone has no room for both: kept on one, they ran 20 px past it. */
+h1 { font-size: inherit; margin: 0; display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+h1 time { color: var(--text); }
+/* A section's heading in the text's colour, a little heavier and larger:
+   muted, normal weight and 12 px, it did not stand out from the rows under
+   it on a long page of one column. A card's h2 keeps the quiet one. */
+h2 {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  margin: 16px 0 6px;
+}
+/* A headed section after the page's first opens with a rule, 32 px under
+   the one above it, on every page: with the h2's top margin alone as the
+   spacing (16 px), sections ran into each other. `flow-root` keeps a
+   section's own margins inside its box (its h2's above, its last line's
+   below), so the gap is this one margin: the status page's "no open
+   alerts" line let its 13 px bottom margin out of its section, onto the
+   16 px h2 margin in the column beside it, 29 px instead of 16. */
+main section:has(> h2) {
+  display: flow-root;
+  margin-top: 32px;
+  border-top: 1px solid var(--grid);
+}
+main > section:first-of-type { margin-top: 0; border-top: 0; }
+
+/* The header bar: padded above and below (`padding-block` only, so its left
+   edge stays the page's) and ruled off from it; the wordmark beside the
+   logo (28 px, page_parts.py) at 16 px, and which LSN the page is as of
+   right after it, muted: meta, not part of the name. On the right, across
+   a wide screen from the name, it was easy to miss. */
+.top {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--grid);
+}
+.home b { font-size: 16px; }
+.top .sub, #lsn { color: var(--muted); }
+.sub, .none, i { color: var(--muted); }
+/* Yellow is a quarantine only: notes are information. */
+.note { color: var(--info); }
+
+ul, ol { list-style: none; margin: 0; padding: 0; }
+/* The page is the screen's width: a cap of 1200 px left 700 px of a
+   1920 px screen empty on the right. Only past 2400 px (the @media at the
+   end) is it capped, and centred: lines that long no longer read as one. */
+pre { background: var(--panel); padding: 6px 8px; margin: 4px 0; overflow-x: auto; }
+svg { display: block; margin: 4px 0; }
+[data-hidden] { visibility: hidden; }
+
+/* Icons: Lucide's strokes, in the colour of the words beside them. */
+svg.i {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin: 0 .35em 0 0;
+  vertical-align: -0.125em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* An event mark under a strip is the same sprite symbol: drawn as an icon
+   (a bare path filled by default would be a black shape on the ground). */
+.mark use { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* State: a badge's icon and word on its colour (dark on light: AA, svg_parts.py). */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 3px;
+  color: var(--background);
+  background: var(--muted);
+  font-weight: bold;
+  white-space: nowrap;
+}
+.badge.st-ok { background: var(--green); }
+.badge.st-firing { background: var(--red); }
+.badge.st-quarantined { background: var(--yellow); }
+/* On its way: a frame of 45° stripes in the destination's hue, the word on a
+   dark chip inside it (the page's colour, as a hatched strip segment's
+   word): text laid on stripes has no contrast to speak of. The frame is
+   the border box, the chip the padding box. */
+.badge.st-pending, .badge.st-resolving { border: 3px solid transparent; padding: 0 4px; }
+.badge.st-pending {
+  color: var(--red);
+  background:
+    linear-gradient(var(--background), var(--background)) padding-box,
+    repeating-linear-gradient(45deg, var(--red) 0 2px, var(--background) 2px 4px) border-box;
+}
+.badge.st-resolving {
+  color: var(--green);
+  background:
+    linear-gradient(var(--background), var(--background)) padding-box,
+    repeating-linear-gradient(45deg, var(--green) 0 2px, var(--background) 2px 4px) border-box;
+}
+/* Past: a closed episode is no state that lasts, so it has no fill and no
+   hue, only a muted outline (green said "all is well", which a closing by a
+   removal or a dropped series is not). */
+.badge.st-closed { background: none; border: 1px solid var(--muted); color: var(--muted); padding: 0 5px; }
+.badge.st-removed, .badge.st-dead { background: var(--panel); color: var(--muted); }
+
+.g.st-firing, .g.st-pending { color: var(--red); }
+.g.st-ok, .g.st-resolving { color: var(--green); }
+.g.st-quarantined { color: var(--yellow); }
+.g.problem, svg.i.problem { color: var(--problem); }
+.g.muted { color: var(--muted); }
+
+.reader.ok { color: var(--green); }
+.reader.behind { color: var(--info); }
+.reader .problem { color: var(--problem); margin-right: 8px; }
+
+time { white-space: nowrap; color: var(--muted); }
+/* A list's pager (page_parts.py, `pager`): its parts side by side, wrapped
+   on a narrow screen, never over each other; a link with nowhere to go
+   keeps its place, muted. */
+nav.pager { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-top: 8px; }
+nav.pager [aria-disabled] { color: var(--muted); }
+/* A moment that says its day (static/zone.js, `dated`: its day is not the
+   page's) may wrap between its words: "2024-12-13 00:51:15 UTC+14:00 data"
+   is 34 characters, wider than a phone's card holds on one line. */
+time.dated { white-space: normal; }
+/* "LSN 510" is one token: a narrow card wrapped it onto two lines. */
+a.act, .card a { white-space: nowrap; }
+
+/* A group of sections that may sit side by side: as many columns as fit.
+   auto-fit, so the width decides the count (a phone one, 1440 px two), not
+   a breakpoint; a column is never narrower than 600 px, what a row of the
+   widest rows' grid needs (.rows.alerts: the floors of its five tracks,
+   10em + 8em + 8em + 8em + 8em at 13 px, and four 12 px gaps, 594 px).
+   min(100%, ...), so on a screen narrower than that the one track is the
+   box's width and never overflows a phone. */
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 600px), 1fr));
+  gap: 0 32px;
+}
+/* A grid item is as wide as its content by default (min-width: auto): a long
+   line in a <pre> would widen its column past the screen. */
+.column { min-width: 0; }
+/* The check page takes no `.columns`: its sections stand in one column at
+   every width, in the order written, as the status page's lists do. Two
+   columns (series, episodes beside definitions, facts) left about half a
+   wide screen empty beside the shorter column: 50, 49 and 49% of the
+   sections' area at 1440, 1920 and 2560 px on a 67-series check, against
+   0% in one column, for a page 5018 px tall instead of 4860 at 1440.
+   Paging (at most 50 rows a list, page_parts.py, `PAGE_ROWS`) keeps each
+   list bounded. */
+/* How long an alert fired: a line of its own under its time, unwrapped
+   (the cell is two lines, not four), except in the open alerts' since
+   column on a wide screen, which gives way to the name (below). */
+[data-span="firing"] { display: block; white-space: nowrap; }
+
+/* The banners: an open problem, its impact first. */
+#problems { display: grid; gap: 6px; margin: 8px 0; }
+.banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: baseline;
+  background: var(--problem-ground);
+  border: 1px solid var(--problem-border);
+  border-left: 4px solid var(--problem);
+  border-radius: 4px;
+  padding: 8px 12px;
+}
+.banner .what { font-weight: bold; color: var(--problem); }
+.banner .impact b { font-size: 16px; }
+.banner .err { color: var(--muted); grid-column: 1 / -1; overflow-wrap: anywhere; }
+/* On a phone the since line has its own row: beside the impact it had 79 px
+   for "since 03:12:48 UTC+01:00 wall" (198 px). */
+.banner .since { grid-column: 1 / -1; }
+.banner.quarantined {
+  background: var(--quarantined-ground);
+  border-color: var(--quarantined-border);
+  border-left-color: var(--yellow);
+}
+.banner.quarantined .what { color: var(--yellow); }
+
+/* Rows: a check, an open alert, a series, an episode. On a phone a row is
+   its name and its state, the rest below. */
+.rows .row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--grid);
+}
+.rows .row .name { overflow-wrap: anywhere; }
+/* A check's quarantined marker follows its name with no space between
+   them (the open alert's name cell, the alert page's crumb to its check):
+   flush, the name's last letter touched the marker. 8 px, the crumbs' own
+   gap, keeps the two apart; a marker wrapped to the next line keeps it as
+   an indent. */
+.rows.alerts .name .badge, .crumbs a + .badge { margin-left: 8px; }
+.rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
+.rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: 1 / -1; }
+.rows .row .history svg { margin: 0; }
+/* An episode starts with its state: on a phone the badge takes its own
+   width and the name the rest, so a long name wraps instead of squeezing
+   the badge to 0 px. */
+.rows.episodes .row { grid-template-columns: auto minmax(0, 1fr); }
+/* A row's strip fills its cell, one band tall: stretched (its own
+   preserveAspectRatio), it carries no glyph to distort (row_strips.py). */
+svg.strip.lane { display: block; width: 100%; height: 16px; }
+.flap { color: var(--problem); }
+.told.yes { color: var(--green); }
+.told.no { color: var(--problem); font-weight: bold; }
+.rows .row[data-state="quarantined"] .name a { color: var(--yellow); }
+.run summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 6px 0; }
+.run .rows { padding-left: 12px; }
+
+/* The timeline: newest first, every time with its clock. */
+.facts li { padding: 3px 0; border-bottom: 1px solid var(--grid); display: flex; flex-wrap: wrap; gap: 0 10px; }
+.facts li .w { display: flex; flex-wrap: wrap; gap: 0 .5em; min-width: 0; overflow-wrap: anywhere; }
+.facts li.context { color: var(--muted); }
+.facts .run summary { color: var(--problem); }
+.facts .run .facts { padding-left: 12px; }
+
+/* The alert page. */
+/* The cards side by side as they fit (four at 1440 px, one on a phone):
+   auto-fit and min(100%, ...), as `.columns`. */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+.card { background: var(--panel); border: 1px solid var(--grid); border-radius: 4px; padding: 8px 12px; }
+.card h2 { margin: 0 0 4px; font-size: 12px; font-weight: normal; color: var(--muted); }
+.card .v { overflow-wrap: anywhere; }
+/* A bad address's echo: one unbroken value may outgrow a phone (pages.py). */
+.said { overflow-wrap: anywhere; }
+.card .v.no { color: var(--problem); font-weight: bold; }
+/* Two layouts of one picture (a chart, its strip, a marble diagram): the
+   phone's drawn for 343 px, its text 11 px; the wide one from 720 px. */
+.wide { display: none; }
+/* The alert page's hatches (alert_page.py, `_strips`): out of the flow, no box. */
+svg.hatches { position: absolute; }
+svg.chart:not([data-active]) .readout { display: none; }
+/* A finger dragged across the chart reads its line (static/chart.js); up
+   and down it still scrolls the page. */
+svg.chart { touch-action: pan-y; }
+/* A chart's or a strip's plot is stretched across its box
+   (gregoreo/query/application/svg_parts.py, "A picture at the page's size"); its lines keep the width they say
+   instead of widening with the stretch. */
+svg.chart svg *, svg.strip svg * { vector-effect: non-scaling-stroke; }
+figure.marble { margin: 8px 0; }
+figure.marble figcaption { display: flex; gap: 12px; align-items: center; color: var(--muted); }
+/* At its own width (its FONT at the page's 13 px), never wider than its box. */
+.marble.wide svg.marbles { max-width: 100%; height: auto; }
+/* A diagram's legend: each phase code it uses and its domain word
+   (marbles.py, `legend`), on one line where it fits. */
+figure.marble .legend { display: flex; flex-wrap: wrap; gap: 0 16px; color: var(--muted); }
+figure.marble .legend code { color: var(--text); }
+#definitions summary { cursor: pointer; }
+/* The path, "status › check › group › opening", is the page's heading: one
+   line at heading size, its last crumb the h1. Its size is fluid, 16 px on
+   a 320 px phone up to 22 px from about 1440 px (`clamp()`, no step at a
+   breakpoint): at 22 px a phone's path took three lines and 99 px before
+   any content. The crumbs above the current page are muted (quieter than
+   it, and still underlined: a link is never told by colour alone), each a
+   target of at least 24 px (WCAG 2.2, target size); the separator is drawn
+   here, so it is no crumb's text. The path wraps between crumbs, never
+   inside one; a crumb is never wider than its line, and a group too long
+   for a line (a hostile 200-character label) is cut short, whole in its
+   title, with room left for the separator before it (see the h1's cap). */
+nav[aria-label="breadcrumb"] { margin: 8px 0 24px; }
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  font-size: clamp(16px, 0.75rem + 1.2vw, 22px);
+}
+.crumbs li { white-space: nowrap; max-width: 100%; }
+.crumbs li + li::before { content: "›"; color: var(--muted); margin-right: 8px; }
+.crumbs a { color: var(--muted); display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; }
+.crumbs .group { display: inline-block; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+/* The h1, the last crumb, is a shrink-to-fit box (inline-flex): where its
+   content does not fit, a browser makes it as wide as its crumb, though it
+   starts after the separator, so it ran 17.6 px past a 320 px phone. The
+   group, cut with an ellipsis, has the same box. Each is capped at its
+   crumb less the separator, so the h1's time and badges wrap inside it and
+   a long group is cut; only after a separator, as a lone h1 ("status") has
+   none to leave room for, and a cap there cut its own text.
+   The cap leaves exactly the separator: its 8 px margin and its "›". The
+   page's font is monospace (ui-monospace, Menlo, Consolas, monospace), so
+   "›" is one advance, which is what 1ch measures (the advance of "0"), in
+   whichever font of the stack is used. The crumb's own width is the
+   separator plus its content (a percentage max-width is ignored when a
+   box sizes to its content), so where the line has room the cap equals the
+   content: no slack either way. A cap of any other size breaks one side:
+   2ch cut "host=e" to "host…" and wrapped a check's badge under its name
+   on a 1440 px screen; 0.6em matched macOS' monospace "›" (0.602em) but
+   wrapped the path in Consolas (0.55em); no cap ran past a 320 px phone. */
+.crumbs li + li h1, .crumbs li + li .group { max-width: calc(100% - 1ch - 8px); }
+/* A pointer target: at least 24 px high (WCAG 2.2, target size). */
+summary { min-height: 24px; }
+
+button {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--grid);
+  padding: 4px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Motion: only what a delta changed, never on load, never looping.
+
+   - A row a delta changed flashes once (shard.js marks it for a moment).
+   - A keyed row moves from its old place to its new one: shard.js names it
+     (view-transition-name, from its data-key), and htmx runs a board
+     delta as a view transition. The page itself (the root) neither fades
+     nor cross-fades: on load, and on every delta, only named rows move.
+   - A banner that opens slides in; one that closes collapses out.
+   - Where a link lands flashes once, the one flash a load may run: the
+     reader asked for that row by following the link. */
+@keyframes changed {
+  from { background: var(--grid); }
+  to { background: transparent; }
+}
+[data-changed] { animation: changed 1.2s ease-out; }
+/* Where a link lands (#problems, a fact's row): outlined, and flashed once as
+   a changed row is, so a reader sees which row the link meant; the outline
+   stays, the flash goes under reduced motion (the block below). It stops
+   48 px below the top, never under the header's line when scrolled to. */
+:target {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+  animation: changed 1.2s ease-out;
+  scroll-margin-top: 48px;
+}
+::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+.banner { view-transition-class: banner; }
+::view-transition-new(*.banner):only-child { animation: slide-in .25s ease-out both; }
+::view-transition-old(*.banner):only-child { animation: collapse-out .2s ease-in both; }
+@keyframes slide-in { from { opacity: 0; transform: translateY(-8px); } }
+@keyframes collapse-out { to { opacity: 0; transform: scaleY(0); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* A wide screen's own layout. */
+@media (min-width: 720px) {
+  /* 24 px at 720 px, then 2.5 % of the screen: 48 px at 1920 px and wider. */
+  body { padding: 14px clamp(24px, 2.5vw, 48px); }
+  .rows.checks .row { grid-template-columns: minmax(0, 14em) 10em minmax(0, 1fr) 10em; }
+  /* The open alerts, the series and the episodes: each list is one grid
+     and its rows take its columns (subgrid), so a column holding variable text (a state
+     badge, a time with its zone, a duration) is as wide as its widest cell
+     (max-content) and still lines up across the rows. Fixed em widths ran
+     over: "10m 30s data" past 8em, "02:12:48 UTC+01:00 data" past 130 px,
+     "firing 6m 30s data so far not sent ✗" past 10em. Aligned columns
+     matter most for the series: their strips share one time axis, so
+     every strip must start at one x. An alert's since cell holds "firing
+     400d 0h data so far", which outgrew a fixed 10em and ran over "sent
+     ✓"; sized per row, it started the cells after it at another x. */
+  /* The open alerts' name has a floor of 10em: as the list's widest since
+     ("firing 400d 0h data so far", 221 px) took its max-content in a
+     668 px card, the name's minmax(0, 1fr) was left 9 px and broke one
+     character a line. The room comes from the cells that can give it: the
+     value shrinks to 8em, and the since, at least 8em, takes its one-line
+     width only where the row has it, else its time and its duration wrap
+     (white-space normal below). The cost: where the row is too narrow for
+     the since's one line, a long duration reads on two or three lines, not one; a name, the row's
+     subject, stays readable instead. */
+  .rows.alerts, .rows.series, .rows.episodes { display: grid; column-gap: 12px; }
+  /* The since takes its one-line width where the row has it: the open
+     alerts span the page's width (fragments.py, `status_page`). */
+  .rows.alerts { grid-template-columns: minmax(10em, 1fr) 8em minmax(8em, max-content) minmax(8em, max-content) 8em; }
+  .rows.alerts .since time, .rows.alerts .since [data-span="firing"] { white-space: normal; }
+  .rows.series { grid-template-columns: minmax(0, 14em) max-content max-content max-content minmax(0, 1fr); }
+  /* A run's own episodes sit in its <details>, outside the list's grid:
+     there each row sizes its own columns, from the list's one track list.
+     An episode's time and how long it lasted share one column, the time
+     above: side by side, a dated time ("2024-12-13 00:52:30 UTC+14:00
+     data") and "firing 400d 0h data so far not sent ✗" left the name
+     35 px of a 668 px column, a few characters a line. Each is as wide as
+     its text (start), so neither column is wider than its widest cell. */
+  .rows.episodes, .rows.episodes .run .row { grid-template-columns: max-content minmax(0, 1fr) max-content; }
+  .rows.episodes .row .when, .rows.episodes .row .lasted { justify-self: start; }
+  .rows.episodes .row .lasted { grid-column: 3; }
+  .rows.alerts .row, .rows.series .row, .rows.episodes .row, .rows.episodes .run { grid-column: 1 / -1; }
+  .rows.alerts .row, .rows.series .row, .rows.episodes .row { grid-template-columns: subgrid; }
+  .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
+  .rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: auto; }
+  /* What failed keeps its words whole; a dated since ("since 2025-12-06
+     19:47:35 UTC+14:00 wall") gives way and wraps, as auto tracks may. */
+  .banner { grid-template-columns: minmax(min-content, 1fr) auto auto auto; }
+  .banner .err { grid-column: 1 / 4; }
+  .banner .since { grid-column: auto; }
+  .wide { display: block; }
+  .narrow { display: none; }
+}
+
+/* A very wide screen: past 2400 px the page stops growing, centred, the
+   header with it, so both start at one left edge. */
+@media (min-width: 2400px) {
+  main, header { max-width: 2400px; margin-inline: auto; }
+}
+
+/* The zone toggle (page_parts.py, `ZONE_TOGGLE`): at the header bar's end,
+   two 24 px targets (WCAG 2.2, target size), the chosen one filled. No
+   display of its own: the server's `hidden` must keep it hidden until
+   static/zone.js shows it. */
+.zone { margin-left: auto; }
+.zone button { min-height: 24px; min-width: 24px; padding: 2px 8px; }
+.zone button[aria-pressed="true"] { background: var(--grid); }

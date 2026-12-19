@@ -3,7 +3,7 @@ included, so a page never shows a fact as just its kind."""
 
 import re
 
-from gregoreo.application.fact_text import glyph, time_text, title, words
+from gregoreo.query.application.fact_text import glyph, time_text, title, words
 
 
 def test_a_drop_closing_names_the_series_and_why():
@@ -18,7 +18,7 @@ def test_a_drop_closing_names_the_series_and_why():
     }
     # The transition's arrow is the readout label's, `→`: one way to say it.
     assert words(row) == (
-        'cpu@v1 FIRING → OK (series_dropped): cpu{h="a"} dropped (operator: gone)'
+        'cpu@v1 firing → ok (series_dropped): cpu{h="a"} dropped (operator: gone)'
     )
     assert glyph(row) == ("○", "st-ok")
 
@@ -56,6 +56,8 @@ def test_a_delivery_sent_again_says_how_often_and_a_bare_quarantine_has_no_sampl
         "also_at": [{"offset": 9, "index": 0}],
     }
     assert words(delivery).endswith(", sent 2 times")
+    # The state as the domain spells it, as in every other place on the page.
+    assert words(delivery).startswith("firing cpu@v1 to alice via slack #ops"), words(delivery)
     quarantine = {
         "kind": "check_quarantined",
         "identity": "cpu@v1",
@@ -64,6 +66,8 @@ def test_a_delivery_sent_again_says_how_often_and_a_bare_quarantine_has_no_sampl
         "failure": None,
     }
     assert words(quarantine) == "quarantined cpu@v1 from LSN 4: E: x"
+    # Coloured as the check axis' quarantined state, by its state class.
+    assert glyph(quarantine) == ("◐", "st-quarantined")
 
 
 def test_times_and_titles_say_their_clock_or_that_there_is_none():

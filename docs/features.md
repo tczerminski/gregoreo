@@ -158,7 +158,7 @@ Limits and refusals:
   no label, a label name sent twice or no `__name__` is refused (ADR
   [0037](adr/0037-labels-normalized-at-ingest.md)).
 
-See `gregoreo.infrastructure.http_ingest.serve`.
+See `gregoreo.ingest.adapters.remote_write.http_ingest.serve`.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
@@ -260,7 +260,7 @@ decision can be reproduced by replaying the log up to that point. A new
 check type only defines its initial state and how one sample moves it.
 One type exists (ADR [0043](adr/0043-one-check-type.md)):
 
-- `ThresholdCheck` (`"type": "threshold"`) fires once the value has stayed
+- `Check` (`"type": "threshold"`) fires once the value has stayed
   above a threshold for `debounce`, and resolves once it has stayed at or
   below it for `resolve_debounce`. Each is a count of samples
   (`Samples(n)`: the n-th sample in a row, the one that opens the wait
@@ -300,7 +300,7 @@ still stores NaN samples; this only concerns checks.
 alert: it fires when its first series fires and resolves when its last
 firing series stops.
 `independent_by: ["cluster"]` makes it one alert per value of the listed
-labels. Explained with marble diagrams in [docs/checks.md](checks.md) (ADR
+labels. Explained with marble diagrams in [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md) (ADR
 [0028](adr/0028-a-check-is-one-alert.md)).
 
 **Unique check names.** Decisions identify a check by name, so a second
@@ -349,7 +349,7 @@ A quarantine is a fact in the log (`CheckQuarantined`, ADR
 [0038](adr/0038-problems-are-facts.md)) and is audited: a restart
 quarantines the check at the LSN the fact names, so even an environmental
 error (out of memory, say) that does not repeat leaves the same state. The
-check's open alerts stay open, frozen, since nothing resolved; they close
+check's open alerts stay open, quarantined, since nothing closes them; they close
 when a config drops the check. A notifier that keeps failing is a fact too
 (`DeliveryFailing`, then `DeliveryRestored`), and delivery still never
 skips. Errors in the series registry stay fatal: they mean the log itself
@@ -422,7 +422,7 @@ A duration is one number and one unit (`"90s"`, not `"1m30s"`; no days in
 a check: `"24h"`). `0`, `null` and a zero duration are refused with "omit
 it for no debounce". The old keys `for_duration` and `resolve_for`, and
 `"type": "n_of_m"`, are refused with a message naming the replacement (ADR
-[0043](adr/0043-one-check-type.md)). See `gregoreo/config.py`.
+[0043](adr/0043-one-check-type.md)). See `gregoreo/ingest/application/config.py`.
 
 ### Running `ingest`
 
@@ -508,7 +508,7 @@ an idle store keeps answering 503 until the next write: a known behaviour
         "value": 0.42
       },
       "error": "ZeroDivisionError: float division by zero",
-      "impact": "the check is blind; 2 open alerts frozen",
+      "impact": "the check is blind; 2 open alerts quarantined",
       "remedy": {
         "text": "fix the check and deploy a new definition, or re-arm it",
         "actions": [
@@ -593,7 +593,7 @@ there is no authentication.
   back, not JSON. A page per alert, as of the LSN it was
   rendered at: its cards (why it opened, its status, who knows, each
   ending with the LSN of the fact it states), a chart in data time with
-  each decision's word at its dot (FIRED, RESOLVED) and each decision's
+  each decision's word at its dot (`fired`, `closed`) and each decision's
   time on a tick of its time axis (close times share one), dated where
   the day changes, a dot and a label at the point pointed at (or picked
   by the arrow keys) saying its series, value and moment, and at a
@@ -641,12 +641,37 @@ there is no authentication.
   can't be followed.
 
 Every claim is a fact or names one: each row carries its LSN and its place
-in `audit.log`, and a claim computed from facts (`frozen_since`,
+in `audit.log`, and a claim computed from facts (`quarantined_since`,
 `blocked_by`) says `"derived": true` and names its fact. Problems are
 `/status`'s rows without `impact` and `remedy`, which are `ingest`'s live
 queue state. Pending (a series over its threshold, waiting for its
 debounce) is not shown until a fact records it. What surprises:
-[docs/gotchas.md](gotchas.md#a-dead-check-keeps-its-history).
+[gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md#a-dead-check-keeps-its-history).
+
+### Handing notifications on: `deliver`
+
+```sh
+uv run python -m gregoreo deliver --data data --journal journal.jsonl
+```
+
+`deliver` follows `audit.log` in `--data` read-only, without a lock, as
+`query` does, and appends each alert transition and check removal to the
+journal, one compact JSON line each, synced line by line. It polls every
+200 ms and resumes after the journal's last complete line, so a restart
+neither repeats nor skips a notification (a torn last line is journaled
+again). It reports no `Delivered` to `ingest` yet, so `ingest`'s own
+delivery keeps refusing and `/status` keeps saying `delivery_failing`. The
+journal's lines and the resume rule:
+[gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md).
+
+Exit codes, with one line on stderr for each but 0:
+
+| Code | Meaning |
+|---|---|
+| 0 | after SIGTERM or SIGINT, once the poll in progress is done |
+| 2 | unusable arguments: a `--data` that is missing, not a directory or not ours to read, a journal that can't be opened (its directory missing, a directory, no permission), a missing `--journal`; the data directory is checked first, so a refused start creates no journal |
+| 65 | `audit.log` can't be followed (damage): what came before it was journaled, and a restart can't repair it; or the journal's last JSON line is no notification line (a file this writer did not write), refused before the first poll with nothing changed |
+| 70 | the journal failed while running (a write or a sync): fail-stop, and the restart resumes from the journal; also any other error opening `--data` (EIO), as for `query` |
 
 ### As a library
 
@@ -655,11 +680,11 @@ The same composition as `ingest`, with a notifier that prints:
 ```python
 import time
 
-from gregoreo import open_tenant_store
-from gregoreo.config import load_config
-from gregoreo.domain import Receipt
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.tenant_log import base_of
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application.config import load_config
+from gregoreo.facts.domain import Receipt
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import base_of
 
 
 class Print:
@@ -684,8 +709,8 @@ check language and its watermark, ADR
 [0044](adr/0044-the-check-language-and-the-config-compiler.md)). The
 watermark decides that a series is absent while the tenant's data time
 moves on; a wholly silent tenant moves no data time, so noticing it needs
-the wall-clock ticks of the same ADR. Also not there: a real
-notifier, archive plugins, cold storage
+the wall-clock ticks of the same ADR. Also not there: a
+notifier to another host (`deliver` journals on its own host only), archive plugins, cold storage
 for compacted segments and the audit log, decisions recorded as WAL
 events (ADR [0031](adr/0031-audit-log.md)), PromQL and the Prometheus
 query API in `query`, the MCP server that explains alerts to agents, the
@@ -694,19 +719,25 @@ query API in `query`, the MCP server that explains alerts to agents, the
 
 ## Layout
 
+One package per process (ADR [0065](adr/0065-one-directory-per-process.md)),
+each with its own README:
+
 ```
 gregoreo/
-├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection,
-│   │                  # ShardView and Episode (the shard folded from its audit)
-│   └── checks/        # Check, SeriesCheck, ThresholdCheck, Samples/Duration, AlertTransition
-├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), compaction (.col), HTTP ingestion, decoders,
-│                      # AuditFollower, LogFollower (read-only followers), query's HTTP and static files
-├── application/       # TimeSeriesStore (the write path), Notifier, Refusing,
-│                      # Explorer, evidence, SeriesCache, LiveShard, the page (fragments, pages, strips, svg)
-├── explain_cli.py     # explain's text
-└── __main__.py        # python -m gregoreo ingest | verify | explain | query
+├── facts/             # the shared language: events, the checks, the log's formats and its one reading
+├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the writer, remote write
+├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
+├── compact/           # the planned compaction process (compaction runs inside ingest today)
+├── deliver/           # follows the audit, journals each notification; compose.py wires it
+├── verify/            # the read-only full check of a log, a tool, not a process
+├── __init__.py        # a docstring; imports nothing from gregoreo
+└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```
+
+[facts](../gregoreo/facts/README.md), [ingest](../gregoreo/ingest/README.md),
+[query](../gregoreo/query/README.md), [compact](../gregoreo/compact/README.md),
+[deliver](../gregoreo/deliver/README.md), [verify](../gregoreo/verify/README.md).
 
 How to test, benchmark and develop it: [docs/development.md](development.md).

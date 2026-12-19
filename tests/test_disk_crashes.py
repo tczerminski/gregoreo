@@ -18,13 +18,13 @@ from collections import Counter
 
 import pytest
 
-from gregoreo import _open
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
-from gregoreo.domain import Labels, SampleAppended, SeriesDefined, SeriesDropped
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of, catalog_name
-from gregoreo.infrastructure.writer import LogFailed, Writer
+from gregoreo.facts.domain import Labels, SampleAppended, SeriesDefined, SeriesDropped
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, catalog_name
+from gregoreo.ingest import _open
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.writer import LogFailed, Writer
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
 from tests.explain_store import Receipts
 from tests.test_retention import Clock
@@ -50,7 +50,7 @@ def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
 
 
 def _store(m: DiskMedium, clock: Clock, retention: Retention | None = None) -> TimeSeriesStore:
-    # The roots' one builder (gregoreo._open, behind open_tenant_store), with
+    # The roots' one builder (gregoreo.ingest._open, behind open_tenant_store), with
     # the settings one by one: some runs need no retention, which a Config
     # can't say.
     return _open(m, [], None, clock, segment_size=_SEGMENT_SIZE, retention=retention, ha=None)
@@ -148,7 +148,7 @@ def _recovered(root) -> tuple[dict[Labels, tuple[int, float]], list[Sample]]:
     # were real syncs (about 3x slower there) or this.
     #
     # A recovery that raises is a failed check too, not an error of the
-    # test: a missing file between two segments, say, is WalCorrupted.
+    # test: a missing file between two segments, say, is WALCorrupted.
     try:
         with DiskMedium(root, base_of, ops=_Unsynced()) as m, _store(m, Clock(_LAST)) as s:
             latest = {labels: (x.timestamp, x.value) for _, labels, x in s.latest(CPU)}
@@ -721,14 +721,14 @@ _DECIDING_OPS: list[tuple[str, list]] = [
 
 
 def _deciding_checks() -> list:
-    from gregoreo.domain.checks import Samples, ThresholdCheck
+    from gregoreo.facts.domain.checks import Check, Samples
     from tests.test_decision_mismatch import Liar
     from tests.test_decisions_recorded import Forgetful
 
     return [
         Forgetful("forgetful", CPU, 50.0),
         Liar("liar", CPU, 50.0),
-        ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"]),
+        Check("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"]),
     ]
 
 
@@ -799,8 +799,8 @@ def _deciding_references(tmp_path) -> list[tuple]:
 
 
 def test_the_deciding_scenario_records_rolls_compacts_and_quarantines_a_mismatch(tmp_path):
-    from gregoreo.domain import CheckQuarantined
-    from gregoreo.domain.checks import AlertChanged, SeriesPhaseChanged
+    from gregoreo.facts.domain import CheckQuarantined
+    from gregoreo.facts.domain.checks import AlertChanged, SeriesPhaseChanged
 
     journal: list[int] = []
     ops = CachingOps(tmp_path / "data")
@@ -819,14 +819,14 @@ def test_the_deciding_scenario_records_rolls_compacts_and_quarantines_a_mismatch
     assert pending and audit
     # Both drops' closings are audited: out of FIRING (no window) and out of
     # PENDING (the window it held), at their drops.
-    from gregoreo.domain.audit import PhaseEntry
-    from gregoreo.domain.checks import Cause, ThresholdPhase
+    from gregoreo.facts.domain.audit import PhaseEntry
+    from gregoreo.facts.domain.checks import Cause, SeriesPhase
 
     drops = [lsn for lsn, e, _ in events if isinstance(e, SeriesDropped)]
     closings = [e for e in audit if isinstance(e, PhaseEntry) and e.cause is Cause.SERIES_DROPPED]
     assert [(e.lsn, e.from_phase, e.to_phase) for e in closings] == [
-        (drops[0], ThresholdPhase.FIRING, ThresholdPhase.OK),
-        (drops[1], ThresholdPhase.PENDING, ThresholdPhase.OK),
+        (drops[0], SeriesPhase.FIRING, SeriesPhase.OK),
+        (drops[1], SeriesPhase.PENDING, SeriesPhase.OK),
     ]
     with DiskMedium(root, base_of) as m, _deciding_store(m) as s:
         assert len(s._log.segments()) > 2
@@ -835,7 +835,7 @@ def test_the_deciding_scenario_records_rolls_compacts_and_quarantines_a_mismatch
 
 
 def test_every_system_call_crash_of_a_deciding_batch_recovers_its_state(tmp_path):
-    from gregoreo.domain import CheckQuarantined
+    from gregoreo.facts.domain import CheckQuarantined
     from tests.stores import disk_events
 
     references = _deciding_references(tmp_path)
@@ -852,8 +852,8 @@ def test_every_system_call_crash_of_a_deciding_batch_recovers_its_state(tmp_path
         nonlocal fact_left_to_recovery, closings_left_to_recovery
         in_flight = len(journal) - 1
         if in_flight < len(_DECIDING_OPS) and _DECIDING_OPS[in_flight][0] == "drop":
-            from gregoreo.domain.audit import PhaseEntry
-            from gregoreo.infrastructure.audit_follower import AuditFollower
+            from gregoreo.facts.domain.audit import PhaseEntry
+            from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 
             peek = _copy(root, tmp_path / "peek")
             drops = [e.lsn for e in disk_events(peek) if isinstance(e.event, SeriesDropped)]
@@ -961,11 +961,11 @@ class _FailsOneSync(FileOps):
 
 
 def _sweep_checks() -> list:
-    from gregoreo.domain.checks import Samples, ThresholdCheck
+    from gregoreo.facts.domain.checks import Check, Samples
 
     return [
-        ThresholdCheck("hot", CPU, 0.9, independent_by=["host"]),
-        ThresholdCheck("slow", CPU, 0.5, Samples(2), Samples(2), independent_by=["host"]),
+        Check("hot", CPU, 0.9, independent_by=["host"]),
+        Check("slow", CPU, 0.5, Samples(2), Samples(2), independent_by=["host"]),
     ]
 
 
@@ -1015,8 +1015,8 @@ def _sweep_decisions(root) -> tuple[Counter, Counter, int]:
     """After recovery by a new store: the WAL's recorded decisions and the
     audit's, each counted by the LSN of the sample that caused them, and the
     number of segments."""
-    from gregoreo.domain.audit import PhaseEntry, TransitionEntry
-    from gregoreo.domain.checks import AlertChanged, SeriesPhaseChanged
+    from gregoreo.facts.domain.audit import PhaseEntry, TransitionEntry
+    from gregoreo.facts.domain.checks import AlertChanged, SeriesPhaseChanged
     from tests.stores import events_from
 
     with DiskMedium(root, base_of) as m:

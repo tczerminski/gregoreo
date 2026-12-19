@@ -24,10 +24,10 @@ import urllib.parse
 
 import pytest
 
-from gregoreo import open_live_shard
-from gregoreo.application.page_parts import PAGE_ROWS
-from gregoreo.domain import SeriesDropped
-from gregoreo.infrastructure.query_http import respond
+from gregoreo.facts.domain import SeriesDropped
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.http.query_http import respond
+from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.board_tools import tree
 from tests.explain_store import WALL, Receipts, hot
 from tests.stores import open_disk_store

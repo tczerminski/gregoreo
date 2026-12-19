@@ -1,6 +1,6 @@
-"""A check is one alert; `independent_by` splits it (docs/checks.md, docs/adr/0028).
+"""A check is one alert; `independent_by` splits it (gregoreo/facts/docs/checks.md, docs/adr/0028).
 
-Every marble diagram of docs/checks.md is a test here, with exactly its
+Every marble diagram of gregoreo/facts/docs/checks.md is a test here, with exactly its
 samples and exactly its notifications. The check in every diagram:
 `cpu > 90`, debounce 10 s (fires on the 2nd sample in a row above),
 resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.
@@ -11,10 +11,7 @@ import json
 
 import pytest
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import load_config
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     Labels,
     Receipt,
@@ -24,28 +21,29 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
     Cause,
+    Check,
     CheckRemoved,
-    CheckState,
     Duration,
-    ThresholdCheck,
 )
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import load_config
 from tests.faults import for_each_failure
 from tests.test_snapshots import FullReplay, _fork
 
-OK, FIRING = CheckState.OK, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 API = {"job": "api"}
 ABOVE, BELOW = 95.0, 50.0
 
 
-def cpu_high(**changes) -> ThresholdCheck:
-    return ThresholdCheck(
-        "cpu_high", API, **({"threshold": 90, "debounce": Duration(10_000)} | changes)
-    )
+def cpu_high(**changes) -> Check:
+    return Check("cpu_high", API, **({"threshold": 90, "debounce": Duration(10_000)} | changes))
 
 
 class Recorder:
@@ -362,7 +360,7 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured():
     # out: at the next start without it, it is closed like a removed one, at
     # the LSN of a ConfigApplied written for that, though the set is the same.
     m = MemoryMedium()
-    hot = ThresholdCheck("hot", API, threshold=90)
+    hot = Check("hot", API, threshold=90)
     with open_memory_store(m, [cpu_high()], Recorder()) as store:
         store.append({"__name__": "cpu", **API, "host": "a"}, 1, BELOW)
         store.subscribe(hot)
@@ -456,9 +454,7 @@ def test_config_rejects_bad_independent_by(tmp_path, value, match):
 def test_config_reads_independent_by(tmp_path):
     _check_file(tmp_path, independent_by=["host", "cluster"])
     [check] = load_config(tmp_path).checks
-    assert (
-        check.version == ThresholdCheck("cpu", API, 90, independent_by=["cluster", "host"]).version
-    )
+    assert check.version == Check("cpu", API, 90, independent_by=["cluster", "host"]).version
 
 
 # --- a failure at every write --------------------------------------------------------

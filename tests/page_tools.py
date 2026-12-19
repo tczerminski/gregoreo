@@ -11,27 +11,27 @@ import re
 from html.parser import HTMLParser
 from pathlib import Path
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     DeliveryFailing,
     DeliveryRestored,
-    HaConfigApplied,
+    HAConfigApplied,
     RetentionForced,
     SegmentCompacted,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HaConfigEntry,
+    HAConfigEntry,
     OperatorDropEntry,
     RetentionEntry,
     SegmentCompactedEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
-from gregoreo.domain.checks.base import Cause
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.series import SeriesId
+from gregoreo.facts.domain.checks.base import Cause
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.series import SeriesId
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -232,12 +232,12 @@ def shown(page: str) -> str:
 
 
 EVERY_KIND = (
-    HaConfigEntry(1, HaConfigApplied(HaConfig(), 10)),
+    HAConfigEntry(1, HAConfigApplied(HAConfig(), 10)),
     config(2, "cpu@v1", "mem@m1"),
     firing(3),
     delivered(4, delivery(3, reference="ref-3")),
     leader(5),
-    TtlDropEntry(6, 60, 2, SeriesId(4), SeriesId(9)),
+    TTLDropEntry(6, 60, 2, SeriesId(4), SeriesId(9)),
     RetentionEntry(7, RetentionForced(0, 100, "ttl", 70)),
     SegmentCompactedEntry(8, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
     resolved(9),
@@ -251,7 +251,7 @@ EVERY_KIND = (
     removed(16, version="v1"),
     firing(16, version="v2", cause=Cause.CONFIG),
     OperatorDropEntry(17, 170, "gone", (WEB,)),
-    HaConfigEntry(18, HaConfigApplied(None, 180)),
+    HAConfigEntry(18, HAConfigApplied(None, 180)),
 )
 """An entry of every kind of the AuditEntry union that is a fact row: every
 kind but those facts.py names in NOT_FACT_ROWS (a series' lifecycle edges,

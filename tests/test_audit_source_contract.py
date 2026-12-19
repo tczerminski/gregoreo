@@ -1,0 +1,134 @@
+"""The AuditSource contract, run on the fake (`ScriptedAuditSource`) and on the
+real adapter (`FollowedAudit` over an `AuditFollower`), so the fake cannot
+drift from it.
+
+A real store writes the audit: the check `hot` from its wire config, as
+`load_config` reads it, and the samples 0.95 then 0.5, so the alert fires
+and resolves. The reference is a plain `AuditFollower` on the same medium:
+each entry's position is the LSN of its write (`last_offsets`) and its
+index within that write. The fake is scripted with exactly what the
+reference read, polls and problem included; the real adapter must give the
+same, poll by poll.
+"""
+
+import json
+
+import pytest
+
+from gregoreo.deliver.adapters.audit.followed_audit import FollowedAudit
+from gregoreo.facts.domain.audit import TransitionEntry
+from gregoreo.facts.domain.checks.base import Alert
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application.config import load_config
+from tests.deliver_fakes import ScriptedAuditSource
+
+CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
+TEMP_A = {"__name__": "temp", "host": "a"}
+POLLS = 4  # the reference reads this many polls, or until its problem
+
+
+def _written(tmp_path) -> tuple[MemoryMedium, list[int]]:
+    """A medium a real store wrote: the check's config, then 0.95 and 0.5 for one series."""
+    (tmp_path / "config" / "checks").mkdir(parents=True)
+    (tmp_path / "config" / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    config = load_config(tmp_path / "config")
+    medium = MemoryMedium()
+    with open_memory_store(medium, config.checks) as store:
+        lsns = [store.append(TEMP_A, 1_000, 0.95), store.append(TEMP_A, 2_000, 0.5)]
+    return medium, lsns
+
+
+def _reference(medium: MemoryMedium) -> tuple[list[list], int | None]:
+    """What a plain follower reads, poll by poll, with positions; and after how
+    many polls its problem was set (None if never)."""
+    follower = AuditFollower(medium)
+    polls = []
+    for count in range(1, POLLS + 1):
+        entries = follower.poll()
+        seen: dict[int, int] = {}
+        paired = []
+        for offset, entry in zip(follower.last_offsets, entries, strict=True):
+            paired.append(((offset, seen.get(offset, 0)), entry))
+            seen[offset] = seen.get(offset, 0) + 1
+        polls.append(paired)
+        if follower.problem is not None:
+            return polls, count
+    return polls, None
+
+
+@pytest.fixture(params=["fake", "real"])
+def source_of(request):
+    def make(medium: MemoryMedium):
+        if request.param == "real":
+            return FollowedAudit(AuditFollower(medium))
+        polls, problem_after = _reference(medium)
+        return ScriptedAuditSource(polls, problem_after)
+
+    return make
+
+
+def _damage_second_transition(medium: MemoryMedium) -> int:
+    """The record of the write holding the second transition becomes one that
+    fails its checksum (the memory medium's flipped byte), with valid records
+    after it: damage, not a torn tail. Its LSN."""
+    entries = medium._files[AUDIT].entries
+    _, second = sorted(
+        {position[0] for poll in _reference(medium)[0] for position, entry in poll
+         if isinstance(entry, TransitionEntry)}
+    )  # fmt: skip
+    at = next(i for i, entry in enumerate(entries) if entry[0] == second)
+    assert at < len(entries) - 1
+    entries[at] = _TORN
+    return second
+
+
+def test_polls_yield_the_same_entries_and_positions(tmp_path, source_of):
+    medium, lsns = _written(tmp_path)
+    expected, problem_after = _reference(medium)
+    assert problem_after is None
+    source = source_of(medium)
+    got = [source.poll() for _ in expected]
+    assert got == expected
+    assert source.problem is None
+    items = [item for poll in got for item in poll]
+    positions = [position for position, _ in items]
+    assert positions == sorted(set(positions))  # strictly increasing
+    # Every offset is where a record of audit.log starts.
+    starts = {entry[0] for entry in medium._files[AUDIT].entries}
+    assert {offset for offset, _ in positions} <= starts
+    transitions = [entry for _, entry in items if isinstance(entry, TransitionEntry)]
+    assert [(t.lsn, t.from_state, t.to_state) for t in transitions] == [
+        (lsns[0], Alert.State.OK, Alert.State.FIRING),
+        (lsns[1], Alert.State.FIRING, Alert.State.OK),
+    ]
+
+
+def test_a_second_poll_with_nothing_new_is_empty(tmp_path, source_of):
+    medium, _ = _written(tmp_path)
+    source = source_of(medium)
+    assert source.poll() != []
+    assert source.poll() == []
+    assert source.poll() == []
+    assert source.problem is None
+
+
+def test_damage_is_a_problem_after_what_came_before_it(tmp_path, source_of):
+    medium, lsns = _written(tmp_path)
+    damaged = _damage_second_transition(medium)
+    source = source_of(medium)
+    items = []
+    for _ in range(POLLS):
+        items += source.poll()
+        if source.problem is not None:
+            break
+    # Read twice, so the second look agrees: then it is a problem.
+    assert isinstance(source.problem, str) and source.problem
+    assert items and all(offset < damaged for (offset, _), _ in items)
+    transitions = [entry for _, entry in items if isinstance(entry, TransitionEntry)]
+    assert [t.lsn for t in transitions] == [lsns[0]]
+    # Sticky: nothing after the damage is handed out.
+    assert source.poll() == []
+    assert source.problem is not None

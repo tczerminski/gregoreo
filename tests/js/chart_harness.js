@@ -1,5 +1,5 @@
 // A harness for the pages' scripts under a small DOM built from the server's own
-// HTML: the alert page's (gregoreo/infrastructure/static/chart.js, run by
+// HTML: the alert page's (gregoreo/query/adapters/http/static/chart.js, run by
 // tests/test_chart_js.py) and the status page's motion (static/shard.js, run
 // by tests/test_shard_js.py, whose stale-page rule has its own harness,
 // tests/js/shard_harness.js), under node, with no browser.

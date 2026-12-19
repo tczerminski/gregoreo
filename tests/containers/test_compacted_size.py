@@ -33,8 +33,8 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.wal import parse_records
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.wal import parse_records
 from tests.containers.conftest import eventually, prometheus_config
 
 pytestmark = pytest.mark.containers

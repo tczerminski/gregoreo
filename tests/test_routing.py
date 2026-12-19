@@ -1,6 +1,6 @@
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
     DeliveryRestored,
@@ -9,17 +9,17 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesDefined,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
-    CheckState,
+    Check,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.phases import Window
 from tests.stores import disk_events, open_disk_store
 
-FIRING = CheckState.FIRING
+FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
 CPU_B = {"__name__": "cpu", "host": "b"}
 MEM = {"__name__": "mem", "host": "a"}
@@ -47,7 +47,7 @@ class Counting:
                 self.samples.append(series_id)
 
 
-class CountingCheck(ThresholdCheck):
+class CountingCheck(Check):
     def __init__(self, name: str, matcher) -> None:
         super().__init__(name, matcher, threshold=0.9)
         self.samples = 0
@@ -95,7 +95,7 @@ class Unrouted:
 
 def test_routing_changes_no_decision(path):
     def checks():
-        return [ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9), ThresholdCheck("all", {}, 0.9)]
+        return [Check("cpu", {"__name__": "cpu"}, 0.9), Check("all", {}, 0.9)]
 
     routed, unrouted = checks(), checks()
     with open_disk_store(path, projections=routed) as store:
@@ -115,7 +115,7 @@ def test_routes_are_rebuilt_on_restart(path):
         store.append(CPU_A, timestamp=1, value=1.0)
         store.append(MEM, timestamp=1, value=1.0)
     assert check.samples == 2  # one replayed, one live; never mem
-    assert check.state(1).state is FIRING
+    assert check.state(1).firing
 
 
 def test_a_subscribed_check_is_routed_for_old_and_new_series(path):
@@ -129,7 +129,7 @@ def test_a_subscribed_check_is_routed_for_old_and_new_series(path):
         store.append(CPU_B, timestamp=1, value=1.0)  # a series defined after subscribing
         store.append(MEM, timestamp=1, value=1.0)
     assert check.samples == 3
-    assert {sid for sid, s in check.states().items() if s.state is FIRING} == {1, 3}
+    assert {sid for sid, s in check.states().items() if s.firing} == {1, 3}
 
 
 class BrokenSelects(Counting):
@@ -159,7 +159,7 @@ def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path)
     assert broken.samples == [1]  # the cpu sample before mem was defined
 
 
-class CountingDrains(ThresholdCheck):
+class CountingDrains(Check):
     def __init__(self, name: str, matcher) -> None:
         super().__init__(name, matcher, threshold=0.9)
         self.drains = 0
@@ -273,7 +273,7 @@ def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path):
 # no identity (a list copy, the routing of a new series) is not.
 
 
-class IdentityCounting(ThresholdCheck):
+class IdentityCounting(Check):
     """A threshold check counting its `definition()` computations and its
     `version` and `identity` reads (the base computes the version from the
     definition, and the identity from the version)."""
@@ -368,14 +368,14 @@ def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(tmp_
     # By hand, from the transition table: no debounce, so each crossing of
     # 0.9 is one edge with a window of its sample alone, and the alert
     # (one group: no independent_by) follows the series' only FIRING.
-    version = ThresholdCheck("cpu_a", CPU_A, threshold=0.9).version
+    version = Check("cpu_a", CPU_A, threshold=0.9).version
     a, group = 1, Labels(())
-    ok, firing = ThresholdPhase.OK, ThresholdPhase.FIRING
+    ok, firing = SeriesPhase.OK, SeriesPhase.FIRING
     assert recorded == [
         (0, SeriesPhaseChanged("cpu_a", version, a, ok, firing, Window(0, 1))),
-        (0, AlertChanged("cpu_a", version, group, a, CheckState.OK, FIRING)),
+        (0, AlertChanged("cpu_a", version, group, a, Alert.State.OK, FIRING)),
         (2, SeriesPhaseChanged("cpu_a", version, a, firing, ok, Window(2, 1))),
-        (2, AlertChanged("cpu_a", version, group, a, FIRING, CheckState.OK)),
+        (2, AlertChanged("cpu_a", version, group, a, FIRING, Alert.State.OK)),
         (4, SeriesPhaseChanged("cpu_a", version, a, ok, firing, Window(4, 1))),
-        (4, AlertChanged("cpu_a", version, group, a, CheckState.OK, FIRING)),
+        (4, AlertChanged("cpu_a", version, group, a, Alert.State.OK, FIRING)),
     ]

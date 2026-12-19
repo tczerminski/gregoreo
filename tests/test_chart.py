@@ -1,4 +1,4 @@
-"""An alert's chart, the pure part (gregoreo/application/chart.py): the window and
+"""An alert's chart, the pure part (gregoreo/query/application/chart.py): the window and
 the series from the evidence alone, labels to a series ID at an LSN, and the
 read rule against a scripted log.
 
@@ -17,10 +17,13 @@ import math
 
 import pytest
 
-from gregoreo.application.chart import (
+from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.debounce import Duration, Samples
+from gregoreo.facts.domain.layout import Layout, went
+from gregoreo.query.application.chart import (
     DEFAULT_SPAN_MS,
     RETRIES,
-    Layout,
     LogMoved,
     LogRefused,
     Selector,
@@ -29,11 +32,7 @@ from gregoreo.application.chart import (
     chart_window,
     series_selected,
     series_window,
-    went,
 )
-from gregoreo.domain import Labels
-from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.checks.debounce import Duration, Samples
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}
@@ -76,7 +75,7 @@ def _evidence(
 
 
 def _threshold(debounce):
-    return ThresholdCheck("hot", CPU, 0.9, debounce=debounce).definition()
+    return Check("hot", CPU, 0.9, debounce=debounce).definition()
 
 
 def test_a_duration_debounce_opens_the_window_that_long_before_the_opening():

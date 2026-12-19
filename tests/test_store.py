@@ -3,8 +3,7 @@ from collections import Counter
 
 import pytest
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Labels,
     OutOfOrderSample,
     Recorded,
@@ -12,9 +11,10 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesDefined,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, segment_name
-from gregoreo.infrastructure.wal import HEADER_SIZE
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, segment_name
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE
+from gregoreo.ingest.application import TimeSeriesStore
 from tests.faults import for_each_failure
 from tests.stores import disk_events, log_bytes, open_disk_store
 

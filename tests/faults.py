@@ -9,7 +9,7 @@ each failure `check` looks at what a restart would see.
 
 from collections.abc import Callable
 
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 
 
 def for_each_failure(

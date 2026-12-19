@@ -7,11 +7,11 @@ returns a fresh one, for one store or one config.
 
 import math
 
-from gregoreo.application.delivery import NotifierUnavailable
-from gregoreo.config import Config, Retention
-from gregoreo.domain import Labels, SampleAppended
-from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.delivery import Receipt
+from gregoreo.facts.domain import Labels, SampleAppended
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.delivery import NotifierUnavailable
 
 WALL = 1_765_000_000_000  # the store's wall clock in these tests, ms
 TEMP = {"__name__": "temp"}
@@ -21,16 +21,16 @@ GROUP_A = Labels.of({"host": "a"})
 GROUP_B = Labels.of({"host": "b"})
 
 
-def hot(threshold: float = 0.9) -> ThresholdCheck:
+def hot(threshold: float = 0.9) -> Check:
     """A fresh check (checks are stateful: one per store, one per config)."""
-    return ThresholdCheck("hot", TEMP, threshold, independent_by=["host"])
+    return Check("hot", TEMP, threshold, independent_by=["host"])
 
 
-def warm() -> ThresholdCheck:
-    return ThresholdCheck("warm", TEMP, 0.5, independent_by=["host"])
+def warm() -> Check:
+    return Check("warm", TEMP, 0.5, independent_by=["host"])
 
 
-def tenant(*checks: ThresholdCheck) -> Config:
+def tenant(*checks: Check) -> Config:
     return Config(Retention(15 * 86_400_000), 64 << 20, checks)
 
 
@@ -60,7 +60,7 @@ class Switch(Receipts):
         return super().notify(notification)
 
 
-class NanBuggy(ThresholdCheck):
+class NanBuggy(Check):
     """A check with a bug: it raises on a NaN sample (a staleness marker), so its
     quarantine's cause carries a NaN value. Its definition is `nanny`'s."""
 
@@ -74,6 +74,6 @@ class NanBuggy(ThresholdCheck):
         super().apply(entry)
 
 
-def nanny() -> ThresholdCheck:
+def nanny() -> Check:
     """The definition NanBuggy runs: the same identity, without the bug."""
-    return ThresholdCheck("nanny", TEMP, 0.9, independent_by=["host"])
+    return Check("nanny", TEMP, 0.9, independent_by=["host"])

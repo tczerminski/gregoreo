@@ -29,21 +29,21 @@ from dataclasses import dataclass, field, replace
 
 import pytest
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
-from gregoreo.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
-from gregoreo.domain.checks import Duration, ThresholdCheck
-from gregoreo.domain.series import (
+from gregoreo.facts.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
+from gregoreo.facts.domain.checks import Check, Duration
+from gregoreo.facts.domain.series import (
     OutOfOrderSample,
     Sample,
     SampleConflict,
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.domain.snapshot import Snapshot
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of, segment_name
+from gregoreo.facts.domain.snapshot import Snapshot
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import compact_inline, copied
@@ -63,7 +63,7 @@ CPU = {"__name__": "cpu"}
 def _checks() -> list:
     # A check, and a notifier that is always down: `pending` then holds
     # what the store owes, which a restart must owe alike.
-    return [ThresholdCheck("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))]
+    return [Check("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))]
 
 
 class _BadSnapshot(TimeSeriesStore):

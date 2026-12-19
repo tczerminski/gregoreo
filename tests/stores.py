@@ -8,34 +8,34 @@ test's directory.
 import os
 from collections.abc import Callable, Iterable, Iterator
 
-from gregoreo import _open
-from gregoreo.application import Notifier, TimeSeriesStore
-from gregoreo.config import Config, Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DomainEvent,
     Projection,
     Recorded,
     RetentionForced,
     SegmentCompacted,
 )
-from gregoreo.domain.audit import AuditEntry
-from gregoreo.domain.checks.base import MalformedState
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.snapshot import ManifestEntry
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.audit_codec import decode_audit_record, decode_write
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import RecordType, hash_record
-from gregoreo.infrastructure.medium import Medium, MemoryMedium, _File
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.snapshot import ManifestEntry
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_codec import decode_audit_record, decode_write
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType, hash_record
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, _File
+from gregoreo.facts.infrastructure.tenant_log import (
     ColFound,
     TenantLog,
     _Compaction,
     base_of,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
+from gregoreo.ingest import _open
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application.config import Config, Retention
 
 
 def open_disk_store(
@@ -46,12 +46,12 @@ def open_disk_store(
     *,
     segment_size: int = 64 << 20,
     retention: Retention | None = None,
-    ha: HaConfig | None = None,
+    ha: HAConfig | None = None,
 ) -> TimeSeriesStore:
     """A store on `directory` (made if missing), with the arguments the removed
     `open_store` took (ADR 0039).
 
-    The root's builder (`gregoreo._open`, behind `open_tenant_store`), with
+    The root's builder (`gregoreo.ingest._open`, behind `open_tenant_store`), with
     the settings one by one, for the reason `open_memory_store` takes them
     so: a `Config` always has a retention, and these tests need none.
 
@@ -396,7 +396,7 @@ def open_full_read_store(
     full_read=True)`, which reads every retained segment, checks the chain
     from the oldest, and replays the store from there (docs/adr/0042,
     "Two modes, one recovery: `full_read`"). A snapshot section the store
-    refuses is WalCorrupted, as the root reports it (`gregoreo._open`), so
+    refuses is WALCorrupted, as the root reports it (`gregoreo.ingest._open`), so
     the two starts are compared by exception type too. `log_id`: for a new
     log, as for `open_keeping_store`.
     """
@@ -407,7 +407,7 @@ def open_full_read_store(
         )
     except MalformedState as error:
         log.close()
-        raise WalCorrupted(f"snapshot: {error}") from error
+        raise WALCorrupted(f"snapshot: {error}") from error
     except BaseException:
         log.close()
         raise

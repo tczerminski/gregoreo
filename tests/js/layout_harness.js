@@ -55,7 +55,9 @@
 //     "alertRows": [{"name", "height", "line", "since", "sinceText", "value", "valueText"}],
 //     "referenced": [{"fill", "target"}],
 //     "main": [left, top, right, bottom] (a page without one fails the run),
-//     "sections": [{"id", "rect"}]
+//     "sections": [{"id", "rect", "rule", "heading"}],
+//     "tokens": {"text", "grid", "background"},
+//     "markers": [{"where", "name", "letter", "marker"}]
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -92,7 +94,14 @@
 //   (`url(#id)`): the fill, and the tag of the element with that id on the
 //   page, or null.
 // - `main`: the page's `main` box; `sections`: each shown section with an
-//   id inside it, and its box.
+//   id inside it, its box, its top border (`rule`: {"width" px, "style",
+//   "colour"}) and its own h2 (`heading`: {"colour", "weight", "size",
+//   "transform", "top"}, null with none), as computed.
+// - `tokens`: the colours `var(--text)`, `var(--grid)` and
+//   `var(--background)` compute to, in the form a computed colour takes.
+// - `markers`: each shown `quarantined` marker beside a check's name (in an
+//   open alert's `.name` cell or a crumb): `where` ("name" or "crumb"), the
+//   name's text, the box of its last letter and the marker's box.
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -388,10 +397,69 @@ function measure(slack) {
   if (!main) throw new Error(`no <main> on ${location.href}: ${document.title}`);
   const sections = [...main.querySelectorAll("section[id]")]
     .filter(visible)
-    .map((el) => ({ id: el.id, rect: box(el) }));
+    .map((el) => {
+      const style = getComputedStyle(el);
+      const h2 = el.querySelector(":scope > h2");
+      const said = h2 && getComputedStyle(h2);
+      return {
+        id: el.id,
+        rect: box(el),
+        rule: {
+          width: parseFloat(style.borderTopWidth),
+          style: style.borderTopStyle,
+          colour: style.borderTopColor,
+        },
+        heading: h2 && {
+          colour: said.color,
+          weight: said.fontWeight,
+          size: said.fontSize,
+          transform: said.textTransform,
+          top: box(h2)[1],
+        },
+      };
+    });
+  // Each shown `quarantined` marker beside a check's name (an open alert's
+  // name cell, an alert page's crumb of its check): the box of the name's
+  // last letter (the last character of the link's text before it) and the
+  // marker's box.
+  const markers = [...document.querySelectorAll('[data-badge="quarantined"]')]
+    .filter((el) => visible(el) && el.closest(".rows.alerts .name, ol.crumbs > li"))
+    .flatMap((badge) => {
+      const link = badge.parentElement.querySelector("a");
+      if (!link) return [];
+      const texts = [];
+      const walk = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        if (node.data.trim() !== "") texts.push(node);
+      }
+      if (!texts.length) return [];
+      const last = texts[texts.length - 1];
+      const end = last.data.trimEnd().length;
+      const range = document.createRange();
+      range.setStart(last, end - 1);
+      range.setEnd(last, end);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+      if (!rects.length) return [];
+      const letter = rects[rects.length - 1];
+      return [{
+        where: badge.closest("ol.crumbs") ? "crumb" : "name",
+        name: link.textContent.replace(/\s+/g, " ").trim(),
+        letter: [letter.left, letter.top, letter.right, letter.bottom],
+        marker: box(badge),
+      }];
+    });
+  // A token as a computed colour takes it: a probe's colour set to it.
+  const probe = document.createElement("span");
+  document.body.append(probe);
+  const tokens = {};
+  for (const name of ["text", "grid", "background"]) {
+    probe.style.color = `var(--${name})`;
+    tokens[name] = getComputedStyle(probe).color;
+  }
+  probe.remove();
   return {
     overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples,
-    alertRows, referenced, main: box(main), sections,
+    alertRows, referenced, main: box(main), sections, tokens, markers,
   };
 }
 
@@ -733,17 +801,63 @@ function cdp(url) {
   };
 }
 
-async function port(profile, chrome) {
+// How long Chrome may take to write its DevTools port. 15 s (300 polls of
+// 50 ms) once failed the js job in CI: the job's first Chrome
+// (tests/test_check_page_layout.py, the first test to lay a page out) wrote
+// no port within 15 s, and the next test's Chrome, in the same job, started
+// and passed about 4 s later. Why the first was slow
+// is not known: its stderr was thrown away, which is why it is kept now
+// (`launch`). Options were a retry (a second Chrome, hiding what the first
+// one said), a warm-up launch before the tests (a fixture every layout test
+// would wait on) or an honest bound (this): a minute, four times what
+// failed, which costs nothing while Chrome starts as it usually does and a
+// minute, once, when it does not, with what it said in the error.
+const PORT_BOUND_MS = 60000;
+const POLL_MS = 50;
+// The tail of Chrome's stderr an error carries: what it said last.
+const SAID_BYTES = 4096;
+
+// Chrome started with its stderr kept (its last SAID_BYTES, as `said`): the
+// error of a Chrome that never opens its port says what Chrome said. Its
+// stdout is not read: headless Chrome writes the DevTools URL there, which
+// `port` reads from the profile instead.
+function launch(binary, args) {
+  const child = spawn(binary, args, { stdio: ["ignore", "ignore", "pipe"] });
+  child.said = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    child.said = (child.said + chunk).slice(-SAID_BYTES);
+  });
+  child.closed = new Promise((resolve) => child.once("close", resolve));
+  return child;
+}
+
+function diagnosis(what, chrome) {
+  const how =
+    chrome.exitCode !== null
+      ? `exit code ${chrome.exitCode}`
+      : chrome.signalCode !== null
+        ? `killed by ${chrome.signalCode}`
+        : "still running";
+  return `${what} (${how}); its stderr:\n${chrome.said.trim() || "(nothing)"}`;
+}
+
+async function port(profile, chrome, bound = PORT_BOUND_MS) {
   const file = path.join(profile, "DevToolsActivePort");
-  for (let i = 0; i < 300; i++) {
-    if (chrome.exitCode !== null) throw new Error(`Chrome exited: ${chrome.exitCode}`);
+  const deadline = Date.now() + bound;
+  while (Date.now() < deadline) {
+    if (chrome.exitCode !== null || chrome.signalCode !== null) {
+      // Its stderr may still be in the pipe as it exits: read to its end.
+      await Promise.race([chrome.closed, new Promise((resolve) => setTimeout(resolve, 1000))]);
+      throw new Error(diagnosis("Chrome exited before it opened its DevTools port", chrome));
+    }
     if (fs.existsSync(file)) {
       const [number, at] = fs.readFileSync(file, "utf8").split("\n");
       if (at) return `ws://127.0.0.1:${number}${at}`;
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
-  throw new Error("Chrome never opened its DevTools port");
+  throw new Error(diagnosis(`Chrome never opened its DevTools port in ${bound} ms`, chrome));
 }
 
 // The "older facts" button pressed as a reader presses it: the ids of the
@@ -780,7 +894,7 @@ function pressOlder() {
 async function main() {
   const input = JSON.parse(fs.readFileSync(0, "utf8"));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "gregoreo-layout-"));
-  const chrome = spawn(
+  const chrome = launch(
     input.chrome,
     [
       "--headless=new",
@@ -793,7 +907,6 @@ async function main() {
       "--font-render-hinting=none",
       "about:blank",
     ],
-    { stdio: "ignore" },
   );
   const out = [];
   try {
@@ -917,7 +1030,13 @@ async function main() {
   process.stdout.write(JSON.stringify(out));
 }
 
-main().catch((error) => {
-  process.stderr.write(String(error && error.stack ? error.stack : error));
-  process.exit(1);
-});
+// Run as a script, it lays pages out; required, it lends `launch` and
+// `port` to tests/test_layout_harness.py, which starts a fake Chrome.
+if (require.main === module) {
+  main().catch((error) => {
+    process.stderr.write(String(error && error.stack ? error.stack : error));
+    process.exit(1);
+  });
+}
+
+module.exports = { launch, port };

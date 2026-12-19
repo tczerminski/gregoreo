@@ -27,24 +27,24 @@ from hypothesis import event, find, given, settings
 from hypothesis import strategies as st
 from hypothesis.errors import NoSuchExample
 
-from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     Cause,
-    CheckState,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import Window
-from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_events
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.infrastructure.event_log import RecordType, decode_record, encode_events
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from tests.hypothesis_profiles import examples
 
 OK, PENDING, FIRING, RESOLVING = (
-    ThresholdPhase.OK,
-    ThresholdPhase.PENDING,
-    ThresholdPhase.FIRING,
-    ThresholdPhase.RESOLVING,
+    SeriesPhase.OK,
+    SeriesPhase.PENDING,
+    SeriesPhase.FIRING,
+    SeriesPhase.RESOLVING,
 )
 # A version as SeriesCheck makes them: 16 hex digits, so the sizes are the
 # ones the layout promises, 45 + n and 33 + n + G.
@@ -129,8 +129,8 @@ def _alert(series=7, check="cpu_high", version=VERSION, group=None, frm=None, to
         version,
         Labels.of({"dc": "x"}) if group is None else group,
         SeriesId(series),
-        CheckState.OK if frm is None else frm,
-        CheckState.FIRING if to is None else to,
+        Alert.State.OK if frm is None else frm,
+        Alert.State.FIRING if to is None else to,
     )
 
 
@@ -146,7 +146,7 @@ def _decoded(payload: bytes) -> list[Recorded]:
 
 
 def test_entry_bytes_by_hand():
-    from gregoreo.infrastructure.event_log import EntryType
+    from gregoreo.facts.infrastructure.event_log import EntryType
 
     assert (EntryType.SERIES_PHASE_CHANGED, EntryType.ALERT_CHANGED) == (3, 4)
     n = len(b"cpu_high")
@@ -195,7 +195,7 @@ def test_an_empty_group_and_an_opened_window_by_hand():
     entered = SeriesPhaseChanged("c", VERSION, SeriesId(9), FIRING, RESOLVING, Window(2000, 1))
     resolved = SeriesPhaseChanged("d", VERSION, SeriesId(9), FIRING, OK, Window(2000, 1))
     closed = AlertChanged(
-        "d", VERSION, Labels.of({}), SeriesId(9), CheckState.FIRING, CheckState.OK
+        "d", VERSION, Labels.of({}), SeriesId(9), Alert.State.FIRING, Alert.State.OK
     )
     # Two checks move the one series, "c" then "d", ascending: "c" waits to
     # resolve, "d" resolves at once and closes its group's alert.
@@ -220,7 +220,7 @@ def test_an_empty_group_and_an_opened_window_by_hand():
 def test_the_codec_alone_writes_and_reads_an_entry_without_its_type():
     # decision_codec works on the bytes after TYPE, as the log's other entry
     # codecs do: the log writes the TYPE byte and dispatches on it.
-    from gregoreo.infrastructure import decision_codec
+    from gregoreo.facts.infrastructure import decision_codec
 
     phase = phase_entry()
     assert b"\x03" + decision_codec.encode(_fired(), SAMPLE_SIZE) == phase
@@ -251,7 +251,7 @@ def test_the_codec_alone_writes_and_reads_an_entry_without_its_type():
     ],
 )
 def test_what_the_codec_cannot_write_is_refused(event_, back, match):
-    from gregoreo.infrastructure import decision_codec
+    from gregoreo.facts.infrastructure import decision_codec
 
     with pytest.raises(ValueError, match=match):
         decision_codec.encode(event_, back)
@@ -292,7 +292,7 @@ _D = SeriesDefined(SeriesId(8), Labels.of({"__name__": "cpu"}))
             id="an alert change after a phase change that does not cross FIRING",
         ),
         pytest.param(
-            [_sample(), _fired(), _alert(frm=CheckState.FIRING, to=CheckState.OK)],
+            [_sample(), _fired(), _alert(frm=Alert.State.FIRING, to=Alert.State.OK)],
             id="an alert change crossing FIRING the other way",
         ),
         pytest.param([_sample(), _fired(), _alert(), _alert()], id="two alert changes"),
@@ -327,7 +327,7 @@ def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string():
         + phase_entry(check=b"a", version=v)
         + phase_entry(back=SAMPLE_SIZE + 46, check=b"a-b", version=v)
     )
-    with pytest.raises(WalCorrupted, match="not ascending"):
+    with pytest.raises(WALCorrupted, match="not ascending"):
         _decoded(tuple_order)
 
 
@@ -368,10 +368,10 @@ LEGAL = [
 ]
 # Which moves an alert change may follow: the group's first in and last out.
 ALERT_AFTER = {
-    (OK, FIRING): (CheckState.OK, CheckState.FIRING),
-    (PENDING, FIRING): (CheckState.OK, CheckState.FIRING),
-    (FIRING, OK): (CheckState.FIRING, CheckState.OK),
-    (RESOLVING, OK): (CheckState.FIRING, CheckState.OK),
+    (OK, FIRING): (Alert.State.OK, Alert.State.FIRING),
+    (PENDING, FIRING): (Alert.State.OK, Alert.State.FIRING),
+    (FIRING, OK): (Alert.State.FIRING, Alert.State.OK),
+    (RESOLVING, OK): (Alert.State.FIRING, Alert.State.OK),
 }
 
 _TEXT = st.text(max_size=4)
@@ -545,7 +545,7 @@ _RESOLVING_CANCELLED = phase_entry(frm=P_RESOLVING, to=P_FIRING, count=2)
 )
 def test_record_refusals(control, damaged):
     _decoded(control)  # the control decodes: the damage is what is refused
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _decoded(damaged)
 
 
@@ -603,18 +603,18 @@ def test_record_refusals(control, damaged):
     ],
 )
 def test_entry_refusals(control, damaged):
-    from gregoreo.infrastructure.event_log import decode_entry
+    from gregoreo.facts.infrastructure.event_log import decode_entry
 
     lsn = BASE + 100
     decode_entry(lsn, control)  # the control decodes alone
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode_entry(lsn, damaged)
     # And inside a record, after the sample (and the phase change) its BACK
     # points at. A trailing byte there is the start of a next entry, cut
     # short, so it is refused all the same.
     head = _head_of(control)
     _decoded(head + control)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _decoded(head + damaged)
 
 
@@ -626,24 +626,24 @@ def _head_of(entry: bytes) -> bytes:
 
 @pytest.mark.parametrize("entry", [phase_entry(), alert_entry()], ids=["phase", "alert"])
 def test_an_entry_truncated_at_any_byte_is_refused(entry):
-    from gregoreo.infrastructure.event_log import decode_entry
+    from gregoreo.facts.infrastructure.event_log import decode_entry
 
     decode_entry(BASE + 100, entry)
     head = _head_of(entry)
     whole = head + entry
     _decoded(whole)
     for cut in range(1, len(entry)):
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             decode_entry(BASE + 100, entry[:cut])
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             _decoded(whole[: len(head) + cut])
 
 
 def test_decode_entry_refuses_what_is_not_one_non_sample_entry():
-    from gregoreo.infrastructure.event_log import decode_entry
+    from gregoreo.facts.infrastructure.event_log import decode_entry
 
     for item in (b"", sample_entry(), phase_entry() + phase_entry(), b"\x09"):
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             decode_entry(BASE + 100, item)
 
 
@@ -651,7 +651,7 @@ def test_decode_entry_reads_one_alone():
     # Cut out of a record the encoder wrote for a unit, each entry decodes
     # alone, at its own LSN, to what the whole record says, the cause
     # included: what a `.col` does with the non-sample entries it stores.
-    from gregoreo.infrastructure.event_log import decode_entry
+    from gregoreo.facts.infrastructure.event_log import decode_entry
 
     definition = SeriesDefined(SeriesId(7), Labels.of({"__name__": "cpu"}))
     unit = [definition, _sample(), _fired(), _alert()]
@@ -674,9 +674,9 @@ def test_decode_entry_refuses_a_cause_before_the_log_s_start(entry):
     # Read alone, a decision's cause is its LSN less BACK. A cause at LSN 0
     # is the log's first byte; one below it names a sample no log holds,
     # and no writer puts an entry there.
-    from gregoreo.infrastructure.event_log import decode_entry
+    from gregoreo.facts.infrastructure.event_log import decode_entry
 
     (back,) = struct.unpack_from("<H", entry, 1)
     assert decode_entry(back, entry).cause == 0  # the control: the cause at LSN 0
-    with pytest.raises(WalCorrupted, match="before the log's start"):
+    with pytest.raises(WALCorrupted, match="before the log's start"):
         decode_entry(back - 1, entry)

@@ -25,7 +25,7 @@ After every step:
   of the live view is what a fold of the audit up to the live position
   gives, never a state the audit didn't pass through.
 - **An OSError is a doubt, never a problem** (the second-look machine,
-  gregoreo/infrastructure/second_look.py): a failed audit read, once or any
+  gregoreo/facts/infrastructure/second_look.py): a failed audit read, once or any
   number of polls in a row, at the same place or past one, leaves
   `audit_problem` null and names the error as `audit_doubt` while it lasts;
   the next clean poll clears it and catches up. Only damage is believed on
@@ -45,21 +45,21 @@ from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
-from gregoreo import open_explorer
-from gregoreo.application.evidence import shard
-from gregoreo.application.explorer import Explorer
-from gregoreo.application.live_shard import LiveShard
-from gregoreo.application.series_cache import SeriesCache
-from gregoreo.domain import Delivered
-from gregoreo.domain.audit import HaLeaderEntry, TransitionEntry
-from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.shard_view import ShardView
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.infrastructure.series_follower import LogFollower
-from gregoreo.infrastructure.status import render_status
-from gregoreo.infrastructure.tenant_log import base_of
+from gregoreo.facts.domain import Delivered
+from gregoreo.facts.domain.audit import HALeaderEntry, TransitionEntry
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.ingest.adapters.remote_write.status import render_status
+from gregoreo.query import open_explorer
+from gregoreo.query.application.evidence import shard
+from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.live_shard import LiveShard
+from gregoreo.query.application.series_cache import SeriesCache
+from gregoreo.query.domain.shard_view import ShardView
+from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
 from tests.stores import open_disk_store
@@ -96,8 +96,8 @@ PROBE = "probe"
 PREADS_PASSED = 15
 
 
-def _probe() -> ThresholdCheck:
-    return ThresholdCheck(PROBE, TEMP, 0.9, independent_by=["host"])
+def _probe() -> Check:
+    return Check(PROBE, TEMP, 0.9, independent_by=["host"])
 
 
 class FailingReads(FileOps):
@@ -189,7 +189,7 @@ class ShardMachine(RuleBasedStateMachine):
             [*self.checks, self.delivered],
             self.notifier,
             lambda: WALL + self.t,
-            ha=HaConfig(failover_timeout_ms=10),
+            ha=HAConfig(failover_timeout_ms=10),
         )
         self.subscribed = False
         self._track("removed")
@@ -431,7 +431,7 @@ class ShardMachine(RuleBasedStateMachine):
             for e in view.episodes(name)
         )
         event(f"an episode continued across a version change: {continued}")
-        leaders = any(isinstance(e, HaLeaderEntry) for e in view.timeline(None, 10**6))
+        leaders = any(isinstance(e, HALeaderEntry) for e in view.timeline(None, 10**6))
         event(f"HA leader change folded: {leaders}")
         event(f"sections: {sorted({s.section for s in checks.values()})}")
 

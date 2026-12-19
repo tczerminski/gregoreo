@@ -24,9 +24,7 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_memory_store, open_tenant_store, verify_log
-from gregoreo.config import Config, Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Labels,
     RetentionForced,
     Sample,
@@ -35,27 +33,30 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
-    CheckState,
+    Check,
     Debounce,
     Duration,
     Samples,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import Window
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.audit_log import (
+from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_log import (
     AUDIT,
     OperatorDropEntry,
     SegmentCompactedEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
+from gregoreo.ingest import open_memory_store, open_tenant_store
+from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import (
@@ -83,7 +84,7 @@ def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
 
 
 def _store(m: MemoryMedium, clock=None, retention=None, projections=(), log=TenantLog):
-    from gregoreo.application import TimeSeriesStore
+    from gregoreo.ingest.application import TimeSeriesStore
 
     tenant = log(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
     return TimeSeriesStore(tenant, projections, clock=clock or Clock(0), retention=retention)
@@ -485,7 +486,7 @@ def test_a_corrupt_next_segment_does_not_fail_the_deletion_of_the_oldest():
     after = store._log.segments()[1].start
     entries = m._files[compacted_name(after)].entries
     entries[1] = (entries[1][0], entries[1][1], b"\xff" * len(entries[1][2]))
-    store.append_batch(batch)  # no WalCorrupted: the damaged one isn't read
+    store.append_batch(batch)  # no WALCorrupted: the damaged one isn't read
     assert store._log.segments()[0].start == after
     assert compacted_name(oldest) not in m.names()
     store.close()
@@ -496,7 +497,7 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     # RetentionForced is written first and synced, then the log's delete
     # reads the segment (its catalog check and the trim: this process wrote
     # it, so read it), finds the damage and raises before deleting anything:
-    # the store stops (fail-stop, as on any WalCorrupted), leaving the fact
+    # the store stops (fail-stop, as on any WALCorrupted), leaving the fact
     # and the segment. Options for the order were reading first (a damaged
     # segment then leaves no fact; but the delete must read it again for its
     # catalog check, two reads per deletion) or this, one read.
@@ -508,7 +509,7 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     store, batch, oldest = _limited(m)
     entries = m._files[compacted_name(oldest)].entries
     entries[1] = (entries[1][0], entries[1][1], b"\xff" * len(entries[1][2]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         store.append_batch(batch)
     assert compacted_name(oldest) in m.names()
     m = m.crash()
@@ -519,7 +520,7 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     copy.tear(copy_active := max(n for n in copy.names() if n.endswith(".seg")))
     before = _files(copy)
     assert before[copy_active] != _files(m)[copy_active]
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _store(copy, clock=Clock(0), retention=Retention(ttl_ms=10**12), log=full)
     assert _files(copy) == before  # refused before any repair
     _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12)).close()
@@ -638,12 +639,12 @@ def _decided_unit(t: int) -> list:
         "cpu_high",
         "0123456789abcdef",
         series,
-        ThresholdPhase.PENDING,
-        ThresholdPhase.FIRING,
+        SeriesPhase.PENDING,
+        SeriesPhase.FIRING,
         Window(t, 3),
     )
     alert = AlertChanged(
-        "cpu_high", "0123456789abcdef", Labels(()), series, CheckState.OK, CheckState.FIRING
+        "cpu_high", "0123456789abcdef", Labels(()), series, Alert.State.OK, Alert.State.FIRING
     )
     defined = [SeriesDefined(series, Labels.of({**CPU, "host": "z"}))] if t == 1 else []
     return [*defined, SampleAppended(series, Sample(t, 9.0)), fired, alert]
@@ -729,7 +730,7 @@ _HOT_DEBOUNCES: tuple[Debounce, Debounce] = (Duration(_SCRAPE * 2), Duration(_SC
 
 def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES):
     debounce, resolve_debounce = debounces
-    return ThresholdCheck(
+    return Check(
         "hot",
         CPU,
         110.0,
@@ -742,7 +743,7 @@ def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES):
 def _flap():
     # The check added mid-run: it warms up from the hot tail, with every
     # older segment compacted.
-    return ThresholdCheck("flap", CPU, 115.0, debounce=Samples(2), independent_by=["host"])
+    return Check("flap", CPU, 115.0, debounce=Samples(2), independent_by=["host"])
 
 
 class Forced:
@@ -1345,7 +1346,7 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     assert audit == list(twin.audit())
     assert sum(isinstance(e, SegmentCompactedEntry) for e in audit) > 20
     assert [len(e.labels) for e in audit if isinstance(e, OperatorDropEntry)] == [1] * len(drops)
-    assert [e.count for e in audit if isinstance(e, TtlDropEntry)] == [series // 3]
+    assert [e.count for e in audit if isinstance(e, TTLDropEntry)] == [series // 3]
     assert min(lapse.seen) < subject._log.segments()[0].start  # retention deleted
     assert lapse.reopens == days
     assert {n.check for n in lapse.notifiers[0].sent} == {"hot", "flap"}

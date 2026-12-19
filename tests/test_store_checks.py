@@ -3,24 +3,26 @@ import random
 
 import pytest
 
-from gregoreo import open_memory_store
-from gregoreo.domain import HaLeaderChanged, Labels, SampleAppended, SeriesId
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain import HALeaderChanged, Labels, SampleAppended, SeriesId
+from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
     Cause,
-    CheckState,
+    Check,
     Duration,
     Samples,
-    ThresholdCheck,
+    SeriesPhase,
 )
-from gregoreo.domain.ha import HaConfig
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest import open_memory_store
 from tests.stores import disk_events, open_disk_store
 from tests.test_quarantine import _copy
 from tests.test_tenant_log import _compact
 
-OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
+PENDING = SeriesPhase.PENDING  # a series' phase: an alert is never pending
 CPU = {"__name__": "cpu"}
 
 
@@ -36,12 +38,8 @@ class RecordingNotifier:
 def make_checks():
     # One alert per host (docs/adr/0028), so each host's decisions are heard.
     return [
-        ThresholdCheck(
-            "cpu_high", CPU, threshold=0.9, debounce=Duration(30), independent_by=["host"]
-        ),
-        ThresholdCheck(
-            "cpu_flapping", CPU, threshold=0.9, debounce=Samples(3), independent_by=["host"]
-        ),
+        Check("cpu_high", CPU, threshold=0.9, debounce=Duration(30), independent_by=["host"]),
+        Check("cpu_flapping", CPU, threshold=0.9, debounce=Samples(3), independent_by=["host"]),
     ]
 
 
@@ -59,7 +57,7 @@ def path(tmp_path):
 
 def test_live_append_notifies_with_the_lsn_of_the_sample(path):
     notifier = RecordingNotifier()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check], notifier=notifier) as store:
         store.append(CPU, timestamp=1, value=0.5)
         assert notifier.sent == []
@@ -108,11 +106,11 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
     notifier = RecordingNotifier()
     with open_disk_store(path, notifier=notifier) as store:
         write_history(store)  # no checks yet
-        late = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
+        late = Check("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
         store.subscribe(late)
         assert notifier.sent == []
         # Warmed up: the last sample (0.95 at t=50) left both hosts pending.
-        assert {s.state for s in late.states().values()} == {PENDING}
+        assert {s.phase for s in late.states().values()} == {PENDING}
 
         store.append({"__name__": "cpu", "host": "a"}, timestamp=80, value=0.95)
 
@@ -126,7 +124,7 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
 
 
 def test_store_without_notifier_still_drains_checks(path):
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=1.0)
     assert check.drain() == []
@@ -135,7 +133,7 @@ def test_store_without_notifier_still_drains_checks(path):
 def test_restart_reproduces_debounce_resolve_and_gap_state(path):
     def checks():
         return [
-            ThresholdCheck(
+            Check(
                 "cpu_high",
                 CPU,
                 threshold=0.9,
@@ -170,7 +168,7 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
         (OK, FIRING, 130),
         (FIRING, OK, 270),
     ]
-    assert live[0].state(SeriesId(1)).state is PENDING  # at 300, kept across the restart
+    assert live[0].state(SeriesId(1)).phase is PENDING  # at 300, kept across the restart
 
     rebuilt, restart_notifier = checks(), RecordingNotifier()
     with open_disk_store(path, projections=rebuilt, notifier=restart_notifier):
@@ -190,7 +188,7 @@ def test_subscribed_check_and_plain_projection_both_work(path):
     notifier = RecordingNotifier()
     with open_disk_store(path, notifier=notifier) as store:
         store.append(CPU, timestamp=1, value=0.5)
-        counter, check = Counter(), ThresholdCheck("cpu_high", CPU, threshold=0.9)
+        counter, check = Counter(), Check("cpu_high", CPU, threshold=0.9)
         store.subscribe(counter)
         store.subscribe(check)
         lsn = store.append(CPU, timestamp=2, value=1.0)
@@ -200,7 +198,7 @@ def test_subscribed_check_and_plain_projection_both_work(path):
 
 
 def test_registry_still_stores_nan_samples(path):
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=math.nan)
         [sample] = store._registry.get(Labels.of(CPU)).samples
@@ -210,7 +208,7 @@ def test_registry_still_stores_nan_samples(path):
 
 def test_duplicate_check_names_are_rejected(path):
     def check():
-        return ThresholdCheck("cpu_high", CPU, threshold=0.9)
+        return Check("cpu_high", CPU, threshold=0.9)
 
     with pytest.raises(ValueError, match="cpu_high"):
         open_disk_store(path, projections=[check(), check()])
@@ -234,7 +232,7 @@ _SEGMENT = 160  # bytes of events per segment: four samples each
 _NO_ROLL = 64 << 20
 
 
-class SeenCheck(ThresholdCheck):
+class SeenCheck(Check):
     """A threshold check that also notes the LSN of every sample it applies."""
 
     def __init__(self, name: str = "cpu_long", **kwargs) -> None:
@@ -284,7 +282,7 @@ def test_subscribe_warms_up_from_hot_tail():
     # Tracked although defined in segment 0, long before the hot tail; and
     # above 0.9 only since the hot tail's first sample, not since t=100.
     [state] = late.states().values()
-    assert (state.state, state.since) == (PENDING, hot_samples[0][1])
+    assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
 
 
 def test_recovery_warms_up_new_check_from_hot_tail():
@@ -298,7 +296,7 @@ def test_recovery_warms_up_new_check_from_hot_tail():
         pass
     assert late.seen == [lsn for lsn, _ in hot_samples]
     [state] = late.states().values()
-    assert (state.state, state.since) == (PENDING, hot_samples[0][1])
+    assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
     assert notifier.sent == []  # PENDING announces nothing (docs/adr/0028)
 
 
@@ -322,7 +320,7 @@ def test_recovery_restores_a_check_with_a_snapshot_section_unchanged():
         snapshot = store._log.segments()[-1].start
     assert restarted.states() == live.states()
     [state] = restarted.states().values()
-    assert state.state is FIRING  # what a hot-tail warm-up could not say
+    assert state.firing  # what a hot-tail warm-up could not say
     # It replayed only what follows the newest snapshot: nothing here.
     assert [lsn for lsn in restarted.seen if lsn < snapshot] == []
     assert again.sent == []
@@ -378,7 +376,7 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh():
     # Segments too large to roll from here on: the snapshot before the
     # removal stays the newest.
     newest = _segments(m)[-1].start
-    other = ThresholdCheck("other", CPU, threshold=0.9)
+    other = Check("other", CPU, threshold=0.9)
     with open_memory_store(m, [other], segment_size=_NO_ROLL):
         pass  # a ConfigApplied without X: X's CheckRemoved
     notifier, back = RecordingNotifier(), SeenCheck()
@@ -387,7 +385,7 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh():
     assert _segments(m)[-1].start == newest  # no roll: X's old section is still there
     assert back.seen == [lsn for lsn, _ in hot_samples]
     [state] = back.states().values()
-    assert (state.state, state.since) == (PENDING, hot_samples[0][1])
+    assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
     # The old object was FIRING (above 0.9 since t=100); the new one tells
     # receivers nothing.
     assert [n for n in notifier.sent if n.check == back.name] == []
@@ -446,7 +444,7 @@ def _segments(m: MemoryMedium):
 # The time-lapse's HA pair (docs/adr/0034): a leader silent for more than
 # 250 ms is taken over from; the pair is a cpu series, so the checks see
 # the leader's stream.
-_HA = HaConfig(failover_timeout_ms=250)
+_HA = HAConfig(failover_timeout_ms=250)
 _PAIR = {"__name__": "cpu", "gregoreo_cluster": "c1"}
 
 
@@ -461,7 +459,7 @@ def _twins(checkpoint: int) -> list:
     in every snapshot after, so the same identity restarted later would be
     restored from it, not warmed up (see the test above)."""
     return [
-        ThresholdCheck(
+        Check(
             f"cpu_held_{checkpoint}",
             CPU,
             threshold=0.9,
@@ -469,7 +467,7 @@ def _twins(checkpoint: int) -> list:
             resolve_debounce=Duration(200),
             independent_by=["host"],
         ),
-        ThresholdCheck(
+        Check(
             f"cpu_counted_{checkpoint}",
             CPU,
             threshold=0.9,
@@ -477,7 +475,7 @@ def _twins(checkpoint: int) -> list:
             resolve_debounce=Samples(4 - checkpoint % 4),
             independent_by=["host"],
         ),
-        ThresholdCheck(
+        Check(
             f"cpu_often_{checkpoint}",
             CPU,
             threshold=0.9,
@@ -576,7 +574,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
             # roll: subscribe warms up from the same hot tail.
             assert store._log.hot_tail_start() == hot
             changes += [
-                r.lsn < hot for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)
+                r.lsn < hot for r in store._log.replay(0) if isinstance(r.event, HALeaderChanged)
             ]
             model = _model(store._log.replay(0), hot, checkpoint)
             # Whether the rule bit here: a whole-log warm-up would differ.

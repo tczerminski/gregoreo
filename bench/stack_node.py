@@ -4,11 +4,11 @@ gregoreo replaces a TSDB and a rule engine at once, so the benchmark compares
 this whole process with VictoriaMetrics + vmalert. Both get their samples the
 same way: the harness POSTs every scrape as remote write to `/api/v1/write`
 (or, with `--protocol text`, as Prometheus' text format to
-`/api/v1/import/prometheus`), here (gregoreo.infrastructure.http_ingest) and
+`/api/v1/import/prometheus`), here (gregoreo.ingest.adapters.remote_write.http_ingest) and
 at VictoriaMetrics alike. Decoding snappy and protobuf in Python is part of
 what gregoreo costs, so it is measured, not skipped.
 
-`--ha` turns on HA pairs with the default policy (`HaConfig()`: cluster
+`--ha` turns on HA pairs with the default policy (`HAConfig()`: cluster
 label `gregoreo_cluster`, replica label `__replica__`, 30 s failover), what
 `bench stack --ha` sends.
 
@@ -24,14 +24,19 @@ import time
 
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
-from gregoreo import open_tenant_store
-from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
-from gregoreo.domain.checks import CheckState, Debounce, Duration, ThresholdCheck
-from gregoreo.domain.ha import HaConfig
-from gregoreo.infrastructure.compactor import disk_compactor
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.http_ingest import serve
-from gregoreo.infrastructure.tenant_log import base_of
+from gregoreo.facts.domain.checks import Alert, Check, Debounce, Duration
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.adapters.remote_write.http_ingest import serve
+from gregoreo.ingest.application.config import (
+    DEFAULT_SEGMENT_SIZE,
+    DEFAULT_TTL_MS,
+    Config,
+    Retention,
+)
+from gregoreo.ingest.infrastructure.compactor import disk_compactor
 
 
 class _Fired:
@@ -39,7 +44,7 @@ class _Fired:
         self.fired: list[tuple[int, int, float]] = []  # (series, timestamp ms, wall time)
 
     def notify(self, notification) -> tuple[()]:
-        if notification.check == REFERENCE_CHECK and notification.to_state is CheckState.FIRING:
+        if notification.check == REFERENCE_CHECK and notification.to_state is Alert.State.FIRING:
             series = int(dict(notification.labels.pairs)["series"])
             self.fired.append((series, notification.timestamp, time.time()))
         return ()
@@ -59,8 +64,8 @@ def _in_ms(debounce: Debounce | None, ms_per_scrape: int) -> Debounce | None:
 def scaled(rule: Rule, ms_per_scrape: int):
     """The rule's check with durations in milliseconds instead of scrapes."""
     check = rule.check
-    if isinstance(check, ThresholdCheck):
-        return ThresholdCheck(
+    if isinstance(check, Check):
+        return Check(
             check.name,
             rule.matcher,
             threshold=check.threshold,
@@ -111,7 +116,7 @@ def main() -> None:
             Retention(args.ttl_ms),
             args.segment_size,
             tuple(scaled(r, args.scrape * 1000) for r in rules),
-            HaConfig() if args.ha else None,
+            HAConfig() if args.ha else None,
         )
         with DiskMedium(args.wal, base_of) as medium:
             store = open_tenant_store(medium, config, notifier)

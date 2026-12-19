@@ -3,7 +3,7 @@
 - `resolved`: `hot` over `temp` at 0.9 fired at 0.95 and resolved at 0.5 two
   minutes of data time later, read with the config of that very version.
   Whole in tests/fixtures/evidence-example.json; an excerpt of it may stand
-  in gregoreo/application/evidence.py's docstring.
+  in gregoreo/query/application/evidence.py's docstring.
 - `version_changed`: the same, with a config that moved the open alert to
   threshold 0.8 before 0.5 resolved it, read with the 0.8 config (two
   identities, the config's row, `"definition": null` for the version no
@@ -22,8 +22,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from gregoreo import open_explorer
-from gregoreo.application.evidence import evidence
+from gregoreo.query import open_explorer
+from gregoreo.query.application.evidence import evidence
 from tests.explain_store import WALL, A, Receipts, hot, tenant
 from tests.stores import open_disk_store
 

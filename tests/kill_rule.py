@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from gregoreo.domain.events import SampleAppended, SeriesDefined
+from gregoreo.facts.domain.events import SampleAppended, SeriesDefined
 from tests.ingest_process import IngestProcess, series
 from tests.stores import disk_events
 

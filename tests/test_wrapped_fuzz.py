@@ -37,7 +37,7 @@ pytestmark = [
 ]
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "gregoreo" / "infrastructure" / "static" / "chart.js"
+SCRIPT = ROOT / "gregoreo" / "query" / "adapters" / "http" / "static" / "chart.js"
 RUNNER = ROOT / "tests" / "js" / "wrapped_runner.js"
 
 

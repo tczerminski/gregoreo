@@ -9,18 +9,18 @@ scanner's ordering rule or the test that builds it fails at once.
 
 from collections.abc import Sequence
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
     Delivery,
     DropReason,
     ErrorValue,
-    HaLeaderChanged,
+    HALeaderChanged,
     Labels,
     QuarantineCause,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
@@ -28,14 +28,14 @@ from gregoreo.domain.audit import (
     DecidingSample,
     DeliveredEntry,
     DropCause,
-    HaLeaderEntry,
+    HALeaderEntry,
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.domain.checks.base import Cause, CheckState
-from gregoreo.domain.checks.phases import ThresholdPhase, Window
-from gregoreo.domain.shard_view import ShardView
-from gregoreo.infrastructure.audit_log import AuditScanner
+from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
+from gregoreo.facts.infrastructure.audit_log import AuditScanner
+from gregoreo.query.domain.shard_view import ShardView
 
 WEB = Labels.of({"instance": "web-1"})
 DB = Labels.of({"instance": "db-1"})
@@ -55,7 +55,16 @@ def firing(
 ) -> TransitionEntry:
     sample = DecidingSample(group, 0.97) if cause is Cause.SAMPLE else None
     return TransitionEntry(
-        lsn, check, version, group, CheckState.OK, CheckState.FIRING, lsn * 10, cause, sample, None
+        lsn,
+        check,
+        version,
+        group,
+        Alert.State.OK,
+        Alert.State.FIRING,
+        lsn * 10,
+        cause,
+        sample,
+        None,
     )
 
 
@@ -65,7 +74,16 @@ def resolved(
     sample = DecidingSample(group, 0.12) if cause is Cause.SAMPLE else None
     drop = DropCause(DropReason.OPERATOR, "gone", group) if cause is Cause.SERIES_DROPPED else None
     return TransitionEntry(
-        lsn, check, version, group, CheckState.FIRING, CheckState.OK, lsn * 10, cause, sample, drop
+        lsn,
+        check,
+        version,
+        group,
+        Alert.State.FIRING,
+        Alert.State.OK,
+        lsn * 10,
+        cause,
+        sample,
+        drop,
     )
 
 
@@ -84,9 +102,9 @@ def phase(
     # Imported here, not above: every test module that builds entries imports
     # this one, and a name the code does not have yet must fail only the
     # tests that use it.
-    from gregoreo.domain.audit import PhaseEntry
+    from gregoreo.facts.domain.audit import PhaseEntry
 
-    ok, fired = ThresholdPhase.OK, ThresholdPhase.FIRING
+    ok, fired = SeriesPhase.OK, SeriesPhase.FIRING
     if dropped is None:
         sample = DecidingSample(series, 0.97)
         return PhaseEntry(
@@ -118,7 +136,7 @@ def delivery(
     version: str = "v1",
     group: Labels | None = WEB,
     recipient: str = "alice",
-    state: CheckState = CheckState.FIRING,
+    state: Alert.State = Alert.State.FIRING,
     reference: str = "",
 ) -> Delivery:
     return Delivery(
@@ -140,9 +158,9 @@ def quarantined(
     return CheckQuarantinedEntry(lsn, CheckQuarantined(identity, failed, cause, BOOM, 2_000 + lsn))
 
 
-def leader(lsn: int, new: str = "b", previous: str | None = "a") -> HaLeaderEntry:
-    change = HaLeaderChanged("eu", previous, new, lsn * 10)
-    return HaLeaderEntry(lsn, change, DecidingSample(Labels.of({"gregoreo_cluster": "eu"}), 1.0))
+def leader(lsn: int, new: str = "b", previous: str | None = "a") -> HALeaderEntry:
+    change = HALeaderChanged("eu", previous, new, lsn * 10)
+    return HALeaderEntry(lsn, change, DecidingSample(Labels.of({"gregoreo_cluster": "eu"}), 1.0))
 
 
 class CheckedView(ShardView):
@@ -193,8 +211,8 @@ def _unphased(entry: AuditEntry, last: AuditEntry | None) -> bool:
 def _phase_of(transition: TransitionEntry) -> PhaseEntry:
     assert transition.sample is not None
     edge = {
-        (CheckState.OK, CheckState.FIRING): (ThresholdPhase.OK, ThresholdPhase.FIRING),
-        (CheckState.FIRING, CheckState.OK): (ThresholdPhase.FIRING, ThresholdPhase.OK),
+        (Alert.State.OK, Alert.State.FIRING): (SeriesPhase.OK, SeriesPhase.FIRING),
+        (Alert.State.FIRING, Alert.State.OK): (SeriesPhase.FIRING, SeriesPhase.OK),
     }[(transition.from_state, transition.to_state)]
     return PhaseEntry(
         transition.lsn,

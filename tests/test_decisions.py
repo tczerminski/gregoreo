@@ -18,7 +18,7 @@ The window an event carries, by edge:
 
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DropReason,
     Labels,
     Recorded,
@@ -28,23 +28,23 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
+    Alert,
     Cause,
-    CheckState,
+    Check,
     Samples,
-    ThresholdCheck,
-    ThresholdPhase,
+    SeriesPhase,
 )
 
-P = ThresholdPhase
-OK, FIRING = CheckState.OK, CheckState.FIRING
+P = SeriesPhase
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
 NAN = float("nan")
 
 
 def _d():
     """The module under test, imported here so that collection never fails on it."""
-    from gregoreo.domain.checks import decisions, phases
+    from gregoreo.facts.domain.checks import decisions, phases
 
     return decisions, phases
 
@@ -66,8 +66,8 @@ class Log:
         return self.entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
 
 
-def _check(**params) -> ThresholdCheck:
-    return ThresholdCheck("cpu_high", CPU, threshold=0.9, **params)
+def _check(**params) -> Check:
+    return Check("cpu_high", CPU, threshold=0.9, **params)
 
 
 def _phase(check, series_id, before, after, window, cause=Cause.SAMPLE):
@@ -170,7 +170,7 @@ def test_each_event_names_its_edge():
 
 def test_an_alert_change_follows_its_phase_change():
     # Two series of one group (dc=x): the first in and the last out move the alert.
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, independent_by=("dc",))
+    check = Check("cpu_high", CPU, threshold=0.9, independent_by=("dc",))
     log = Log()
     check.apply(log.define(1, host="a", dc="x"))
     check.apply(log.define(2, host="b", dc="x"))
@@ -330,9 +330,9 @@ def test_events_accept_the_windows_of_the_table():
     [
         (OK, OK),
         (FIRING, FIRING),
-        (OK, CheckState.PENDING),
-        (CheckState.PENDING, FIRING),
-        (CheckState.PENDING, OK),
+        (OK, P.PENDING),
+        (P.PENDING, FIRING),
+        (P.PENDING, OK),
     ],
 )
 def test_an_alert_changes_only_between_ok_and_firing(before, after):

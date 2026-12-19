@@ -24,12 +24,12 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_live_shard, open_series_log
-from gregoreo.application.chart import episode_chart
-from gregoreo.application.evidence import shard
-from gregoreo.application.live_shard import LiveShard
-from gregoreo.config import Retention
-from gregoreo.infrastructure import compacted
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.ingest.application.config import Retention
+from gregoreo.query import open_live_shard, open_series_log
+from gregoreo.query.application.chart import episode_chart
+from gregoreo.query.application.evidence import shard
+from gregoreo.query.application.live_shard import LiveShard
 from tests.explain_store import Receipts, hot, tenant
 from tests.stores import open_disk_store, read_segment
 from tests.test_live_shard import fresh

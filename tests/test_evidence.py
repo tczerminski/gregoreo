@@ -1,6 +1,6 @@
 """The evidence contract: one alert episode explained from its facts, and the check,
-shard and timeline answers built beside it (gregoreo/application/evidence.py),
-read through `Explorer` (gregoreo/application/explorer.py).
+shard and timeline answers built beside it (gregoreo/query/application/evidence.py),
+read through `Explorer` (gregoreo/query/application/explorer.py).
 
 Most tests drive a real store in `tmp_path` and read its `audit.log` back
 through `open_explorer`, read-only, as `gregoreo explain` and `query` do: the
@@ -24,9 +24,41 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_explorer
-from gregoreo.application import facts
-from gregoreo.application.evidence import (
+from gregoreo.facts.domain import (
+    Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
+    DropReason,
+    ErrorValue,
+    HAConfigApplied,
+    Labels,
+    RetentionForced,
+    SegmentCompacted,
+    SeriesId,
+)
+from gregoreo.facts.domain.audit import (
+    AuditEntry,
+    DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
+    HAConfigEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    RetentionEntry,
+    SegmentCompactedEntry,
+    TTLDropEntry,
+)
+from gregoreo.facts.domain.checks import Check, Samples
+from gregoreo.facts.domain.checks.base import Cause
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.ingest.adapters.remote_write.status import render_status
+from gregoreo.ingest.application.config import Config
+from gregoreo.query import open_explorer
+from gregoreo.query.application import facts
+from gregoreo.query.application.evidence import (
     PENDING,
     Definitions,
     check,
@@ -34,8 +66,8 @@ from gregoreo.application.evidence import (
     shard,
     timeline,
 )
-from gregoreo.application.explorer import Explorer
-from gregoreo.application.facts import (
+from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.facts import (
     CAUSES,
     cause_of,
     cause_of_closing,
@@ -44,41 +76,9 @@ from gregoreo.application.facts import (
     labels_object,
     number,
 )
-from gregoreo.application.live_shard import delta_text
-from gregoreo.config import Config
-from gregoreo.domain import (
-    Delivered,
-    DeliveryFailing,
-    DeliveryRestored,
-    DropReason,
-    ErrorValue,
-    HaConfigApplied,
-    Labels,
-    RetentionForced,
-    SegmentCompacted,
-    SeriesId,
-)
-from gregoreo.domain.audit import (
-    AuditEntry,
-    DeliveredEntry,
-    DeliveryFailingEntry,
-    DeliveryRestoredEntry,
-    HaConfigEntry,
-    OperatorDropEntry,
-    PhaseEntry,
-    RetentionEntry,
-    SegmentCompactedEntry,
-    TtlDropEntry,
-)
-from gregoreo.domain.checks import Samples, ThresholdCheck
-from gregoreo.domain.checks.base import Cause
-from gregoreo.domain.episodes import ClosedBy, Position, group_key
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.shard_view import ShardView
-from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.status import render_status
+from gregoreo.query.application.live_shard import delta_text
+from gregoreo.query.domain.episodes import ClosedBy, Position, group_key
+from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -214,7 +214,7 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data)
                 "inputs": [{"labels": A, "value": 0.1, "timestamp": 3_000}],
                 "drop": None,
             },
-            "frozen_since": None,
+            "quarantined_since": None,
             "blocked_by": None,
             "facts": [
                 {
@@ -290,7 +290,7 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data)
             "group_key",
             "opened",
             "closed",
-            "frozen_since",
+            "quarantined_since",
             "blocked_by",
             "facts",
             "deliveries",
@@ -321,14 +321,14 @@ def test_the_positions_point_at_the_writes_that_hold_the_facts(data):
         assert entry.lsn == row["lsn"]
 
 
-def _several_checks() -> list[ThresholdCheck]:
+def _several_checks() -> list[Check]:
     """Three checks on the one series: one fires at once, one waits two samples
     either way, one has a lower threshold. A sample can move several of them,
     and each move writes its lifecycle edge (PhaseEntry) before its alert's
     transition."""
     return [
-        ThresholdCheck("hot", TEMP, 0.9, independent_by=["host"]),
-        ThresholdCheck("slow", TEMP, 0.5, Samples(2), Samples(2), independent_by=["host"]),
+        Check("hot", TEMP, 0.9, independent_by=["host"]),
+        Check("slow", TEMP, 0.5, Samples(2), Samples(2), independent_by=["host"]),
         warm(),
     ]
 
@@ -779,7 +779,7 @@ def test_an_ha_leader_change_is_context_and_its_nan_sample_a_string(data):
     """Replica y takes over with a staleness marker (NaN) while the alert is open:
     a fact every open alert of the shard shows, and about none of them."""
     cluster = {"gregoreo_cluster": "eu"}
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL, ha=HaConfig()) as store:
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL, ha=HAConfig()) as store:
         store.append({**A, **cluster, "__replica__": "x"}, 1_000, 0.95)
         store.append({**A, **cluster, "__replica__": "y"}, 40_000, math.nan)
     with explored(data) as explorer:
@@ -824,18 +824,19 @@ def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data):
         "failure": {"lsn": failed, "labels": A, "timestamp": 2_000, "value": "NaN"},
         "error": "ZeroDivisionError: bug in nanny",
     }
-    assert found["frozen_since"] == {
+    assert found["quarantined_since"] == {
         "derived": True,
         "failed_lsn": failed,
-        "until": None,  # still open: frozen now
+        "until": None,  # still open: quarantined now
         "fact": quarantine["lsn"],
     }
     # The definition is still the config's: a quarantine changes no version.
     assert found["definitions"][f"nanny@{nanny().version}"]["definition"] == nanny().definition()
 
 
-def test_a_frozen_alert_closed_later_was_frozen_until_its_closing(data):
-    """Quarantined, then the check is removed: frozen from the failure to the removal."""
+def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data):
+    """Quarantined, then the check is removed: quarantined from the failure to
+    the removal."""
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failed = store.append(A, 2_000, math.nan)
@@ -843,8 +844,8 @@ def test_a_frozen_alert_closed_later_was_frozen_until_its_closing(data):
         pass
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer, "nanny"))
-    frozen = found["frozen_since"]
-    assert (frozen["failed_lsn"], frozen["until"]) == (failed, found["closed"]["lsn"])
+    held = found["quarantined_since"]
+    assert (held["failed_lsn"], held["until"]) == (failed, found["closed"]["lsn"])
 
 
 def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data):
@@ -852,18 +853,18 @@ def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data):
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
-    moved = ThresholdCheck("nanny", TEMP, 0.8, independent_by=["host"])
+    moved = Check("nanny", TEMP, 0.8, independent_by=["host"])
     with open_disk_store(data, [moved], Receipts(), lambda: WALL):
         pass
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer, "nanny"))
     assert "check_quarantined" in [f["kind"] for f in found["facts"]]
-    assert found["frozen_since"] is None
+    assert found["quarantined_since"] is None
 
 
 def test_the_earliest_failure_is_where_the_alert_froze():
     """Two quarantines of one identity (a second with an earlier failed LSN, as
-    /status allows): frozen from the earliest failed LSN, resting on its fact."""
+    /status allows): quarantined from the earliest failed LSN, resting on its fact."""
     view = fold(
         config(1, "cpu@v1"),
         firing(2),
@@ -873,7 +874,12 @@ def test_the_earliest_failure_is_where_the_alert_froze():
     [episode] = view.episodes("cpu")
     found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
     assert found is not None
-    assert found["frozen_since"] == {"derived": True, "failed_lsn": 5, "until": None, "fact": 11}
+    assert found["quarantined_since"] == {
+        "derived": True,
+        "failed_lsn": 5,
+        "until": None,
+        "fact": 11,
+    }
 
 
 def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data):
@@ -1246,9 +1252,9 @@ def test_every_shard_fact_kind_reads_on_its_own():
     """The kinds a short test can't make a store write (TTL, retention,
     compaction), each with its kind-specific fields and no position."""
     view = fold(
-        HaConfigEntry(1, HaConfigApplied(HaConfig(), 10)),
-        HaConfigEntry(2, HaConfigApplied(None, 20)),
-        TtlDropEntry(3, 30, 2, SeriesId(4), SeriesId(9)),
+        HAConfigEntry(1, HAConfigApplied(HAConfig(), 10)),
+        HAConfigEntry(2, HAConfigApplied(None, 20)),
+        TTLDropEntry(3, 30, 2, SeriesId(4), SeriesId(9)),
         RetentionEntry(4, RetentionForced(0, 100, "ttl", 40)),
         SegmentCompactedEntry(5, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
         DeliveredEntry(6, Delivered(5)),

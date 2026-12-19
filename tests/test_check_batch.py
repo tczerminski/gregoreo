@@ -22,13 +22,13 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.facts.domain.checks import (
     AlertChanged,
+    Check,
     Duration,
     Samples,
     SeriesPhaseChanged,
-    ThresholdCheck,
 )
 from tests.hypothesis_profiles import examples
 
@@ -46,8 +46,8 @@ def _labels(n: int, observed: bool = True) -> Labels:
     return Labels.of({"__name__": "cpu" if observed else "mem", "host": f"h{n}", "dc": "xy"[n % 2]})
 
 
-def _check(debounce=None, resolve_debounce=None, max_gap=None) -> ThresholdCheck:
-    return ThresholdCheck(
+def _check(debounce=None, resolve_debounce=None, max_gap=None) -> Check:
+    return Check(
         "cpu_high",
         {"__name__": "cpu"},
         threshold=THRESHOLD,

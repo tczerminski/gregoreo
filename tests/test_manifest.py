@@ -18,14 +18,12 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
-from gregoreo.domain import RetentionForced, SegmentCompacted, SeriesId
-from gregoreo.domain.audit import RetentionEntry
-from gregoreo.domain.series import Sample
-from gregoreo.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.infrastructure import snapshot_codec
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.domain import RetentionForced, SegmentCompacted, SeriesId
+from gregoreo.facts.domain.audit import RetentionEntry
+from gregoreo.facts.domain.series import Sample
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     SegmentHeader,
     decode_record,
@@ -33,14 +31,16 @@ from gregoreo.infrastructure.event_log import (
     encode_segment_compacted,
     hash_record,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
     compacted_name,
     segment_name,
 )
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests.stores import compact_inline, events_from
 from tests.test_quarantine import _copy
 from tests.test_snapshots import _files
@@ -302,7 +302,7 @@ def test_segment_compacted_of_a_segment_retention_took_is_refused():
 
 def _refused(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         _recovered(m, full_read=full_read)
     assert _files(m) == before
 

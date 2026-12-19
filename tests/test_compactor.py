@@ -39,10 +39,13 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, event, example, given, settings
 
-from gregoreo.config import Retention
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.compacted import Built, build_from_path
-from gregoreo.infrastructure.compactor import (
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.compacted import Built, build_from_path
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import compacted_name, segment_name
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
+from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.infrastructure.compactor import (
     RETRY_AFTER_S,
     SLICE_BYTES,
     TIMEOUT_S,
@@ -50,10 +53,7 @@ from gregoreo.infrastructure.compactor import (
     disk_compactor,
     spawn_pool,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import compacted_name, segment_name
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
-from gregoreo.infrastructure.writer import Writer
+from gregoreo.ingest.infrastructure.writer import Writer
 from tests import builds
 from tests.ingest_process import ROOT, write
 from tests.stores import compact_inline, open_disk_store, read_segment
@@ -75,7 +75,7 @@ from tests.test_retention import Clock
 from tests.test_writer import _post, _serving
 
 WAIT = 10  # seconds: only ever reached when a test is already failing
-_COMPACTOR = "gregoreo.infrastructure.compactor"
+_COMPACTOR = "gregoreo.ingest.infrastructure.compactor"
 
 
 class InlineExecutor:
@@ -234,7 +234,7 @@ def test_build_from_path_refuses_a_segment_that_is_not_whole(tmp_path):
     path = _data(tmp_path) / segment_name(start)
     whole = path.read_bytes()
     path.write_bytes(whole[:-1])
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         build_from_path(str(path), LOG, start)
     assert path.read_bytes() == whole[:-1]  # left as found: no cut
 
@@ -249,7 +249,7 @@ def test_build_from_path_refuses_bytes_after_the_last_record(tmp_path):
     store.close()
     path = _data(tmp_path) / segment_name(start)
     path.write_bytes(path.read_bytes() + b"\x00" * (HEADER_SIZE - 1))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         build_from_path(str(path), LOG, start)
 
 
@@ -570,7 +570,7 @@ def test_a_failed_build_keeps_its_pool(tmp_path, caplog):
         return pools[-1]
 
     def damaged(path, log_id, start):
-        raise WalCorrupted("WAL corrupted at LSN 3")
+        raise WALCorrupted("WAL corrupted at LSN 3")
 
     store = _disk(tmp_path)
     writer, compactor = _wired(
@@ -578,7 +578,7 @@ def test_a_failed_build_keeps_its_pool(tmp_path, caplog):
     )
     _roll(writer, store)
     _pump(writer)
-    assert "WalCorrupted" in _warnings(caplog)[0]
+    assert "WALCorrupted" in _warnings(caplog)[0]
     assert len(pools) == 1 and not pools[0].shut
     assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
     writer.stop()
@@ -588,7 +588,7 @@ def test_a_failed_build_keeps_its_pool(tmp_path, caplog):
 def test_retry_waits_for_the_delay(tmp_path, caplog):
     # No timer retries a failed build: the delay is checked when something
     # triggers (a batch, a job's end), so an idle tenant retries at its next
-    # batch after the delay (docs/gotchas.md).
+    # batch after the delay (gregoreo/ingest/docs/gotchas.md).
     caplog.set_level(logging.WARNING, _COMPACTOR)
     now = [1000.0]
     calls = []
@@ -1025,7 +1025,7 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(tmp_path, monkeypatch):
     # running when the bind starts (what serve did before: a fatal() that
     # found no server, raised on the writer thread, and left the process up
     # answering 503); a serve that binds first never waits on them.
-    from gregoreo.infrastructure import http_ingest
+    from gregoreo.ingest.adapters.remote_write import http_ingest
 
     started, failure_handled, fatal = threading.Event(), threading.Event(), threading.Event()
     real_start, real_bind, real_fail = Writer.start, http_ingest._Server.server_bind, Writer._fail
@@ -1102,7 +1102,7 @@ def test_a_worker_dies_with_its_parent(tmp_path):
         f"""
         import time
         from multiprocessing import resource_tracker
-        from gregoreo.infrastructure.compactor import spawn_pool
+        from gregoreo.ingest.infrastructure.compactor import spawn_pool
         from tests import builds
         pool = spawn_pool()
         pool.submit(builds.sleeps, {str(pid_file)!r}, b"", 0)

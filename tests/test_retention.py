@@ -15,12 +15,9 @@ from hypothesis import assume, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import invariant, rule
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DropReason,
-    HaLeaderChanged,
+    HALeaderChanged,
     Labels,
     Recorded,
     RetentionForced,
@@ -29,17 +26,24 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
-    SeriesRegistry,
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.domain.checks import Cause, CheckState, ThresholdCheck
-from gregoreo.domain.series import Series
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.facts.domain.checks import Alert, Cause, Check, SeriesPhase
+from gregoreo.facts.domain.series import Series
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.event_log import (
+    RecordType,
+    decode_record,
+    encode_retention_forced,
+)
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
+from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.domain.registry import SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.test_quarantine import _copy
@@ -87,7 +91,7 @@ def _placed(value, place: dict[int, int]):
     return (type(value).__name__, tuple(changes.items()))
 
 
-class _LsnRecorder:
+class _LSNRecorder:
     """A plain projection: every event it is fed, with its LSN."""
 
     def __init__(self) -> None:
@@ -146,7 +150,7 @@ def test_retention_does_not_change_any_decision(seed):
     for m, retention in ((a, None), (b, Retention(ttl_ms=10))):
         clock = Clock()
         notifier = snap.Notifier(seed, rate=0.1)
-        recorder = _LsnRecorder()
+        recorder = _LSNRecorder()
         projections = [*snap._per_host(), recorder]
         with _store(m, clock, retention, projections, notifier, segment_size=512) as s:
             for batch in snap._workload(seed):
@@ -581,22 +585,22 @@ def test_a_series_past_the_ttl_is_dropped_at_the_next_roll():
 
 def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns():
     clock, notifier = Clock(1000), snap.Notifier()
-    hot = [ThresholdCheck("hot", CPU, 50.0)]
+    hot = [Check("hot", CPU, 50.0)]
     with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
         s.append(_host("a"), 1000, 99.0)
         s.append(_host("b"), 1000, 1.0)
         clock.now = 1200
         s.append(_host("b"), 1200, 1.0)  # the last write: its roll drops a
         assert [(n.to_state, n.cause) for n in notifier.sent] == [
-            (CheckState.FIRING, Cause.SAMPLE),
-            (CheckState.OK, Cause.SERIES_DROPPED),
+            (Alert.State.FIRING, Cause.SAMPLE),
+            (Alert.State.OK, Cause.SERIES_DROPPED),
         ]
         assert s.pending == ()
 
 
 def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause():
     clock, notifier, recorder = Clock(1000), snap.Notifier(), Recorder()
-    hot = [ThresholdCheck("hot", CPU, 50.0), recorder]
+    hot = [Check("hot", CPU, 50.0), recorder]
     with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
         s.append(_host("a"), 1000, 99.0)
         s.append(_host("b"), 1000, 1.0)
@@ -605,8 +609,8 @@ def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause():
         s.deliver()
         [drop] = _drops_seen(recorder)
     assert [(n.to_state, n.cause) for n in notifier.sent] == [
-        (CheckState.FIRING, Cause.SAMPLE),
-        (CheckState.OK, Cause.SERIES_DROPPED),
+        (Alert.State.FIRING, Cause.SAMPLE),
+        (Alert.State.OK, Cause.SERIES_DROPPED),
     ]
     closed = notifier.sent[1]
     assert (closed.value, closed.timestamp, closed.series_id) == (None, drop.at, SeriesId(1))
@@ -691,7 +695,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing():
     # After any crash the drop is whole or not there: either a is alive (its
     # FIRING owed or delivered) or gone, its closing owed or delivered.
     def hot() -> list:
-        return [ThresholdCheck("hot", CPU, 50.0)]
+        return [Check("hot", CPU, 50.0)]
 
     clock = Clock()
 
@@ -718,15 +722,15 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing():
         ]
         drops = [r for r in records if isinstance(r.event, SeriesDropped)]
         assert {(state, cause) for state, cause, _ in owed} <= {
-            (CheckState.FIRING, Cause.SAMPLE),
-            (CheckState.OK, Cause.SERIES_DROPPED),
+            (Alert.State.FIRING, Cause.SAMPLE),
+            (Alert.State.OK, Cause.SERIES_DROPPED),
         }
         for lsn in fired:
-            assert lsn <= delivered or (CheckState.FIRING, Cause.SAMPLE, lsn) in owed
+            assert lsn <= delivered or (Alert.State.FIRING, Cause.SAMPLE, lsn) in owed
         for drop in drops:
             assert drop.event.reason is DropReason.TTL and drop.event.series_ids == (SeriesId(1),)
             assert Labels.of(_host("a")) not in alive
-            assert drop.lsn <= delivered or (CheckState.OK, Cause.SERIES_DROPPED, drop.lsn) in owed
+            assert drop.lsn <= delivered or (Alert.State.OK, Cause.SERIES_DROPPED, drop.lsn) in owed
         if not drops and fired:
             assert Labels.of(_host("a")) in alive
 
@@ -746,7 +750,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing():
 def test_an_alert_resolves_after_its_series_history_is_gone():
     m = MemoryMedium()
     clock = Clock(1000)
-    hot = lambda: [ThresholdCheck("hot", CPU, 50.0)]  # noqa: E731
+    hot = lambda: [Check("hot", CPU, 50.0)]  # noqa: E731
     notifier = snap.Notifier()
     with _store(m, clock, Retention(ttl_ms=100), hot(), notifier) as s:
         s.append(CPU, 1000, 99.0)  # FIRING, delivered
@@ -760,7 +764,7 @@ def test_an_alert_resolves_after_its_series_history_is_gone():
     notifier = snap.Notifier()
     with _store(m.crash(), clock, Retention(ttl_ms=100), hot(), notifier) as s:
         s.append(CPU, 2002, 1.0)
-    assert [(n.check, n.to_state) for n in notifier.sent] == [("hot", CheckState.OK)]
+    assert [(n.check, n.to_state) for n in notifier.sent] == [("hot", Alert.State.OK)]
 
 
 def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone():
@@ -769,10 +773,10 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone():
     # from the snapshot (it has a section there), so the alert stays FIRING
     # and resolves with the next sample; a start that doesn't closes it.
     # Never left open either way.
-    sub = lambda: ThresholdCheck("sub", CPU, 50.0)  # noqa: E731
+    sub = lambda: Check("sub", CPU, 50.0)  # noqa: E731
     for configured, expected in (
-        ([sub()], [("AlertTransition", CheckState.OK)]),
-        ([], [("CheckRemoved", CheckState.OK)]),
+        ([sub()], [("AlertTransition", Alert.State.OK)]),
+        ([], [("CheckRemoved", Alert.State.OK)]),
     ):
         m = MemoryMedium()
         clock = Clock(1000)
@@ -787,7 +791,7 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone():
         notifier = snap.Notifier()
         with _store(m.crash(), clock, Retention(ttl_ms=100), configured, notifier) as s:
             s.append(CPU, 2000, 1.0)
-        states = [(type(n).__name__, getattr(n, "to_state", CheckState.OK)) for n in notifier.sent]
+        states = [(type(n).__name__, getattr(n, "to_state", Alert.State.OK)) for n in notifier.sent]
         assert states == expected
 
 
@@ -823,7 +827,7 @@ _GOOD = encode_retention_forced(RetentionForced(0, 10, "x", 0))
     ],
 )
 def test_a_damaged_retention_forced_record_is_corruption(payload, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.RETENTION_FORCED, payload))
 
 
@@ -1288,8 +1292,8 @@ def test_retention_keeps_leaders_after_their_records_age_out():
     machine.teardown()
 
 
-def _changes(store: TimeSeriesStore) -> list[HaLeaderChanged]:
-    return [r.event for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)]
+def _changes(store: TimeSeriesStore) -> list[HALeaderChanged]:
+    return [r.event for r in store._log.replay(0) if isinstance(r.event, HALeaderChanged)]
 
 
 def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list, list[int]]:
@@ -1348,20 +1352,21 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():
     for retention in (None, Retention(ttl_ms=2)):
         m = MemoryMedium()
         clock = Clock()
-        ran = ThresholdCheck("hot", CPU, 50.0)
+        ran = Check("hot", CPU, 50.0)
         with _store(m, clock, retention, [ran]) as s:
             lsns = []
             for t, v in enumerate(values, 1):
                 clock.now = t
                 lsns.append(s.append(CPU, t, v))
             assert s._log.hot_tail_start() > lsns[0]  # the 99 is before the hot tail
-        restored, fresh = ThresholdCheck("hot", CPU, 50.0), ThresholdCheck("new", CPU, 50.0)
+        restored, fresh = Check("hot", CPU, 50.0), Check("new", CPU, 50.0)
         with _store(_copy(m), clock, retention, [restored], snap._down()):
             pass
         with _store(m.crash(), clock, retention, [fresh], snap._down()):
             pass
-        states.append([[x.state for x in c.states().values()] for c in (restored, fresh)])
-    assert states == [[[CheckState.FIRING], [CheckState.OK]]] * 2
+        states.append([[x.phase for x in c.states().values()] for c in (restored, fresh)])
+    # No debounce either way, so FIRING and OK are the only phases reachable.
+    assert states == [[[SeriesPhase.FIRING], [SeriesPhase.OK]]] * 2
 
 
 def test_the_composition_root_passes_retention_on():

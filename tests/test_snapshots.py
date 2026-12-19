@@ -17,13 +17,11 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
-    HaLeaderChanged,
+    HALeaderChanged,
     Labels,
     OutOfOrderSample,
     Receipt,
@@ -31,24 +29,22 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesDefined,
     SeriesId,
-    SeriesRegistry,
-    UnknownSeries,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
+    Alert,
     Cause,
+    Check,
     CheckRemoved,
-    CheckState,
     Duration,
     MalformedState,
     Samples,
-    ThresholdCheck,
 )
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.snapshot import Snapshot
-from gregoreo.infrastructure import compacted, snapshot_codec
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import _TORN, MemoryMedium, SimulatedCrash
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.snapshot import Snapshot
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import (
     CatalogDrop,
     SegmentHeader,
     SegmentReader,
@@ -62,7 +58,10 @@ from gregoreo.infrastructure.tenant_log import (
     encode_segment_header,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from tests.faults import for_each_failure
 from tests.stores import KeepingLog, delete_oldest, read_segment
 from tests.test_quarantine import _copy
@@ -78,10 +77,8 @@ LOG_A, LOG_B = bytes(16), bytes([1]) * 16
 
 def _checks() -> list:
     return [
-        ThresholdCheck(
-            "hot", CPU, threshold=50.0, debounce=Duration(2), resolve_debounce=Duration(2)
-        ),
-        ThresholdCheck("flappy", CPU, threshold=50.0, debounce=Samples(2)),
+        Check("hot", CPU, threshold=50.0, debounce=Duration(2), resolve_debounce=Duration(2)),
+        Check("flappy", CPU, threshold=50.0, debounce=Samples(2)),
     ]
 
 
@@ -253,12 +250,12 @@ def _snapshot_of(m: MemoryMedium, name: str) -> Snapshot:
 
 
 def _refuses(m: MemoryMedium, match: str, opener=None, **kwargs) -> None:
-    """Recovery refuses with WalCorrupted, repairing nothing.
+    """Recovery refuses with WALCorrupted, repairing nothing.
 
     `opener`: how the store is opened, `_open` by default; the composition
     root for damage only it reports as corruption (a snapshot's)."""
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         (opener or _open)(m, **kwargs)
     assert _files(m) == before
 
@@ -277,7 +274,7 @@ def _rolled(log_id: bytes = LOG_A, values=(1.0, 2.0, 3.0)) -> MemoryMedium:
 def _key(n) -> tuple:
     """(check, version, group, LSN, state) of a notification or of a Delivery of one."""
     if isinstance(n, CheckRemoved):
-        return (n.check, n.version, None, n.lsn, CheckState.OK)
+        return (n.check, n.version, None, n.lsn, Alert.State.OK)
     if isinstance(n, Delivery):
         return (n.check, n.version, n.group, n.lsn, n.state)
     return (n.check, n.version, n.group, n.lsn, n.to_state)
@@ -318,7 +315,7 @@ def _per_host() -> list:
     """The checks, one alert per host: the workload's 20 series then make
     hundreds of decisions, not the two of one alert per check."""
     return [
-        ThresholdCheck(
+        Check(
             "hot",
             CPU,
             threshold=50.0,
@@ -326,7 +323,7 @@ def _per_host() -> list:
             resolve_debounce=Duration(2),
             independent_by=["host"],
         ),
-        ThresholdCheck("flappy", CPU, threshold=50.0, debounce=Samples(2), independent_by=["host"]),
+        Check("flappy", CPU, threshold=50.0, debounce=Samples(2), independent_by=["host"]),
     ]
 
 
@@ -381,7 +378,7 @@ def test_restart_mid_count_window_equals_live():
     # count push both CPU samples out of the hot tail: the restart can only
     # know the count from the snapshot, not by replaying them.
     def checks() -> list:
-        return [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(3))]
+        return [Check("hot", CPU, 50.0, debounce=Samples(3))]
 
     def history(s) -> None:
         s.append(CPU, 1, 60.0)
@@ -414,7 +411,7 @@ def test_restart_mid_count_window_equals_live():
         assert (state.since, state.count) == (1, 2)
         s.append(CPU, 7, 60.0)
     assert [_plain(n) for n in restarted.sent] == [_plain(n) for n in live.sent]
-    assert [(n.check, n.to_state) for n in live.sent] == [("hot", CheckState.FIRING)]
+    assert [(n.check, n.to_state) for n in live.sent] == [("hot", Alert.State.FIRING)]
 
 
 # --- the frame ---------------------------------------------------------------
@@ -424,8 +421,8 @@ def test_new_segment_begins_with_a_complete_snapshot():
     m = MemoryMedium()
     # Checks that fire at once, so the sample's decisions are owed in the snapshot.
     checks = [
-        ThresholdCheck("hot", CPU, 50.0),
-        ThresholdCheck("flappy", CPU, 50.0, debounce=Samples(1)),
+        Check("hot", CPU, 50.0),
+        Check("flappy", CPU, 50.0, debounce=Samples(1)),
     ]
     with _open(m, checks, notifier=_down()) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
@@ -554,7 +551,7 @@ def test_a_crash_creating_the_log_starts_it_again():
 # --- what a snapshot restores ------------------------------------------------
 
 
-class Buggy(ThresholdCheck):
+class Buggy(Check):
     """Raises on the value 13: quarantined there, on every replay too."""
 
     def evaluate(self, current, sample):
@@ -565,23 +562,23 @@ class Buggy(ThresholdCheck):
 
 def test_quarantined_check_has_no_section_and_warms_up():
     m = MemoryMedium()
-    with _open(m, [Buggy("buggy", CPU, 50.0), ThresholdCheck("hot", CPU, 50.0)]) as s:
+    with _open(m, [Buggy("buggy", CPU, 50.0), Check("hot", CPU, 50.0)]) as s:
         bad = s.append(CPU, 1, 13.0)
         s.append(CPU, 2, 99.0)
         [quarantine] = s.quarantined
         assert quarantine.lsn == bad
-        hot = ThresholdCheck("hot", CPU, 50.0)
+        hot = Check("hot", CPU, 50.0)
     snapshot = _snapshot_of(m, _segments(m)[-1])
     # A quarantined check's state is not to be trusted, so it has no section.
     assert list(snapshot.checks) == [hot.identity]
 
-    checks = [Buggy("buggy", CPU, 50.0), ThresholdCheck("hot", CPU, 50.0)]
+    checks = [Buggy("buggy", CPU, 50.0), Check("hot", CPU, 50.0)]
     with _open(m.crash(), checks) as s:
         # It warmed up from the log and met its bug at the same record.
         assert [(q.projection, q.lsn) for q in s.quarantined] == [(checks[0], bad)]
-        assert checks[1].state(SeriesId(1)).state.value == "firing"
+        assert checks[1].state(SeriesId(1)).firing
         s.append(CPU, 3, 10.0)  # the restored check is live again
-        assert checks[1].state(SeriesId(1)).state.value == "ok"
+        assert not checks[1].state(SeriesId(1)).firing
 
 
 class _DecidesNothing:
@@ -599,7 +596,7 @@ class _DecidesNothing:
 
 def test_a_check_without_a_codec_warms_up():
     class Plain:
-        """A Check that is no SeriesCheck: it has no section, so it replays everything."""
+        """A DecidingProjection that is no SeriesCheck: it has no section, so it replays everything."""
 
         name, version, identity = "plain", "v", "plain@v"
 
@@ -665,13 +662,13 @@ def test_a_config_announcement_pending_in_a_snapshot_survives():
     with _open(m, [], notifier=_down()) as s:
         s.append(CPU, 1, 99.0)
     m = m.crash()
-    with _open(m, [ThresholdCheck("hot", CPU, 50.0)], _down()) as s:
+    with _open(m, [Check("hot", CPU, 50.0)], _down()) as s:
         [announced] = s.pending
         assert announced.value is None
         s.append(CPU, 2, 99.0)  # rolls, with the announcement owed
     m = m.crash()
     assert [_plain(n) for n in _snapshot_of(m, _segments(m)[-1]).pending] == [_plain(announced)]
-    with _open(m, [ThresholdCheck("hot", CPU, 50.0)], _down()) as s:
+    with _open(m, [Check("hot", CPU, 50.0)], _down()) as s:
         assert [_plain(n) for n in s.pending] == [_plain(announced)]
 
 
@@ -681,20 +678,20 @@ def test_snapshot_holds_what_went_out_but_the_position_does_not_cover():
     # replay of the whole log would; the snapshot must say the same.
     m = MemoryMedium()
     notifier = Notifier(fail_on=(2,))
-    checks = [ThresholdCheck("a", CPU, 50.0), ThresholdCheck("b", CPU, 50.0)]
+    checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
     with _open(m, checks, notifier) as s:
         lsn = s.append(CPU, 1, 99.0)
         assert [n.check for n in notifier.sent] == ["a"]
         assert [n.check for n in s.pending] == ["b"]
         snapshot = s._snapshot(0)
     assert [(n.check, n.lsn) for n in snapshot.pending] == [("a", lsn), ("b", lsn)]
-    checks = [ThresholdCheck("a", CPU, 50.0), ThresholdCheck("b", CPU, 50.0)]
+    checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
     with _open(m.crash(), checks, _down()) as s:
         assert [(n.check, n.lsn) for n in s.pending] == [("a", lsn), ("b", lsn)]
 
 
 def test_a_section_that_is_not_the_check_type_s_is_corruption():
-    class BadSection(ThresholdCheck):
+    class BadSection(Check):
         def snapshot(self):
             return b"\x01"  # a count of 1 and nothing after it
 
@@ -704,11 +701,11 @@ def test_a_section_that_is_not_the_check_type_s_is_corruption():
     m = m.crash()
     # The domain says what is wrong with the bytes...
     with pytest.raises(MalformedState):
-        _open(m, [ThresholdCheck("hot", CPU, 50.0)])
+        _open(m, [Check("hot", CPU, 50.0)])
     # ...and opening a store reports it as what it is: a damaged log.
     before = _files(m)
-    with pytest.raises(WalCorrupted, match="snapshot"):
-        open_memory_store(m, [ThresholdCheck("hot", CPU, 50.0)], segment_size=64)
+    with pytest.raises(WALCorrupted, match="snapshot"):
+        open_memory_store(m, [Check("hot", CPU, 50.0)], segment_size=64)
     assert _files(m) == before
 
 
@@ -724,13 +721,13 @@ def test_a_snapshot_naming_an_undefined_series_is_refused():
         _open(m, [])
     # ...so opening a store reports it as corruption, changing nothing.
     before = _files(m)
-    with pytest.raises(WalCorrupted, match="snapshot: .*undefined series"):
+    with pytest.raises(WALCorrupted, match="snapshot: .*undefined series"):
         open_memory_store(m, [], segment_size=32)
     assert _files(m) == before
 
 
 def _section_not_its_type_s() -> MemoryMedium:
-    class BadSection(ThresholdCheck):
+    class BadSection(Check):
         def snapshot(self):
             return b"\x01"  # a count of 1 and nothing after it
 
@@ -750,7 +747,7 @@ def _undefined_series() -> MemoryMedium:
 
 
 _REFUSED = {
-    "section": (_section_not_its_type_s, [ThresholdCheck("hot", CPU, 50.0)], "snapshot"),
+    "section": (_section_not_its_type_s, [Check("hot", CPU, 50.0)], "snapshot"),
     "undefined": (_undefined_series, [], "undefined series"),
 }
 
@@ -788,7 +785,7 @@ def test_a_snapshot_the_store_refuses_leaves_pending_repairs_unmade(refused, pen
     else:
         _catalog_lagging(m)
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         open_memory_store(m, checks, segment_size=64)
     assert _files(m) == before
 
@@ -1066,7 +1063,7 @@ _END = (RecordType.SNAPSHOT_END, b"")
     ],
 )
 def test_a_head_out_of_frame_is_corruption(records):
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _reader(*records).read_head()
 
 
@@ -1074,7 +1071,7 @@ def test_a_head_out_of_frame_is_corruption(records):
 def test_framing_among_events_is_corruption(framing):
     reader = _reader(_HEADER, _SNAP, _END, (RecordType.EVENTS, b"x"), framing)
     assert reader.read_head()
-    with pytest.raises(WalCorrupted, match="framing"):
+    with pytest.raises(WALCorrupted, match="framing"):
         list(reader.rest())
 
 
@@ -1179,7 +1176,7 @@ def _both(m: MemoryMedium, checks) -> tuple:
 def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot():
     # The FIRING is owed and in the snapshot when the check is removed; its
     # closing supersedes it on both paths, and a re-add announces afresh.
-    hot = lambda: [ThresholdCheck("hot", CPU, 50.0)]  # noqa: E731
+    hot = lambda: [Check("hot", CPU, 50.0)]  # noqa: E731
     m = MemoryMedium()
     with _open(m, hot(), _down()) as s:
         fired = s.append(CPU, 1, 99.0)
@@ -1201,15 +1198,15 @@ def test_a_subscribed_check_owes_nothing_across_a_restart():
     m = MemoryMedium()
     with _open(m, [], _down()) as s:
         s.append(CPU, 1, 1.0)
-        s.subscribe(ThresholdCheck("hot", CPU, 50.0))
+        s.subscribe(Check("hot", CPU, 50.0))
         s.append(CPU, 2, 99.0)  # owed live, and in the snapshot of this roll
         assert len(s.pending) == 1
     m = m.crash()
     assert len(_snapshot_of(m, _segments(m)[-1]).pending) == 1
-    subject, replayed = _both(m, lambda: [ThresholdCheck("hot", CPU, 50.0)])
+    subject, replayed = _both(m, lambda: [Check("hot", CPU, 50.0)])
     assert subject == replayed
     # Not applied when it decided: nothing owed; configured now, it announces.
-    assert [(p[0], p[5]) for p in subject[0]] == [("AlertTransition", CheckState.FIRING)]
+    assert [(p[0], p[5]) for p in subject[0]] == [("AlertTransition", Alert.State.FIRING)]
 
 
 def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed():
@@ -1218,8 +1215,8 @@ def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed():
     # drains in check order, B before A. Pending is ordered by what a
     # notification is, (LSN, closings first, identity, group), so both agree.
     checks = lambda: [  # noqa: E731
-        ThresholdCheck("b", {**CPU, "host": "h1"}, 50.0),
-        ThresholdCheck("a", CPU, 50.0, independent_by=["host"]),
+        Check("b", {**CPU, "host": "h1"}, 50.0),
+        Check("a", CPU, 50.0, independent_by=["host"]),
     ]
     m = MemoryMedium()
     with _open(m, checks(), _down(), segment_size=1 << 20) as s:
@@ -1271,32 +1268,32 @@ def test_a_refusal_keeps_the_partial_newest_segment():
 # --- the equivalence, as a state machine -------------------------------------
 
 CONFIGS = [
-    lambda: [ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1))],
+    lambda: [Check("hot", CPU, 50.0, debounce=Duration(1))],
     lambda: [
-        ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1)),
-        ThresholdCheck("flap", CPU, 50.0, debounce=Samples(2)),
+        Check("hot", CPU, 50.0, debounce=Duration(1)),
+        Check("flap", CPU, 50.0, debounce=Samples(2)),
     ],
     lambda: [
-        ThresholdCheck("hot", CPU, 70.0),
-        ThresholdCheck("flap", CPU, 50.0, debounce=Samples(2)),
+        Check("hot", CPU, 70.0),
+        Check("flap", CPU, 50.0, debounce=Samples(2)),
     ],
     lambda: [
-        ThresholdCheck("hot", CPU, 70.0),
-        ThresholdCheck("late", CPU, 50.0, debounce=Samples(1)),
+        Check("hot", CPU, 70.0),
+        Check("late", CPU, 50.0, debounce=Samples(1)),
     ],
     lambda: [],
     # One alert per host (docs/adr/0028), and the subscribed check configured.
     lambda: [
-        ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1), independent_by=["host"]),
+        Check("hot", CPU, 50.0, debounce=Duration(1), independent_by=["host"]),
         _sub(),
     ],
     # A check that raises in a bad environment (problems as facts).
-    lambda: [ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1)), Fragile()],
+    lambda: [Check("hot", CPU, 50.0, debounce=Duration(1)), Fragile()],
     # Debounces counted in samples, 1 to 4 to fire and 4 to 1 to resolve,
     # one alert per host: a restart lands inside count windows of each length.
     *(
         lambda k=k: [
-            ThresholdCheck(
+            Check(
                 "hot",
                 CPU,
                 50.0,
@@ -1310,7 +1307,7 @@ CONFIGS = [
 ]
 
 
-class Fragile(ThresholdCheck):
+class Fragile(Check):
     """A check that raises while `Fragile.bad` (an out of memory, say): live, not
     on replay. Only its fact keeps it quarantined across a restart."""
 
@@ -1325,9 +1322,9 @@ class Fragile(ThresholdCheck):
         return super().evaluate(current, sample)
 
 
-def _sub() -> ThresholdCheck:
+def _sub() -> Check:
     """The check the machine subscribes at runtime; one config lists it too."""
-    return ThresholdCheck("sub", CPU, 70.0, independent_by=["host"])
+    return Check("sub", CPU, 70.0, independent_by=["host"])
 
 
 _SIZE = 200
@@ -1337,10 +1334,10 @@ _SIZE = 200
 # batch is a ms); a longer one; HA off, which keeps the leaders; and another
 # cluster label, which the pair's samples lack, so they are rejected.
 HA_CONFIGS = [
-    HaConfig(failover_timeout_ms=2),
-    HaConfig(failover_timeout_ms=4),
+    HAConfig(failover_timeout_ms=2),
+    HAConfig(failover_timeout_ms=4),
     None,
-    HaConfig(cluster_label="pair", failover_timeout_ms=2),
+    HAConfig(cluster_label="pair", failover_timeout_ms=2),
 ]
 
 
@@ -1833,9 +1830,9 @@ def test_the_state_machine_splits_alerts_by_host_on_both_paths():
     for notifier in machine.notifiers:
         hot = [n for n in notifier.sent if not isinstance(n, CheckRemoved) and n.check == "hot"]
         assert [(dict(n.group.pairs), n.to_state) for n in hot] == [
-            ({"host": "h0"}, CheckState.FIRING),
-            ({"host": "h0"}, CheckState.OK),
-            ({"host": "h1"}, CheckState.FIRING),
+            ({"host": "h0"}, Alert.State.FIRING),
+            ({"host": "h0"}, Alert.State.OK),
+            ({"host": "h1"}, Alert.State.FIRING),
         ]
     machine.teardown()
 
@@ -1855,7 +1852,7 @@ def test_snapshot_and_full_replay_agree_on_leaders():
     machine.the_same()
     for store in machine.stores:
         assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
-        changes = [r.event for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)]
+        changes = [r.event for r in store._log.replay(0) if isinstance(r.event, HALeaderChanged)]
         assert [(c.cluster, c.previous, c.leader) for c in changes] == [
             ("c1", None, "a"),
             ("c2", None, "b"),

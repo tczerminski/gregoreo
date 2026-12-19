@@ -16,15 +16,14 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_memory_store
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
     Delivery,
     DropReason,
     ErrorValue,
-    HaLeaderChanged,
+    HALeaderChanged,
     Labels,
     RetentionForced,
     Sample,
@@ -33,18 +32,18 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     Cause,
-    CheckState,
+    Check,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
-from gregoreo.infrastructure import compacted, decision_codec
-from gregoreo.infrastructure.column_codec import encode_block, read_varint, varint
-from gregoreo.infrastructure.compacted import (
+from gregoreo.facts.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
+from gregoreo.facts.infrastructure import compacted, decision_codec
+from gregoreo.facts.infrastructure.column_codec import encode_block, read_varint, varint
+from gregoreo.facts.infrastructure.compacted import (
     COL_RECORD_TARGET,
     MAX_BLOCK_SAMPLES,
     MAX_COL_SPAN,
@@ -55,7 +54,7 @@ from gregoreo.infrastructure.compacted import (
     read_block,
     read_index,
 )
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     decode_record,
     decode_segment_header,
@@ -63,14 +62,15 @@ from gregoreo.infrastructure.event_log import (
     hash_record,
     pack_fact,
 )
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
     empty_snapshot,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.ingest import open_memory_store
 from tests.hypothesis_profiles import examples
 
 LOG = bytes(range(16))
@@ -170,7 +170,7 @@ _DEFINITION_EVENTS = st.builds(
     _VALUES,
 )
 _HA_EVENTS = st.builds(
-    lambda leader, t, v: [HaLeaderChanged("c", None, leader, t), *_sample(0, t, v)],
+    lambda leader, t, v: [HALeaderChanged("c", None, leader, t), *_sample(0, t, v)],
     _TEXT,
     _TIMESTAMPS,
     _VALUES,
@@ -191,7 +191,7 @@ _FACTS = st.one_of(
             lsn, (Delivery("a", "1", Labels.of({}), lsn, state, "r", "c", "t", "ref", 5),)
         ),
         st.integers(0, 99),
-        st.sampled_from([CheckState.OK, CheckState.FIRING]),
+        st.sampled_from([Alert.State.OK, Alert.State.FIRING]),
     ),
     st.builds(
         lambda ids: SeriesDropped(tuple(SeriesId(i) for i in sorted(ids)), DropReason.TTL, "", 7),
@@ -429,7 +429,7 @@ def test_index_many_series():
 
 def test_snapshot_reads_through_segment_reader():
     m = MemoryMedium()
-    check = ThresholdCheck("hot", {"__name__": "cpu"}, threshold=3)
+    check = Check("hot", {"__name__": "cpu"}, threshold=3)
     with open_memory_store(m, [check], segment_size=64) as s:
         for t in range(1, 6):
             s.append({"__name__": "cpu"}, t, float(t))
@@ -497,13 +497,13 @@ def test_expand_refuses(damage):
             col[0] = (offset, rtype, payload[:-1] + bytes([payload[-1] ^ 1]))
             col = _reseal(col)
     assert is_complete(col) == (damage != "no end")
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(expand(col))
 
 
 def test_build_refuses_what_its_own_reader_refuses(monkeypatch):
     def refuse(col):
-        raise WalCorrupted("no")
+        raise WALCorrupted("no")
 
     monkeypatch.setattr(compacted, "expand", refuse)
     with pytest.raises(CompactionFailed, match="refused: no"):
@@ -512,9 +512,9 @@ def test_build_refuses_what_its_own_reader_refuses(monkeypatch):
 
 def test_build_refuses_a_segment_without_its_head():
     records = _closed_segment([[_defined(0)]])
-    with pytest.raises(WalCorrupted, match="begin with a header"):
+    with pytest.raises(WALCorrupted, match="begin with a header"):
         build(LOG, 0, records[1:])
-    with pytest.raises(WalCorrupted, match="no snapshot end"):
+    with pytest.raises(WALCorrupted, match="no snapshot end"):
         build(LOG, 0, records[:1])
 
 
@@ -735,7 +735,7 @@ def _forged(how: str) -> tuple[list, str]:
 )
 def test_expand_refuses_a_forged_col(how):
     col, says = _forged(how)
-    with pytest.raises(WalCorrupted, match=says):
+    with pytest.raises(WALCorrupted, match=says):
         list(expand(col))
 
 
@@ -752,7 +752,7 @@ def test_expand_refuses_a_stream_record_of_an_empty_stream(rtype):
     head, blocks, streams = _sections(col)
     assert blocks == [] and not any(streams.values())
     parts = [*head, (rtype, zstd.compress(b""))]
-    with pytest.raises(WalCorrupted, match="for an empty stream"):
+    with pytest.raises(WALCorrupted, match="for an empty stream"):
         list(expand(_seal(parts)))
 
 
@@ -769,25 +769,25 @@ def test_expand_refuses_a_record_too_big_to_be_one():
     col = _compacted(_busy(3000))
     head, blocks, streams = _sections(col)
     streams[RecordType.COL_FRAME] = bytes([RecordType.EVENTS]) + varint(3000) + b"\x01" * 3000
-    with pytest.raises(WalCorrupted, match="rebuilt record of 75000"):
+    with pytest.raises(WALCorrupted, match="rebuilt record of 75000"):
         list(expand(_assemble(head, blocks, streams)))
 
 
 def test_read_index_refuses():
     col = _compacted(_closed_segment([[_defined(0)]]))
-    with pytest.raises(WalCorrupted, match="unfinished"):
+    with pytest.raises(WALCorrupted, match="unfinished"):
         read_index(col[:-1])
     head, blocks, streams = _sections(col)
     streams[RecordType.COL_INDEX] += b"x"
-    with pytest.raises(WalCorrupted, match="whole entries"):
+    with pytest.raises(WALCorrupted, match="whole entries"):
         read_index(_assemble(head, blocks, streams))
     [entry] = read_index(col).blocks
     [(_, _, payload)] = _of(col, RecordType.COL_BLOCK)
-    with pytest.raises(WalCorrupted, match="not a block of its record"):
+    with pytest.raises(WALCorrupted, match="not a block of its record"):
         read_block(payload, entry.within + 1, entry.length)
-    with pytest.raises(WalCorrupted, match="not a block of its record"):
+    with pytest.raises(WALCorrupted, match="not a block of its record"):
         read_block(payload, entry.within, entry.length + 1)
-    with pytest.raises(WalCorrupted, match="not a block of its record"):
+    with pytest.raises(WALCorrupted, match="not a block of its record"):
         read_block(payload[:5], 0, 5)
 
 
@@ -829,7 +829,7 @@ def test_col_record_target_is_part_of_the_format(monkeypatch, built_at, read_at,
     # every COL_RECORD_TARGET bytes, and `expand` holds a file to that one cut
     # (every stream record but the last exactly that long), and to the
     # greedy packing of blocks under it. So a `.col` written under one value
-    # is refused (WalCorrupted, a start that exits 65) under another, in
+    # is refused (WALCorrupted, a start that exits 65) under another, in
     # either direction, as soon as one of its streams spans two records.
     # Changing the value is a change of the on-disk format: a FORMAT_VERSION
     # bump, with readers for both, or a migration (docs/adr/0040, "Packed
@@ -842,7 +842,7 @@ def test_col_record_target_is_part_of_the_format(monkeypatch, built_at, read_at,
         monkeypatch.setattr(compacted, "COL_RECORD_TARGET", built_at)
     col = _compacted(records)
     monkeypatch.setattr(compacted, "COL_RECORD_TARGET", read_at or COL_RECORD_TARGET)
-    with pytest.raises(WalCorrupted, match="stream record of the wrong size"):
+    with pytest.raises(WALCorrupted, match="stream record of the wrong size"):
         list(expand(col))
 
 
@@ -882,16 +882,16 @@ def test_every_reader_refuses_a_block_whose_times_do_not_strictly_increase(times
     col = _with_block_times(times)
     [entry] = read_index(col).blocks
     assert (entry.count, entry.min_ts, entry.max_ts) == (11, 1, 11)  # the entry agrees
-    with pytest.raises(WalCorrupted, match="times do not increase"):
+    with pytest.raises(WALCorrupted, match="times do not increase"):
         _read(col, entry)
-    with pytest.raises(WalCorrupted, match="times do not increase"):
+    with pytest.raises(WALCorrupted, match="times do not increase"):
         list(expand(col))
     file = MemoryMedium().open("wal/00000000000000000000.col")
     list(file.recover())
     for _, rtype, payload in col:
         file.append(rtype, payload)
     index = compacted.read_tail(file.read, file.end)
-    with pytest.raises(WalCorrupted, match="times do not increase"):
+    with pytest.raises(WALCorrupted, match="times do not increase"):
         list(compacted.select(index.blocks, file.read, {0}, 0, 2**64))
 
 
@@ -911,7 +911,7 @@ def test_expand_refuses_a_series_whose_blocks_overlap_in_time():
         ),
     ]
     streams[RecordType.COL_INDEX] = compacted._encode_index(entries)
-    with pytest.raises(WalCorrupted, match="index is out of order"):
+    with pytest.raises(WALCorrupted, match="index is out of order"):
         list(expand(_assemble(head, framed, streams)))
 
 
@@ -945,9 +945,9 @@ def test_a_range_read_refuses_a_block_record_with_bytes_past_its_last_block():
     col = _compacted(_closed_segment([[_defined(0), _defined(1), _sample(0, 2, 2.5)]]))
     head, blocks, streams = _sections(col)
     cut = _assemble(head, blocks, streams, packed=[blocks[0] + blocks[1][:1]])
-    with pytest.raises(WalCorrupted, match="a block runs past its record"):
+    with pytest.raises(WALCorrupted, match="a block runs past its record"):
         list(expand(cut))
-    with pytest.raises(WalCorrupted, match="a block runs past its record"):
+    with pytest.raises(WALCorrupted, match="a block runs past its record"):
         _range_read(cut, {0})
 
 
@@ -964,9 +964,9 @@ def test_a_range_read_refuses_an_index_entry_inside_a_block():
     entry = compacted._entry(0, (offset, 12, len(inner)), times, values)
     streams[RecordType.COL_INDEX] = compacted._encode_index([entry])
     nested = _assemble(head, [_framed(0, inner)], streams)
-    with pytest.raises(WalCorrupted, match="zstd frame in a column block"):
+    with pytest.raises(WALCorrupted, match="zstd frame in a column block"):
         list(expand(nested))
-    with pytest.raises(WalCorrupted, match="names no block of its record"):
+    with pytest.raises(WALCorrupted, match="names no block of its record"):
         _range_read(nested, {0})
 
 
@@ -1055,7 +1055,7 @@ def test_skim_refuses_what_it_reads(how, says):
     # place, its physical hash), its layout, the index's order, RECORDS and
     # FRAME put back together at the segment's LSNs.
     col, _ = _forged(how)
-    with pytest.raises(WalCorrupted, match=says):
+    with pytest.raises(WALCorrupted, match=says):
         compacted.skim(col)
 
 
@@ -1064,7 +1064,7 @@ def test_skim_refuses_a_damaged_col_by_its_physical_hash():
     at = next(i for i, r in enumerate(col) if r[1] == RecordType.COL_BLOCK)
     offset, rtype, payload = col[at]
     col[at] = (offset, rtype, payload[:-1] + bytes([payload[-1] ^ 1]))
-    with pytest.raises(WalCorrupted, match="physical hash"):
+    with pytest.raises(WALCorrupted, match="physical hash"):
         compacted.skim(col)
 
 
@@ -1073,7 +1073,7 @@ def test_skim_refuses_an_index_out_of_order():
     head, blocks, streams = _sections(col)
     entries = list(read_index(col).blocks)
     streams[RecordType.COL_INDEX] = compacted._encode_index(entries[::-1])
-    with pytest.raises(WalCorrupted, match="index is out of order"):
+    with pytest.raises(WALCorrupted, match="index is out of order"):
         compacted.skim(_assemble(head, blocks, streams))
 
 
@@ -1082,7 +1082,7 @@ def test_skim_does_not_see_a_forged_block_body():
     # repeat here, every hash but the chain made right; expand refuses it,
     # skim answers (a segment being deleted, the forged block with it).
     col = _with_block_times([1, 2, 3, 4, 5, 5, 5, 5, 7, 9, 11])
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(compacted.expand(col))
     compacted.skim(col)
 
@@ -1093,7 +1093,7 @@ def test_skim_refuses_a_record_too_big_to_be_one():
     col = _compacted(_busy(3000))
     head, blocks, streams = _sections(col)
     streams[RecordType.COL_FRAME] = bytes([RecordType.EVENTS]) + varint(3000) + b"\x01" * 3000
-    with pytest.raises(WalCorrupted, match="rebuilt record of 75000"):
+    with pytest.raises(WALCorrupted, match="rebuilt record of 75000"):
         compacted.skim(_assemble(head, blocks, streams))
 
 
@@ -1109,10 +1109,10 @@ def test_skim_refuses_a_record_too_big_to_be_one():
 
 _V1, _V2 = "0123456789abcdef", "fedcba9876543210"
 _P_OK, _P_PENDING, _P_FIRING, _P_RESOLVING = (
-    ThresholdPhase.OK,
-    ThresholdPhase.PENDING,
-    ThresholdPhase.FIRING,
-    ThresholdPhase.RESOLVING,
+    SeriesPhase.OK,
+    SeriesPhase.PENDING,
+    SeriesPhase.FIRING,
+    SeriesPhase.RESOLVING,
 )
 _DECISION = (SeriesPhaseChanged, AlertChanged)
 
@@ -1125,7 +1125,7 @@ def _fired(series: int, check: str = "cpu_high", version: str = _V1) -> SeriesPh
 
 def _alert_fired(series: int, check: str = "cpu_high", version: str = _V1) -> AlertChanged:
     return AlertChanged(
-        check, version, Labels.of({"dc": "x"}), SeriesId(series), CheckState.OK, CheckState.FIRING
+        check, version, Labels.of({"dc": "x"}), SeriesId(series), Alert.State.OK, Alert.State.FIRING
     )
 
 
@@ -1249,9 +1249,9 @@ def test_a_col_refuses_a_decision_caused_before_the_log_s_start():
     assert stream.count(item) == 1
     streams[RecordType.COL_RECORDS] = stream.replace(item, forged)
     damaged = _assemble(head, blocks, streams)
-    with pytest.raises(WalCorrupted, match="before the log's start"):
+    with pytest.raises(WALCorrupted, match="before the log's start"):
         compacted.skim(damaged)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(expand(damaged))
 
 
@@ -1315,9 +1315,9 @@ def test_a_decision_caused_one_byte_before_lsn_0_is_refused_by_expand_as_by_skim
     lsn = _decided_in(records)[which][0].lsn
     assert lsn + 1 <= 0xFFFF
     _, col, _ = _back_forged(records, which, back=lsn + 1)
-    with pytest.raises(WalCorrupted) as skimmed:
+    with pytest.raises(WALCorrupted) as skimmed:
         compacted.skim(col)
-    with pytest.raises(WalCorrupted) as expanded:
+    with pytest.raises(WALCorrupted) as expanded:
         list(expand(col))
     said = f"a decision at LSN {lsn} caused before the log's start"
     assert str(skimmed.value) == str(expanded.value) == said
@@ -1335,8 +1335,8 @@ _SAMPLE_MOVES = [
 ]
 _OPENS = {PhaseEdge.PENDING_ENTERED, PhaseEdge.RESOLVING_ENTERED, PhaseEdge.WINDOW_RESTARTED}
 _CROSSES = {
-    PhaseEdge.FIRED: (CheckState.OK, CheckState.FIRING),
-    PhaseEdge.RESOLVED: (CheckState.FIRING, CheckState.OK),
+    PhaseEdge.FIRED: (Alert.State.OK, Alert.State.FIRING),
+    PhaseEdge.RESOLVED: (Alert.State.FIRING, Alert.State.OK),
 }
 _GROUP = st.dictionaries(
     st.sampled_from(["dc", "host"]), st.text(min_size=1, max_size=3), max_size=2

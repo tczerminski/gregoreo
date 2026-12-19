@@ -1,4 +1,4 @@
-// A harness for the status page's script (gregoreo/infrastructure/static/shard.js),
+// A harness for the status page's script (gregoreo/query/adapters/http/static/shard.js),
 // run by tests/test_shard_js.py under node, with no browser and no htmx.
 //
 // Input (stdin), JSON:

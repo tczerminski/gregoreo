@@ -3,10 +3,8 @@ import struct
 
 import pytest
 
-import gregoreo.infrastructure.wal as wal_module
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+import gregoreo.facts.infrastructure.wal as wal_module
+from gregoreo.facts.domain import (
     Delivered,
     Labels,
     OutOfOrderSample,
@@ -15,15 +13,17 @@ from gregoreo.domain import (
     SampleConflict,
     SeriesDefined,
 )
-from gregoreo.domain.checks import CheckState, Duration, Samples, ThresholdCheck
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import catalog_name, segment_name
-from gregoreo.infrastructure.wal import WriteAheadLog
+from gregoreo.facts.domain.checks import Alert, Check, Duration, Samples, SeriesPhase
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
+from gregoreo.facts.infrastructure.wal import WriteAheadLog
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
 from tests import test_snapshots as snap
 from tests.stores import disk_events, fd_path, log_bytes, memory_events, open_disk_store
 
-FIRING = CheckState.FIRING
+FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
 CPU_B = {"__name__": "cpu", "host": "b"}
 
@@ -76,8 +76,8 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(tmp_path, syncs, chec
     # Decisions share their samples' record (docs/adr/0049): a batch whose
     # every sample decides costs the sync a batch that decides nothing costs.
     hot = [
-        ThresholdCheck("hot", {"__name__": "cpu"}, 0.5),
-        ThresholdCheck("held", {"__name__": "cpu"}, 0.5, debounce=Samples(2)),
+        Check("hot", {"__name__": "cpu"}, 0.5),
+        Check("held", {"__name__": "cpu"}, 0.5, debounce=Samples(2)),
     ][:checks]
     path = tmp_path / str(checks)
     # The notifier is down from the first decision on: its one DeliveryFailing
@@ -193,8 +193,8 @@ def test_a_torn_batch_is_lost_whole(path):
 def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path):
     def checks():
         return [
-            ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9, debounce=Duration(1)),
-            ThresholdCheck("all", {}, 0.5),
+            Check("cpu", {"__name__": "cpu"}, 0.9, debounce=Duration(1)),
+            Check("all", {}, 0.5),
         ]
 
     data = [(CPU_A, t, v) for t, v in enumerate([0.1, 1.0, 1.0, 1.0, 0.2])]
@@ -211,7 +211,7 @@ def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path):
             store.append_batch([d for d in data if d[1] == ts])
     for single, batch in zip(one_by_one, batched, strict=True):
         assert single.states() == batch.states()
-    assert batched[0].states()[1].state is not FIRING  # resolved again at t=4
+    assert not batched[0].states()[1].firing  # resolved again at t=4
 
 
 def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
@@ -222,7 +222,7 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
             sent.append(transition)
             return ()
 
-    check = ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9, independent_by=["host"])
+    check = Check("cpu", {"__name__": "cpu"}, 0.9, independent_by=["host"])
     with open_disk_store(path, [check], Notifier()) as s:
         result = s.append_batch([(CPU_A, 1, 1.0), (CPU_B, 1, 0.1), (CPU_B, 2, 1.0)])
     assert [(t.lsn, t.to_state) for t in sent] == [
@@ -332,7 +332,7 @@ def test_same_timestamp_other_value_is_a_conflict():
             return ()
 
     medium = MemoryMedium()
-    check = ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9)
+    check = Check("cpu", {"__name__": "cpu"}, 0.9)
     store = open_memory_store(medium, [check], Notifier())
     store.append(CPU_A, timestamp=1, value=0.1)
     before = _written(medium)
@@ -351,7 +351,7 @@ def test_same_timestamp_other_value_is_a_conflict():
         assert name in str(e0)
     assert _written(medium) == before
     assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1)]
-    assert check.states()[1].state is CheckState.OK and transitions == []
+    assert check.states()[1].phase is SeriesPhase.OK and transitions == []
 
 
 def test_a_conflict_inside_one_batch_leaves_no_trace():
@@ -415,15 +415,15 @@ def test_an_evicted_timestamp_is_out_of_order():
 
 
 def test_checks_do_not_see_duplicates():
-    timed = ThresholdCheck("timed", {"__name__": "cpu"}, 0.9, debounce=Duration(30))
-    counted = ThresholdCheck("counted", {"__name__": "cpu"}, 0.9, debounce=Samples(3))
+    timed = Check("timed", {"__name__": "cpu"}, 0.9, debounce=Duration(30))
+    counted = Check("counted", {"__name__": "cpu"}, 0.9, debounce=Samples(3))
     _, store = _medium_store([timed, counted])
     scrape = [(CPU_A, 10, 1.0)]
     assert store.append_batch(scrape).rejected == ()
     for _ in range(2):  # two resends: accepted as duplicates, not refused
         result = store.append_batch(scrape)
         assert result.rejected == () and result.duplicates == (0,)
-    assert timed.states()[1].state is CheckState.PENDING
+    assert timed.states()[1].phase is SeriesPhase.PENDING
     # Three samples above the threshold would fire; the check saw one.
-    assert counted.states()[1].state is CheckState.PENDING
+    assert counted.states()[1].phase is SeriesPhase.PENDING
     assert counted.states()[1].count == 1

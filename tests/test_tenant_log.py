@@ -8,9 +8,7 @@ from typing import NamedTuple
 
 import pytest
 
-from gregoreo import open_memory_store, verify_log
-from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     Delivery,
     Labels,
@@ -21,20 +19,20 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.checks import CheckState, ThresholdCheck
-from gregoreo.domain.delivery import Receipt
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.compacted import CompactionFailed
-from gregoreo.infrastructure.event_log import (
+from gregoreo.facts.domain.checks import Alert, Check
+from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.compacted import CompactionFailed
+from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     decode_record,
     decode_segment_header,
     encode_segment_compacted,
     hash_record,
 )
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import (
     FRAMING,
     CatalogHeader,
     TenantLog,
@@ -47,7 +45,10 @@ from gregoreo.infrastructure.tenant_log import (
     encode_catalog_end,
     encode_catalog_header,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import events_from, forget
@@ -166,7 +167,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round():
         def notify(self, transition):
             return []
 
-    check = ThresholdCheck("hot", CPU, threshold=10)
+    check = Check("hot", CPU, threshold=10)
     store = TimeSeriesStore(Spy(MemoryMedium()), [check], Notifier())
     calls.clear()
     store.append(CPU, 1, 1.0)
@@ -182,7 +183,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round():
 def test_delivered_records_go_to_the_active_segment():
     m = MemoryMedium()
     log = _recovered(m)
-    delivery = Delivery("hot", "v1", Labels(()), 17, CheckState.FIRING, "ops", "", "", "", 7)
+    delivery = Delivery("hot", "v1", Labels(()), 17, Alert.State.FIRING, "ops", "", "", "", 7)
     end = log.segments()[-1].end  # after the header and the snapshot
     written = log.append(Delivered(17, (delivery,)))
     assert written == [Recorded(end, Delivered(17, (delivery,)))]
@@ -196,7 +197,7 @@ def test_gap_between_segments_is_corruption():
         for t in (1, 2, 3):
             s.append(CPU, t, float(t))
     m.delete(_recovered(m).segments()[1].name)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
@@ -209,7 +210,7 @@ def test_damaged_tail_of_a_closed_segment_is_corruption():
     # The closed segment's last record is gone (cut as invalid, say): its
     # end no longer meets the next segment's start, data was lost.
     m._files[first.name].entries.pop()
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
@@ -223,7 +224,7 @@ def test_garbage_after_a_closed_segment_is_corruption_and_left_alone():
     # closed one. Bytes after its last record are damage, not a torn tail.
     m.tear(first.name)
     size = m.size(first.name)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
     assert m.size(first.name) == size
 
@@ -321,7 +322,7 @@ def test_catalog_ahead_of_the_log_is_corruption():
     list(catalog.recover())
     bogus = SeriesDefined(SeriesId(1), Labels.of(CPU))
     catalog.append(RecordType.DEFINITIONS, encode_catalog([(HEADER_SIZE, bogus)]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
@@ -338,7 +339,7 @@ def test_catalog_disagreeing_with_the_log_is_corruption():
     catalog.append(header[1], header[2])
     catalog.append(end[1], end[2])
     catalog.append(RecordType.DEFINITIONS, encode_catalog([(lsn, other)]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
@@ -350,16 +351,16 @@ def test_a_definition_twice_in_the_catalog_is_corruption():
     catalog = m.open(CATALOG)
     list(catalog.recover())
     catalog.append(RecordType.DEFINITIONS, encode_catalog([(lsn, definition)]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
 def test_catalog_records_of_another_type_are_corruption():
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode_catalog(RecordType.EVENTS, encode_catalog([(0, _definition(1))]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode_catalog(RecordType.DEFINITIONS, b"")
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode_catalog(RecordType.DEFINITIONS, b"\x00" * 7)
 
 
@@ -446,7 +447,7 @@ def test_closing_before_recovery_is_harmless():
 
 def test_open_memory_store_passes_the_clock_and_closes_on_failure():
     m = MemoryMedium()
-    check = ThresholdCheck("hot", CPU, threshold=10)
+    check = Check("hot", CPU, threshold=10)
 
     class Notifier:
         def notify(self, transition):
@@ -458,7 +459,7 @@ def test_open_memory_store_passes_the_clock_and_closes_on_failure():
     (delivered,) = [r.event for r in log.replay(0) if isinstance(r.event, Delivered)]
     assert delivered.deliveries[0].at == 42
     with pytest.raises(ValueError, match="duplicate"):
-        open_memory_store(m, [check, ThresholdCheck("hot", CPU, threshold=1)])
+        open_memory_store(m, [check, Check("hot", CPU, threshold=1)])
 
 
 # --- a failure at every write ---------------------------------------------
@@ -548,15 +549,15 @@ def test_catalog_header_and_end_round_trip_and_refuse_the_wrong_type_or_size():
     header = CatalogHeader(bytes(range(16)), 2**64 - 1)
     payload = encode_catalog_header(header)
     assert decode_catalog_header(RecordType.CATALOG_HEADER, payload) == header
-    with pytest.raises(WalCorrupted, match="does not begin"):
+    with pytest.raises(WALCorrupted, match="does not begin"):
         decode_catalog_header(RecordType.EVENTS, payload)
-    with pytest.raises(WalCorrupted, match="bad catalog header"):
+    with pytest.raises(WALCorrupted, match="bad catalog header"):
         decode_catalog_header(RecordType.CATALOG_HEADER, bytes(16))  # the old layout
     end = encode_catalog_end(3, bytes(range(32)))
     assert decode_catalog_end(RecordType.CATALOG_END, end) == (3, bytes(range(32)))
-    with pytest.raises(WalCorrupted, match="not a catalog end"):
+    with pytest.raises(WALCorrupted, match="not a catalog end"):
         decode_catalog_end(RecordType.DEFINITIONS, end)
-    with pytest.raises(WalCorrupted, match="bad catalog end"):
+    with pytest.raises(WALCorrupted, match="bad catalog end"):
         decode_catalog_end(RecordType.CATALOG_END, end[:-1])
     with pytest.raises(ValueError):
         encode_catalog_header(CatalogHeader(b"short", 0))
@@ -670,7 +671,7 @@ def _refused_as_found(m: MemoryMedium, match: str, *, full_read: bool = False) -
     start checks such a segment by name, form and size alone, so what is in
     it is the full read's (and `verify`'s) to refuse."""
     before = snap._files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         _recovered(m, full_read=full_read)
     assert snap._files(m) == before
 
@@ -696,7 +697,7 @@ def _refused_at_first_read(m: MemoryMedium, start: int, match: str) -> None:
         assert start in log._unread
         before = snap._files(m)
         # A query's read, as production's first reader: by the `.col`'s index.
-        with pytest.raises(WalCorrupted, match=match):
+        with pytest.raises(WALCorrupted, match=match):
             list(log.read_series({1, 2}, -(2**62), 2**62))
         assert snap._files(m) == before
     finally:
@@ -706,7 +707,7 @@ def _refused_at_first_read(m: MemoryMedium, start: int, match: str) -> None:
 def _verify_refuses(m: MemoryMedium, match: str) -> None:
     """`verify` reads what a local start passed unread, and refuses it, changing nothing."""
     before = snap._files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         verify_log(m, None)
     assert snap._files(m) == before
 
@@ -1210,7 +1211,7 @@ def test_delete_of_a_col_with_a_damaged_index_deletes_nothing():
     end = (RecordType.COL_END, struct.pack("<QI32s", index_offset, count, hasher.digest()))
     m._files[compacted_name(0)].entries[:] = compacted._with_offsets([*body, end])
     _forget(log, 0)
-    with pytest.raises(WalCorrupted, match="out of order"):
+    with pytest.raises(WALCorrupted, match="out of order"):
         log.delete_segment(0)
     assert compacted_name(0) in m.names()
 

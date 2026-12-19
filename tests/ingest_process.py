@@ -17,8 +17,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from gregoreo.infrastructure.http_ingest import WRITE_PATH
-from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.ingest.adapters.remote_write.http_ingest import WRITE_PATH
+from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from tests.rw_reference import encode_write_request
 
 ROOT = Path(__file__).resolve().parent.parent

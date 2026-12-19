@@ -10,9 +10,7 @@ never left with an alert nobody will resolve.
 
 import pytest
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
@@ -22,21 +20,24 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
     Cause,
+    Check,
     CheckRemoved,
-    CheckState,
     Notification,
-    ThresholdCheck,
+    SeriesPhase,
 )
-from gregoreo.domain.open_alerts import OpenAlerts
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE
+from gregoreo.facts.domain.open_alerts import OpenAlerts
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
 from tests.faults import for_each_failure
 
-OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
 MEM = {"__name__": "mem"}
 ONCALL = Receipt("alice", "slack", "#oncall")
@@ -61,12 +62,12 @@ class RecordingNotifier:
         return [ONCALL]
 
 
-def cpu_high(threshold: float = 0.9) -> ThresholdCheck:
-    return ThresholdCheck("cpu_high", CPU, threshold=threshold)
+def cpu_high(threshold: float = 0.9) -> Check:
+    return Check("cpu_high", CPU, threshold=threshold)
 
 
-def mem_high() -> ThresholdCheck:
-    return ThresholdCheck("mem_high", MEM, threshold=0.9)
+def mem_high() -> Check:
+    return Check("mem_high", MEM, threshold=0.9)
 
 
 def events(m: MemoryMedium) -> list[Recorded]:
@@ -419,7 +420,7 @@ def test_config_applied_reaches_every_projection():
 def test_a_config_too_large_for_a_record_is_refused_before_anything_is_written():
     m = MemoryMedium()
     name = "x" * 1000
-    checks = [ThresholdCheck(f"{name}{i}", CPU, threshold=0.9) for i in range(100)]
+    checks = [Check(f"{name}{i}", CPU, threshold=0.9) for i in range(100)]
     with pytest.raises(ValueError, match="record"):
         open_memory_store(m, checks)
     assert MAX_PAYLOAD_SIZE < 100 * 1000
@@ -462,7 +463,8 @@ def test_open_alerts_keep_the_newest_decided_state_per_alert():
 
 
 def test_an_alert_goes_from_ok_to_firing_or_back():
-    for frm, to in ((OK, OK), (FIRING, FIRING), (OK, PENDING), (PENDING, FIRING)):
+    pending = SeriesPhase.PENDING  # a series' phase, never an alert's state
+    for frm, to in ((OK, OK), (FIRING, FIRING), (OK, pending), (pending, FIRING)):
         with pytest.raises(ValueError):
             _decided("a", "1", "x", frm, to, 1)
 

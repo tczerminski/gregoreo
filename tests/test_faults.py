@@ -2,7 +2,7 @@ import contextlib
 
 import pytest
 
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from tests.faults import for_each_failure
 
 

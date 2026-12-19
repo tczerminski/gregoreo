@@ -2,9 +2,7 @@ import logging
 
 import pytest
 
-from gregoreo import open_memory_store
-from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     Delivery,
     DeliveryFailing,
@@ -14,15 +12,17 @@ from gregoreo.domain import (
     Receipt,
     SampleAppended,
 )
-from gregoreo.domain.checks import AlertTransition, CheckRemoved, CheckState, ThresholdCheck
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckRemoved
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import TimeSeriesStore
 from tests.faults import for_each_failure
 from tests.stores import disk_events, memory_events, open_disk_store
 from tests.test_drop_series import _store as _tenant_store
 from tests.test_retention import Clock
 
-FIRING = CheckState.FIRING
+FIRING = Alert.State.FIRING
 CPU = {"__name__": "cpu"}
 ONCALL = Receipt("alice", "slack", "#oncall")
 
@@ -44,8 +44,8 @@ class FlakyNotifier:
         return [ONCALL]
 
 
-def cpu_high() -> ThresholdCheck:
-    return ThresholdCheck("cpu_high", CPU, threshold=0.9)
+def cpu_high() -> Check:
+    return Check("cpu_high", CPU, threshold=0.9)
 
 
 @pytest.fixture
@@ -99,7 +99,7 @@ def test_a_failing_notifier_logs_one_warning_per_outage(caplog):
     notifier = FlakyNotifier(down=True)
     with (
         open_memory_store(MemoryMedium(), [cpu_high()], notifier) as store,
-        caplog.at_level(logging.DEBUG, logger="gregoreo.application.store"),
+        caplog.at_level(logging.DEBUG, logger="gregoreo.ingest.application.store"),
     ):
         store.append(CPU, timestamp=1, value=1.0)  # FIRING: the outage starts
         store.append(CPU, timestamp=2, value=1.0)
@@ -124,7 +124,7 @@ def test_a_restart_into_an_open_outage_logs_one_warning(caplog):
         assert store.problems()  # delivery_failing is open
     caplog.clear()
     with (
-        caplog.at_level(logging.DEBUG, logger="gregoreo.application.store"),
+        caplog.at_level(logging.DEBUG, logger="gregoreo.ingest.application.store"),
         open_memory_store(medium.crash(), [cpu_high()], FlakyNotifier(down=True)) as store,
     ):
         store.append(CPU, timestamp=2, value=1.0)
@@ -157,8 +157,8 @@ def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(path, cap
 def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(path):
     def checks():
         return [
-            ThresholdCheck("cpu_high", CPU, threshold=0.9),
-            ThresholdCheck("cpu_very_high", CPU, threshold=0.95),
+            Check("cpu_high", CPU, threshold=0.9),
+            Check("cpu_very_high", CPU, threshold=0.95),
         ]
 
     notifier = FlakyNotifier(fail_on_calls=(2,))  # the second check's transition fails
@@ -275,7 +275,7 @@ def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it
     # 2,000 alerts (one per host) fire in one batch: about 70 bytes per
     # delivery, so the round needs more than one 64 KiB record.
     def per_host():
-        return ThresholdCheck("cpu_high", CPU, threshold=0.9, independent_by=["host"])
+        return Check("cpu_high", CPU, threshold=0.9, independent_by=["host"])
 
     with open_disk_store(path, [per_host()], FlakyNotifier()) as store:
         result = store.append_batch(
@@ -313,7 +313,7 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
             return []
 
     medium = MemoryMedium()
-    checks = [cpu_high(), ThresholdCheck("cpu_very_high", CPU, threshold=0.95)]
+    checks = [cpu_high(), Check("cpu_very_high", CPU, threshold=0.95)]
     store = _memory_store(medium, checks, SilentThenDown())
     fired = store.append(CPU, timestamp=1, value=1.0)
     assert [t.lsn for t in store.pending] == [fired]
@@ -395,7 +395,7 @@ def test_failing_then_recovering_delivery_writes_one_failing_and_one_restored():
 
 def test_a_round_that_sends_then_fails_writes_delivered_then_failing():
     medium = MemoryMedium()
-    checks = [cpu_high(), ThresholdCheck("cpu_very_high", CPU, threshold=0.95)]
+    checks = [cpu_high(), Check("cpu_very_high", CPU, threshold=0.95)]
     store = _store_on(medium, checks, FlakyNotifier(fail_on_calls=(2,)))
     fired = store.append(CPU, timestamp=1, value=1.0)
     records = [r for r in _logged(medium) if isinstance(r.event, (Delivered, DeliveryFailing))]
@@ -471,14 +471,14 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch():
     # into the audit of the write it happened in, sorted by LSN with the
     # decisions around it, never alone (ADR 0031: auditing it alone would
     # move the audit past decisions not yet in it).
-    class Buggy(ThresholdCheck):
+    class Buggy(Check):
         def evaluate(self, current, sample):
             if sample.value == 666.0:
                 raise ZeroDivisionError("bug")
             return super().evaluate(current, sample)
 
     def healthy():
-        return [cpu_high(), ThresholdCheck("cpu_very_high", CPU, 0.95)]
+        return [cpu_high(), Check("cpu_very_high", CPU, 0.95)]
 
     m = MemoryMedium()
     checks = [Buggy("buggy", CPU, 0.9), *healthy()]

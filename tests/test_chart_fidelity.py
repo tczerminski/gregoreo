@@ -1,5 +1,5 @@
 """What the chart's SVG must keep, whatever the series and the texts given
-to `chart_svg` (gregoreo/application/svg.py), at both layouts the alert page
+to `chart_svg` (gregoreo/query/application/svg.py), at both layouts the alert page
 draws (pages.py: wide and phone).
 
 - **Every decision is a point of the line.** The line is thinned to a few
@@ -23,8 +23,8 @@ from gregoreo's output.
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
-from gregoreo.application.svg import chart_svg
+from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
+from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import tree
 from tests.hypothesis_profiles import examples
 

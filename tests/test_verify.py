@@ -21,19 +21,17 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import LogKeptMoving, LogNotCreated, VerifyReport, _verify_pass, verify_log
-from gregoreo.application import TimeSeriesStore
-from gregoreo.config import Config, Retention
-from gregoreo.domain import Delivered, ErrorValue, Labels, SeriesDefined
-from gregoreo.domain.audit import Audited
-from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.infrastructure import compacted, snapshot_codec
-from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
-from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.infrastructure.event_log import RecordType
-from gregoreo.infrastructure.medium import _TORN, MemoryMedium
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined
+from gregoreo.facts.domain.audit import Audited
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     CatalogHeader,
+    LogNotCreated,
     TenantLog,
     base_of,
     catalog_name,
@@ -43,7 +41,10 @@ from gregoreo.infrastructure.tenant_log import (
     encode_catalog_header,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
+from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.verify import LogKeptMoving, VerifyReport, _verify_pass, verify_log
 from tests.stores import (
     compact_inline,
     copied,
@@ -61,8 +62,8 @@ LOG, OTHER = bytes(16), bytes([7]) * 16
 CPU = {"__name__": "cpu"}
 
 
-def _hot() -> ThresholdCheck:
-    return ThresholdCheck("hot", CPU, 50.0)
+def _hot() -> Check:
+    return Check("hot", CPU, 50.0)
 
 
 def _config() -> Config:
@@ -341,7 +342,7 @@ def test_a_flip_anywhere_is_refused_as_a_full_read_refuses_it(data):
 
 def _refuses(m: MemoryMedium, segment: int, match: str) -> None:
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=match) as refused:
+    with pytest.raises(WALCorrupted, match=match) as refused:
         verify_log(m, _config())
     # By its start: "segment S", or where the segment before it ends.
     assert re.search(rf"\b{segment}\b", str(refused.value))
@@ -571,7 +572,7 @@ def test_verify_refuses_a_flipped_byte_on_disk_and_changes_nothing(tmp_path):
     before = _tree(tmp_path)
     with (
         DiskMedium(tmp_path, base_of, read_only=True) as medium,
-        pytest.raises(WalCorrupted, match=f"segment {start}: WAL corrupted at LSN"),
+        pytest.raises(WALCorrupted, match=f"segment {start}: WAL corrupted at LSN"),
     ):
         verify_log(medium, None)
     assert _tree(tmp_path) == before
@@ -619,7 +620,7 @@ def beside_ingest(monkeypatch):
                 state.act("read")
             super()._check_files(leftovers)
 
-    monkeypatch.setattr("gregoreo.TenantLog", Interleaved)
+    monkeypatch.setattr("gregoreo.verify.TenantLog", Interleaved)
     return state
 
 
@@ -702,7 +703,7 @@ def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path, beside_inge
     beside_ingest.act = act
     with (
         DiskMedium(tmp_path, base_of, read_only=True) as medium,
-        pytest.raises(WalCorrupted, match=f"{middle}: read, then gone, and no fact says it went"),
+        pytest.raises(WALCorrupted, match=f"{middle}: read, then gone, and no fact says it went"),
     ):
         verify_log(medium, _config())
     assert beside_ingest.passes == 1
@@ -735,7 +736,7 @@ def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(
     beside_ingest.act = act
     with (
         DiskMedium(tmp_path, base_of, read_only=True) as medium,
-        pytest.raises(WalCorrupted, match=f"{active}: read, then gone, and no fact says it went"),
+        pytest.raises(WALCorrupted, match=f"{active}: read, then gone, and no fact says it went"),
     ):
         verify_log(medium, _config())
     assert beside_ingest.passes == 1
@@ -763,7 +764,7 @@ def test_verify_on_disk_reads_a_col_committed_under_it(tmp_path, beside_ingest):
     try:
         with (
             DiskMedium(tmp_path, base_of, read_only=True) as medium,
-            pytest.raises(WalCorrupted) as refused,
+            pytest.raises(WALCorrupted) as refused,
         ):
             verify_log(medium, _config())
         assert re.search(rf"\b{done[0]}\b", str(refused.value))
@@ -835,7 +836,7 @@ def full_reads(monkeypatch):
                 medium.full = full_read
             super().__init__(medium, *args, full_read=full_read, **kwargs)
 
-    monkeypatch.setattr("gregoreo.TenantLog", Marking)
+    monkeypatch.setattr("gregoreo.verify.TenantLog", Marking)
 
 
 def _serving() -> tuple[MemoryMedium, TimeSeriesStore, Clock]:
@@ -885,7 +886,7 @@ def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads):
         lambda name, medium: name == victim and medium.full,
         lambda: _goes(store, clock, fact=False),
     )
-    with pytest.raises(WalCorrupted, match=f"{victim}: listed, then missing"):
+    with pytest.raises(WALCorrupted, match=f"{victim}: listed, then missing"):
         verify_log(_Shared(m._files, on_open=under), _config())
     store.close()
 
@@ -898,7 +899,7 @@ def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads
     middle = store._log.segments()[3].name
     under = _once(lambda name, medium: name == middle and medium.full, lambda: m._files.pop(middle))
     before = {name: f for name, f in _files(m).items() if name != middle}
-    with pytest.raises(WalCorrupted, match=f"{middle}: listed, then missing"):
+    with pytest.raises(WALCorrupted, match=f"{middle}: listed, then missing"):
         verify_log(_Shared(m._files, on_open=under), _config())
     assert under.fired == [middle]
     assert _files(m) == before  # the operator's removal, and nothing else
@@ -936,7 +937,7 @@ def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads):
         if medium.full and name == store._log.segments()[0].name:
             _goes(store, clock)
 
-    # Not WalCorrupted: nothing was found damaged, the log kept moving. The
+    # Not WALCorrupted: nothing was found damaged, the log kept moving. The
     # last pass's refusal with it, so a damage behind the movement is still
     # named.
     with pytest.raises(
@@ -945,7 +946,7 @@ def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads):
         r".*wal/\d+\.(seg|col)",
     ) as gave_up:
         verify_log(_Shared(m._files, on_open=under), _config(), retries=2)
-    assert not isinstance(gave_up.value, WalCorrupted)
+    assert not isinstance(gave_up.value, WALCorrupted)
     store.close()
 
 
@@ -1018,7 +1019,7 @@ def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads):
             _goes(store, clock)
             m._files[swapped.name] = twin
 
-    with pytest.raises(WalCorrupted) as refused:
+    with pytest.raises(WALCorrupted) as refused:
         verify_log(_Shared(m._files, on_open=under), _config())
     assert passes == [oldest]
     assert str(refused.value) == f"segment {swapped.start} does not follow the one before it"
@@ -1039,7 +1040,7 @@ def test_verify_refuses_a_col_it_read_that_went_and_came_back(full_reads):
         elif not medium.full and away and col not in m._files:
             m._files[col] = away[col]
 
-    with pytest.raises(WalCorrupted, match=f"{col}: read, then gone, and no fact says it went"):
+    with pytest.raises(WALCorrupted, match=f"{col}: read, then gone, and no fact says it went"):
         verify_log(_Shared(m._files, on_names=on_names), _config())
     assert away
     store.close()
@@ -1058,7 +1059,7 @@ def test_a_full_read_start_refuses_a_file_gone_after_it_was_read():
 
     log = TenantLog(_Shared(m._files, on_names=on_names), SIZE, full_read=True)
     try:
-        with pytest.raises(WalCorrupted, match=f"the manifest lists {victim} of"):
+        with pytest.raises(WALCorrupted, match=f"the manifest lists {victim} of"):
             list(log.recover()[1])
     finally:
         log.close()
@@ -1164,7 +1165,7 @@ def test_a_read_only_store_never_finishes_recovery():
     assert _files(m) == before
 
 
-class _Still(ThresholdCheck):
+class _Still(Check):
     """hot's definition, so its identity; its evaluate never moves a series."""
 
     def evaluate(self, current, sample):
@@ -1311,8 +1312,8 @@ def test_a_log_that_lost_every_segment_is_corrupted_not_no_log():
     for name in [n for n in m.names() if n.startswith("wal/")]:
         m.delete(name)
     before = _files(m)
-    assert _full_read(m) is WalCorrupted
-    with pytest.raises(WalCorrupted, match="catalog holds definitions the log doesn't"):
+    assert _full_read(m) is WALCorrupted
+    with pytest.raises(WALCorrupted, match="catalog holds definitions the log doesn't"):
         verify_log(m, _config())
     assert _files(m) == before
 

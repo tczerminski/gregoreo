@@ -1,18 +1,18 @@
 import pytest
 
-from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.medium import _TORN, MemoryMedium, RecordFile, SimulatedCrash
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium, RecordFile, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import (
     base_of,
     catalog_name,
     compacted_name,
     segment_name,
 )
-from gregoreo.infrastructure.wal import (
+from gregoreo.facts.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,
-    WalCorrupted,
+    WALCorrupted,
     WriteAheadLog,
 )
 
@@ -119,7 +119,7 @@ def test_invalid_record_followed_by_a_valid_one_is_corruption():
     list(f.recover())
     m.tear("x")
     f.append(1, b"a")
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(m.crash().open("x").recover())
 
 
@@ -230,7 +230,7 @@ def test_reading_from_before_the_base_is_corruption(medium):
     f = medium.open(SEGMENT, base=1000)
     list(f.recover())
     f.append(1, b"a")
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(f.read(0))
     f.close()
 
@@ -347,7 +347,7 @@ class _BytesHarness:
         return self._path.stat().st_size
 
 
-class _WalHarness(_BytesHarness):
+class _WALHarness(_BytesHarness):
     """A bare WriteAheadLog file, base 0 (the single-file mode is removed, ADR 0039)."""
 
     base = 0
@@ -411,7 +411,7 @@ class _DiskHarness(_BytesHarness):
         self._medium.close()
 
 
-_HARNESSES = {"memory": _MemoryHarness, "wal": _WalHarness, "disk": _DiskHarness}
+_HARNESSES = {"memory": _MemoryHarness, "wal": _WALHarness, "disk": _DiskHarness}
 
 
 @pytest.fixture(params=list(_HARNESSES))
@@ -440,7 +440,7 @@ def test_strict_recovery_refuses_a_torn_tail_and_leaves_it(f_factory):
     f.append(1, b"a")
     f_factory.tear_tail()
     size = f_factory.size()
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(f_factory.restart().recover(strict=True))
     assert f_factory.size() == size  # nothing cut
 
@@ -516,7 +516,7 @@ def test_corruption_is_refused_whether_or_not_the_tail_is_cut(f_factory):
     for payload in (b"one", b"two"):
         f.append(1, payload)
     f_factory.damage_first_record()
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(f_factory.restart().recover(cut=False))
 
 
@@ -535,13 +535,13 @@ def test_corruption_before_valid_records_is_fatal(f_factory):
     for payload in (b"one", b"two", b"three"):
         f.append(1, payload)
     f_factory.damage_first_record()
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(f_factory.restart().recover())
 
 
 def test_read_from_inside_a_record_is_corruption(f):
     lsn = f.append(1, b"abc")
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(f.read(lsn + 1))
 
 
@@ -683,7 +683,7 @@ def test_follow_refuses_a_valid_record_after_an_invalid_one(f_factory):
     first = f.append(1, b"a")
     f.append(2, b"b")
     f_factory.damage_first_record()
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(f_factory.reader().follow(first))
 
 
@@ -700,9 +700,9 @@ def test_follow_from_past_the_end_or_before_the_first_record_is_corruption(f_fac
     f = f_factory.open()
     list(f.recover())
     f.append(1, b"a")
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(f_factory.reader().follow(f.end + 1))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(f_factory.reader().follow(f_factory.base - 1))
 
 

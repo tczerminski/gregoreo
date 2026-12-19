@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 
-from gregoreo.infrastructure.disk_medium import FileOps
+from gregoreo.facts.infrastructure.disk_medium import FileOps
 
 
 class _File:

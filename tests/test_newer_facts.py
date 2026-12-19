@@ -46,11 +46,11 @@ is tests/test_shard_js.py's, under node.
 
 import re
 
-from gregoreo.application.fragments import delta_fragments
-from gregoreo.domain import DeliveryFailing
-from gregoreo.domain.audit import DeliveryFailingEntry
-from gregoreo.domain.checks.base import CheckState
-from gregoreo.domain.episodes import group_key
+from gregoreo.facts.domain import DeliveryFailing
+from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.facts.domain.checks.base import Alert
+from gregoreo.query.application.fragments import delta_fragments
+from gregoreo.query.domain.episodes import group_key
 from tests.audit_entries import (
     DB,
     DOWN,
@@ -75,7 +75,7 @@ and swaps the answer."""
 
 
 def _href(alert: dict) -> str:
-    from gregoreo.application.page_parts import alert_href
+    from gregoreo.query.application.page_parts import alert_href
 
     e = alert["evidence"]
     return alert_href(e["check"], e["group_key"], e["opened"]["lsn"])
@@ -214,7 +214,7 @@ def test_a_delta_names_the_episode_of_each_fact_of_one_episode():
     removal closes them all and a quarantine freezes them all, as does a
     delivery of a removed check's closing (its group is None). A fact of no
     check is named by none."""
-    removed_closing = delivery(3, group=None, state=CheckState.OK)
+    removed_closing = delivery(3, group=None, state=Alert.State.OK)
     cases = [
         ((CPU, firing(2)), [("cpu", WEB_KEY)]),
         ((CPU, firing(2), resolved_entry(3)), [("cpu", WEB_KEY)]),

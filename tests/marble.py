@@ -19,7 +19,7 @@ do. `fact:` is the edge of the series' lifecycle the sample was recorded as
 (`.` none, `+P` PENDING_ENTERED, `-P` PENDING_CANCELLED, `FIRE` FIRED, `+R`
 RESOLVING_ENTERED, `-R` RESOLVING_CANCELLED, `OK` RESOLVED, `~`
 WINDOW_RESTARTED), read from the check's own decisions. See
-docs/checks.md ("Reading the marble diagrams") for what each row means, and
+gregoreo/facts/docs/checks.md ("Reading the marble diagrams") for what each row means, and
 docs/adr/0043-one-check-type.md for why the format is a contract.
 
 Why a fenced block of its own, and not a table or an image. Options were:
@@ -32,7 +32,7 @@ Why a fenced block of its own, and not a table or an image. Options were:
   of the image is not the thing the test runs, so the two drift apart, which
   is exactly what executable diagrams are for. A picture also can't be
   reviewed line by line in a pull request.
-- A block of plain text with no language (what docs/checks.md drew by hand
+- A block of plain text with no language (what gregoreo/facts/docs/checks.md drew by hand
   before): reads well in raw Markdown, but nothing can tell it from any
   other code block, so nothing runs it. A language tag is the one hook a
   collector needs, and GitHub still shows the block verbatim.
@@ -63,8 +63,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from gregoreo.config import _parse_debounce, _parse_duration
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Labels,
     Recorded,
     Sample,
@@ -72,17 +71,18 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.checks import CheckState, ThresholdCheck, ThresholdPhase
-from gregoreo.domain.checks.debounce import Debounce
+from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase
+from gregoreo.facts.domain.checks.debounce import Debounce
+from gregoreo.ingest.application.config import _parse_debounce, _parse_duration
 
 # The order rows are drawn in: inputs, then what the check is expected to do.
 ROWS = ("check", "series", "t", "value", "count", "phase", "fact", "notify")
 _EXPECTED = ("count", "phase", "fact", "notify")
 _PHASES = {
-    ThresholdPhase.OK: "OK",
-    ThresholdPhase.PENDING: "PEND",
-    ThresholdPhase.FIRING: "FIRE",
-    ThresholdPhase.RESOLVING: "RESOLV",
+    SeriesPhase.OK: "OK",
+    SeriesPhase.PENDING: "PEND",
+    SeriesPhase.FIRING: "FIRE",
+    SeriesPhase.RESOLVING: "RESOLV",
 }
 _NOTIFY_FIRING, _NOTIFY_RESOLVED, _NOTHING = "●", "○", "."
 # Each edge by its name, so this table is written here and not taken from the
@@ -107,7 +107,7 @@ class MarbleError(ValueError):
 
 @dataclass(frozen=True)
 class CheckSpec:
-    """The check line, parsed: the arguments of a `ThresholdCheck`."""
+    """The check line, parsed: the arguments of a `Check`."""
 
     threshold: float
     debounce: Debounce | None = None
@@ -212,7 +212,7 @@ def _non_decreasing(times: tuple[str, ...], where: str) -> None:
 
     Data time only moves forward in a diagram, as in the log: the store
     refuses a sample older than its series' newest (strict order per
-    series, docs/gotchas.md), so a diagram with a decreasing time would
+    series, gregoreo/ingest/docs/gotchas.md), so a diagram with a decreasing time would
     show a sequence that can never happen. Equal times are allowed: two
     series scraped at once share a time. Options were checking per series
     (closer to the store's rule, but a diagram that jumps back for another
@@ -288,7 +288,7 @@ def run(m: Marble) -> Marble:
     after its sample (`.` for no window); `notify` is the alert's
     notification that sample caused: ● when the alert went FIRING, ○ when it
     went OK. The alert is one per check, so with several series only the
-    first to fire and the last to resolve notify (docs/checks.md). `fact` is
+    first to fire and the last to resolve notify (gregoreo/facts/docs/checks.md). `fact` is
     the edge of the column's `SeriesPhaseChanged`, from the check's
     `decided()`, or `.` when the sample decided none.
 
@@ -304,7 +304,7 @@ def run(m: Marble) -> Marble:
         else tuple(i * _DEFAULT_STEP_S for i in range(len(values)))
     )
     spec = m.spec
-    check = ThresholdCheck(
+    check = Check(
         "marble",
         {"__name__": "m"},
         spec.threshold,
@@ -324,7 +324,7 @@ def run(m: Marble) -> Marble:
         apply(SeriesDefined(series_id, Labels.of({"__name__": "m", "series": name})))
     if "fact" in m.rows:
         # Imported here, not at the top: the other rows run without it.
-        from gregoreo.domain.checks import SeriesPhaseChanged
+        from gregoreo.facts.domain.checks import SeriesPhaseChanged
     counts, phases, facts, notes = [], [], [], []
     for name, seconds, value in zip(names, times, values, strict=True):
         series_id = ids[name]
@@ -342,7 +342,7 @@ def run(m: Marble) -> Marble:
             _NOTHING
             if sent is None
             else _NOTIFY_FIRING
-            if sent.to_state is CheckState.FIRING
+            if sent.to_state is Alert.State.FIRING
             else _NOTIFY_RESOLVED
         )
     computed = {"count": tuple(counts), "phase": tuple(phases), "notify": tuple(notes)}

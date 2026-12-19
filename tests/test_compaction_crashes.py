@@ -31,18 +31,18 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import SegmentCompacted
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import Recorded, RecordType
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import (
+from gregoreo.facts.domain import SegmentCompacted
+from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import Recorded, RecordType
+from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import (
     TenantLog,
     base_of,
     compacted_name,
     segment_name,
 )
+from gregoreo.ingest.application import TimeSeriesStore
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import forget
@@ -260,7 +260,7 @@ def _verify(
     `files()` is every byte the medium holds. The lowest checkpoint the log reads
     (None: a prefix of the first, cut during the rolls)."""
     # A recovery that raises is a failed check too, not an error of the
-    # test: a fact without its `.col`, say, is WalCorrupted.
+    # test: a fact without its `.col`, say, is WALCorrupted.
     try:
         with _opened(open_medium()) as m:
             log = _recover(m)
