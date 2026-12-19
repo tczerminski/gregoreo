@@ -216,3 +216,32 @@ def test_deliver_resumes_after_a_torn_last_line(tmp_path, config, data):
     # The half line stands alone, sealed, and the third notification follows it whole.
     assert len(held) == 4
     assert held[2] == TORN
+
+
+def test_deliver_started_before_ingest_journals_its_first_write(tmp_path, config, data):
+    """`deliver` on a data directory no `ingest` has written yet: it follows
+    an audit that does not exist, and journals the first firing once
+    `ingest` has started and written it."""
+    [check] = load_config(config).checks
+    journal = tmp_path / "journal.jsonl"
+    deliver = start_deliver(data, journal)
+    ingest = None
+    try:
+        # The journal is created at deliver's open, after the data directory's:
+        # from then on it is running, before any audit exists.
+        deadline = time.monotonic() + DEADLINE
+        while not journal.exists():
+            assert deliver.poll() is None, deliver.stderr.read()
+            assert time.monotonic() < deadline, "deliver did not open its journal"
+            time.sleep(0.05)
+        ingest = IngestProcess(config, data)
+        t = int(time.time() * 1000) - 60_000
+        assert ingest.write([series(SERIES, t, 0.95)]) == 204
+        [line] = wait_for_lines(journal, 1, deliver)
+        fired = transition(line)
+        fired.pop("lsn")
+        assert fired == expected(check.version, ("ok", "firing"), t, 0.95)
+        assert terminate(deliver)[0] == 0
+        assert ingest.terminate() == 0
+    finally:
+        killed(deliver, *([ingest] if ingest is not None else []))

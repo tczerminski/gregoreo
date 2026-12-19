@@ -327,3 +327,116 @@ def test_a_write_that_fails_partway_refuses_the_next_line(tmp_path, monkeypatch)
     assert raw == first + half + b"\n" + line_of(removal(2), (20, 0)).encode()
     assert json.loads(raw.split(b"\n")[-2]) == json.loads(line_of(removal(2), (20, 0)))
     assert Journal(path).last_position() == (20, 0)
+
+
+# What the journal's reader takes from a file it did not write: the last line
+# that is JSON must be a notification line, or the open is refused.
+
+MAX_POSITION = 2**64
+"""Audit positions are unsigned 64-bit, as the Rust reader will hold them: one
+at or past this is no position this writer wrote."""
+
+
+def reference_last_position(raw: bytes) -> tuple[int, int] | None:
+    """The reference reader: what `Journal(path)` must say about `raw`.
+
+    A piece between two "\\n" that is not JSON in UTF-8 (a torn line, a
+    character cut in two, a number past Python's digit limit, nesting past
+    its recursion limit) is skipped, as a torn line is. The last piece that
+    is JSON is the last line: a notification line (an object whose
+    `audit_offset` and `audit_index` are integers, booleans not counted, in
+    [0, 2**64)) gives the position; anything else is refused with
+    `Journal.Refused("line N is not a notification")`, N counted from 1. No
+    JSON piece at all: None.
+    """
+    pieces = raw.split(b"\n")
+    for counted in range(len(pieces), 0, -1):
+        try:
+            value = json.loads(pieces[counted - 1].decode("utf-8"))
+        except ValueError, RecursionError:  # UnicodeDecodeError is a ValueError
+            continue
+        if isinstance(value, dict) and all(
+            type(value.get(key)) is int and 0 <= value[key] < MAX_POSITION
+            for key in ("audit_offset", "audit_index")
+        ):
+            return value["audit_offset"], value["audit_index"]
+        raise Journal.Refused(f"line {counted} is not a notification")
+    return None
+
+
+VALID = b'{"audit_offset":10,"audit_index":0}\n'
+HOSTILE = [
+    b"123\n",
+    b"{}\n",
+    b"null\n",
+    b"[1]\n",
+    b'"text"\n',
+    b"NaN\n",
+    b'{"audit_offset":"x","audit_index":0}\n',
+    b'{"audit_offset":10}\n',
+    b'{"audit_offset":-1,"audit_index":0}\n',
+    b'{"audit_offset":10,"audit_index":-3}\n',
+    b'{"audit_offset":true,"audit_index":0}\n',
+    b'{"audit_offset":10,"audit_index":false}\n',
+    b'{"audit_offset":10.0,"audit_index":0}\n',
+    b'{"audit_offset":1e3,"audit_index":0}\n',
+    b'{"audit_offset":18446744073709551616,"audit_index":0}\n',
+    b'{"audit_offset":' + b"9" * 5000 + b',"audit_index":0}\n',
+    b'{"audit_offset":null,"audit_index":0}\n',
+    b'{"audit_offset":[10],"audit_index":0}\n',
+    b"\xff\xfe\xfd\n",
+    b'{"audit_offset":1,"audit_index":0,"check":"\xc3"}\n',
+    '{"audit_offset":1,"audit_index":0}'.encode("utf-16-le") + b"\n",
+    b"[" * 100_000 + b"\n",
+    b"{" + b"\n",
+]
+
+
+@pytest.mark.parametrize("hostile", HOSTILE, ids=range(len(HOSTILE)))
+@pytest.mark.parametrize("before", [b"", VALID], ids=["alone", "after a valid line"])
+def test_a_journal_line_not_written_by_this_writer_is_refused_or_skipped(tmp_path, before, hostile):
+    """The open gives the reference's position, or refuses with its exact
+    reason, and a refused open changes no byte (it seals no torn tail
+    either)."""
+    path = tmp_path / "journal"
+    for raw in (before + hostile, before + hostile[:-1]):  # whole, and its newline missing
+        path.write_bytes(raw)
+        try:
+            expected = reference_last_position(raw)
+        except Journal.Refused as refusal:
+            with pytest.raises(Journal.Refused) as refused:
+                Journal(path)
+            assert str(refused.value) == str(refusal)
+            assert path.read_bytes() == raw
+            continue
+        journal = Journal(path)
+        assert journal.last_position() == expected
+        journal.close()
+
+
+def test_the_refusal_names_the_last_json_line(tmp_path):
+    path = tmp_path / "journal"
+    raw = VALID + b"{}\n" + b'{"audit_off\n'  # a torn line after the bad one
+    path.write_bytes(raw)
+    with pytest.raises(Journal.Refused, match=r"^line 2 is not a notification$"):
+        Journal(path)
+    assert path.read_bytes() == raw
+    assert issubclass(Journal.Refused, ValueError)
+
+
+def test_a_utf16_object_is_no_line(tmp_path):
+    # json.loads on bytes guesses UTF-16 and UTF-32 from the byte pattern;
+    # the journal is UTF-8 only, so these bytes are no JSON and no position.
+    path = tmp_path / "journal"
+    path.write_bytes(VALID + '{"audit_offset":99,"audit_index":0}'.encode("utf-16-le") + b"\n")
+    journal = Journal(path)
+    assert journal.last_position() == (10, 0)
+    journal.close()
+
+
+def test_the_largest_position_is_a_position(tmp_path):
+    path = tmp_path / "journal"
+    path.write_bytes(b'{"audit_offset":18446744073709551615,"audit_index":0}\n')
+    journal = Journal(path)
+    assert journal.last_position() == (MAX_POSITION - 1, 0)
+    journal.close()

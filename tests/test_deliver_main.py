@@ -6,6 +6,9 @@ arriving right after the handlers are installed would: one poll runs, then
 `open_tenant_store` and a journal file. The real process, beside a real
 `ingest` and `query`, is tests/test_end_to_end.py (`-m process`).
 
+Beside `main`, the same composition by hand (`journaled`): the crash sweep
+over every cut of a journal, and `deliver` started before `ingest`.
+
 Every refusal asserts its one exact line on stderr, so argparse's own
 refusal of an unknown command cannot pass for it, and that `tmp_path` is
 byte for byte as it was.
@@ -21,7 +24,9 @@ from pathlib import Path
 import pytest
 
 from gregoreo.__main__ import main
+from gregoreo.deliver.adapters.audit.followed_audit import FollowedAudit
 from gregoreo.deliver.adapters.journal.journal import Journal
+from gregoreo.deliver.application.deliverer import Deliverer
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -118,11 +123,13 @@ def assert_journaled(journal: Path, config: Path, fired: int, resolved: int) -> 
 
 @pytest.fixture
 def kept(monkeypatch) -> list[object]:
-    """Every `Journal` and `DiskMedium` `deliver` opens, kept alive past `main`.
+    """Every `Journal`, `DiskMedium` and `Deliverer` `deliver` makes, kept alive past
+    `main`.
 
     Without it, CPython's garbage collection would close what `deliver` left
     open as `run` returns, and a missing close would go unseen by
-    `open_files`. Patched where the composition root names them.
+    `open_files`; the `Deliverer` is kept for its final state. Patched where
+    the composition root names them.
     """
     held: list[object] = []
 
@@ -136,7 +143,12 @@ def kept(monkeypatch) -> list[object]:
 
     monkeypatch.setattr("gregoreo.deliver.compose.Journal", keeping(Journal))
     monkeypatch.setattr("gregoreo.deliver.compose.DiskMedium", keeping(DiskMedium))
+    monkeypatch.setattr("gregoreo.deliver.compose.Deliverer", keeping(Deliverer))
     return held
+
+
+def final_states(kept: list[object]) -> list[Deliverer.State]:
+    return [made.state for made in kept if isinstance(made, Deliverer)]
 
 
 def open_files(*paths: Path) -> list[str]:
@@ -191,6 +203,7 @@ def test_deliver_journals_what_a_real_log_holds_and_exits_0(capsys, tmp_path, co
     assert capsys.readouterr().out == ""
     assert_journaled(journal, config, fired, resolved)
     assert open_files(data, journal) == []
+    assert final_states(kept) == [Deliverer.State.STOPPED]
     assert tree(data) == before  # read-only (ADR 0065)
 
 
@@ -220,6 +233,7 @@ def test_a_journal_that_is_a_directory_is_refused_with_2(capsys, tmp_path, data,
     assert err == f"journal {journal}: Is a directory: {journal}\n"
     assert tree(tmp_path) == before
     assert open_files(data) == []  # the medium, opened first, is closed again
+    assert final_states(kept) == []
 
 
 def test_damage_in_the_audit_exits_65(capsys, tmp_path, data, kept):
@@ -243,6 +257,7 @@ def test_damage_in_the_audit_exits_65(capsys, tmp_path, data, kept):
     assert journal.read_bytes() == b""
     assert tree(data) == before
     assert open_files(data, journal) == []
+    assert final_states(kept) == [Deliverer.State.FAILED]
 
 
 def test_a_journal_write_failure_exits_70(capsys, monkeypatch, tmp_path, config, data, kept):
@@ -258,6 +273,7 @@ def test_a_journal_write_failure_exits_70(capsys, monkeypatch, tmp_path, config,
     # The line was written, its sync failed: fail-stop after the first one.
     assert journal.read_bytes().count(b"\n") == 1
     assert open_files(data, journal) == []
+    assert final_states(kept) == [Deliverer.State.FAILED]
 
 
 def test_an_io_error_opening_the_data_exits_70(capsys, monkeypatch, tmp_path, data):
@@ -310,6 +326,80 @@ def test_deliver_polls_again_until_a_stop_arrives(monkeypatch, tmp_path, config,
     assert polls == 2
     assert timeouts == [0.2]
     assert_journaled(journal, config, fired, *resolved)
+
+
+def test_a_journal_this_writer_did_not_write_exits_65(capsys, tmp_path, config, data, kept):
+    written(config, data)
+    journal = tmp_path / "journal.jsonl"
+    journal.write_bytes(b"{}\n")
+    before = tree(tmp_path)
+    err = refused(capsys, data, journal, 65)
+    assert err == f"journal {journal}: line 1 is not a notification\n"
+    assert tree(tmp_path) == before
+    assert open_files(data, journal) == []
+    assert final_states(kept) == []
+
+
+def journaled(data: Path, journal: Path) -> None:
+    """One `deliver` run over `journal`: open, one poll, close (a restart)."""
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        sink = Journal(journal)
+        try:
+            Deliverer(FollowedAudit(AuditFollower(medium)), sink).poll()
+        finally:
+            sink.close()
+
+
+def test_every_cut_of_the_journal_resumes_without_loss_glue_or_duplicate(tmp_path, config, data):
+    """A crash sweep: `deliver` killed at every byte of its journal, then started
+    again. Every whole line stays byte for byte, a torn one stands alone
+    after its seal, and the notifications from the first one not whole on
+    follow it, each once: the file is exactly that."""
+    appended(config, data, (T, 0.95), (T + 15_000, 0.5), (T + 30_000, 0.95), (T + 45_000, 0.5))
+    full = tmp_path / "full.jsonl"
+    journaled(data, full)
+    raw = full.read_bytes()
+    lines = raw.splitlines(keepends=True)
+    assert len(lines) == 4
+    journal = tmp_path / "journal.jsonl"
+    for cut in range(len(raw) + 1):
+        held = raw[:cut]
+        whole = held.count(b"\n")
+        torn = held[len(b"".join(lines[:whole])) :]
+        if whole < len(lines) and torn == lines[whole][:-1]:
+            # The object is whole, only its newline is missing: it counts.
+            expected = held + b"\n" + b"".join(lines[whole + 1 :])
+        else:
+            expected = held + (b"\n" if torn else b"") + b"".join(lines[whole:])
+        journal.write_bytes(held)
+        journaled(data, journal)
+        assert journal.read_bytes() == expected, cut
+
+
+def test_deliver_started_before_ingest_follows_from_the_first_write(tmp_path, config, data):
+    journal = tmp_path / "journal.jsonl"
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        sink = Journal(journal)
+        try:
+            deliverer = Deliverer(FollowedAudit(AuditFollower(medium)), sink)
+            assert deliverer.poll() == 0
+            assert deliverer.state is Deliverer.State.FOLLOWING
+            [fired] = appended(config, data, (T, 0.95))
+            assert deliverer.poll() == 1
+        finally:
+            sink.close()
+    [line] = journal.read_bytes().splitlines()
+    assert (json.loads(line)["lsn"], json.loads(line)["to"]) == (fired, "firing")
+
+
+def test_deliver_on_an_empty_data_directory_exits_0(capsys, tmp_path, data, kept):
+    journal = tmp_path / "journal.jsonl"
+    before = tree(data)
+    assert deliver(data, journal)[0] == 0
+    assert capsys.readouterr() == ("", "")
+    assert journal.read_bytes() == b""
+    assert tree(data) == before
+    assert final_states(kept) == [Deliverer.State.STOPPED]
 
 
 def test_deliver_without_journal_is_a_usage_error(capsys, data):

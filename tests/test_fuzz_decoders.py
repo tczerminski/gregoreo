@@ -3091,3 +3091,55 @@ def test_every_refused_request_line_gets_a_status_line(
     for separator in sorted({c for c in line if c.isspace()}):
         event(f"separator {separator!r}")
     assert_status_line_and_json(raw_answer(query_url, request))
+
+
+# The journal's reader (gregoreo/deliver/adapters/journal/journal.py) over
+# bytes it did not write: arbitrary bytes mixed with the hostile lines of
+# tests/test_journal.py, valid lines and their torn prefixes.
+
+
+def _journal_lines() -> st.SearchStrategy[bytes]:
+    from tests.test_journal import HOSTILE
+
+    valid = st.builds(
+        lambda offset, index: (
+            json.dumps({"audit_offset": offset, "audit_index": index}, separators=(",", ":")) + "\n"
+        ).encode(),
+        st.integers(0, 2**64 - 1),
+        st.integers(0, 2**10),
+    )
+    return st.one_of(
+        valid,
+        valid.flatmap(lambda line: st.integers(0, len(line) - 1).map(lambda cut: line[:cut])),
+        st.sampled_from(HOSTILE),
+        st.binary(max_size=48),
+    )
+
+
+@settings(deadline=None)
+@given(st.lists(_journal_lines(), max_size=6).map(b"".join))
+@example(b"{}\n")
+@example(b'{"audit_offset":10,"audit_index":0}\n[1]\n{"audit_off')
+def test_a_journal_opens_at_a_valid_line_or_is_refused_unchanged(tmp_path_factory, raw):
+    from gregoreo.deliver.adapters.journal.journal import Journal
+    from tests.test_journal import reference_last_position
+
+    path = tmp_path_factory.mktemp("journal") / "journal"
+    path.write_bytes(raw)
+    try:
+        expected = reference_last_position(raw)
+    except Journal.Refused as refusal:
+        event("refused")
+        with pytest.raises(Journal.Refused) as refused:
+            Journal(path)
+        assert str(refused.value) == str(refusal)
+        assert path.read_bytes() == raw
+        return
+    event("no position" if expected is None else "a position")
+    journal = Journal(path)
+    try:
+        assert journal.last_position() == expected
+    finally:
+        journal.close()
+    sealed = raw if raw == b"" or raw.endswith(b"\n") else raw + b"\n"
+    assert path.read_bytes() == sealed

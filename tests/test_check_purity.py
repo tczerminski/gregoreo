@@ -212,7 +212,7 @@ def test_the_scan_follows_the_domain_modules_a_check_imports():
         "import uuid",
         "import secrets",
         "import threading",
-        "from gregoreo.application import store",  # gregoreo, but not the domain
+        "from gregoreo.ingest.application import store",  # gregoreo, but not the domain
         "def f():\n    import time\n",  # inside a function
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import socket\n",
     ],
