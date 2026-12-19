@@ -87,7 +87,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))  # run as a script: `tests` must import as a package
 
-from gregoreo.__main__ import _ready  # noqa: E402
+from gregoreo.__main__ import ready  # noqa: E402
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.facts.infrastructure.tenant_log import base_of  # noqa: E402
 from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
@@ -227,7 +227,7 @@ def ingest_mutant(argv: list[str]) -> None:
             store,
             "127.0.0.1",
             args.port,
-            ready=lambda server: _ready(server, signal.signal),
+            ready=lambda server: ready(server, signal.signal),
             compactor=disk_compactor(store, args.data),
         )
 
