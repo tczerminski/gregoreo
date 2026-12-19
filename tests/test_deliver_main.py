@@ -19,7 +19,9 @@ import json
 import os
 import signal
 import threading
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -78,8 +80,9 @@ def appended(config: Path, data: Path, *samples: tuple[int, float]) -> list[int]
         open_tenant_store(medium, load_config(config), Refusing(), lambda: T + 60_000) as store,
     ):
         lsns = [store.append(SERIES, timestamp, value) for timestamp, value in samples]
-    assert None not in lsns
-    return lsns
+    admitted = [lsn for lsn in lsns if lsn is not None]
+    assert len(admitted) == len(lsns), lsns
+    return admitted
 
 
 def written(config: Path, data: Path) -> list[int]:
@@ -135,17 +138,25 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 
     # A subclass, not a function: the patched name stays the class, so what
     # the composition root reads from it (`Journal.Refused`) is still there.
-    def keeping(kind):
-        class Kept(kind):
-            def __init__(self, *args, **options) -> None:
-                super().__init__(*args, **options)
-                held.append(self)
+    # One mixin before each class: its __init__ keeps the instance, then
+    # hands on to the class's own.
+    class Kept:
+        def __init__(self, *args: Any, **options: Any) -> None:
+            super().__init__(*args, **options)
+            held.append(self)
 
-        return Kept
+    class KeptJournal(Kept, Journal):
+        pass
 
-    monkeypatch.setattr("gregoreo.deliver.compose.Journal", keeping(Journal))
-    monkeypatch.setattr("gregoreo.deliver.compose.DiskMedium", keeping(DiskMedium))
-    monkeypatch.setattr("gregoreo.deliver.compose.Deliverer", keeping(Deliverer))
+    class KeptMedium(Kept, DiskMedium):
+        pass
+
+    class KeptDeliverer(Kept, Deliverer):
+        pass
+
+    monkeypatch.setattr("gregoreo.deliver.compose.Journal", KeptJournal)
+    monkeypatch.setattr("gregoreo.deliver.compose.DiskMedium", KeptMedium)
+    monkeypatch.setattr("gregoreo.deliver.compose.Deliverer", KeptDeliverer)
     return held
 
 
@@ -317,13 +328,14 @@ def test_deliver_polls_again_until_a_stop_arrives(
     200 ms wait after the first, and a stop asked during a poll ends the run
     when that poll is done, with no further wait."""
     [fired] = appended(config, data, (T, 0.95))
-    handlers: dict[int, object] = {}
+    handlers: dict[int, Callable[[int, object], object]] = {}
     timeouts: list[float | None] = []
     resolved: list[int] = []
     polls = 0
     poll = AuditFollower.poll
 
-    def wait(self, timeout=None) -> bool:  # never blocks: the run is deterministic
+    # Never blocks: the run is deterministic.
+    def wait(self: threading.Event, timeout: float | None = None) -> bool:
         timeouts.append(timeout)
         return self.is_set()
 
