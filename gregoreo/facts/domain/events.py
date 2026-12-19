@@ -322,6 +322,13 @@ class ErrorValue:
           MAX_ERROR_MESSAGE characters, after escaping, because escaping
           lengthens (one surrogate is six characters escaped).
         """
+
+        def _encodable(text: object) -> str:
+            """`text` as a plain str that UTF-8 can encode; TypeError for anything not a str."""
+            if not isinstance(text, str):
+                raise TypeError(f"not a str: {type(text).__name__}")
+            return str.encode(text, "utf-8", "backslashreplace").decode("utf-8")
+
         try:
             name = _encodable(type(error).__name__)[:MAX_ERROR_TYPE]
         except Exception:
@@ -331,13 +338,6 @@ class ErrorValue:
         except Exception:
             text = f"<unprintable {name}>"
         return cls(name, text[:MAX_ERROR_MESSAGE])
-
-
-def _encodable(text: object) -> str:
-    """`text` as a plain str that UTF-8 can encode; TypeError for anything not a str."""
-    if not isinstance(text, str):
-        raise TypeError(f"not a str: {type(text).__name__}")
-    return str.encode(text, "utf-8", "backslashreplace").decode("utf-8")
 
 
 @dataclass(frozen=True, slots=True)

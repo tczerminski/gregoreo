@@ -106,22 +106,6 @@ def _held(debounce: Debounce | None, since: int, count: int, now: int) -> bool:
             return count >= debounce.n
 
 
-def _describe(debounce: Debounce | None) -> dict[str, int] | None:
-    """The debounce as JSON: null for none, otherwise an object with one
-    key, `samples` (the count n) or `ms` (the duration).
-
-    The key names the measure, so two checks differing only in the measure
-    (3 samples vs 3 ms) get different definitions and so different identities.
-    """
-    match debounce:
-        case None:
-            return None
-        case Duration(ms):
-            return {"ms": ms}
-        case _:  # Samples
-            return {"samples": debounce.n}
-
-
 class Check(SeriesCheck[SeriesState]):
     """Fires once the value has stayed above `threshold` for `debounce`,
     and resolves once it has stayed at or below it for `resolve_debounce`.
@@ -171,6 +155,21 @@ class Check(SeriesCheck[SeriesState]):
         self.max_gap = max_gap
 
     def definition(self) -> dict[str, object]:
+        def _describe(debounce: Debounce | None) -> dict[str, int] | None:
+            """The debounce as JSON: null for none, otherwise an object with one
+            key, `samples` (the count n) or `ms` (the duration).
+
+            The key names the measure, so two checks differing only in the measure
+            (3 samples vs 3 ms) get different definitions and so different identities.
+            """
+            match debounce:
+                case None:
+                    return None
+                case Duration(ms):
+                    return {"ms": ms}
+                case _:  # Samples
+                    return {"samples": debounce.n}
+
         return {
             "type": "threshold",
             # The running release's, fixed when the check is built (or first
@@ -287,31 +286,30 @@ class Check(SeriesCheck[SeriesState]):
         edge = self.edge(before, after)
         if edge is None:
             return None
-        window = self._window_of(edge, before, after, sample.timestamp)
+        now = sample.timestamp
+
+        def _window_of() -> Window:
+            """The window a sample-caused edge records (decisions.SeriesPhaseChanged).
+
+            A cancelled window is the one before the sample. A FIRED or RESOLVED
+            one is the window that held, the sample included: the same window
+            `_step` measured, from `_continued`, so the two can't disagree on a
+            gap; out of OK or FIRING (no wait) it is the sample alone. An opened
+            or restarted window is the one `after` holds, (now, 1).
+            """
+            match edge:
+                case PhaseEdge.PENDING_CANCELLED | PhaseEdge.RESOLVING_CANCELLED:
+                    return Window(before.since, before.count)
+                case PhaseEdge.FIRED | PhaseEdge.RESOLVED if before.phase in _WINDOWED:
+                    return Window(*self._continued(before, now))
+                case PhaseEdge.FIRED | PhaseEdge.RESOLVED:
+                    return Window(now, 1)
+                case _:  # PENDING_ENTERED, RESOLVING_ENTERED, WINDOW_RESTARTED
+                    return Window(after.since, after.count)
+
         return SeriesPhaseChanged(
-            self.name, self.version, series_id, before.phase, after.phase, window
+            self.name, self.version, series_id, before.phase, after.phase, _window_of()
         )
-
-    def _window_of(
-        self, edge: PhaseEdge, before: SeriesState, after: SeriesState, now: int
-    ) -> Window:
-        """The window a sample-caused edge records (decisions.SeriesPhaseChanged).
-
-        A cancelled window is the one before the sample. A FIRED or RESOLVED
-        one is the window that held, the sample included: the same window
-        `_step` measured, from `_continued`, so the two can't disagree on a
-        gap; out of OK or FIRING (no wait) it is the sample alone. An opened
-        or restarted window is the one `after` holds, (now, 1).
-        """
-        match edge:
-            case PhaseEdge.PENDING_CANCELLED | PhaseEdge.RESOLVING_CANCELLED:
-                return Window(before.since, before.count)
-            case PhaseEdge.FIRED | PhaseEdge.RESOLVED if before.phase in _WINDOWED:
-                return Window(*self._continued(before, now))
-            case PhaseEdge.FIRED | PhaseEdge.RESOLVED:
-                return Window(now, 1)
-            case _:  # PENDING_ENTERED, RESOLVING_ENTERED, WINDOW_RESTARTED
-                return Window(after.since, after.count)
 
     def _continued(self, current: SeriesState, now: int) -> tuple[int, int]:
         """The running window with the sample at `now` in it: (since, count).

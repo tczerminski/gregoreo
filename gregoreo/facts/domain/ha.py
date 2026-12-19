@@ -205,7 +205,12 @@ class HABatch:
         if replica is None:
             raise MissingReplicaLabel()
 
-        current = self._current(cluster)
+        def _current() -> tuple[str, int] | None:
+            """The cluster's (leader, last_seen) as this batch sees it."""
+            entry = self._table.get(cluster)
+            return entry if entry is not None else self._leaders._table.get(cluster)
+
+        current = _current()
         if current is None:
             change: HALeaderChanged | None = HALeaderChanged(cluster, None, replica, timestamp)
             entry = (replica, timestamp)
@@ -249,8 +254,3 @@ class HABatch:
             case None:
                 raise RuntimeError("nothing to undo")
         self._undo = None
-
-    def _current(self, cluster: str) -> tuple[str, int] | None:
-        """The cluster's (leader, last_seen) as this batch sees it."""
-        entry = self._table.get(cluster)
-        return entry if entry is not None else self._leaders._table.get(cluster)

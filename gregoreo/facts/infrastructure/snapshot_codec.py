@@ -186,11 +186,81 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
 
 
 def _encode_body(s: Snapshot) -> bytes:
-    parts = [_POSITIONS.pack(s.lsn, s.delivered), _encode_config(s.config)]
+    def _check_newest_samples() -> None:
+        # The encoder refuses what the decoder would (a sample after the
+        # snapshot) or could not even write (a sample off its series' time,
+        # which the layout has no place for), so that what encodes decodes back
+        # to itself. A sample with no series in LAST_TIMESTAMPS has no row.
+        for series_id, (sample, lsn) in s.newest_samples.items():
+            if series_id not in s.last_timestamps:
+                raise ValueError(f"newest sample of series {series_id}, not in last_timestamps")
+            if sample.timestamp != s.last_timestamps[series_id]:
+                raise ValueError(
+                    f"newest sample of series {series_id} at time {sample.timestamp}, "
+                    f"not its series' {s.last_timestamps[series_id]}"
+                )
+            if lsn >= s.lsn:
+                raise ValueError(f"newest sample at LSN {lsn} not below its snapshot's {s.lsn}")
+
+    def _encode_problem(event: CheckQuarantined | DeliveryFailing) -> tuple[int, bytes]:
+        match event:
+            case CheckQuarantined():
+                return RecordType.CHECK_QUARANTINED, encode_check_quarantined(event)
+            case DeliveryFailing():
+                return RecordType.DELIVERY_FAILING, encode_delivery_failing(event)
+        raise ValueError(f"not a fact that opens a problem: {event!r}")
+
+    def _encode_config() -> bytes:
+        if s.config is None:
+            return _FLAG.pack(0)
+        return b"".join(
+            (
+                _FLAG.pack(1),
+                _encode_str(s.config.sha),
+                _AT.pack(s.config.at),
+                _COUNT.pack(len(s.config.identities)),
+                *(_encode_str(i) for i in s.config.identities),
+            )
+        )
+
+    def _encode_notification(n: Notification) -> bytes:
+        match n:
+            case AlertTransition():
+                return b"".join(
+                    (
+                        _FLAG.pack(_ALERT_KIND),
+                        _encode_str(n.check),
+                        _encode_str(n.version),
+                        encode_labels(n.group),
+                        _ALERT.pack(
+                            STATE_CODE[n.from_state],
+                            STATE_CODE[n.to_state],
+                            CAUSE_CODE[n.cause],
+                            n.lsn,
+                            n.timestamp,
+                            n.series_id,
+                            n.value is not None,
+                            0.0 if n.value is None else n.value,
+                        ),
+                        encode_labels(n.labels),
+                    )
+                )
+            case CheckRemoved():
+                return b"".join(
+                    (
+                        _FLAG.pack(_REMOVED_KIND),
+                        _encode_str(n.check),
+                        _encode_str(n.version),
+                        _I64.pack(n.lsn),
+                    )
+                )
+        raise ValueError(f"not a notification: {n!r}")
+
+    parts = [_POSITIONS.pack(s.lsn, s.delivered), _encode_config()]
     parts.append(_COUNT.pack(len(s.checks)))
     for identity, state in sorted(s.checks.items()):
         parts += [_encode_str(identity), _COUNT.pack(len(state)), state]
-    _check_newest_samples(s)
+    _check_newest_samples()
     parts.append(_COUNT.pack(len(s.last_timestamps)))
     for series_id, timestamp in sorted(s.last_timestamps.items()):
         held = s.newest_samples.get(series_id)
@@ -223,23 +293,6 @@ def _encode_body(s: Snapshot) -> bytes:
     return b"".join(parts)
 
 
-def _check_newest_samples(s: Snapshot) -> None:
-    # The encoder refuses what the decoder would (a sample after the
-    # snapshot) or could not even write (a sample off its series' time,
-    # which the layout has no place for), so that what encodes decodes back
-    # to itself. A sample with no series in LAST_TIMESTAMPS has no row.
-    for series_id, (sample, lsn) in s.newest_samples.items():
-        if series_id not in s.last_timestamps:
-            raise ValueError(f"newest sample of series {series_id}, not in last_timestamps")
-        if sample.timestamp != s.last_timestamps[series_id]:
-            raise ValueError(
-                f"newest sample of series {series_id} at time {sample.timestamp}, "
-                f"not its series' {s.last_timestamps[series_id]}"
-            )
-        if lsn >= s.lsn:
-            raise ValueError(f"newest sample at LSN {lsn} not below its snapshot's {s.lsn}")
-
-
 def encode_manifest(entries: Sequence[ManifestEntry]) -> bytes:
     """The MANIFEST section; ValueError for entries `decode_manifest` would refuse.
 
@@ -269,63 +322,6 @@ def encode_manifest(entries: Sequence[ManifestEntry]) -> bytes:
         except struct.error as error:
             raise ValueError(f"manifest entry can't be encoded: {error}") from None
     return b"".join(parts)
-
-
-def _encode_problem(event: CheckQuarantined | DeliveryFailing) -> tuple[int, bytes]:
-    match event:
-        case CheckQuarantined():
-            return RecordType.CHECK_QUARANTINED, encode_check_quarantined(event)
-        case DeliveryFailing():
-            return RecordType.DELIVERY_FAILING, encode_delivery_failing(event)
-    raise ValueError(f"not a fact that opens a problem: {event!r}")
-
-
-def _encode_config(config: ConfigApplied | None) -> bytes:
-    if config is None:
-        return _FLAG.pack(0)
-    return b"".join(
-        (
-            _FLAG.pack(1),
-            _encode_str(config.sha),
-            _AT.pack(config.at),
-            _COUNT.pack(len(config.identities)),
-            *(_encode_str(i) for i in config.identities),
-        )
-    )
-
-
-def _encode_notification(n: Notification) -> bytes:
-    match n:
-        case AlertTransition():
-            return b"".join(
-                (
-                    _FLAG.pack(_ALERT_KIND),
-                    _encode_str(n.check),
-                    _encode_str(n.version),
-                    encode_labels(n.group),
-                    _ALERT.pack(
-                        STATE_CODE[n.from_state],
-                        STATE_CODE[n.to_state],
-                        CAUSE_CODE[n.cause],
-                        n.lsn,
-                        n.timestamp,
-                        n.series_id,
-                        n.value is not None,
-                        0.0 if n.value is None else n.value,
-                    ),
-                    encode_labels(n.labels),
-                )
-            )
-        case CheckRemoved():
-            return b"".join(
-                (
-                    _FLAG.pack(_REMOVED_KIND),
-                    _encode_str(n.check),
-                    _encode_str(n.version),
-                    _I64.pack(n.lsn),
-                )
-            )
-    raise ValueError(f"not a notification: {n!r}")
 
 
 # --- reading ----------------------------------------------------------------
@@ -471,41 +467,42 @@ def decode_manifest(data: bytes) -> tuple[ManifestEntry, ...]:
 
 
 def _decode_manifest(r: _Reader) -> tuple[ManifestEntry, ...]:
-    entries = tuple(r.items(lambda: _decode_manifest_entry(r)))
+    def _decode_manifest_entry() -> ManifestEntry:
+        start, end, chain, form, physical, has_newest, newest, size = r.unpack(_MANIFEST_ENTRY)
+        # One encoding per entry, so decoding stays exact: a known form, a flag
+        # of 0 or 1, zeros where nothing is held, and a `.seg`'s size its range.
+        if form not in (_SEG_FORM, _COL_FORM):
+            raise WALCorrupted(f"unknown segment form {form} in a manifest")
+        if has_newest > 1:
+            raise WALCorrupted(f"bad newest flag {has_newest} in a manifest")
+        if not has_newest and newest != 0:
+            raise WALCorrupted("a newest time where there is none in a manifest")
+        if form == _SEG_FORM and physical != _NO_HASH:
+            raise WALCorrupted("a physical hash on a .seg in a manifest")
+        if form == _SEG_FORM and size != end - start:
+            raise WALCorrupted(
+                f"a .seg of size {size} in a manifest, not end - start {end - start}"
+            )
+        try:
+            return ManifestEntry(
+                start,
+                end,
+                chain,
+                form == _COL_FORM,
+                physical if form == _COL_FORM else None,
+                newest if has_newest else None,
+                size,
+            )
+        except ValueError as error:
+            # An empty or reversed range, or a `.col` of size 0: the entry's own
+            # checks, as corruption here, not a crash (no ValueError escapes).
+            raise WALCorrupted(f"a manifest entry not as we write them: {error}") from None
+
+    entries = tuple(r.items(_decode_manifest_entry))
     for older, newer in itertools.pairwise(entries):
         if older.end != newer.start:
             raise WALCorrupted(f"manifest entries not contiguous: {older.end} then {newer.start}")
     return entries
-
-
-def _decode_manifest_entry(r: _Reader) -> ManifestEntry:
-    start, end, chain, form, physical, has_newest, newest, size = r.unpack(_MANIFEST_ENTRY)
-    # One encoding per entry, so decoding stays exact: a known form, a flag
-    # of 0 or 1, zeros where nothing is held, and a `.seg`'s size its range.
-    if form not in (_SEG_FORM, _COL_FORM):
-        raise WALCorrupted(f"unknown segment form {form} in a manifest")
-    if has_newest > 1:
-        raise WALCorrupted(f"bad newest flag {has_newest} in a manifest")
-    if not has_newest and newest != 0:
-        raise WALCorrupted("a newest time where there is none in a manifest")
-    if form == _SEG_FORM and physical != _NO_HASH:
-        raise WALCorrupted("a physical hash on a .seg in a manifest")
-    if form == _SEG_FORM and size != end - start:
-        raise WALCorrupted(f"a .seg of size {size} in a manifest, not end - start {end - start}")
-    try:
-        return ManifestEntry(
-            start,
-            end,
-            chain,
-            form == _COL_FORM,
-            physical if form == _COL_FORM else None,
-            newest if has_newest else None,
-            size,
-        )
-    except ValueError as error:
-        # An empty or reversed range, or a `.col` of size 0: the entry's own
-        # checks, as corruption here, not a crash (no ValueError escapes).
-        raise WALCorrupted(f"a manifest entry not as we write them: {error}") from None
 
 
 def _decode_problem(r: _Reader) -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:

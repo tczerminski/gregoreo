@@ -235,8 +235,26 @@ class DiskMedium:
         if self._read_only:
             # Opened as it is, or FileNotFoundError: wal/ isn't made either.
             return WriteAheadLog(path, base, ops=self._ops, read_only=True)
+
+        def _ensure_wal_dir() -> None:
+            # Once per medium, not "if it is missing": a previous process may
+            # have created wal/ and died before syncing, so its entry may still
+            # be only in the page cache. Two syncs per process start buy
+            # certainty.
+            if self._wal_ready:
+                return
+            path = self._wal_dir()
+            with contextlib.suppress(FileExistsError):
+                self._ops.mkdir(path)
+            # wal/ itself (its own entries, none yet if new, so this is cheap)
+            # and its entry in the root: a segment synced into a directory whose
+            # own entry is lost is lost with it.
+            self._ops.sync_directory(path)
+            self._ops.sync_directory(self._dir)
+            self._wal_ready = True
+
         if name.startswith(f"{_WAL_DIR}/"):
-            self._ensure_wal_dir()
+            _ensure_wal_dir()
         # WriteAheadLog syncs the directory itself when it creates the file.
         return WriteAheadLog(path, base, ops=self._ops)
 
@@ -260,20 +278,3 @@ class DiskMedium:
 
     def _wal_dir(self) -> str:
         return os.path.join(self._dir, _WAL_DIR)
-
-    def _ensure_wal_dir(self) -> None:
-        # Once per medium, not "if it is missing": a previous process may
-        # have created wal/ and died before syncing, so its entry may still
-        # be only in the page cache. Two syncs per process start buy
-        # certainty.
-        if self._wal_ready:
-            return
-        path = self._wal_dir()
-        with contextlib.suppress(FileExistsError):
-            self._ops.mkdir(path)
-        # wal/ itself (its own entries, none yet if new, so this is cheap)
-        # and its entry in the root: a segment synced into a directory whose
-        # own entry is lost is lost with it.
-        self._ops.sync_directory(path)
-        self._ops.sync_directory(self._dir)
-        self._wal_ready = True

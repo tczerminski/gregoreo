@@ -238,10 +238,63 @@ def _encode_body(entry: AuditEntry) -> bytes:
 def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
     """The entry of `kind` at SOURCE_LSN `lsn` that `encode_body` wrote; WALCorrupted
     for anything else."""
+
+    def _decode_transition() -> TransitionEntry:
+        check, pos = _decode_str(body, 0)
+        version, pos = _decode_str(body, pos)
+        group, pos = decode_labels(body, pos)
+        from_code, to_code, cause_code, timestamp = _unpack(_TRANSITION, body, pos)
+        pos += _TRANSITION.size
+        if from_code not in CODE_STATE or to_code not in CODE_STATE:
+            raise WALCorrupted("unknown state in audit entry")
+        if cause_code not in CODE_CAUSE:
+            raise WALCorrupted(f"unknown cause {cause_code} in audit entry")
+        cause = CODE_CAUSE[cause_code]
+        sample = drop = None
+        if cause is Cause.SAMPLE:
+            labels, pos = decode_labels(body, pos)
+            (value,) = _unpack(_VALUE, body, pos)
+            pos += _VALUE.size
+            sample = DecidingSample(labels, value)
+        elif cause is Cause.SERIES_DROPPED:
+            (code,) = _unpack(_REASON, body, pos)
+            if code not in _CODE_REASON:
+                raise WALCorrupted(f"unknown drop reason {code} in audit entry")
+            note, pos = _decode_str(body, pos + _REASON.size)
+            series, pos = decode_labels(body, pos)
+            drop = DropCause(_CODE_REASON[code], note, series)
+        _end(body, pos)
+        return TransitionEntry(
+            lsn,
+            check,
+            version,
+            group,
+            CODE_STATE[from_code],
+            CODE_STATE[to_code],
+            timestamp,
+            cause,
+            sample,
+            drop,
+        )
+
+    def _decode_operator_drop() -> OperatorDropEntry:
+        (at,) = _unpack(_AT, body, 0)
+        note, pos = _decode_str(body, _AT.size)
+        (count,) = _unpack(_COUNT, body, pos)
+        pos += _COUNT.size
+        labels = []
+        # Not preallocated from the count: a corrupt count fails at the first
+        # labels that aren't there, having allocated nothing.
+        for _ in range(count):
+            one, pos = decode_labels(body, pos)
+            labels.append(one)
+        _end(body, pos)
+        return OperatorDropEntry(lsn, at, note, tuple(labels))
+
     try:
         match kind:
             case AuditKind.TRANSITION:
-                entry: AuditEntry = _decode_transition(body, lsn)
+                entry: AuditEntry = _decode_transition()
             case AuditKind.SERIES_PHASE_CHANGED:
                 entry = decode_phase_body(body, lsn)
             case AuditKind.CHECK_REMOVED:
@@ -252,7 +305,7 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             case AuditKind.CONFIG_APPLIED:
                 entry = ConfigEntry(lsn, decode_config(body))
             case AuditKind.SERIES_DROPPED_OPERATOR:
-                entry = _decode_operator_drop(body, lsn)
+                entry = _decode_operator_drop()
             case AuditKind.SERIES_DROPPED_TTL:
                 if len(body) != _TTL.size:
                     raise WALCorrupted("bad TTL drop in the audit")
@@ -296,60 +349,6 @@ def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple:
     if pos + layout.size > len(body):
         raise WALCorrupted("truncated audit entry")
     return layout.unpack_from(body, pos)
-
-
-def _decode_transition(body: bytes, lsn: int) -> TransitionEntry:
-    check, pos = _decode_str(body, 0)
-    version, pos = _decode_str(body, pos)
-    group, pos = decode_labels(body, pos)
-    from_code, to_code, cause_code, timestamp = _unpack(_TRANSITION, body, pos)
-    pos += _TRANSITION.size
-    if from_code not in CODE_STATE or to_code not in CODE_STATE:
-        raise WALCorrupted("unknown state in audit entry")
-    if cause_code not in CODE_CAUSE:
-        raise WALCorrupted(f"unknown cause {cause_code} in audit entry")
-    cause = CODE_CAUSE[cause_code]
-    sample = drop = None
-    if cause is Cause.SAMPLE:
-        labels, pos = decode_labels(body, pos)
-        (value,) = _unpack(_VALUE, body, pos)
-        pos += _VALUE.size
-        sample = DecidingSample(labels, value)
-    elif cause is Cause.SERIES_DROPPED:
-        (code,) = _unpack(_REASON, body, pos)
-        if code not in _CODE_REASON:
-            raise WALCorrupted(f"unknown drop reason {code} in audit entry")
-        note, pos = _decode_str(body, pos + _REASON.size)
-        series, pos = decode_labels(body, pos)
-        drop = DropCause(_CODE_REASON[code], note, series)
-    _end(body, pos)
-    return TransitionEntry(
-        lsn,
-        check,
-        version,
-        group,
-        CODE_STATE[from_code],
-        CODE_STATE[to_code],
-        timestamp,
-        cause,
-        sample,
-        drop,
-    )
-
-
-def _decode_operator_drop(body: bytes, lsn: int) -> OperatorDropEntry:
-    (at,) = _unpack(_AT, body, 0)
-    note, pos = _decode_str(body, _AT.size)
-    (count,) = _unpack(_COUNT, body, pos)
-    pos += _COUNT.size
-    labels = []
-    # Not preallocated from the count: a corrupt count fails at the first
-    # labels that aren't there, having allocated nothing.
-    for _ in range(count):
-        one, pos = decode_labels(body, pos)
-        labels.append(one)
-    _end(body, pos)
-    return OperatorDropEntry(lsn, at, note, tuple(labels))
 
 
 # --- records ---------------------------------------------------------------------------

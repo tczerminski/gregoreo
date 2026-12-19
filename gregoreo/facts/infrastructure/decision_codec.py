@@ -207,6 +207,19 @@ class CanonicalOrder:
     def place(self, event: object, at: int) -> int | None:
         """Take the entry at payload offset `at`; a decision's BACK, or None
         for any other entry. Raises `refuse` for a decision out of place."""
+
+        def _check_order() -> None:
+            identity, last = f"{event.check}@{event.version}", self._last
+            if isinstance(event, SeriesPhaseChanged):
+                if last is not None and identity <= f"{last.check}@{last.version}":
+                    self._fail("decision identities not ascending")
+            elif not (
+                isinstance(last, SeriesPhaseChanged)
+                and f"{last.check}@{last.version}" == identity
+                and CROSSING.get(last.edge) == (event.from_state, event.to_state)
+            ):
+                self._fail("an alert change not after its phase change crossing FIRING")
+
         match event:
             case SampleAppended(series_id):
                 self._sample, self._last = (at, series_id), None
@@ -217,24 +230,12 @@ class CanonicalOrder:
                 sample_at, series_id = self._sample
                 if event.series_id != series_id:
                     self._fail("a decision of another series than its sample")
-                self._check_order(event)
+                _check_order()
                 self._last = event
                 return at - sample_at
             case _:
                 self._sample = self._last = None
                 return None
-
-    def _check_order(self, event: Decision) -> None:
-        identity, last = f"{event.check}@{event.version}", self._last
-        if isinstance(event, SeriesPhaseChanged):
-            if last is not None and identity <= f"{last.check}@{last.version}":
-                self._fail("decision identities not ascending")
-        elif not (
-            isinstance(last, SeriesPhaseChanged)
-            and f"{last.check}@{last.version}" == identity
-            and CROSSING.get(last.edge) == (event.from_state, event.to_state)
-        ):
-            self._fail("an alert change not after its phase change crossing FIRING")
 
     def _fail(self, reason: str) -> NoReturn:
         raise self._refuse(reason)

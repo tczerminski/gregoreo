@@ -50,26 +50,26 @@ def sync(fd: int) -> None:
     os.fdatasync(fd)
 
 
-# A directory's entries need the drive flushed as much as a file's data: a
-# retention unlink or a stale catalog generation's delete that sits in the
-# drive's cache comes back after a power cut, beside the generation that
-# replaced it, and the store can't start. fsync, not fdatasync: a directory's
-# entries are what must be durable, and fsync on the directory's fd is the
-# call POSIX and the kernel document for it; fdatasync on a directory is left
-# to each filesystem.
-def _flush_directory(fd: int) -> None:
-    os.fsync(fd)
-
-
 def sync_directory(path: str | os.PathLike) -> None:
     """Make changes to a directory's entries (a create, an unlink) durable."""
+
+    # A directory's entries need the drive flushed as much as a file's data: a
+    # retention unlink or a stale catalog generation's delete that sits in the
+    # drive's cache comes back after a power cut, beside the generation that
+    # replaced it, and the store can't start. fsync, not fdatasync: a directory's
+    # entries are what must be durable, and fsync on the directory's fd is the
+    # call POSIX and the kernel document for it; fdatasync on a directory is left
+    # to each filesystem.
+    def _flush_directory() -> None:
+        os.fsync(fd)
+
     # O_DIRECTORY: a file at the path is NotADirectoryError here, not a file
     # synced in the directory's place (a stray file named `wal`, say), which
     # would make a later create in "it" look durable. O_CLOEXEC as for every
     # fd we open: a child process must not inherit it.
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        _flush_directory(fd)
+        _flush_directory()
     finally:
         os.close(fd)
 
@@ -486,35 +486,36 @@ class WriteAheadLog:
         `follow` alike: one rule, so a reader and the writer agree on what
         damage is.
         """
-        if self._valid_record_after(lsn, end):
+
+        def _valid_record_after() -> bool:
+            """Whether any valid record starts after `lsn`.
+
+            The length of the invalid record can't be trusted, so there is no way
+            to jump over it. Instead, every later position is tried as the start
+            of a record: since a record's LSN names its own position, a header
+            whose LSN equals its position and whose checksum matches is a real
+            record, not a coincidence. Only runs when recovery hits an invalid
+            record.
+            """
+            if end - lsn <= _HEADER.size:
+                return False
+            # Read whole through FileOps, not mmap'd: a mapping is a system call
+            # a crash sweep couldn't see. At most one segment (64 MiB by default),
+            # once, and only when recovery found an invalid record.
+            offset = lsn - self._base
+            data = self._ops.pread(self._fd, end - lsn, offset)
+
+            def read(size: int, at: int) -> bytes:
+                return data[at : at + size]
+
+            # The record check every reader uses (_valid_at), at every position.
+            return any(
+                _valid_at(read, pos, lsn + pos) is not None
+                for pos in range(1, len(data) - _HEADER.size + 1)
+            )
+
+        if _valid_record_after():
             raise WALCorrupted(f"WAL corrupted at LSN {lsn}") from None
-
-    def _valid_record_after(self, lsn: int, end: int) -> bool:
-        """Whether any valid record starts after `lsn`.
-
-        The length of the invalid record can't be trusted, so there is no way
-        to jump over it. Instead, every later position is tried as the start
-        of a record: since a record's LSN names its own position, a header
-        whose LSN equals its position and whose checksum matches is a real
-        record, not a coincidence. Only runs when recovery hits an invalid
-        record.
-        """
-        if end - lsn <= _HEADER.size:
-            return False
-        # Read whole through FileOps, not mmap'd: a mapping is a system call
-        # a crash sweep couldn't see. At most one segment (64 MiB by default),
-        # once, and only when recovery found an invalid record.
-        offset = lsn - self._base
-        data = self._ops.pread(self._fd, end - lsn, offset)
-
-        def read(size: int, at: int) -> bytes:
-            return data[at : at + size]
-
-        # The record check every reader uses (_valid_at), at every position.
-        return any(
-            _valid_at(read, pos, lsn + pos) is not None
-            for pos in range(1, len(data) - _HEADER.size + 1)
-        )
 
     def _scan(self, start: int, stop: int) -> Iterator[tuple[int, int, bytes]]:
         """Records with LSNs in [start, stop); the file's offset is LSN - base."""
