@@ -2,16 +2,30 @@
 its words. Used by every list the page shows (the timeline, an episode's
 facts, a check's audit), so a fact reads the same wherever it is.
 
-Text only, unescaped: the caller escapes (fragments.py, svg.esc). A kind
-not known here (a fact a later release adds, pending's among them) still
-gets a line, its kind and LSN, rather than nothing: a page that hides a fact
-it can't word would hide evidence.
+Text only, unescaped: the caller escapes (fragments.py, svg.esc). Every
+kind has its words, proved by the type checker (`parts` matches each kind
+of `Row`): the rows come from this release's facts.py, in this process, so
+a kind not known here never reaches a page. It once fell back to its kind
+and LSN, for a fact a later release adds; a later release adds its words
+with the kind, in the same change.
 """
 
-from collections.abc import Callable
-
 from gregoreo.facts.domain.status_json import iso_time
+from gregoreo.query.application.evidence import DeliveryRow, EpisodeConfigRow, Opened
+from gregoreo.query.application.facts import (
+    CheckQuarantinedRow,
+    ConfigAppliedRow,
+    DeliveredRow,
+    DeliveryFailingRow,
+    FactRow,
+    HAConfigAppliedRow,
+    LabelsObject,
+    TransitionRow,
+)
 from gregoreo.query.application.svg import STATE_GLYPHS
+
+type Row = FactRow | EpisodeConfigRow | DeliveryRow
+"""What a line of the page words: a fact row, or one of an episode's deliveries."""
 
 GLYPHS: dict[str, tuple[str, str]] = {
     "transition": ("◆", "state"),
@@ -34,13 +48,12 @@ is the decision's own state colour, "st-quarantined" the check axis'
 quarantined state's (as its badge's), "problem" the problems' colour."""
 
 
-def glyph(row: dict) -> tuple[str, str]:
+def glyph(row: Row) -> tuple[str, str]:
     """(glyph, colour class) of a row; a transition's glyph and colour are its `to`
     state's, the same as its badge's and its strip segment's (svg.STATE_GLYPHS)."""
-    found, tone = GLYPHS.get(row["kind"], ("•", "plain"))
-    if tone == "state":
+    if row["kind"] == "transition":
         return STATE_GLYPHS.get(row["to"], "•"), f"st-{row['to']}"
-    return found, tone
+    return GLYPHS[row["kind"]]
 
 
 CLOCKS: dict[str, str] = {
@@ -57,7 +70,7 @@ def time_text(at: int | None, clock: str | None) -> str:
     return f"{iso_time(at)} {(clock or '?')[0]}"
 
 
-def series_text(labels: dict) -> str:
+def series_text(labels: LabelsObject) -> str:
     """Labels as a selector reads them: name{a="1",b="2"}."""
     name = labels.get("__name__", "")
     rest = ",".join(f'{key}="{value}"' for key, value in labels.items() if key != "__name__")
@@ -69,7 +82,7 @@ def _then(parts: list[str], separator: str, more: list[str]) -> list[str]:
     return [*parts[:-1], parts[-1] + separator, *more]
 
 
-def _transition(row: dict) -> list[str]:
+def _transition(row: TransitionRow) -> list[str]:
     def _inputs() -> list[str]:
         said = [f"{series_text(s['labels'])} = {s['value']}" for s in row["inputs"]]
         return [part + ";" for part in said[:-1]] + said[-1:]
@@ -86,13 +99,13 @@ def _transition(row: dict) -> list[str]:
     return parts
 
 
-def _config(row: dict) -> list[str]:
+def _config(row: ConfigAppliedRow | EpisodeConfigRow) -> list[str]:
     # Each identity a part of its own: a list of them is not a phrase, and a
     # version cut short on screen may read as a word ("a2aa…").
     runs = [identity + "," for identity in row["identities"][:-1]] + row["identities"][-1:]
     parts = ["config applied:", "runs", *(runs or ["nothing"])]
-    change = row.get("change")
-    if change is not None:
+    if "change" in row:
+        change = row["change"]
         parts = _then(parts, ";", [f"change {change['from']} → {change['to'] or 'none'}"])
         for diff in change["difference"] or ():
             said = f"{diff['key']}: {diff['before']} → {diff['after']}"
@@ -104,7 +117,7 @@ def _config(row: dict) -> list[str]:
     return parts
 
 
-def _delivered(row: dict) -> list[str]:
+def _delivered(row: DeliveredRow) -> list[str]:
     said = [
         f"{d['state']} {d['identity']} to {d['recipient']} via {d['channel']}"
         f" {d['target']} (decision LSN {d['decision_lsn']}, ref {d['reference']})"
@@ -114,7 +127,7 @@ def _delivered(row: dict) -> list[str]:
     return [f"delivered up to LSN {row['up_to']}:", *(listed or ["to nobody"])]
 
 
-def _delivery(row: dict) -> str:
+def _delivery(row: DeliveryRow) -> str:
     """One delivery of an episode (evidence.py's `deliveries`, given the kind
     "delivery" by the page): where it went, and how often."""
     text = (
@@ -126,7 +139,7 @@ def _delivery(row: dict) -> str:
     return text
 
 
-def _quarantined(row: dict) -> list[str]:
+def _quarantined(row: CheckQuarantinedRow) -> list[str]:
     parts = [f"quarantined {row['identity']} from LSN {row['failed_lsn']}:", str(row["error"])]
     failure = row["failure"]
     if failure is not None:
@@ -134,7 +147,7 @@ def _quarantined(row: dict) -> list[str]:
     return parts
 
 
-def _failing(row: dict) -> list[str]:
+def _failing(row: DeliveryFailingRow) -> list[str]:
     notification = row["notification"]
     return [
         f"delivery failing at {notification['identity']} decision LSN {notification['lsn']}:",
@@ -142,7 +155,7 @@ def _failing(row: dict) -> list[str]:
     ]
 
 
-def _ha_config(row: dict) -> list[str]:
+def _ha_config(row: HAConfigAppliedRow) -> list[str]:
     policy = row["config"]
     if policy is None:
         return ["HA config:", "off"]
@@ -153,54 +166,56 @@ def _ha_config(row: dict) -> list[str]:
     ]
 
 
-# Each kind's words, in parts: a part ends at the fact's own separator (`:`
-# or `;`), never at one inside a value, so a page can set each part apart
-# (page_parts.py, `screen_parts`) and still give every fact of a kind the
-# same structure, whatever its values say.
-_WORDS: dict[str, Callable[[dict], str | list[str]]] = {
-    "transition": _transition,
-    "check_removed": lambda row: f"removed {row['identity']} ({row['cause']})",
-    "config_applied": _config,
-    "operator_drop": lambda row: [
-        f"operator drop of {len(row['series'])} series:",
-        str(row["note"]),
-    ],
-    "ttl_drop": lambda row: (
-        f"TTL drop of {row['count']} series (IDs {row['lowest']} to {row['highest']})"
-    ),
-    "retention_forced": lambda row: [
-        f"retention deleted LSN [{row['start']}, {row['end']}):",
-        str(row["reason"]),
-    ],
-    "segment_compacted": lambda row: (
-        f"segment LSN [{row['start']}, {row['end']}) compacted, {row['size']} bytes"
-    ),
-    "delivered": _delivered,
-    "ha_leader_changed": lambda row: [
-        f"HA {row['cluster']}:",
-        f"leader {row['previous']} → {row['leader']}",
-    ],
-    "ha_config_applied": _ha_config,
-    "check_quarantined": _quarantined,
-    "delivery_failing": _failing,
-    "delivery_restored": lambda row: "delivery restored",
-    "delivery": _delivery,
-}
+def parts(row: Row) -> list[str]:
+    """What the fact says, in parts: a part ends at the fact's own separator
+    (`:` or `;`), never at one inside a value, so a page can set each part
+    apart (page_parts.py, `screen_parts`) and still give every fact of a kind
+    the same structure, whatever its values say. One case per kind, matched
+    on `kind`: the type checker proves every kind has its words."""
 
+    def _said() -> str | list[str]:
+        match row["kind"]:
+            case "transition":
+                return _transition(row)
+            case "check_removed":
+                return f"removed {row['identity']} ({row['cause']})"
+            case "config_applied":
+                return _config(row)
+            case "operator_drop":
+                return [f"operator drop of {len(row['series'])} series:", row["note"]]
+            case "ttl_drop":
+                return (
+                    f"TTL drop of {row['count']} series (IDs {row['lowest']} to {row['highest']})"
+                )
+            case "retention_forced":
+                return [f"retention deleted LSN [{row['start']}, {row['end']}):", row["reason"]]
+            case "segment_compacted":
+                return f"segment LSN [{row['start']}, {row['end']}) compacted, {row['size']} bytes"
+            case "delivered":
+                return _delivered(row)
+            case "ha_leader_changed":
+                return [f"HA {row['cluster']}:", f"leader {row['previous']} → {row['leader']}"]
+            case "ha_config_applied":
+                return _ha_config(row)
+            case "check_quarantined":
+                return _quarantined(row)
+            case "delivery_failing":
+                return _failing(row)
+            case "delivery_restored":
+                return "delivery restored"
+            case "delivery":
+                return _delivery(row)
 
-def parts(row: dict) -> list[str]:
-    """What the fact says, in parts (`_WORDS`)."""
-    found = _WORDS.get(row["kind"])
-    said = row["kind"] if found is None else found(row)
+    said = _said()
     return [said] if isinstance(said, str) else said
 
 
-def words(row: dict) -> str:
+def words(row: Row) -> str:
     """What the fact says, in one line."""
     return " ".join(parts(row))
 
 
-def title(row: dict) -> str:
+def title(row: Row | Opened) -> str:
     """The row's `title`: its LSN, where it is in audit.log, its time and clock."""
     where = ""
     if "position" in row:

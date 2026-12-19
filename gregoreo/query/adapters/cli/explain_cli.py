@@ -14,10 +14,23 @@ what every episode has (opened, closed, the derived claims, deliveries).
 import json
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Literal
 
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
+from gregoreo.query.application.evidence import (
+    BlockedBy,
+    CheckAnswer,
+    Closed,
+    DefinitionEntry,
+    EpisodeConfigRow,
+    EpisodeDelivery,
+    EpisodeFact,
+    EvidenceAnswer,
+    Opened,
+    QuarantinedSince,
+)
+from gregoreo.query.application.facts import Difference, LabelsObject
 from gregoreo.query.domain.episodes import group_key
 
 _GROUP_KEY = re.compile(r"[0-9a-f]{16}")
@@ -97,16 +110,12 @@ def parse_group(text: str) -> tuple[str, Labels | None]:
     return group_key(labels), labels
 
 
-# An answer as json.loads gives it: wire data, its shape the query API's
-# contract (docs), not a type the client can check, so its values are Any.
-type Answer = dict[str, Any]
-
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PAIR = re.compile(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\Z)', re.DOTALL)
 _ESCAPES = {"\\": "\\", '"': '"', "n": "\n"}
 
 
-def as_json(answer: Answer) -> str:
+def as_json(answer: CheckAnswer | EvidenceAnswer) -> str:
     """The answer as `--json` prints it: pretty, keys in the contract's order.
 
     `allow_nan=False`: the answers carry NaN and the infinities as strings
@@ -116,7 +125,7 @@ def as_json(answer: Answer) -> str:
     return json.dumps(answer, indent=2, ensure_ascii=False, allow_nan=False)
 
 
-def listing(answer: Answer) -> str:
+def listing(answer: CheckAnswer) -> str:
     """A check and its episodes, newest first, one line each."""
     lines = [f"check {answer['name']} ({answer['section']}), audit read to LSN {answer['lsn']}"]
     for episode in answer["episodes"]:
@@ -131,32 +140,34 @@ def listing(answer: Answer) -> str:
     return "\n".join(lines)
 
 
-def episode(answer: Answer) -> str:
+def episode(answer: EvidenceAnswer) -> str:
     """One episode's evidence, a line per field, then its facts and deliveries."""
 
-    def _decision(side: Answer) -> str:
+    def _decision(side: Opened | Closed) -> str:
         """How an episode opened or closed: LSN, time, and what decided."""
         text = f"LSN {side['lsn']}, {_time(side['at'], side['clock'])}, by {side['cause']}"
         samples = (f"{series_text(Labels.of(s['labels']))} = {s['value']}" for s in side["inputs"])
         if side["inputs"]:
             text += " " + ", ".join(samples)
-        if (drop := side.get("drop")) is not None:
+        if "drop" in side and (drop := side["drop"]) is not None:
             text += f" ({drop['reason']}: {_inline(drop['note'])})"
         return text
 
     def _field(name: str, value: str) -> str:
         return f"{name:<11} {value}"
 
-    def _definition_text(entry: Answer) -> str:
-        return entry["note"] if entry["definition"] is None else _inline(entry["definition"])
+    def _definition_text(entry: DefinitionEntry) -> str:
+        # The note is there exactly when the definition is not (evidence.py).
+        note = entry["note"]
+        return _inline(entry["definition"]) if note is None else note
 
     def _under(identity: str) -> str:
         return _field("", f"under {identity}: {_definition_text(definitions[identity])}")
 
-    def _derived(claim: Answer) -> str:
+    def _derived(claim: QuarantinedSince | BlockedBy) -> str:
         return f" (derived from the fact at LSN {claim['fact']})"
 
-    def _row(row: Answer) -> str:
+    def _row(row: EpisodeFact) -> str:
         """A fact of an episode as a line of its chronology.
 
         A removal is in an episode only as the effect of the config right above
@@ -174,7 +185,7 @@ def episode(answer: Answer) -> str:
             return f"      closed the alert under {row['identity']} (check_removed)"
         return _fact_line(row)
 
-    def _fact_line(row: Answer) -> str:
+    def _fact_line(row: EpisodeFact) -> str:
         rest = " ".join(
             f"{key}={_inline(value)}" for key, value in row.items() if key not in _HEADER
         )
@@ -223,7 +234,7 @@ def episode(answer: Answer) -> str:
     return "\n".join(lines)
 
 
-def delivery_line(row: Answer) -> str:
+def delivery_line(row: EpisodeDelivery) -> str:
     """One delivery: when, to whom, for which decision, and its repeats."""
     reference = f" (ref {row['reference']})" if row["reference"] else ""
     line = (
@@ -237,14 +248,14 @@ def delivery_line(row: Answer) -> str:
     return line
 
 
-def changed_line(row: Answer) -> str:
+def changed_line(row: EpisodeConfigRow) -> str:
     """A config that moved the episode to another identity, or removed it: a step
     of the chronology, with what changed (or which definition isn't known),
     `absent` for a key one definition doesn't have. Rows above it read under
     its `from`; the removal it made, its sub-line below it, names `from`;
     rows after that read under its `to`."""
 
-    def _side(difference: Answer, side: str) -> str:
+    def _side(difference: Difference, side: Literal["before", "after"]) -> str:
         return "absent" if difference["absent"] == side else _inline(difference[side])
 
     change = row["change"]
@@ -263,11 +274,11 @@ def changed_line(row: Answer) -> str:
     return line
 
 
-def _state(closed: Answer | None) -> str:
+def _state(closed: Closed | None) -> str:
     return "open" if closed is None else f"closed at LSN {closed['lsn']} by {closed['cause']}"
 
 
-def _group(group: Answer) -> str:
+def _group(group: LabelsObject) -> str:
     """The group's labels as Prometheus writes a series without a name: {k="v"}."""
     return series_text(Labels.of(group))
 

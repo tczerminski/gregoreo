@@ -31,8 +31,9 @@ import urllib.parse
 from dataclasses import dataclass
 
 from gregoreo.facts.domain.status_json import iso_time
-from gregoreo.query.application.fact_text import CLOCKS, glyph, parts, title, words
-from gregoreo.query.application.facts import JSON
+from gregoreo.query.application.evidence import Closed, Opened
+from gregoreo.query.application.fact_text import CLOCKS, Row, glyph, parts, title, words
+from gregoreo.query.application.facts import LabelsObject
 from gregoreo.query.application.svg import esc
 
 ICONS = "/static/icons.svg?v=1.91.0"
@@ -171,7 +172,7 @@ def fact_id(lsn: int, index: int = 0) -> str:
     return f"f-{lsn}-{index}"
 
 
-def group_text(labels: JSON) -> str:
+def group_text(labels: LabelsObject) -> str:
     return ", ".join(f"{k}={v}" for k, v in labels.items()) or "(one group)"
 
 
@@ -304,7 +305,7 @@ def duration_text(ms: int) -> str:
         return f"{ms} ms"
     seconds = ms // 1_000
     units = (("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1))
-    parts = []
+    parts: list[str] = []
     for name, size in units:
         if seconds >= size or parts:
             parts.append(f"{seconds // size}{name}")
@@ -326,7 +327,7 @@ def age_html(since: int, now: int) -> str:
     )
 
 
-def firing_html(opened: JSON, closed: JSON | None, newest: int | None) -> str:
+def firing_html(opened: Opened, closed: Closed | None, newest: int | None) -> str:
     """How long an episode was FIRING, by data time, from its facts: closed at
     − opened at, or `newest` (the newest sample the log holds) − opened at
     while it runs (`data-running`, "so far"). Nothing when an end is on the
@@ -350,19 +351,19 @@ def firing_html(opened: JSON, closed: JSON | None, newest: int | None) -> str:
 # A fact's row.
 
 
-def fact_row(row: JSON, ident: str | None = None) -> str:
+def fact_row(row: Row, ident: str | None = None) -> str:
     """One fact as a list item: its time and clock, its kind's icon and its
     words, cut short on screen; the whole words, its LSN and its clock in
     its `title`."""
     mark_text, tone = glyph(row)
     kind = row["kind"]
-    symbol = STATE_ICONS.get(row.get("to", ""), "") if kind == "transition" else ""
+    symbol = STATE_ICONS.get(row["to"], "") if row["kind"] == "transition" else ""
     symbol = symbol or KIND_ICONS.get(kind, "")
     # A kind with no icon (one this page does not know yet) keeps its glyph.
     mark = icon(symbol, tone) if symbol else f'<span class="g">{esc(mark_text)}</span>'
     role = row.get("role")
     context = " context" if role == "context" else ""
-    wall = " wall" if row.get("clock") == "wall" else ""
+    wall = " wall" if row["clock"] == "wall" else ""
     named = "" if ident is None else f' id="{esc(ident)}"'
     said = words(row)
     return (

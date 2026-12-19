@@ -83,12 +83,14 @@ memory and followed by `query`, whose passes answer as the oracle's do.
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, TypedDict
 
+from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.domain.status_json import number
-from gregoreo.query.application.facts import JSON, labels_object
+from gregoreo.query.application.evidence import EvidenceAnswer
+from gregoreo.query.application.facts import LabelsObject, Number, labels_object
 
 DEFAULT_SPAN_MS = 5 * 60 * 1000
 """How far a chart reaches before an opening whose debounce has no span in
@@ -97,6 +99,31 @@ time, and past a closing: 5 minutes, enough to see the series cross."""
 RETRIES = 3
 """Passes before a read the log keeps moving under is answered with a note,
 as `verify_log`'s default."""
+
+
+type Point = tuple[int, Number]
+"""A sample on a chart, `[timestamp, value]` in JSON. A tuple in Python: the
+type checker then knows the timestamp is an int and the value a `Number`,
+which a list of either could not say; json.dumps writes it as the list."""
+
+
+class ChartAnswer(TypedDict):
+    """A chart: the module docstring's answer, every key always there
+    (facts.py says why an answer part is a TypedDict)."""
+
+    series: LabelsObject | None
+    start: int
+    end: int
+    points: list[Point]
+    beyond_retention: bool
+    note: str | None
+
+
+class SeriesAnswer(ChartAnswer):
+    """`GET /api/series`: a chart with the `lsn` of the evidence that placed it
+    (LiveShard.series), `lsn` first."""
+
+    lsn: int
 
 
 class LogMoved(Exception):
@@ -237,7 +264,7 @@ def series_window(
     end: int,
     *,
     as_of_lsn: int | None = None,
-) -> JSON:
+) -> ChartAnswer:
     """The samples of the series `series` names (exact labels, or a `Selector`),
     at `as_of_lsn` (`series_selected`), with start <= timestamp < end, read
     by the module's rule; never raises for what the log does. See the module
@@ -308,16 +335,17 @@ def series_window(
 
 
 def _answer(
-    selector: Selector | None,
+    selector: Selector,
     start: int,
     end: int,
     *,
     found: SeriesPass | None = None,
     as_of_lsn: int | None = None,
     note: str | None = None,
-) -> JSON:
+) -> ChartAnswer:
     """The answer's one shape: every key, always. `series` is the series charted:
-    the one a selector selected, else exact labels as asked, else null."""
+    the one a selector selected, else exact labels as asked, else null. A
+    chart of no selector at all is `episode_chart`'s own (no read)."""
 
     def _unselected(count: int) -> str:
         """Why a selection charts nothing: no series, or several in one group."""
@@ -336,19 +364,18 @@ def _answer(
             f"no series of the check's matcher {named} in the group {group}{at} in the retained log"
         )
 
-    points: list[list[object]] = []
+    points: list[Point] = []
     beyond = False
-    series = None
-    if selector is not None and selector.group is None:
+    series: LabelsObject | None = None
+    if selector.group is None:
         series = labels_object(selector.labels)
     if found is not None:
         if len(found.matches) == 1:
             series = labels_object(found.matches[0])
-            points = [[t, number(value)] for t, value in found.points]
+            points = [(t, number(value)) for t, value in found.points]
             beyond = found.lost_up_to is not None and start <= found.lost_up_to
             note = found.note
         else:
-            assert selector is not None
             note = _unselected(len(found.matches))
     return {
         "series": series,
@@ -363,7 +390,7 @@ def _answer(
 # The window and the series, from the evidence.
 
 
-def chart_window(evidence: JSON, newest_ms: int | None) -> tuple[int, int]:
+def chart_window(evidence: EvidenceAnswer, newest_ms: int | None) -> tuple[int, int]:
     """[start, end) of an episode's chart, ms, in data time.
 
     Start: the opening's time, or the earliest input's when older (the
@@ -408,11 +435,13 @@ def chart_window(evidence: JSON, newest_ms: int | None) -> tuple[int, int]:
     # An opening is a firing, decided by a sample or announced by a config,
     # both in data time: a drop only ever closes.
     data_times = [opened["at"]]
-    inputs = []
+    inputs: list[int] = []
     for row in evidence["facts"]:
-        if row["clock"] == "data":
+        # A row in data time has a time (facts.py); `at` is typed for all rows.
+        if row["clock"] == "data" and row["at"] is not None:
             data_times.append(row["at"])
-        inputs += [sample["timestamp"] for sample in row.get("inputs", ())]
+        if row["kind"] == "transition":
+            inputs += [sample["timestamp"] for sample in row["inputs"]]
     data_times += inputs
     # Back to the earliest input when it is older than the opening: the
     # samples that decided are the chart's reason to exist (a slow scrape
@@ -423,26 +452,27 @@ def chart_window(evidence: JSON, newest_ms: int | None) -> tuple[int, int]:
     if closed is None:
         # +1: the window is half-open, and the newest sample is drawn.
         return start, newest if newest_ms is None else max(newest, newest_ms + 1)
-    if closed["clock"] == "data":
+    # A closing in data time has a time (a sample's); `at` is typed for all.
+    if closed["clock"] == "data" and closed["at"] is not None:
         return start, closed["at"] + DEFAULT_SPAN_MS
     return start, newest
 
 
-def _definition(evidence: JSON) -> Mapping[str, object] | None:
+def _definition(evidence: EvidenceAnswer) -> Check.Definition | None:
     """The definition of the identity that opened the episode, None if not recorded."""
     entry = evidence["definitions"].get(evidence["opened"]["identity"])
     return None if entry is None else entry["definition"]
 
 
-def _lead(evidence: JSON) -> int:
+def _lead(evidence: EvidenceAnswer) -> int:
     definition = _definition(evidence)
     debounce = None if definition is None else definition.get("debounce")
-    if isinstance(debounce, dict) and "ms" in debounce:
-        return debounce["ms"]
+    if isinstance(debounce, dict) and isinstance(ms := debounce.get("ms"), int):
+        return ms
     return DEFAULT_SPAN_MS
 
 
-def chart_series(evidence: JSON) -> tuple[Selector, int] | None:
+def chart_series(evidence: EvidenceAnswer) -> tuple[Selector, int] | None:
     """The series an episode's chart shows, and the LSN to select it at; None if
     its facts name none.
 
@@ -476,16 +506,16 @@ def chart_series(evidence: JSON) -> tuple[Selector, int] | None:
         if row["kind"] == "transition" and row["inputs"]:
             return Selector(Labels.of(row["inputs"][0]["labels"])), row["lsn"]
     for row in evidence["facts"]:
-        if row["kind"] == "transition" and row.get("drop") is not None:
-            return Selector(Labels.of(row["drop"]["series"])), row["lsn"]
+        if row["kind"] == "transition" and (drop := row.get("drop")) is not None:
+            return Selector(Labels.of(drop["series"])), row["lsn"]
     definition = _definition(evidence)
-    if definition is None or "matcher" not in definition:
+    matcher = None if definition is None else definition.get("matcher")
+    if not isinstance(matcher, Mapping):
         return None
-    matcher = Labels.of(definition["matcher"])  # type: ignore[arg-type]
-    return Selector(matcher, Labels.of(evidence["group"])), opening
+    return Selector(Labels.of(matcher), Labels.of(evidence["group"])), opening
 
 
-def lead_window(evidence: JSON, chart: JSON) -> tuple[int, int]:
+def lead_window(evidence: EvidenceAnswer, chart: ChartAnswer) -> tuple[int, int]:
     """[start, end) of the samples just before a chart's window, as far back
     again as its lead: where a marble diagram's wait may begin.
 
@@ -500,8 +530,11 @@ def lead_window(evidence: JSON, chart: JSON) -> tuple[int, int]:
 
 
 def episode_chart(
-    log: SeriesLog, evidence: JSON, newest_ms: int | None, window: tuple[int, int] | None = None
-) -> JSON:
+    log: SeriesLog,
+    evidence: EvidenceAnswer,
+    newest_ms: int | None,
+    window: tuple[int, int] | None = None,
+) -> ChartAnswer:
     """The chart of the episode `evidence` explains: its window (`newest_ms` the
     newest sample time the log holds: `chart_window`; or `window`), its
     series' points in it; with `series` null and a note when its facts name
@@ -513,6 +546,13 @@ def episode_chart(
             "the episode's facts name no series: no decision has inputs, "
             "and no definition records the check's matcher"
         )
-        return _answer(None, start, end, note=note)
+        return {
+            "series": None,
+            "start": start,
+            "end": end,
+            "points": [],
+            "beyond_retention": False,
+            "note": note,
+        }
     selector, lsn = named
     return series_window(log, selector, start, end, as_of_lsn=lsn)

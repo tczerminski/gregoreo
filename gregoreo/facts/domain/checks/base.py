@@ -314,11 +314,6 @@ class SeriesCheck[S: SeriesState](ABC):
     def independent_by(self) -> tuple[str, ...]:
         return self._independent_by
 
-    def _grouping(self) -> dict[str, object]:
-        """`independent_by` for `definition()`: only when set, so a check without
-        it keeps the version (the identity) it had before grouping existed."""
-        return {"independent_by": list(self._independent_by)} if self._independent_by else {}
-
     def group(self, labels: Labels) -> Labels:
         """The alert a series with these labels belongs to: its `independent_by`
         labels, a missing one as "" (Prometheus treats both alike)."""
@@ -326,7 +321,7 @@ class SeriesCheck[S: SeriesState](ABC):
         return Labels(tuple((name, values.get(name, "")) for name in self._independent_by))
 
     @abstractmethod
-    def definition(self) -> dict[str, object]:
+    def definition(self) -> Mapping[str, object]:
         """Every parameter that changes what the check decides, JSON-ready.
 
         `{"type", "name", "matcher", ...}`. Whatever is left out here is a

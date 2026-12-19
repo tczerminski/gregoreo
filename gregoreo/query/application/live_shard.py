@@ -88,15 +88,31 @@ import logging
 import re
 import threading
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict
 
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.query.application.chart import SeriesLog, episode_chart, lead_window
-from gregoreo.query.application.evidence import check, evidence, shard, timeline
+from gregoreo.facts.domain.checks.check import Check
+from gregoreo.query.application.chart import (
+    Point,
+    SeriesAnswer,
+    SeriesLog,
+    episode_chart,
+    lead_window,
+)
+from gregoreo.query.application.evidence import (
+    CheckAnswer,
+    EvidenceAnswer,
+    ShardAnswer,
+    TimelineAnswer,
+    check,
+    evidence,
+    shard,
+    timeline,
+)
 from gregoreo.query.application.explorer import Explorer
-from gregoreo.query.application.facts import JSON, NOT_FACT_ROWS, fact
+from gregoreo.query.application.facts import NOT_FACT_ROWS, fact
 from gregoreo.query.domain.episodes import Position as Place
 from gregoreo.query.domain.shard_view import ShardView
 
@@ -172,6 +188,27 @@ class Event:
         return event_id(self.position)
 
 
+class Reader(TypedDict):
+    """How this process follows the shard: caught up, and why following
+    stopped, if it did (`LiveShard.shard`'s `reader`; facts.py says why an
+    answer part is a TypedDict)."""
+
+    caught_up: bool
+    audit_problem: str | None
+    series_problem: str | None
+    poller_failure: str | None
+    audit_doubt: str | None
+    series_doubt: str | None
+
+
+class ReadShardAnswer(ShardAnswer):
+    """`GET /api/shard`: the shard answer and `reader`. A type of its own, not
+    `reader` optional on ShardAnswer: this answer always has it, the stream's
+    `reset` never does."""
+
+    reader: Reader
+
+
 class PolledLog(SeriesLog, Protocol):
     """The series cache as the poller sees it: a log to read, polled."""
 
@@ -189,10 +226,10 @@ class PolledLog(SeriesLog, Protocol):
 
 type RenderDelta = Callable[[ShardView, Sequence[Row]], str]
 type RenderReset = Callable[[ShardView], str]
-type RenderReader = Callable[[JSON], str]
+type RenderReader = Callable[[Reader], str]
 
 
-def _line(answer: JSON) -> str:
+def _line(answer: object) -> str:
     # One line each: json.dumps escapes every newline inside a string.
     return json.dumps(answer, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
@@ -213,13 +250,23 @@ def reset_text(view: ShardView) -> str:
     return _line(shard(view))
 
 
-def reader_text(reader: JSON) -> str:
+def reader_text(reader: Reader) -> str:
     """The reader state, on one line."""
     return _line(reader)
 
 
 class LiveShard:
     """The explorer and series cache of one `query` process: see the module docstring."""
+
+    class Options(TypedDict, total=False):
+        """The keyword options of a LiveShard, as `open_live_shard` passes them on."""
+
+        writes_per_poll: int
+        kept_deltas: int
+        kept_rows: int
+        render_delta: RenderDelta
+        render_reset: RenderReset
+        render_reader: RenderReader
 
     def __init__(
         self,
@@ -373,7 +420,7 @@ class LiveShard:
 
     # The answers: the evidence contract's, built under the lock.
 
-    def _reader(self) -> JSON:
+    def _reader(self) -> Reader:
         """How this process follows the shard (under the lock)."""
         return {
             "caught_up": self._explorer.caught_up,
@@ -392,15 +439,13 @@ class LiveShard:
             self._reader_changes += 1
             self._changed.notify_all()
 
-    def shard(self) -> JSON:
+    def shard(self) -> ReadShardAnswer:
         """The shard answer, and `reader`: how this process follows the shard
         (caught up, and why following stopped, if it did)."""
         with self._lock:
-            answer = shard(self._explorer.view)
-            answer["reader"] = self._reader()
-            return answer
+            return {**shard(self._explorer.view), "reader": self._reader()}
 
-    def snapshot[T](self, build: Callable[[ShardView], T]) -> tuple[T, JSON, Position]:
+    def snapshot[T](self, build: Callable[[ShardView], T]) -> tuple[T, Reader, Position]:
         """`build(view)`, the reader state and the view's position, all as of one
         moment: what a page is rendered from, and the position its stream
         starts at, so nothing between the render and the stream is lost."""
@@ -408,11 +453,11 @@ class LiveShard:
             view = self._explorer.view
             return build(view), self._reader(), view.position
 
-    def definition(self, identity: str) -> Mapping[str, object] | None:
+    def definition(self, identity: str) -> Check.Definition | None:
         """An identity's definition from the config, None when not recorded."""
         return self._explorer.definition(identity)
 
-    def check(self, name: str) -> JSON | None:
+    def check(self, name: str) -> CheckAnswer | None:
         with self._lock:
             return check(self._explorer.view, name, self._explorer.definition)
 
@@ -421,24 +466,26 @@ class LiveShard:
         with self._lock:
             return self._explorer.view.owed_episodes(name)
 
-    def alert(self, name: str, group_key: str, opening_lsn: int) -> JSON | None:
+    def alert(self, name: str, group_key: str, opening_lsn: int) -> EvidenceAnswer | None:
         with self._lock:
             return evidence(
                 self._explorer.view, name, group_key, opening_lsn, self._explorer.definition
             )
 
-    def timeline(self, before: int | None, limit: int) -> JSON:
+    def timeline(self, before: int | None, limit: int) -> TimelineAnswer:
         with self._lock:
             return timeline(self._explorer.view, before, limit)
 
-    def series(self, name: str, group_key: str, opening_lsn: int) -> JSON | None:
+    def series(self, name: str, group_key: str, opening_lsn: int) -> SeriesAnswer | None:
         """The episode's chart (chart.py, `episode_chart`) through the series cache,
         with the `lsn` of the evidence it was placed by; None for no such
         episode. Asked for, never computed per delta."""
         found = self.alert_chart(name, group_key, opening_lsn)
         return None if found is None else found[1]
 
-    def alert_chart(self, name: str, group_key: str, opening_lsn: int) -> tuple[JSON, JSON] | None:
+    def alert_chart(
+        self, name: str, group_key: str, opening_lsn: int
+    ) -> tuple[EvidenceAnswer, SeriesAnswer] | None:
         """The episode's evidence and its chart (as `series`), the chart placed by
         that very evidence: what the alert page draws. None for no such episode."""
         with self._lock:
@@ -452,7 +499,7 @@ class LiveShard:
         chart = episode_chart(self._series, found, self._series.newest)
         return found, {"lsn": found["lsn"], **chart}
 
-    def lead_in(self, evidence: JSON, chart: JSON) -> list:
+    def lead_in(self, evidence: EvidenceAnswer, chart: SeriesAnswer) -> list[Point]:
         """The episode's series' samples just before its chart's window
         (chart.py, `lead_window`): what the alert page's marble diagram reads
         when its wait began before the chart does."""
@@ -536,15 +583,18 @@ class LiveShard:
                     send(Event("reader", position, self._render_reader(state)))
                     told = changes
                     continue
-                with self._changed:
-                    moved = self._changed.wait_for(
-                        lambda at=position, seen=told: (
-                            self._halt.is_set()
-                            or self._explorer.view.position != at
-                            or self._reader_changes != seen
-                        ),
-                        keepalive,
+
+                # Defaults bind this pass's position and count: the predicate
+                # compares with what this pass saw, not what the loop rebinds.
+                def _moved(at: Position = position, seen: int = told) -> bool:
+                    return (
+                        self._halt.is_set()
+                        or self._explorer.view.position != at
+                        or self._reader_changes != seen
                     )
+
+                with self._changed:
+                    moved = self._changed.wait_for(_moved, keepalive)
                 if not moved:
                     send(None)
                 else:

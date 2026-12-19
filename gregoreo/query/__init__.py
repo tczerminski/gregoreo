@@ -1,6 +1,7 @@
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Unpack
 
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -13,7 +14,9 @@ from gregoreo.query.infrastructure.series_log import LogSeries
 
 
 @contextmanager
-def open_explorer(data: str | os.PathLike, config: ConfiguredChecks | None) -> Iterator[Explorer]:
+def open_explorer(
+    data: str | os.PathLike[str], config: ConfiguredChecks | None
+) -> Iterator[Explorer]:
     """An `Explorer` of the shard in `data`: its audit followed read-only, beside
     the `ingest` that writes it or without one.
 
@@ -29,7 +32,7 @@ def open_explorer(data: str | os.PathLike, config: ConfiguredChecks | None) -> I
 
 
 @contextmanager
-def open_series_log(data: str | os.PathLike) -> Iterator[LogSeries]:
+def open_series_log(data: str | os.PathLike[str]) -> Iterator[LogSeries]:
     """The series of the shard in `data`, read read-only, beside the `ingest` that
     writes it or without one: what an alert's chart reads through
     (query/application/chart.py, `series_window` and `episode_chart`).
@@ -45,7 +48,7 @@ def open_series_log(data: str | os.PathLike) -> Iterator[LogSeries]:
 
 @contextmanager
 def open_series_cache(
-    data: str | os.PathLike, cache_bytes: int = DEFAULT_CACHE_BYTES
+    data: str | os.PathLike[str], cache_bytes: int = DEFAULT_CACHE_BYTES
 ) -> Iterator[SeriesCache]:
     """The series of the shard in `data`, kept in memory and followed: the
     `SeriesCache` a `query` process holds (query/application/series_cache.py), over
@@ -66,10 +69,10 @@ def open_series_cache(
 
 @contextmanager
 def open_live_shard(
-    data: str | os.PathLike,
+    data: str | os.PathLike[str],
     config: ConfiguredChecks | None,
     cache_bytes: int = DEFAULT_CACHE_BYTES,
-    **options,
+    **options: Unpack[LiveShard.Options],
 ) -> Iterator[LiveShard]:
     """The `LiveShard` a `query` process serves (query/application/live_shard.py): an
     `open_explorer` and an `open_series_cache` of `data`, both read-only and

@@ -1,7 +1,7 @@
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, override
+from typing import Literal, NotRequired, TypedDict, final, override
 
 from gregoreo.facts.domain.checks.base import (
     Cause,
@@ -119,6 +119,31 @@ class Check(SeriesCheck[SeriesState]):
     # is the check's, and facts is where both processes may import it from.
     type State = Literal["live", "quarantined", "dead"]
 
+    # The definition as JSON (`definition`), one TypedDict each part: what
+    # `query`'s answers and pages read, checked by the type checker rather
+    # than as a dict of objects (an answer is a versioned contract, ADR 0036).
+    # Final: a reader tells the two apart by their key (`"ms" in described`).
+    @final
+    class DurationObject(TypedDict):
+        ms: int
+
+    @final
+    class SamplesObject(TypedDict):
+        samples: int
+
+    class Definition(TypedDict):
+        """`independent_by` only when set (`definition`)."""
+
+        type: Literal["threshold"]
+        semantics: int
+        name: str
+        matcher: dict[str, str]
+        threshold: float
+        debounce: Check.DurationObject | Check.SamplesObject | None
+        resolve_debounce: Check.DurationObject | Check.SamplesObject | None
+        max_gap: int | None
+        independent_by: NotRequired[list[str]]
+
     def __init__(
         self,
         name: str,
@@ -138,8 +163,10 @@ class Check(SeriesCheck[SeriesState]):
         self.max_gap = max_gap
 
     @override
-    def definition(self) -> dict[str, object]:
-        def _describe(debounce: Debounce | None) -> dict[str, int] | None:
+    def definition(self) -> Check.Definition:
+        def _describe(
+            debounce: Debounce | None,
+        ) -> Check.DurationObject | Check.SamplesObject | None:
             """The debounce as JSON: null for none, otherwise an object with one
             key, `samples` (the count n) or `ms` (the duration).
 
@@ -154,7 +181,7 @@ class Check(SeriesCheck[SeriesState]):
                 case _:  # Samples
                     return {"samples": debounce.n}
 
-        return {
+        definition: Check.Definition = {
             "type": "threshold",
             # The running release's, fixed when the check is built (or first
             # asked): a version is computed once per check (SeriesCheck.version).
@@ -166,8 +193,12 @@ class Check(SeriesCheck[SeriesState]):
             "debounce": _describe(self.debounce),
             "resolve_debounce": _describe(self.resolve_debounce),
             "max_gap": self.max_gap,
-            **self._grouping(),
         }
+        # Only when set, so a check without it keeps the version (the
+        # identity) it had before grouping existed.
+        if self.independent_by:
+            definition["independent_by"] = list(self.independent_by)
+        return definition
 
     @override
     def initial(self) -> SeriesState:

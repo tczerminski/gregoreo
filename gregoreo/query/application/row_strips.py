@@ -7,11 +7,12 @@ draws them.
 
 from bisect import bisect_left
 
+from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
 from gregoreo.query.application.strips import Span, history_spans
 from gregoreo.query.application.svg import esc, px, state_fill
 
 
-def reach(check: dict) -> tuple[int, int]:
+def reach(check: CheckAnswer) -> tuple[int, int]:
     """The first and the last LSN of the check's own history: its configs'
     periods, its episodes' ends, its facts. Its answer's LSN when it has none."""
     lsns = [p["from"] for p in check["periods"]] + [
@@ -23,7 +24,7 @@ def reach(check: dict) -> tuple[int, int]:
     return min(lsns, default=check["lsn"]), max(lsns, default=check["lsn"])
 
 
-def shared_axis(checks: list[dict]) -> tuple[int, int]:
+def shared_axis(checks: list[CheckAnswer]) -> tuple[int, int]:
     """One [lo, hi) of LSNs for the row strips of several checks: from the
     first LSN any of them reaches to just past the last.
 
@@ -77,7 +78,7 @@ def columns(spans: list[Span], lo: int, hi: int, count: int) -> list[tuple[int, 
     return out
 
 
-def transitions(check: dict, episodes: list[dict] | None = None) -> list[int]:
+def transitions(check: CheckAnswer, episodes: list[EpisodeSummary] | None = None) -> list[int]:
     """The LSNs of the row's decisions (its TransitionEntries), sorted: each
     episode's opening, and its closing by a sample or a drop (a removal is
     no transition); for a whole check, also its own transitions outside
@@ -90,14 +91,21 @@ def transitions(check: dict, episodes: list[dict] | None = None) -> list[int]:
     """
     rows = check["episodes"] if episodes is None else episodes
     found = [e["opened"]["lsn"] for e in rows]
-    found += [e["closed"]["lsn"] for e in rows if e["closed"] and e["closed"]["cause"] != "removed"]
+    found += [
+        closed["lsn"]
+        for e in rows
+        if (closed := e["closed"]) is not None and closed["cause"] != "removed"
+    ]
     if episodes is None:
         found += [row["lsn"] for row in check["facts"] if row["kind"] == "transition"]
     return sorted(found)
 
 
 def row_strip(
-    check: dict, width: int, axis: tuple[int, int], episodes: list[dict] | None = None
+    check: CheckAnswer,
+    width: int,
+    axis: tuple[int, int],
+    episodes: list[EpisodeSummary] | None = None,
 ) -> str:
     """A row's history strip: one lane, the check's (or, with `episodes`, one
     group's) state by LSN over `axis` ([lo, hi), shared by every row of the
@@ -127,7 +135,7 @@ def row_strip(
     history = width - NOW_CAP
     span = max(hi - lo, 1)
     decided = transitions(check, episodes)
-    drawn = []
+    drawn: list[tuple[float, float, str, str]] = []
     for a, b, state in columns(spans, lo, hi, COLUMNS):
         n = bisect_left(decided, b) - bisect_left(decided, a)
         counted = f" · {n} transition{'' if n == 1 else 's'}" if n else ""

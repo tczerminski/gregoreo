@@ -68,7 +68,8 @@ which a reader must learn to know which rows are about the alert) or two
 roles from the reason for joining (this): a new fact kind picks one of two.
 """
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
+from typing import Literal, TypedDict, final
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
@@ -80,10 +81,32 @@ from gregoreo.facts.domain.audit import (
     HALeaderEntry,
     TransitionEntry,
 )
+from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.problems import Problem
-from gregoreo.facts.domain.status_json import problem_object
+from gregoreo.facts.domain.status_json import ProblemRow, problem_object
 from gregoreo.query.application.facts import (
-    JSON,
+    Change,
+    CheckQuarantinedRow,
+    CheckRemovedRow,
+    Clock,
+    ConfigAppliedRow,
+    DeliveredRow,
+    DeliveryFailingRow,
+    DeliveryRestoredRow,
+    Difference,
+    DropObject,
+    FactHead,
+    FactRow,
+    HAConfigAppliedRow,
+    HALeaderChangedRow,
+    InputSample,
+    LabelsObject,
+    OperatorDropRow,
+    PositionObject,
+    RetentionForcedRow,
+    SegmentCompactedRow,
+    TransitionRow,
+    TTLDropRow,
     cause_of,
     cause_of_closing,
     drop_object,
@@ -95,14 +118,213 @@ from gregoreo.query.application.facts import (
 )
 from gregoreo.query.application.facts import identity as identity_of
 from gregoreo.query.domain.episodes import Episode, Position
-from gregoreo.query.domain.shard_view import ShardView
+from gregoreo.query.domain.shard_view import CheckSummary, ShardView
 
 PENDING = "recorded from the next release"
 """What `pending` says, in every answer: no fact records a series that is over
 its threshold and waiting for its debounce, so nothing is shown and nothing
 is guessed from samples (the pending facts come with the next release)."""
 
-type Definitions = Callable[[str], Mapping[str, object] | None]
+# The answers' types (facts.py says why each part is a TypedDict).
+
+
+class DefinitionEntry(TypedDict):
+    """An identity's definition, where it came from, and why there is none
+    when there is none (`_definitions`)."""
+
+    definition: Check.Definition | None
+    source: Literal["config"] | None
+    note: str | None
+
+
+# Final: no row extends it, and `"position" in row` (fact_text.title) then
+# tells a row from an opening.
+@final
+class Opened(TypedDict):
+    """The decision that opened an episode (`_opened`)."""
+
+    lsn: int
+    at: int
+    clock: Clock
+    cause: str
+    identity: str
+    inputs: list[InputSample]
+
+
+# Final, as Opened: `"drop" in side` tells a closing from an opening.
+@final
+class Closed(TypedDict):
+    """The decision that closed an episode (`_closed`): a removal has no time."""
+
+    lsn: int
+    at: int | None
+    clock: Clock | None
+    cause: str
+    identity: str
+    inputs: list[InputSample]
+    drop: DropObject | None
+
+
+class QuarantinedSince(TypedDict):
+    """Derived: a quarantine holds the episode (`quarantined_since`)."""
+
+    derived: Literal[True]
+    failed_lsn: int
+    until: int | None
+    fact: int
+
+
+class BlockedBy(TypedDict):
+    """Derived: decisions waiting behind the open delivery problem (`blocked_by`)."""
+
+    derived: Literal[True]
+    fact: int
+    decisions: list[int]
+
+
+class EpisodeDelivery(TypedDict):
+    """A delivery of one of an episode's decisions (`evidence`'s `_delivery`)."""
+
+    lsn: int
+    at: int
+    clock: Literal["wall"]
+    position: PositionObject
+    also_at: list[PositionObject]
+    decision_lsn: int
+    identity: str
+    state: str
+    recipient: str
+    channel: str
+    target: str
+    reference: str
+
+
+class DeliveryRow(EpisodeDelivery):
+    """An episode's delivery as a line of the page: its row, given the kind
+    "delivery" (fact_text.py words it, strips.py marks it). Not in any
+    answer: no fact of that kind exists; a delivery is a part of a
+    `delivered` fact."""
+
+    kind: Literal["delivery"]
+
+
+@final
+class EpisodeConfigRow(FactHead):
+    """A config among an episode's facts: a `config_applied` row with the
+    change it made to the episode (`_change`), always. Its own type, not
+    ConfigAppliedRow with an optional `change`: the key is there exactly
+    on these rows. Final, as ConfigAppliedRow: `"change" in row` tells them
+    apart."""
+
+    kind: Literal["config_applied"]
+    sha: str
+    identities: list[str]
+    change: Change
+
+
+# Every row type spelled out, not `FactRow | EpisodeConfigRow`: mypy narrows
+# `"change" in row` only over a flat union, and an alias inside one is not
+# expanded for it.
+type EpisodeFact = (
+    TransitionRow
+    | CheckRemovedRow
+    | ConfigAppliedRow
+    | EpisodeConfigRow
+    | OperatorDropRow
+    | TTLDropRow
+    | RetentionForcedRow
+    | SegmentCompactedRow
+    | DeliveredRow
+    | HALeaderChangedRow
+    | HAConfigAppliedRow
+    | CheckQuarantinedRow
+    | DeliveryFailingRow
+    | DeliveryRestoredRow
+)
+"""A row among an episode's facts: a config there is an EpisodeConfigRow."""
+
+
+class EvidenceAnswer(TypedDict):
+    """An episode explained (`evidence`; `GET /api/alerts/...`)."""
+
+    lsn: int
+    check: str
+    version: str
+    identity: str
+    definitions: dict[str, DefinitionEntry]
+    group: LabelsObject
+    group_key: str
+    opened: Opened
+    closed: Closed | None
+    quarantined_since: QuarantinedSince | None
+    blocked_by: BlockedBy | None
+    facts: list[EpisodeFact]
+    deliveries: list[EpisodeDelivery]
+    pending: str
+
+
+class EpisodeSummary(TypedDict):
+    """An episode in a list (`episode_summary`)."""
+
+    group_key: str
+    group: LabelsObject
+    identity: str
+    opened: Opened
+    closed: Closed | None
+
+
+class OpenAlert(EpisodeSummary):
+    """An open alert in the shard answer: its check, then its summary."""
+
+    check: str
+
+
+Period = TypedDict("Period", {"from": int, "to": int | None})
+"""A span of LSNs a check ran in, `to` null while it runs."""
+
+
+class CheckAnswer(TypedDict):
+    """A check as the audit tells it (`check`; `GET /api/checks/{name}`)."""
+
+    lsn: int
+    name: str
+    section: Check.State
+    identities: list[str]
+    live_identity: str | None
+    periods: list[Period]
+    definitions: dict[str, DefinitionEntry]
+    episodes: list[EpisodeSummary]
+    facts: list[FactRow]
+    pending: str
+
+
+class Sections(TypedDict):
+    """The checks by section, each list in the view's order."""
+
+    live: list[str]
+    quarantined: list[str]
+    dead: list[str]
+
+
+class ShardAnswer(TypedDict):
+    """What burns and what is broken (`shard`; the stream's `reset`)."""
+
+    lsn: int
+    checks: Sections
+    open_alerts: list[OpenAlert]
+    problems: list[ProblemRow]
+    pending: str
+
+
+class TimelineAnswer(TypedDict):
+    """A page of the timeline (`timeline`; `GET /api/timeline`)."""
+
+    lsn: int
+    facts: list[FactRow]
+    next: int | None
+
+
+type Definitions = Callable[[str], Check.Definition | None]
 """An identity (name@version) to its check's `definition()`, None when unknown
 (Explorer.definition)."""
 
@@ -113,11 +335,15 @@ def evidence(
     group_key: str,
     opening_lsn: int,
     definitions: Definitions,
-) -> JSON | None:
+) -> EvidenceAnswer | None:
     """The episode (check, group_key, opening_lsn) explained; None when the view
     holds no such episode. See the module docstring for the shape."""
+    # Found first: the closures below read the episode, narrowed to one.
+    episode = view.episode(check, group_key, opening_lsn)
+    if episode is None:
+        return None
 
-    def _delivery(entry: DeliveredEntry, position: Position) -> JSON:
+    def _delivery(entry: DeliveredEntry, position: Position) -> EpisodeDelivery:
         # The fold holds each delivery in an entry of its own round
         # (`ShardView.apply`'s `_deliver`).
         [delivery] = entry.delivered.deliveries
@@ -145,19 +371,19 @@ def evidence(
         for entry in episode.facts:
             if isinstance(entry, TransitionEntry | CheckRemovedEntry):
                 found.setdefault(identity_of(entry.check, entry.version))
-            elif isinstance(entry, ConfigEntry) and (to := _moved_to(episode, entry)) is not None:
+            elif isinstance(entry, ConfigEntry) and (to := _moved_to(entry)) is not None:
                 found.setdefault(to)
         return list(found)
 
     def _role(entry: AuditEntry) -> str:
         return "context" if isinstance(entry, HALeaderEntry) else "cause"
 
-    def _moved_to(episode: Episode, config: ConfigEntry) -> str | None:
+    def _moved_to(config: ConfigEntry) -> str | None:
         """The identity of the episode's check that `config` runs, None if none."""
         prefix = f"{episode.check}@"
         return next((i for i in config.config.identities if i.startswith(prefix)), None)
 
-    def _change(config: ConfigEntry) -> JSON:
+    def _change(config: ConfigEntry) -> Change:
         """What a config in the episode changed for it: a step of its chronology,
         from the identity it removed to the one it runs, or to none.
 
@@ -185,7 +411,7 @@ def evidence(
             if isinstance(entry, CheckRemovedEntry) and entry.lsn == config.lsn
         )
         before_id = identity_of(removal.check, removal.version)
-        after_id = _moved_to(episode, config)
+        after_id = _moved_to(config)
         difference = note = None
         if after_id is not None:
             before, after = definitions(before_id), definitions(after_id)
@@ -203,9 +429,11 @@ def evidence(
                 note = f"definition after: not recorded ({after_id})"
         return {"from": before_id, "to": after_id, "difference": difference, "note": note}
 
-    def _differs(key: str, before: object, after: object) -> JSON:
+    def _differs(key: str, before: object, after: object) -> Difference:
         # Both absent never differ, so at most one side is.
-        absent = "before" if before is _ABSENT else "after" if after is _ABSENT else None
+        absent: Literal["before", "after"] | None = (
+            "before" if before is _ABSENT else "after" if after is _ABSENT else None
+        )
         return {
             "key": key,
             "before": None if before is _ABSENT else before,
@@ -213,16 +441,15 @@ def evidence(
             "absent": absent,
         }
 
-    episode = view.episode(check, group_key, opening_lsn)
-    if episode is None:
-        return None
-    rows = [
-        fact(entry, position, _role(entry))
-        for entry, position in zip(episode.facts, episode.positions, strict=True)
-    ]
-    for entry, row in zip(episode.facts, rows, strict=True):
-        if isinstance(entry, ConfigEntry):
-            row["change"] = _change(entry)
+    rows: list[EpisodeFact] = []
+    for entry, position in zip(episode.facts, episode.positions, strict=True):
+        row = fact(entry, position, _role(entry))
+        # Both tests say the same (a config entry is a config_applied row):
+        # the kind narrows the row's type, the isinstance the entry's.
+        if row["kind"] == "config_applied" and isinstance(entry, ConfigEntry):
+            rows.append({**row, "change": _change(entry)})
+        else:
+            rows.append(row)
     return {
         "lsn": view.lsn,
         "check": episode.check,
@@ -244,7 +471,7 @@ def evidence(
     }
 
 
-def _definitions(identities: Iterable[str], definitions: Definitions) -> JSON:
+def _definitions(identities: Iterable[str], definitions: Definitions) -> dict[str, DefinitionEntry]:
     """Each identity to its definition, where that came from, and why there is
     none when there is none.
 
@@ -260,7 +487,7 @@ def _definitions(identities: Iterable[str], definitions: Definitions) -> JSON:
     so `source` is "config" or null; the fact that will hold them adds a
     source of its own.
     """
-    answer: JSON = {}
+    answer: dict[str, DefinitionEntry] = {}
     for identity in identities:
         found = definitions(identity)
         if found is None:
@@ -278,7 +505,7 @@ _ABSENT = object()
 """A key a definition doesn't have: unequal to every value, null included."""
 
 
-def _opened(episode: Episode) -> JSON:
+def _opened(episode: Episode) -> Opened:
     # The opening transition is the episode's first fact: an episode is made
     # by the FIRING that opens it (`ShardView.apply`'s `_transition`), and every fact
     # after it is appended behind it.
@@ -294,7 +521,7 @@ def _opened(episode: Episode) -> JSON:
     }
 
 
-def _closed(episode: Episode) -> JSON | None:
+def _closed(episode: Episode) -> Closed | None:
     if episode.closed_by is None:
         return None
     # The closing fact: the transition or removal at the closing LSN. Not
@@ -308,6 +535,9 @@ def _closed(episode: Episode) -> JSON | None:
         if isinstance(entry, TransitionEntry | CheckRemovedEntry)
         and entry.lsn == episode.closing_lsn
     )
+    at: int | None
+    clock: Clock | None
+    drop: DropObject | None
     if isinstance(last, TransitionEntry):
         at, clock = last.timestamp, transition_clock(last)
         samples, drop = inputs(last), drop_object(last.drop)
@@ -326,7 +556,7 @@ def _closed(episode: Episode) -> JSON | None:
     }
 
 
-def quarantined_since(episode: Episode) -> JSON | None:
+def quarantined_since(episode: Episode) -> QuarantinedSince | None:
     """Derived: from the failed LSN of a quarantine of the identity the episode is
     held under, nothing evaluates it (the check is blind), so its state is
     where the quarantine left it, `until` the closing (null: quarantined
@@ -354,7 +584,7 @@ def quarantined_since(episode: Episode) -> JSON | None:
     }
 
 
-def blocked_by(view: ShardView, episode: Episode) -> JSON | None:
+def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
     """Derived: the episode's decisions that wait behind the open delivery problem.
 
     Delivery is in LSN order and stops at the first failure (ADR 0006), so
@@ -402,7 +632,7 @@ def blocked_by(view: ShardView, episode: Episode) -> JSON | None:
 # A check, the shard, the timeline.
 
 
-def episode_summary(episode: Episode) -> JSON:
+def episode_summary(episode: Episode) -> EpisodeSummary:
     """An episode in a list: where it is (group_key and opening LSN address it),
     under which identity it is held now, what opened and closed it."""
     return {
@@ -414,7 +644,7 @@ def episode_summary(episode: Episode) -> JSON:
     }
 
 
-def check(view: ShardView, name: str, definitions: Definitions) -> JSON | None:
+def check(view: ShardView, name: str, definitions: Definitions) -> CheckAnswer | None:
     """The check `name` as the audit tells it, None when no fact names it.
 
     `definitions` for every identity it ever had (its versions), as an
@@ -423,8 +653,14 @@ def check(view: ShardView, name: str, definitions: Definitions) -> JSON | None:
     all of them are the check's own (ShardView.check_facts).
     """
     summary = view.checks().get(name)
-    if summary is None:
-        return None
+    return None if summary is None else check_of(view, summary, definitions)
+
+
+def check_of(view: ShardView, summary: CheckSummary, definitions: Definitions) -> CheckAnswer:
+    """The check answer of a check the view holds (`check`, for its summary):
+    what the status page's rows read, whose names come from the summaries, so
+    none can be missing."""
+    name = summary.name
     return {
         "lsn": view.lsn,
         "name": name,
@@ -444,11 +680,11 @@ def check(view: ShardView, name: str, definitions: Definitions) -> JSON | None:
     }
 
 
-def shard(view: ShardView) -> JSON:
+def shard(view: ShardView) -> ShardAnswer:
     """What burns and what is broken: the checks by section, the open alerts
     (oldest first: the first is often the cause), the open problems."""
 
-    def _problem(problem: Problem) -> JSON:
+    def _problem(problem: Problem) -> ProblemRow:
         """A problem as `/status` shows it, by `/status`'s own serializer (status_json):
         one problem, one shape, `cause` included. Without `impact` and `remedy`,
         which `/status` appends: those are computed from the store's state now
@@ -459,7 +695,7 @@ def shard(view: ShardView) -> JSON:
         store does not: two answers for one problem) or leaving them out (this)."""
         return problem_object(problem)
 
-    sections: dict[str, list[str]] = {"live": [], "quarantined": [], "dead": []}
+    sections: Sections = {"live": [], "quarantined": [], "dead": []}
     for name, summary in view.checks().items():
         sections[summary.section].append(name)
     return {
@@ -473,7 +709,7 @@ def shard(view: ShardView) -> JSON:
     }
 
 
-def timeline(view: ShardView, before: int | None, limit: int) -> JSON:
+def timeline(view: ShardView, before: int | None, limit: int) -> TimelineAnswer:
     """A page of the timeline, newest first, below LSN `before` (all with None).
 
     `next` is the `before` of the next (older) page: the oldest LSN on this

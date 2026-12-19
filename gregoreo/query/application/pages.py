@@ -38,8 +38,9 @@ from gregoreo.query.application.alert_page import PHONE_HEIGHT as PHONE_HEIGHT
 from gregoreo.query.application.alert_page import PHONE_WIDTH as PHONE_WIDTH
 from gregoreo.query.application.alert_page import _changed_inside as _changed_inside
 from gregoreo.query.application.alert_page import episode_page as episode_page
+from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
 from gregoreo.query.application.fact_text import title
-from gregoreo.query.application.facts import JSON
+from gregoreo.query.application.facts import LabelsObject
 from gregoreo.query.application.page_parts import (
     BARE,
     PAGE_ROWS,
@@ -77,7 +78,7 @@ two read as two lines; past that, a flapping series fills the page."""
 # The check page.
 
 
-def check_state(check: JSON) -> tuple[str, int]:
+def check_state(check: CheckAnswer) -> tuple[str, int]:
     """The check's state and its open alerts: quarantined while quarantined,
     dead when no config runs it, else firing with any open, else ok."""
     count = sum(1 for e in check["episodes"] if e["closed"] is None)
@@ -92,26 +93,26 @@ data time (ten minutes) up to its last opening."""
 FLAP_MIN = 3
 
 
-def summary(check: JSON) -> str:
+def summary(check: CheckAnswer) -> str:
     """What the check watches, in a check file's terms: `> 0.9 on temp, per
     host`, from its newest recorded threshold definition; nothing for
     another type or none recorded."""
     found = [
         entry["definition"]
         for entry in check["definitions"].values()
-        if (entry["definition"] or {}).get("type") == "threshold"
+        if entry["definition"] is not None
     ]
     if not found:
         return ""
     definition = found[-1]
     selector = series_text(Labels.of(definition["matcher"]))
-    per = ", ".join(definition.get("independent_by") or ())
-    said = f"> {float(definition['threshold']):g} on {selector}" + (f", per {per}" if per else "")
+    per = ", ".join(definition.get("independent_by", ()))
+    said = f"> {definition['threshold']:g} on {selector}" + (f", per {per}" if per else "")
     return f'<p class="sub">{esc(said)}</p>'
 
 
 def check_page(
-    check: JSON,
+    check: CheckAnswer,
     assets: Assets = BARE,
     *,
     newest: int | None = None,
@@ -136,16 +137,20 @@ def check_page(
     # The phases: the series and definitions' closures; the pages asked for,
     # checked (None past a list's end); the lists' closures, which read them;
     # then the page, its facts, state and sections in the order drawn.
-    def _last_change(episodes: list[JSON]) -> int:
+    def _last_change(episodes: list[EpisodeSummary]) -> int:
         """The data time of the series' last edge: its last opening, or its last
         closing by a sample."""
         ends = [e["opened"]["at"] for e in episodes]
         ends += [
-            e["closed"]["at"] for e in episodes if e["closed"] and e["closed"]["clock"] == "data"
+            closed["at"]
+            for e in episodes
+            if (closed := e["closed"]) is not None
+            and closed["clock"] == "data"
+            and closed["at"] is not None
         ]
         return max(ends)
 
-    def _series() -> list[tuple[JSON, list[JSON]]]:
+    def _series() -> list[tuple[LabelsObject, list[EpisodeSummary]]]:
         """The series the check fired for, with their episodes: those with an
         open episode first, then by their last change, newest first, ties by
         group key. By first opening (the order `groups` gives), a series firing
@@ -162,7 +167,7 @@ def check_page(
     def _definitions() -> str:
         """Each definition, collapsed: its identity on the line that opens it (the
         version cut, whole in the title), the JSON inside."""
-        items = []
+        items: list[str] = []
         for identity, entry in check["definitions"].items():
             items.append(
                 f'<li><details><summary title="{esc(identity_title(identity, entry))}">'
@@ -198,7 +203,7 @@ def check_page(
         last edge to `now`, in data time), whether it flaps, and its history
         strip, on the axis every row shares (from the check's first fact to the
         answer's LSN). Only the page's rows are drawn: a strip each."""
-        rows = []
+        rows: list[str] = []
         axis = (reach(check)[0], check["lsn"] + 1)
         every = _series()
         for group, episodes in every[(number - 1) * PAGE_ROWS : number * PAGE_ROWS]:
@@ -223,7 +228,7 @@ def check_page(
             f"{pager('series', len(every), number, link, 'series')}</section>"
         )
 
-    def _flapping(episodes: list[JSON]) -> str:
+    def _flapping(episodes: list[EpisodeSummary]) -> str:
         """`×N / 10 min` when the series opened FLAP_MIN or more episodes in the ten
         minutes of data time up to its last opening; an empty cell otherwise. Data
         time: openings are decided by samples (a config's announcement carries
@@ -249,12 +254,11 @@ def check_page(
         list then reads as time, newest first, and a page boundary falls at one
         place; a series' run gives way where another's closing falls between."""
 
-        every = [e for e in check["episodes"] if e["closed"] is None] + sorted(
-            (e for e in check["episodes"] if e["closed"] is not None),
-            key=lambda e: e["closed"]["lsn"],
-            reverse=True,
-        )
-        items = []
+        closings = [(c["lsn"], e) for e in check["episodes"] if (c := e["closed"]) is not None]
+        every = [e for e in check["episodes"] if e["closed"] is None] + [
+            e for _, e in sorted(closings, key=lambda closing: closing[0], reverse=True)
+        ]
+        items: list[str] = []
         shown = every[(number - 1) * PAGE_ROWS : number * PAGE_ROWS]
         for (_, done), run in itertools.groupby(
             shown, key=lambda e: (e["group_key"], e["closed"] is not None)
@@ -282,7 +286,7 @@ def check_page(
             f"{pager('episodes', len(every), number, link, 'episodes')}</section>"
         )
 
-    def _episode(e: JSON) -> str:
+    def _episode(e: EpisodeSummary) -> str:
         """One episode: its state (firing, or closed with its cause; a
         quarantine is the check's state, said by the page's h1), its series, when it
         opened, how long it fired (else, on the wall clock, its LSNs), and ✗
@@ -306,13 +310,15 @@ def check_page(
             f"{' <span class="told no">not sent ✗</span>' if owing else ''}</div></li>"
         )
 
-    def _each(closed: list[JSON]) -> str:
+    def _each(closed: list[EpisodeSummary]) -> str:
         """How long each episode of a run lasted (`each 15s`, or its range), by
         data time: those closed by a sample only."""
         lasted = sorted(
-            e["closed"]["at"] - e["opened"]["at"]
+            end["at"] - e["opened"]["at"]
             for e in closed
-            if e["opened"]["clock"] == e["closed"]["clock"] == "data"
+            if (end := e["closed"]) is not None
+            and e["opened"]["clock"] == end["clock"] == "data"
+            and end["at"] is not None
         )
         said = " to ".join(dict.fromkeys(duration_text(ms) for ms in lasted[:1] + lasted[-1:]))
         return f'<div class="lasted">each {esc(said)}</div>' if said else ""

@@ -11,8 +11,14 @@ page_parts.py's parts.
 
 import json
 
+from gregoreo.query.application.evidence import (
+    DefinitionEntry,
+    DeliveryRow,
+    EpisodeConfigRow,
+    EpisodeFact,
+    EvidenceAnswer,
+)
 from gregoreo.query.application.fact_text import words
-from gregoreo.query.application.facts import JSON
 from gregoreo.query.application.page_parts import (
     age_html,
     badge,
@@ -27,7 +33,7 @@ from gregoreo.query.application.page_parts import (
 from gregoreo.query.application.svg import esc
 
 
-def episode_badges(evidence: JSON) -> str:
+def episode_badges(evidence: EvidenceAnswer) -> str:
     """The episode's badges: firing while open, or closed with its cause
     (`closed · series_dropped`). Never ok: ok is a series' phase and a
     check's state, and a closed alert is neither. Never quarantined: that
@@ -39,13 +45,14 @@ def episode_badges(evidence: JSON) -> str:
     return badge("closed", cause=closed["cause"])
 
 
-def opening_threshold(evidence: JSON) -> float | None:
-    definition = evidence["definitions"].get(evidence["opened"]["identity"], {}).get("definition")
+def opening_threshold(evidence: EvidenceAnswer) -> float | None:
+    entry = evidence["definitions"].get(evidence["opened"]["identity"])
+    definition = None if entry is None else entry["definition"]
     value = None if definition is None else definition.get("threshold")
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
-def definition_html(entry: JSON) -> str:
+def definition_html(entry: DefinitionEntry) -> str:
     """A definition's JSON, or the note saying why none is recorded."""
     if entry["definition"] is None:
         return f'<p class="note" data-empty="">{esc(entry["note"])}</p>'
@@ -53,7 +60,7 @@ def definition_html(entry: JSON) -> str:
     return f"<pre>{esc(text)}</pre>"
 
 
-def identity_title(identity: str, entry: JSON) -> str:
+def identity_title(identity: str, entry: DefinitionEntry) -> str:
     """An identity line's tooltip: the whole identity, and where its definition
     came from when one is recorded (`hot@7f64… · definition from the config`).
 
@@ -67,7 +74,7 @@ def identity_title(identity: str, entry: JSON) -> str:
     return f"{identity} · definition from the {entry['source']}"
 
 
-def _anchor(row: JSON) -> str:
+def _anchor(row: EpisodeFact) -> str:
     """A fact's row id on the alert page: a decision's `d-<lsn>` (the marble
     diagrams link there), any other fact's `f-<lsn>-<index>` (`fact_id`, as
     on every page), so every card's evidence line lands on its row.
@@ -81,7 +88,7 @@ def _anchor(row: JSON) -> str:
     return fact_id(row["lsn"], row["position"]["index"])
 
 
-def _evidence(evidence: JSON, page: str, lsn: int) -> str:
+def _evidence(evidence: EvidenceAnswer, page: str, lsn: int) -> str:
     """A card's last line: the LSN of the fact the card states, linked to its
     row in the episode timeline.
 
@@ -114,7 +121,7 @@ def _evidence(evidence: JSON, page: str, lsn: int) -> str:
     return f'<div class="evidence"><a href="{esc(href)}">LSN {esc(lsn)}</a></div>'
 
 
-def why(evidence: JSON, page: str) -> str:
+def why(evidence: EvidenceAnswer, page: str) -> str:
     """Why it opened: each deciding value against the threshold, then the
     opening's LSN."""
     opened = evidence["opened"]
@@ -132,7 +139,7 @@ def why(evidence: JSON, page: str) -> str:
     )
 
 
-def status(evidence: JSON, page: str, newest: int | None) -> str:
+def status(evidence: EvidenceAnswer, page: str, newest: int | None) -> str:
     """The episode's state, as the title chip says it. While open ("current
     status"), how long it has fired so far, and no evidence line: the state
     now is no fact yet. Once closed ("status"), when, how long it lasted (by
@@ -149,7 +156,7 @@ def status(evidence: JSON, page: str, newest: int | None) -> str:
         )
     lasted = (
         f'<span data-span="firing">lasted {age_html(opened["at"], closed["at"])}</span>'
-        if opened["clock"] == closed["clock"] == "data"
+        if opened["clock"] == closed["clock"] == "data" and closed["at"] is not None
         else ""
     )
     return (
@@ -159,16 +166,19 @@ def status(evidence: JSON, page: str, newest: int | None) -> str:
     )
 
 
-def who_knows(evidence: JSON, page: str) -> str:
+def who_knows(evidence: EvidenceAnswer, page: str) -> str:
     """Who was told, and when (each delivery, its wall time); or that its
     decisions were not sent, since the first that waits. Its evidence: the
     failing delivery's fact it waits behind, else the newest delivery, else
     none ("nobody" is no fact)."""
-    told = [
-        f'<div class="v" title="{esc(words({**d, "kind": "delivery"}))}">{icon("mail")}'
-        f"{esc(d['recipient'])} · {esc(d['channel'])} {time_html(d['at'], d['clock'])}</div>"
-        for d in evidence["deliveries"]
-    ]
+
+    def _told(d: DeliveryRow) -> str:
+        return (
+            f'<div class="v" title="{esc(words(d))}">{icon("mail")}'
+            f"{esc(d['recipient'])} · {esc(d['channel'])} {time_html(d['at'], d['clock'])}</div>"
+        )
+
+    told = [_told({**d, "kind": "delivery"}) for d in evidence["deliveries"]]
     blocked = evidence["blocked_by"]
     newest = max((d["lsn"] for d in evidence["deliveries"]), default=None)
     fact = newest if blocked is None else blocked["fact"]
@@ -180,7 +190,7 @@ def who_knows(evidence: JSON, page: str) -> str:
     return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{body}{line}</div>'
 
 
-def episode_timeline(evidence: JSON) -> str:
+def episode_timeline(evidence: EvidenceAnswer) -> str:
     """The episode's facts in audit order, each row with its id (`_anchor`):
     the episode's own timeline, as the status page's shard timeline is the
     shard's."""
@@ -193,17 +203,15 @@ def episode_timeline(evidence: JSON) -> str:
     )
 
 
-def versions(evidence: JSON) -> str:
+def versions(evidence: EvidenceAnswer) -> str:
     """The definition of each version the episode ran under, open (not a
     collapsed `<details>`): beside the timeline, it is the context the
     facts are read in. When a config changed the version inside the
     episode, each version says the change's LSN, until or from it."""
-    changes = [
+    changes: list[EpisodeConfigRow] = [
         row
         for row in evidence["facts"]
-        if row["kind"] == "config_applied"
-        and row.get("change") is not None
-        and row["change"]["from"] != row["change"]["to"]
+        if "change" in row and row["change"]["from"] != row["change"]["to"]
     ]
     items = []
     for identity, entry in evidence["definitions"].items():

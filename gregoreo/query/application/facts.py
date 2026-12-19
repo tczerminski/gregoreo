@@ -3,7 +3,7 @@ evidence, check, shard and timeline answers show (gregoreo/query/application/evi
 
 The rules every row keeps:
 
-- `kind`, `lsn`, `at`, `clock`, then `position` when the reader has one,
+- `kind`, `lsn`, `at`, `clock`, `role` on an episode's facts, `position`,
   then the kind's own fields. Every kind the audit holds has a row except
   those named in `NOT_FACT_ROWS`, and a new kind is a new row type here (or
   a name in that set), nothing else.
@@ -27,6 +27,8 @@ The rules every row keeps:
   (`failure_object`). Problem rows (evidence.py, `shard`) are `/status`'s,
   whose `cause` is that sample.
 """
+
+from typing import Literal, NotRequired, TypedDict, final
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
@@ -54,7 +56,234 @@ from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import error_text, number
 from gregoreo.query.domain.episodes import ClosedBy, Position
 
-type JSON = dict[str, object]
+type LabelsObject = dict[str, str]
+"""Labels as a row shows them: name to value, `__name__` included."""
+
+type Number = float | str
+"""A value as a row shows it: a JSON number, or "NaN", "+Inf", "-Inf" (`number`)."""
+
+type Clock = Literal["data", "wall"]
+"""Which clock a row's `at` is in (the module docstring)."""
+
+# The rows' types. Every answer `query` gives is a versioned contract (docs
+# /adr/0036), so its shape is a type: a TypedDict per part, total, with exactly
+# the keys the answer has, so a read of a key the row lacks, or a value of the
+# wrong type, is a type error, not a KeyError on a page. Options were
+# `dict[str, object]` (every read unchecked, a cast at each) or dataclasses (an
+# answer is JSON on the wire and in tests; a dict is what both compare). A
+# key that is a Python keyword (`from`) uses the functional form, as a base.
+
+
+class PositionObject(TypedDict):
+    """Where an entry is in audit.log: its write's offset, its index in it."""
+
+    offset: int
+    index: int
+
+
+class InputSample(TypedDict):
+    """A sample that decided (`inputs`), or an HA leader change's sample."""
+
+    labels: LabelsObject
+    value: Number
+    timestamp: int
+
+
+class DropObject(TypedDict):
+    """The drop that closed an alert (`drop_object`)."""
+
+    reason: str
+    note: str
+    series: LabelsObject
+
+
+class FailureObject(TypedDict):
+    """The sample a check failed on (`failure_object`)."""
+
+    lsn: int
+    labels: LabelsObject
+    timestamp: int
+    value: Number
+
+
+class RoundDelivery(TypedDict):
+    """One Delivery inside a `delivered` row."""
+
+    decision_lsn: int
+    identity: str
+    group: LabelsObject | None
+    state: str
+    recipient: str
+    channel: str
+    target: str
+    reference: str
+    at: int
+
+
+class HAPolicy(TypedDict):
+    """An HA config's policy, in an `ha_config_applied` row."""
+
+    cluster_label: str
+    replica_label: str
+    failover_timeout_ms: int
+
+
+class FailingNotification(TypedDict):
+    """The notification a `delivery_failing` row names."""
+
+    identity: str
+    group: LabelsObject | None
+    lsn: int
+
+
+class Difference(TypedDict):
+    """A definition key whose value a config changed (evidence.py, `_change`)."""
+
+    key: str
+    before: object
+    after: object
+    absent: Literal["before", "after"] | None
+
+
+Change = TypedDict(
+    "Change",
+    {"from": str, "to": str | None, "difference": list[Difference] | None, "note": str | None},
+)
+"""What a config in an episode changed for it (evidence.py, `_change`)."""
+
+
+class FactHead(TypedDict):
+    """The keys every row has; `role` on an episode's facts only (evidence.py)."""
+
+    lsn: int
+    at: int | None
+    clock: Clock | None
+    role: NotRequired[str]
+    position: PositionObject
+
+
+_FromTo = TypedDict("_FromTo", {"from": str, "to": str})
+
+
+# Every row type is final: `"change" in row` then tells an episode's
+# config row (evidence.py, EpisodeConfigRow, the same kind with its change)
+# from all of these, as only final TypedDicts narrow by a key. By kind it
+# can't: mypy narrows `row["kind"] == "config_applied"` to the first type
+# of that kind alone.
+@final
+class TransitionRow(FactHead, _FromTo):
+    kind: Literal["transition"]
+    identity: str
+    cause: str
+    inputs: list[InputSample]
+    drop: DropObject | None
+
+
+@final
+class CheckRemovedRow(FactHead):
+    kind: Literal["check_removed"]
+    identity: str
+    cause: str
+
+
+@final
+class ConfigAppliedRow(FactHead):
+    kind: Literal["config_applied"]
+    sha: str
+    identities: list[str]
+
+
+@final
+class OperatorDropRow(FactHead):
+    kind: Literal["operator_drop"]
+    note: str
+    series: list[LabelsObject]
+
+
+@final
+class TTLDropRow(FactHead):
+    kind: Literal["ttl_drop"]
+    count: int
+    lowest: int
+    highest: int
+
+
+@final
+class RetentionForcedRow(FactHead):
+    kind: Literal["retention_forced"]
+    start: int
+    end: int
+    reason: str
+
+
+@final
+class SegmentCompactedRow(FactHead):
+    kind: Literal["segment_compacted"]
+    start: int
+    end: int
+    physical_hash: str
+    size: int
+
+
+@final
+class DeliveredRow(FactHead):
+    kind: Literal["delivered"]
+    up_to: int
+    deliveries: list[RoundDelivery]
+
+
+@final
+class HALeaderChangedRow(FactHead):
+    kind: Literal["ha_leader_changed"]
+    cluster: str
+    previous: str | None
+    leader: str
+    sample: InputSample
+
+
+@final
+class HAConfigAppliedRow(FactHead):
+    kind: Literal["ha_config_applied"]
+    config: HAPolicy | None
+
+
+@final
+class CheckQuarantinedRow(FactHead):
+    kind: Literal["check_quarantined"]
+    identity: str
+    failed_lsn: int
+    failure: FailureObject | None
+    error: str
+
+
+@final
+class DeliveryFailingRow(FactHead):
+    kind: Literal["delivery_failing"]
+    notification: FailingNotification
+    error: str
+
+
+@final
+class DeliveryRestoredRow(FactHead):
+    kind: Literal["delivery_restored"]
+
+
+type FactRow = (
+    TransitionRow
+    | CheckRemovedRow
+    | ConfigAppliedRow
+    | OperatorDropRow
+    | TTLDropRow
+    | RetentionForcedRow
+    | SegmentCompactedRow
+    | DeliveredRow
+    | HALeaderChangedRow
+    | HAConfigAppliedRow
+    | CheckQuarantinedRow
+    | DeliveryFailingRow
+    | DeliveryRestoredRow
+)
+"""An audit entry as a row: one type per kind, told apart by `kind`."""
 
 CAUSES = ("sample", "config", "series_dropped", "removed")
 """What decided a decision, the one vocabulary of every `cause` the answers
@@ -106,135 +335,37 @@ def identity(check: str, version: str) -> str:
     return f"{check}@{version}"
 
 
-def labels_object(labels: Labels) -> dict[str, str]:
+def labels_object(labels: Labels) -> LabelsObject:
     return dict(labels.pairs)
 
 
-def fact(entry: AuditEntry, position: Position | None = None, role: str | None = None) -> JSON:
-    """An audit entry as a row: `kind`, `lsn`, `at`, `clock`, then `role` and
-    `position` when given (an episode's facts have a role, see evidence.py;
-    a reader of the file has positions), then the kind's own fields. Every
+def fact(entry: AuditEntry, position: Position, role: str | None = None) -> FactRow:
+    """An audit entry as a row: `kind`, `lsn`, `at`, `clock`, then `role` when
+    given (an episode's facts have a role, see evidence.py) and `position`
+    (every answer reads its rows with their place in the file), then the
+    kind's own fields. Every
     kind the audit holds has a row except those in `NOT_FACT_ROWS`; a new
     kind is a new row type here (and its test), or a name in that set.
     """
 
-    def _fields() -> tuple[int | None, str | None, JSON]:
-        """(at, clock, the kind's own fields) of one entry."""
-        match entry:
-            case TransitionEntry():
-                return (
-                    entry.timestamp,
-                    transition_clock(entry),
-                    {
-                        "identity": identity(entry.check, entry.version),
-                        "from": entry.from_state.value,
-                        "to": entry.to_state.value,
-                        "cause": cause_of(entry),
-                        "inputs": inputs(entry),
-                        "drop": drop_object(entry.drop),
-                    },
-                )
-            case CheckRemovedEntry():
-                fields: JSON = {
-                    "identity": identity(entry.check, entry.version),
-                    "cause": cause_of(entry),
-                }
-                return None, None, fields
-            case ConfigEntry(config=applied):
-                return (
-                    applied.at,
-                    "wall",
-                    {"sha": applied.sha, "identities": list(applied.identities)},
-                )
-            case OperatorDropEntry():
-                series = [labels_object(labels) for labels in entry.labels]
-                return entry.at, "wall", {"note": entry.note, "series": series}
-            case TTLDropEntry():
-                span: JSON = {
-                    "count": entry.count,
-                    "lowest": entry.lowest,
-                    "highest": entry.highest,
-                }
-                return entry.at, "wall", span
-            case RetentionEntry(forced=forced):
-                return (
-                    forced.at,
-                    "wall",
-                    {"start": forced.start, "end": forced.end, "reason": forced.reason},
-                )
-            case SegmentCompactedEntry(compacted=done):
-                return (
-                    None,
-                    None,
-                    {
-                        "start": done.start,
-                        "end": done.end,
-                        "physical_hash": done.physical_hash.hex(),
-                        "size": done.size,
-                    },
-                )
-            case DeliveredEntry(delivered=round_):
-                rows = [_delivered_row(delivery) for delivery in round_.deliveries]
-                return None, None, {"up_to": round_.up_to, "deliveries": rows}
-            case HALeaderEntry(change=change):
-                return (
-                    change.at,
-                    "data",
-                    {
-                        "cluster": change.cluster,
-                        "previous": change.previous,
-                        "leader": change.leader,
-                        "sample": _sample(entry.sample, change.at),
-                    },
-                )
-            case HAConfigEntry(applied=applied):
-                ha = applied.config
-                policy = (
-                    None
-                    if ha is None
-                    else {
-                        "cluster_label": ha.cluster_label,
-                        "replica_label": ha.replica_label,
-                        "failover_timeout_ms": ha.failover_timeout_ms,
-                    }
-                )
-                return applied.at, "wall", {"config": policy}
-            case CheckQuarantinedEntry(fact=quarantined):
-                # `failure`, not `/status`'s `cause`: in a fact row `cause` is the
-                # decision vocabulary (CAUSES), and an object under the same key
-                # would collide with it. Problem rows follow `/status` instead.
-                return (
-                    quarantined.at,
-                    "wall",
-                    {
-                        "identity": quarantined.identity,
-                        "failed_lsn": quarantined.failed_lsn,
-                        "failure": failure_object(quarantined.cause),
-                        "error": error_text(quarantined.error),
-                    },
-                )
-            case DeliveryFailingEntry(fact=failing):
-                group = None if failing.group is None else labels_object(failing.group)
-                return (
-                    failing.at,
-                    "wall",
-                    {
-                        "notification": {
-                            "identity": identity(failing.check, failing.version),
-                            "group": group,
-                            "lsn": failing.lsn,
-                        },
-                        "error": error_text(failing.error),
-                    },
-                )
-            case DeliveryRestoredEntry():
-                # A DeliveryRestored says when, and nothing else.
-                return entry.fact.at, "wall", {}
-            case PhaseEntry():
-                # Refused, not shown: an edge is no fact row (NOT_FACT_ROWS).
-                raise ValueError("a phase entry is no fact row")
+    def _head(at: int | None, clock: Clock | None) -> FactHead:
+        """`lsn`, `at`, `clock`, then `role` when given, and `position`."""
+        if role is None:
+            return {
+                "lsn": entry.lsn,
+                "at": at,
+                "clock": clock,
+                "position": position_object(position),
+            }
+        return {
+            "lsn": entry.lsn,
+            "at": at,
+            "clock": clock,
+            "role": role,
+            "position": position_object(position),
+        }
 
-    def _delivered_row(delivery: Delivery) -> JSON:
+    def _delivered_row(delivery: Delivery) -> RoundDelivery:
         """One Delivery inside a `delivered` fact (a check's or the timeline's)."""
         return {
             "decision_lsn": delivery.lsn,
@@ -248,41 +379,132 @@ def fact(entry: AuditEntry, position: Position | None = None, role: str | None =
             "at": delivery.at,
         }
 
-    at, clock, fields = _fields()
-    row: JSON = {"kind": _KINDS[type(entry)], "lsn": entry.lsn, "at": at, "clock": clock}
-    if role is not None:
-        row["role"] = role
-    if position is not None:
-        row["position"] = position_object(position)
-    row.update(fields)
-    return row
+    match entry:
+        case TransitionEntry():
+            return {
+                "kind": "transition",
+                **_head(entry.timestamp, transition_clock(entry)),
+                "identity": identity(entry.check, entry.version),
+                "from": entry.from_state.value,
+                "to": entry.to_state.value,
+                "cause": cause_of(entry),
+                "inputs": inputs(entry),
+                "drop": drop_object(entry.drop),
+            }
+        case CheckRemovedEntry():
+            return {
+                "kind": "check_removed",
+                **_head(None, None),
+                "identity": identity(entry.check, entry.version),
+                "cause": cause_of(entry),
+            }
+        case ConfigEntry(config=applied):
+            return {
+                "kind": "config_applied",
+                **_head(applied.at, "wall"),
+                "sha": applied.sha,
+                "identities": list(applied.identities),
+            }
+        case OperatorDropEntry():
+            return {
+                "kind": "operator_drop",
+                **_head(entry.at, "wall"),
+                "note": entry.note,
+                "series": [labels_object(labels) for labels in entry.labels],
+            }
+        case TTLDropEntry():
+            return {
+                "kind": "ttl_drop",
+                **_head(entry.at, "wall"),
+                "count": entry.count,
+                "lowest": entry.lowest,
+                "highest": entry.highest,
+            }
+        case RetentionEntry(forced=forced):
+            return {
+                "kind": "retention_forced",
+                **_head(forced.at, "wall"),
+                "start": forced.start,
+                "end": forced.end,
+                "reason": forced.reason,
+            }
+        case SegmentCompactedEntry(compacted=done):
+            return {
+                "kind": "segment_compacted",
+                **_head(None, None),
+                "start": done.start,
+                "end": done.end,
+                "physical_hash": done.physical_hash.hex(),
+                "size": done.size,
+            }
+        case DeliveredEntry(delivered=round_):
+            return {
+                "kind": "delivered",
+                **_head(None, None),
+                "up_to": round_.up_to,
+                "deliveries": [_delivered_row(delivery) for delivery in round_.deliveries],
+            }
+        case HALeaderEntry(change=change):
+            return {
+                "kind": "ha_leader_changed",
+                **_head(change.at, "data"),
+                "cluster": change.cluster,
+                "previous": change.previous,
+                "leader": change.leader,
+                "sample": _sample(entry.sample, change.at),
+            }
+        case HAConfigEntry(applied=applied):
+            ha = applied.config
+            return {
+                "kind": "ha_config_applied",
+                **_head(applied.at, "wall"),
+                "config": None
+                if ha is None
+                else {
+                    "cluster_label": ha.cluster_label,
+                    "replica_label": ha.replica_label,
+                    "failover_timeout_ms": ha.failover_timeout_ms,
+                },
+            }
+        case CheckQuarantinedEntry(fact=quarantined):
+            # `failure`, not `/status`'s `cause`: in a fact row `cause` is the
+            # decision vocabulary (CAUSES), and an object under the same key
+            # would collide with it. Problem rows follow `/status` instead.
+            return {
+                "kind": "check_quarantined",
+                **_head(quarantined.at, "wall"),
+                "identity": quarantined.identity,
+                "failed_lsn": quarantined.failed_lsn,
+                "failure": failure_object(quarantined.cause),
+                "error": error_text(quarantined.error),
+            }
+        case DeliveryFailingEntry(fact=failing):
+            return {
+                "kind": "delivery_failing",
+                **_head(failing.at, "wall"),
+                "notification": {
+                    "identity": identity(failing.check, failing.version),
+                    "group": None if failing.group is None else labels_object(failing.group),
+                    "lsn": failing.lsn,
+                },
+                "error": error_text(failing.error),
+            }
+        case DeliveryRestoredEntry():
+            # A DeliveryRestored says when, and nothing else.
+            return {"kind": "delivery_restored", **_head(entry.fact.at, "wall")}
+        case PhaseEntry():
+            # Refused, not shown: an edge is no fact row (NOT_FACT_ROWS).
+            raise ValueError("a phase entry is no fact row")
 
 
-_KINDS: dict[type, str] = {
-    TransitionEntry: "transition",
-    CheckRemovedEntry: "check_removed",
-    ConfigEntry: "config_applied",
-    OperatorDropEntry: "operator_drop",
-    TTLDropEntry: "ttl_drop",
-    RetentionEntry: "retention_forced",
-    SegmentCompactedEntry: "segment_compacted",
-    DeliveredEntry: "delivered",
-    HALeaderEntry: "ha_leader_changed",
-    HAConfigEntry: "ha_config_applied",
-    CheckQuarantinedEntry: "check_quarantined",
-    DeliveryFailingEntry: "delivery_failing",
-    DeliveryRestoredEntry: "delivery_restored",
-}
-
-
-def transition_clock(entry: TransitionEntry) -> str:
+def transition_clock(entry: TransitionEntry) -> Clock:
     # A sample's decision and a config's announcement are stamped in data
     # time (the sample's, the series' newest); a drop's closing with the
     # drop's own wall time (SeriesCheck.apply), since no sample decided it.
     return "wall" if entry.drop is not None else "data"
 
 
-def inputs(entry: TransitionEntry) -> list[JSON]:
+def inputs(entry: TransitionEntry) -> list[InputSample]:
     """The samples that decided, each {labels, value, timestamp}.
 
     A list though today it holds one sample for a sample's decision and none
@@ -296,7 +518,7 @@ def inputs(entry: TransitionEntry) -> list[JSON]:
     return [] if entry.sample is None else [_sample(entry.sample, entry.timestamp)]
 
 
-def _sample(sample: DecidingSample, timestamp: int) -> JSON:
+def _sample(sample: DecidingSample, timestamp: int) -> InputSample:
     return {
         "labels": labels_object(sample.labels),
         "value": number(sample.value),
@@ -304,7 +526,7 @@ def _sample(sample: DecidingSample, timestamp: int) -> JSON:
     }
 
 
-def failure_object(failing: QuarantineCause | None) -> JSON | None:
+def failure_object(failing: QuarantineCause | None) -> FailureObject | None:
     """The sample a check failed on, as a quarantine's fact row says it (null when
     it failed on no sample): `failure`, never `cause`, which in a row is
     always a word of CAUSES."""
@@ -318,11 +540,11 @@ def failure_object(failing: QuarantineCause | None) -> JSON | None:
     }
 
 
-def drop_object(drop: DropCause | None) -> JSON | None:
+def drop_object(drop: DropCause | None) -> DropObject | None:
     if drop is None:
         return None
     return {"reason": drop.reason.value, "note": drop.note, "series": labels_object(drop.series)}
 
 
-def position_object(position: Position) -> JSON:
+def position_object(position: Position) -> PositionObject:
     return {"offset": position.offset, "index": position.index}

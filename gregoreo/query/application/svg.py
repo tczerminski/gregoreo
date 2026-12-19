@@ -10,10 +10,11 @@ know them.
 """
 
 import math
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from gregoreo.facts.domain.status_json import iso_time
+from gregoreo.query.application.chart import ChartAnswer, Point
 from gregoreo.query.application.chart_text import (
     LEAST_SCALE,
     WORD_ADVANCE,
@@ -21,6 +22,7 @@ from gregoreo.query.application.chart_text import (
     stands_clear,
     text_box,
 )
+from gregoreo.query.application.facts import LabelsObject
 from gregoreo.query.application.svg_parts import (
     BACKGROUND,
     GLYPH_WIDTH,
@@ -156,7 +158,7 @@ def decimate(
 # The chart.
 
 
-def finite_runs(points: Iterable[Sequence[object]]) -> tuple[list[list[tuple[int, float]]], int]:
+def finite_runs(points: Iterable[Point]) -> tuple[list[list[tuple[int, float]]], int]:
     """The chart answer's points split into runs of finite values, and how many
     were not (NaN or an infinity, as "NaN", "+Inf", "-Inf": facts.py's rule):
     a staleness marker is a gap in the line, not a point on it."""
@@ -165,7 +167,7 @@ def finite_runs(points: Iterable[Sequence[object]]) -> tuple[list[list[tuple[int
     skipped = 0
     for timestamp, value in points:
         if isinstance(value, int | float) and math.isfinite(value):
-            run.append((int(timestamp), float(value)))  # type: ignore[arg-type]
+            run.append((int(timestamp), float(value)))
             continue
         skipped += 1
         if run:
@@ -177,7 +179,7 @@ def finite_runs(points: Iterable[Sequence[object]]) -> tuple[list[list[tuple[int
 
 
 def chart_svg(
-    window: dict,
+    window: ChartAnswer,
     width: int,
     height: int,
     *,
@@ -225,13 +227,14 @@ def chart_svg(
         """HH:MM:SS of a time (UTC), from its ISO form."""
         return iso_time(at)[11:19]
 
-    def _labels_text(labels: dict) -> str:
+    def _labels_text(labels: LabelsObject) -> str:
         name = labels.get("__name__", "")
         rest = ",".join(f'{k}="{v}"' for k, v in labels.items() if k != "__name__")
         return f"{name}{{{rest}}}"
 
-    # `at` is passed, x(last): the enclosing `at` is the function that places a word.
-    def _no_samples(at: float) -> str:
+    # `last` is passed: the outer binds it after this def, so its narrowing
+    # (not None) would not reach here as an outer read.
+    def _no_samples(last: int) -> str:
         """Where an open episode's series has no more samples: a muted label at its
         last one, and a hatched band from there to the plot's right edge.
 
@@ -253,6 +256,8 @@ def chart_svg(
         chart, it ran over the y ticks; a phone's chart at 288 px holds its
         180 px at the last sample no other way.
         """
+        # x(last); the enclosing `at` is the function that places a word.
+        at = x(last)
         gap = f"{esc(ident)}-gap"
         # Said in UTC here, and again in the reader's zone by static/zone.js
         # (`data-said`, as an axis tick): a time of day with no zone is read in
@@ -325,7 +330,7 @@ def chart_svg(
     # `plot`, stretched across the box, holds what is drawn on the data's
     # axes; `marks`, in the page's pixels, holds every word and dot.
     plot = [f'<rect width="{width}" height="{height}" fill="{PANEL}"/>']
-    marks = []
+    marks: list[str] = []
     # No text over another (`stands_clear`): each text is placed in order, the
     # axis' ticks, the note, the y ticks, the last sample's label, the
     # decisions' words, then the threshold's labels, each kept only where it
@@ -339,28 +344,28 @@ def chart_svg(
     axis_y = height - 3
     events = [t for t, _, _, _ in markers]
     axis, placed = axis_ticks(events, start, end, x, axis_y, width)
-    if window.get("note"):
-        placed.append(text_box(left + 4, 0, "start", window["note"], height / 2))
+    if note := window["note"]:
+        placed.append(text_box(left + 4, 0, "start", note, height / 2))
     if shade is not None:
         x0, x1 = x(max(shade[0], start)), x(min(shade[1], end))
         plot.append(
             f'<rect class="firing-span" x="{px(x0)}" y="0" width="{px(max(x1 - x0, 1))}"'
             f' height="{height}" fill="{RED}" fill-opacity="0.1"/>'
         )
-    for value, tick in ticks:
-        y_at = y(float(value))
+    for tick_value, tick in ticks:
+        y_at = y(float(tick_value))
         plot.append(
             f'<line class="grid" x1="{px(left)}" y1="{px(y_at)}" x2="{px(right)}" y2="{px(y_at)}"'
             f' stroke="{GRID}"/>'
         )
         marks.append(
-            f'<text class="tick" data-tick-y="{_plain(value)}" x="{at(left - 3)}"'
+            f'<text class="tick" data-tick-y="{_plain(tick_value)}" x="{at(left - 3)}"'
             f' y="{px(y_at + 4)}" fill="{MUTED}" text-anchor="end">{esc(tick)}</text>'
         )
         placed.append(text_box(left - 3, 0, "end", tick, y_at + 4))
     last = runs[-1][-1][0] if runs else None
     if open_end and last is not None and last < end - 1:
-        marks.append(_no_samples(x(last)))
+        marks.append(_no_samples(last))
     for t0, t1, value, title in thresholds:
         x1 = x(min(t1, end))
         plot.append(
@@ -537,7 +542,7 @@ def round_ticks(low: float, high: float, wanted: int = 4) -> list[tuple[Decimal,
     in its dot's title and the readout.
     """
 
-    def _forms(values: list[Decimal]):
+    def _forms(values: list[Decimal]) -> Iterator[list[str]]:
         """The ticks' texts in each form one axis may use, in the order they are
         tried: all whole, then all with one SI prefix (`0` stands as it is in
         any form: `-1k 0 1k`). Every text is exact.
