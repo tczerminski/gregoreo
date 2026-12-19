@@ -332,7 +332,64 @@ class RecordBatch:
             if last is None:
                 last = self._registry._last[series_id]
             if sample.timestamp <= last:
-                if self._is_duplicate(series, series_id, sample):
+                # Defined here, not at the top: only a sample not after its
+                # series' last time pays for the closures, never one in order.
+                def _is_duplicate() -> bool:
+                    """True if `sample` was already written as is; SampleConflict if with
+                    another value.
+
+                    False if its series has no sample at that time, in this batch or
+                    retained: then it is out of order, as before.
+                    """
+                    # Why any retained time, not only the newest (docs/adr/0033,
+                    # "Idempotent retries"): Prometheus resends a batch it got no 2xx
+                    # for, and a queue that is behind sends up to max_samples_per_send
+                    # (2000) samples covering several scrapes, so a resent batch holds
+                    # several times of one series. Comparing with the newest alone would
+                    # refuse all the others as out of order: a 400, and Prometheus counts
+                    # the batch as failed. Options were: refuse (today, a 400 per retry);
+                    # accept a duplicate by time alone (a different value at that time
+                    # would vanish silently); or this, accept it only with the same value,
+                    # and refuse a different one as a conflict, naming both.
+                    #
+                    # This batch first: a sample recorded earlier in it is not in the
+                    # registry yet. Then the held samples: the hot tail and each series'
+                    # newest (SeriesRegistry.roll). A series keeps its newest time
+                    # (SeriesRegistry._last) past its samples, so a resend of a sample no
+                    # longer held is out of order, not a duplicate: it can no longer be
+                    # told from a late one. That is a sample past the TTL, one whose
+                    # segment retention deleted, and, since eviction is by position, one
+                    # older than the hot tail's start other than the series' newest
+                    # (docs/adr/0042, "The behaviour that changes for users": refused,
+                    # a 400, where it was a duplicate while every retained sample was
+                    # held). Options were holding every retained sample (memory growing
+                    # with the TTL, and a restart from the hot tail holding less than
+                    # live, so the two decided differently) or this: live and restart
+                    # hold the same, so they decide the same, and Prometheus and vmagent
+                    # resend within minutes, which the hot tail covers.
+                    key = (series_id, sample.timestamp)
+                    if key in self._values:
+                        stored: float | None = self._values[key]
+                    elif series is not None:
+                        stored = series.value_at(sample.timestamp)
+                    else:
+                        stored = None
+                    if stored is None:
+                        return False
+                    # Bit for bit, not ==: a NaN is never == itself, and Prometheus marks
+                    # staleness with one NaN payload (0x7ff0000000000002) that must not
+                    # match another NaN; and 0.0 == -0.0, but they are different samples.
+                    if _bits(stored) == _bits(sample.value):
+                        return True
+                    raise SampleConflict(
+                        f"series {series_id}: sample at {sample.timestamp} is {sample.value!r}, "
+                        f"but {stored!r} is already written there"
+                    )
+
+                def _bits(value: float) -> bytes:
+                    return struct.pack("<d", value)
+
+                if _is_duplicate():
                     # Nothing to undo: a duplicate changed nothing here, and
                     # the store doesn't encode it (it has no events).
                     self._undo = None
@@ -375,58 +432,3 @@ class RecordBatch:
             case None:  # pragma: no branch
                 raise RuntimeError("nothing to undo")
         self._undo = None
-
-    def _is_duplicate(self, series: Series | None, series_id: SeriesId, sample: Sample) -> bool:
-        """True if `sample` was already written as is; SampleConflict if with another value.
-
-        False if its series has no sample at that time, in this batch or
-        retained: then it is out of order, as before.
-        """
-        # Why any retained time, not only the newest (docs/adr/0033,
-        # "Idempotent retries"): Prometheus resends a batch it got no 2xx
-        # for, and a queue that is behind sends up to max_samples_per_send
-        # (2000) samples covering several scrapes, so a resent batch holds
-        # several times of one series. Comparing with the newest alone would
-        # refuse all the others as out of order: a 400, and Prometheus counts
-        # the batch as failed. Options were: refuse (today, a 400 per retry);
-        # accept a duplicate by time alone (a different value at that time
-        # would vanish silently); or this, accept it only with the same value,
-        # and refuse a different one as a conflict, naming both.
-        #
-        # This batch first: a sample recorded earlier in it is not in the
-        # registry yet. Then the held samples: the hot tail and each series'
-        # newest (SeriesRegistry.roll). A series keeps its newest time
-        # (SeriesRegistry._last) past its samples, so a resend of a sample no
-        # longer held is out of order, not a duplicate: it can no longer be
-        # told from a late one. That is a sample past the TTL, one whose
-        # segment retention deleted, and, since eviction is by position, one
-        # older than the hot tail's start other than the series' newest
-        # (docs/adr/0042, "The behaviour that changes for users": refused,
-        # a 400, where it was a duplicate while every retained sample was
-        # held). Options were holding every retained sample (memory growing
-        # with the TTL, and a restart from the hot tail holding less than
-        # live, so the two decided differently) or this: live and restart
-        # hold the same, so they decide the same, and Prometheus and vmagent
-        # resend within minutes, which the hot tail covers.
-        key = (series_id, sample.timestamp)
-        if key in self._values:
-            stored: float | None = self._values[key]
-        elif series is not None:
-            stored = series.value_at(sample.timestamp)
-        else:
-            stored = None
-        if stored is None:
-            return False
-        # Bit for bit, not ==: a NaN is never == itself, and Prometheus marks
-        # staleness with one NaN payload (0x7ff0000000000002) that must not
-        # match another NaN; and 0.0 == -0.0, but they are different samples.
-        if _bits(stored) == _bits(sample.value):
-            return True
-        raise SampleConflict(
-            f"series {series_id}: sample at {sample.timestamp} is {sample.value!r}, "
-            f"but {stored!r} is already written there"
-        )
-
-
-def _bits(value: float) -> bytes:
-    return struct.pack("<d", value)
