@@ -142,6 +142,32 @@ def episode(answer: dict) -> str:
     def _derived(claim: dict) -> str:
         return f" (derived from the fact at LSN {claim['fact']})"
 
+    def _row(row: dict) -> str:
+        """A fact of an episode as a line of its chronology.
+
+        A removal is in an episode only as the effect of the config right above
+        it (ShardView.apply's `_removed` puts the two together, in the audit's order), so
+        it reads as that step's indented sub-line, closing the alert under the
+        step's `from`, rather than as a row of an old identity after the change.
+        Options were moving it above the config (out of the audit's order, which
+        is the truth), a row of its own (one step read as two, the second under
+        the old identity after the change), or the sub-line (this). It keeps its
+        kind, so the JSON row it shows is named; it has no time of its own."""
+        if "change" in row:
+            return changed_line(row)
+        if row["kind"] == "check_removed":
+            return f"      closed the alert under {row['identity']} (check_removed)"
+        return _fact_line(row)
+
+    def _fact_line(row: dict) -> str:
+        rest = " ".join(
+            f"{key}={_inline(value)}" for key, value in row.items() if key not in _HEADER
+        )
+        head = (
+            f"  LSN {row['lsn']}  {row['kind']} ({row['role']})  {_time(row['at'], row['clock'])}"
+        )
+        return f"{head}  {rest}" if rest else head
+
     opened, closed = answer["opened"], answer["closed"]
     alert = f"{answer['check']}{_group(answer['group'])}"
     lines = [
@@ -196,24 +222,6 @@ def delivery_line(row: dict) -> str:
     return line
 
 
-def _row(row: dict) -> str:
-    """A fact of an episode as a line of its chronology.
-
-    A removal is in an episode only as the effect of the config right above
-    it (ShardView.apply's `_removed` puts the two together, in the audit's order), so
-    it reads as that step's indented sub-line, closing the alert under the
-    step's `from`, rather than as a row of an old identity after the change.
-    Options were moving it above the config (out of the audit's order, which
-    is the truth), a row of its own (one step read as two, the second under
-    the old identity after the change), or the sub-line (this). It keeps its
-    kind, so the JSON row it shows is named; it has no time of its own."""
-    if "change" in row:
-        return changed_line(row)
-    if row["kind"] == "check_removed":
-        return f"      closed the alert under {row['identity']} (check_removed)"
-    return _fact_line(row)
-
-
 def changed_line(row: dict) -> str:
     """A config that moved the episode to another identity, or removed it: a step
     of the chronology, with what changed (or which definition isn't known),
@@ -238,12 +246,6 @@ def changed_line(row: dict) -> str:
     elif change["note"] is not None:
         line += "  " + change["note"]
     return line
-
-
-def _fact_line(row: dict) -> str:
-    rest = " ".join(f"{key}={_inline(value)}" for key, value in row.items() if key not in _HEADER)
-    head = f"  LSN {row['lsn']}  {row['kind']} ({row['role']})  {_time(row['at'], row['clock'])}"
-    return f"{head}  {rest}" if rest else head
 
 
 def _decision(side: dict) -> str:
