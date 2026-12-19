@@ -231,7 +231,7 @@ class DecisionLedger:
         overwritten here, unchecked."""
         self._open = sample, {i: list(d) for i, d in decided.items()}
 
-    def _opened(self) -> tuple[Recorded[SampleAppended], dict[str, list[Decision]]]:
+    def _open_sample(self) -> tuple[Recorded[SampleAppended], dict[str, list[Decision]]]:
         """The open sample and what it expects; ValueError with none open: a
         recorded decision is always its sample's, which `applied` opened."""
         if self._open is None:
@@ -242,7 +242,7 @@ class DecisionLedger:
         """A recorded decision of the open sample, against the next one its
         identity decided again; None when they are equal or it is not compared."""
         identity = f"{entry.event.check}@{entry.event.version}"
-        sample, expected_by = self._opened()
+        sample, expected_by = self._open_sample()
         expected = expected_by.get(identity)
         if expected is None:
             return None
@@ -282,7 +282,7 @@ class DecisionLedger:
         """The audit's entry for a recorded decision of the open sample: at the
         sample's LSN (its SOURCE_LSN, `entry.cause`), with the sample, as the
         audit names a decision's cause; `labels` the sample's series'."""
-        recorded, _ = self._opened()
+        recorded, _ = self._open_sample()
         if entry.cause != recorded.lsn:
             raise ValueError("a decision of another sample than the open one")
         sample = recorded.event.sample
