@@ -271,6 +271,87 @@ def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]])
         ]
         return found[-1] if found else 0
 
+    # The edge's and the layout's values are passed: the loops below rebind
+    # them per diagram; `check` and `spec` are read, never rebound.
+    def _svg(ident, name, folded, shown, cut, edge, after, phone) -> str:
+        """One diagram: the stream of `shown` columns of `folded` (an elided marble
+        after the HEAD-th when `cut`), the operator, the three rows."""
+        slots = len(shown) + (1 if cut else 0)
+        operator = " · ".join(spec)
+        # The wide one as wide as its columns, or its operator's text (16 + its
+        # characters at 0.6 em, the page's monospace, + 8), drawn so FONT is the
+        # page's 13 px: stretched to its container, it drew 26 to 30 px text. A
+        # phone's at least WIDTH, stretched to 343 px: its text 11 px.
+        stream_width = LABELS + slots * SLOT + 8
+        text = math.ceil(24 + len(operator) * FONT * 0.6)
+        width = max(stream_width, WIDTH) if phone else max(stream_width, text)
+        size = "100%" if phone else px(width * PAGE_TEXT / FONT)
+        x_of = {}
+        slot = 0
+        for k, i in enumerate(shown):
+            slot += 1 if cut and k == HEAD else 0
+            x_of[i] = LABELS + slot * SLOT + SLOT / 2
+            slot += 1
+        phone_attr = ' data-phone=""' if phone else ""
+        parts = [
+            f'<svg class="marbles" id="{ident}" data-edge="{name}"{phone_attr}'
+            f' data-check="{esc(", ".join(spec))}" viewBox="0 0 {width} {HEIGHT}"'
+            f' width="{size}" role="img" aria-labelledby="{ident}-title" font-size="{FONT}">',
+            f'<title id="{ident}-title">{"opening" if name == "open" else "resolving"},'
+            f" sample by sample: {esc(' · '.join(spec))}</title>",
+            f'<rect width="{width}" height="{HEIGHT}" fill="{PANEL}"/>',
+            f'<rect class="edge" x="{px(x_of[edge] - SLOT / 2)}" y="24" width="{SLOT}"'
+            f' height="{HEIGHT - 24}" fill="{BACKGROUND}"/>',
+        ]
+        for row in ("value", "count", "phase", "notify"):
+            parts.append(
+                f'<text class="row" x="4" y="{ROWS_Y[row] + 6}" fill="{MUTED}">{row}</text>'
+            )
+        parts += _stream(folded, shown, x_of, width)
+        parts.append(
+            f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{width - 16}"'
+            f' height="34" fill="{BACKGROUND}" stroke="{MUTED}"/>'
+            f'<text x="16" y="{ROWS_Y["box"] + 23}" fill="{TEXT}">{esc(operator)}</text>'
+            f'<text class="edge-label" x="{px(x_of[edge])}" y="{ROWS_Y["edge"] + 6}"'
+            f' fill="{TEXT}" text-anchor="middle">{after}</text>'
+        )
+        for k, i in enumerate(shown):
+            parts += _elided(cut, x_of[i] - SLOT, k) if cut and k == HEAD else []
+            parts.append(_marks(folded[i], k, x_of[i]))
+        parts.append("</svg>")
+        return "".join(parts)
+
+    def _stream(folded, shown, x_of, width: int) -> list[str]:
+        """The input stream's line, broken between two neighbouring samples further
+        apart than the check's `max_gap`: there the machine forgot its window
+        (facts/domain/checks/check.py), and a line drawn through would say the
+        samples ran on. Neighbours with an elided stretch between them are not
+        a gap: the elided marble says what lies there."""
+        gap = check.max_gap
+        breaks = [
+            k
+            for k, (i, j) in enumerate(zip(shown, shown[1:], strict=False))
+            if gap is not None and j == i + 1 and folded[j]["t"] - folded[i]["t"] > gap
+        ]
+        starts = [LABELS] + [x_of[shown[k + 1]] - SLOT * 0.35 for k in breaks]
+        ends = [x_of[shown[k]] + SLOT * 0.35 for k in breaks] + [width - 8]
+        y = ROWS_Y["stream"]
+        return [
+            f'<line class="stream" x1="{px(a)}" y1="{y}" x2="{px(b)}" y2="{y}" stroke="{MUTED}"/>'
+            for a, b in zip(starts, ends, strict=True)
+        ]
+
+    def _elided(cut: int, x: float, step: int) -> list[str]:
+        """The marble that stands for the `cut` samples the diagram skips: revealed
+        with the column after it."""
+        return [
+            f'<g class="elided" data-elided="{cut}" data-step="{step}"><title>{cut} samples'
+            " not shown</title>"
+            f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{PANEL}" stroke="{MUTED}"/>'
+            f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{MUTED}" text-anchor="middle">'
+            f"…{cut}</text></g>"
+        ]
+
     opened, closed = evidence["opened"], evidence["closed"]
     definition = evidence["definitions"].get(opened["identity"], {}).get("definition")
     check = machine(definition)
@@ -327,7 +408,7 @@ def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]])
                 f'<figure class="marble {"narrow" if phone else "wide"}"><figcaption>'
                 f'<span>{said}</span><button type="button" data-replay=""'
                 f' aria-controls="{ident}">{icon("play")}replay</button></figcaption>'
-                f"{_svg(ident, name, check, columns, shown, cut, edge, after, spec, phone)}"
+                f"{_svg(ident, name, columns, shown, cut, edge, after, phone)}"
                 f"{legend([columns[i]['phase'] for i in shown])}</figure>"
             )
         drawn.append(f'<div class="column">{"".join(figures)}</div>')
@@ -356,86 +437,6 @@ ROWS_Y = {
     "notify": 244,
 }
 HEIGHT = 258
-
-
-def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> str:
-    """One diagram: the stream of `shown` columns of `folded` (an elided marble
-    after the HEAD-th when `cut`), the operator, the three rows."""
-    slots = len(shown) + (1 if cut else 0)
-    operator = " · ".join(spec)
-    # The wide one as wide as its columns, or its operator's text (16 + its
-    # characters at 0.6 em, the page's monospace, + 8), drawn so FONT is the
-    # page's 13 px: stretched to its container, it drew 26 to 30 px text. A
-    # phone's at least WIDTH, stretched to 343 px: its text 11 px.
-    stream_width = LABELS + slots * SLOT + 8
-    text = math.ceil(24 + len(operator) * FONT * 0.6)
-    width = max(stream_width, WIDTH) if phone else max(stream_width, text)
-    size = "100%" if phone else px(width * PAGE_TEXT / FONT)
-    x_of = {}
-    slot = 0
-    for k, i in enumerate(shown):
-        slot += 1 if cut and k == HEAD else 0
-        x_of[i] = LABELS + slot * SLOT + SLOT / 2
-        slot += 1
-    phone_attr = ' data-phone=""' if phone else ""
-    parts = [
-        f'<svg class="marbles" id="{ident}" data-edge="{name}"{phone_attr}'
-        f' data-check="{esc(", ".join(spec))}" viewBox="0 0 {width} {HEIGHT}"'
-        f' width="{size}" role="img" aria-labelledby="{ident}-title" font-size="{FONT}">',
-        f'<title id="{ident}-title">{"opening" if name == "open" else "resolving"},'
-        f" sample by sample: {esc(' · '.join(spec))}</title>",
-        f'<rect width="{width}" height="{HEIGHT}" fill="{PANEL}"/>',
-        f'<rect class="edge" x="{px(x_of[edge] - SLOT / 2)}" y="24" width="{SLOT}"'
-        f' height="{HEIGHT - 24}" fill="{BACKGROUND}"/>',
-    ]
-    for row in ("value", "count", "phase", "notify"):
-        parts.append(f'<text class="row" x="4" y="{ROWS_Y[row] + 6}" fill="{MUTED}">{row}</text>')
-    parts += _stream(check, folded, shown, x_of, width)
-    parts.append(
-        f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{width - 16}"'
-        f' height="34" fill="{BACKGROUND}" stroke="{MUTED}"/>'
-        f'<text x="16" y="{ROWS_Y["box"] + 23}" fill="{TEXT}">{esc(operator)}</text>'
-        f'<text class="edge-label" x="{px(x_of[edge])}" y="{ROWS_Y["edge"] + 6}"'
-        f' fill="{TEXT}" text-anchor="middle">{after}</text>'
-    )
-    for k, i in enumerate(shown):
-        parts += _elided(cut, x_of[i] - SLOT, k) if cut and k == HEAD else []
-        parts.append(_marks(folded[i], k, x_of[i]))
-    parts.append("</svg>")
-    return "".join(parts)
-
-
-def _stream(check: Check, folded, shown, x_of, width: int) -> list[str]:
-    """The input stream's line, broken between two neighbouring samples further
-    apart than the check's `max_gap`: there the machine forgot its window
-    (facts/domain/checks/check.py), and a line drawn through would say the
-    samples ran on. Neighbours with an elided stretch between them are not
-    a gap: the elided marble says what lies there."""
-    gap = check.max_gap
-    breaks = [
-        k
-        for k, (i, j) in enumerate(zip(shown, shown[1:], strict=False))
-        if gap is not None and j == i + 1 and folded[j]["t"] - folded[i]["t"] > gap
-    ]
-    starts = [LABELS] + [x_of[shown[k + 1]] - SLOT * 0.35 for k in breaks]
-    ends = [x_of[shown[k]] + SLOT * 0.35 for k in breaks] + [width - 8]
-    y = ROWS_Y["stream"]
-    return [
-        f'<line class="stream" x1="{px(a)}" y1="{y}" x2="{px(b)}" y2="{y}" stroke="{MUTED}"/>'
-        for a, b in zip(starts, ends, strict=True)
-    ]
-
-
-def _elided(cut: int, x: float, step: int) -> list[str]:
-    """The marble that stands for the `cut` samples the diagram skips: revealed
-    with the column after it."""
-    return [
-        f'<g class="elided" data-elided="{cut}" data-step="{step}"><title>{cut} samples'
-        " not shown</title>"
-        f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{PANEL}" stroke="{MUTED}"/>'
-        f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{MUTED}" text-anchor="middle">'
-        f"…{cut}</text></g>"
-    ]
 
 
 def _marks(column: JSON, step: int, x: float) -> str:
