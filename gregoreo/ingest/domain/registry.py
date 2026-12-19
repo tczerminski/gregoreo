@@ -1,5 +1,6 @@
 import struct
 from collections.abc import Mapping
+from typing import Literal
 
 from gregoreo.facts.domain.events import (
     DomainEvent,
@@ -256,10 +257,10 @@ class SeriesRegistry:
                     self._postings.setdefault(pair, {})[series_id] = None
                 self._next_id = max(self._next_id, series_id + 1)
             case SampleAppended(series_id, sample):
-                series = self._by_id.get(series_id)
-                if series is None:
+                known = self._by_id.get(series_id)
+                if known is None:
                     raise UnknownSeries(f"sample for undefined series {series_id}")
-                series.append(sample, lsn)
+                known.append(sample, lsn)
                 self._last[series_id] = sample.timestamp
             case RetentionForced(_, end, _, _):
                 # Every held sample written below `end` goes with the deleted
@@ -285,6 +286,8 @@ class SeriesRegistry:
                             # A pair no series has is not kept: churn (pods that
                             # come and go) would grow the index without bound.
                             del self._postings[pair]
+            case _:
+                pass  # deliveries, configs, HA and problem facts hold no series
 
 
 class RecordBatch:
@@ -315,7 +318,11 @@ class RecordBatch:
         # searches every retained one (see `record`).
         self._values: dict[tuple[SeriesId, int], float] = {}
         self._next_id: int | None = None
-        self._undo: tuple | None = None
+        self._undo: (
+            tuple[Literal["sample"], SeriesId, int | None, int]
+            | tuple[Literal["new"], Labels, SeriesId, int]
+            | None
+        ) = None
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
         # Bounds first, before a new series is defined for a sample refused.

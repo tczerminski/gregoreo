@@ -16,7 +16,7 @@ The store keeps the wiring; what a decision is in the audit (`fact`,
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol, TypeGuard, TypeIs
 
 from gregoreo.facts.domain import (
     Labels,
@@ -81,21 +81,30 @@ class Deciding:
         # `checks`' (a route holds plain projections too).
         self._checks, self._ids, self._applied = checks, ids, applied
         self._routes = routes
-        self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
+        self._batches: dict[int, CheckBatch[Any]] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
         self._silent: set[int] = set()
         self._raised: dict[SampleAppended, list[tuple[DecidingProjection, Exception]]] = {}
         # The last unit's definition, sample and the batches that decided it: undo's.
-        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = None
+        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch[Any]]] | None = (
+            None
+        )
 
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
         """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
         SampleAppended]`, `labels` its series' as stored), in canonical order."""
 
-        def _decides(projection: Projection) -> bool:
-            return id(projection) in self._ids and projection.identity in self._applied  # type: ignore[attr-defined]
+        def _decides(projection: Projection) -> TypeGuard[DecidingProjection]:
+            # The isinstance holds whenever the id does (`ids` are the
+            # checks'): it is what tells the type checker so. O(1), as the
+            # id test is: a sample's work still grows only with its route.
+            return (
+                id(projection) in self._ids
+                and isinstance(projection, DecidingProjection)
+                and projection.identity in self._applied
+            )
 
-        def _batch(check: DecidingProjection) -> CheckBatch:
+        def _batch(check: DecidingProjection) -> CheckBatch[Any]:
             if (batch := self._batches.get(id(check))) is None:
                 batch = self._batches[id(check)] = check.batch()
             return batch
@@ -129,6 +138,8 @@ class Deciding:
                             continue
                         undo.append(batch)
                         by_identity.append((check.identity, decisions))
+                case _:
+                    pass  # an HA leader change: decided by the store, not a check
         self._last = (defined, appended, undo)
         return [d for _, decisions in sorted(by_identity, key=lambda p: p[0]) for d in decisions]
 
@@ -279,6 +290,14 @@ class Stopped(Protocol):
     def error(self) -> ErrorValue: ...
 
 
+def is_decision(
+    entry: Recorded,
+) -> TypeIs[Recorded[SeriesPhaseChanged] | Recorded[AlertChanged]]:
+    """Whether `entry` records a decision: `holds` (facts.domain.events) for
+    either kind of one, which the type checker then knows `inert` takes."""
+    return isinstance(entry.event, SeriesPhaseChanged | AlertChanged)
+
+
 def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
     """Whether a recorded decision is inert (docs/adr/0049): its check was
     quarantined before the sample that caused it, or at that sample for any
@@ -406,7 +425,7 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
     decided, not what this process decided again. A drop's closing goes with
     its drop, for the reason and the note."""
 
-    def _audit_key(audited: Audited) -> tuple:
+    def _audit_key(audited: Audited) -> tuple[object, ...]:
         # By identity as a string, `check@version`, as the scanner ranks and as
         # the WAL orders a sample's decisions (decision_codec.CanonicalOrder).
         match event := audited.event:
@@ -418,7 +437,8 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
                 return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 0, series.pairs)
             case AlertTransition() | AlertChanged():
                 return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 1, event.group.pairs)
-        return (audited.lsn, 0)
+            case _:
+                return (audited.lsn, 0)
 
     drops = {a.lsn: a.event for a in facts if isinstance(a.event, SeriesDropped)}
     derived = [

@@ -357,7 +357,14 @@ _PARSERS: dict[str, Callable[[object, str, Path], object]] = {
 _RENAMED_KEYS = {"for_duration": "debounce", "resolve_for": "resolve_debounce"}
 
 # type -> (constructor, required parameters, optional ones), each with its type test.
-_CHECK_TYPES: dict[str, tuple[Callable[..., DecidingProjection], dict, dict]] = {
+_CHECK_TYPES: dict[
+    str,
+    tuple[
+        Callable[..., DecidingProjection],
+        dict[str, Callable[[object], bool]],
+        dict[str, Callable[[object], bool]],
+    ],
+] = {
     "threshold": (
         _parse_check,
         {"threshold": _is_number},

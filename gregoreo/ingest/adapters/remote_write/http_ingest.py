@@ -43,6 +43,7 @@ refused. So the same labels make the same series whichever way they came.
 
 import logging
 import re
+import socket
 import socketserver
 import sys
 import threading
@@ -52,6 +53,7 @@ from compression import zstd
 from dataclasses import replace
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from typing import ClassVar, override
 from urllib.parse import parse_qs
 
 from gregoreo.ingest.adapters.remote_write import remote_write, snappy
@@ -59,7 +61,7 @@ from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.adapters.remote_write.status import CONTENT_TYPE as STATUS_CONTENT_TYPE
 from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.store import BatchResult
+from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.infrastructure.compactor import Compactor
 from gregoreo.ingest.infrastructure.writer import (
     MAX_QUEUE,
@@ -362,8 +364,9 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
             raise Refused(
                 400, f"zstd frame needs dictionary {info.dictionary_id}, gregoreo has none"
             )
-        # None: the frame does not declare its size.
-        if info.decompressed_size is not None and info.decompressed_size > limit:
+        # None: the frame does not declare its size. The stubs type it int,
+        # wrongly (a streamed frame gives None), so `or 0` tests it here.
+        if (info.decompressed_size or 0) > limit:
             raise Refused(
                 413, f"zstd frame declares {info.decompressed_size} bytes, limit is {limit}"
             )
@@ -502,7 +505,7 @@ def handler(
     parser = TextParser()
 
     class Handler(BaseHTTPRequestHandler):
-        timeout = request_timeout
+        timeout: ClassVar[float | None] = request_timeout
 
         def do_GET(self) -> None:  # noqa: N802 (http.server's name)
             # The query is ignored, not part of the path: `/status?x=1` is /status
@@ -620,7 +623,8 @@ def handler(
             if body and self.command != "HEAD":
                 self.wfile.write(body)
 
-        def log_message(self, *args) -> None:
+        @override
+        def log_message(self, *args: object) -> None:
             pass
 
     return Handler
@@ -654,7 +658,10 @@ class _Server(ThreadingHTTPServer):
         self._handlers_lock = threading.Lock()
         super().__init__(address, handler_class)
 
-    def process_request_thread(self, request, client_address) -> None:
+    @override
+    def process_request_thread(
+        self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
+    ) -> None:
         with self._handlers_lock:
             self._handlers.add(threading.current_thread())
         try:
@@ -663,6 +670,7 @@ class _Server(ThreadingHTTPServer):
             with self._handlers_lock:
                 self._handlers.discard(threading.current_thread())
 
+    @override
     def server_close(self) -> None:
         """Stop listening, then wait for the handlers, at most `close_timeout` in all."""
         super().server_close()
@@ -672,7 +680,10 @@ class _Server(ThreadingHTTPServer):
         for thread in handlers:
             thread.join(max(0.0, deadline - time.monotonic()))
 
-    def handle_error(self, request, client_address) -> None:
+    @override
+    def handle_error(
+        self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
+    ) -> None:
         # A client that went away (a reset, a broken pipe) or went silent (the
         # request timeout) is not gregoreo's error, and happens every day: one
         # line, not a traceback per disconnect. Anything else is a bug, and
@@ -683,6 +694,7 @@ class _Server(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    @override
     def server_bind(self) -> None:
         # HTTPServer.server_bind resolves the host's FQDN (reverse DNS) only to
         # fill server_name, which nothing here reads. That lookup can take

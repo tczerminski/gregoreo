@@ -422,7 +422,9 @@ class Compactor:
             executor.shutdown(wait=False, cancel_futures=True)
 
 
-def disk_compactor(store: TimeSeriesStore, data: str | os.PathLike) -> Callable[[Post], Compactor]:
+def disk_compactor(
+    store: TimeSeriesStore, data: str | os.PathLike[str]
+) -> Callable[[Post], Compactor]:
     """`ingest`'s Compactor for a store on a DiskMedium in `data`, given the writer's post.
 
     The builder reads `<data>/wal/<start>.seg`, the file the medium wrote,
