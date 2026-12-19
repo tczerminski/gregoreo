@@ -268,7 +268,9 @@ def test_the_codec_alone_writes_and_reads_an_entry_without_its_type() -> None:
         pytest.param(_fired(window=Window(1, 2**32)), 25, None, id="count past u32"),
     ],
 )
-def test_what_the_codec_cannot_write_is_refused(event_, back: int, match: str | None) -> None:
+def test_what_the_codec_cannot_write_is_refused(
+    event_: SeriesPhaseChanged | AlertChanged, back: int, match: str | None
+) -> None:
     from gregoreo.facts.infrastructure import decision_codec
 
     with pytest.raises(ValueError, match=match):
@@ -400,7 +402,7 @@ _LABELS = st.dictionaries(st.text(min_size=1, max_size=3), st.text(max_size=3), 
 
 
 @st.composite
-def decisions_of(draw, series: SeriesId) -> list[Any]:
+def decisions_of(draw: st.DrawFn, series: SeriesId) -> list[Any]:
     """A sample's decisions in canonical order: identities ascending, each a
     phase change, then its alert change when the move crosses FIRING."""
     # By `check@version` as one string; a version holds no "@" (a real one
@@ -425,7 +427,7 @@ def decisions_of(draw, series: SeriesId) -> list[Any]:
 
 
 @st.composite
-def units(draw) -> list[list[Any]]:
+def units(draw: st.DrawFn) -> list[list[Any]]:
     """One record's units: [SeriesDefined?, SampleAppended, decisions...] each."""
     out = []
     for _ in range(draw(st.integers(1, 4))):
@@ -561,7 +563,7 @@ _RESOLVING_CANCELLED = phase_entry(frm=P_RESOLVING, to=P_FIRING, count=2)
         ),
     ],
 )
-def test_record_refusals(control, damaged) -> None:
+def test_record_refusals(control: bytes, damaged: bytes) -> None:
     _decoded(control)  # the control decodes: the damage is what is refused
     with pytest.raises(WALCorrupted):
         _decoded(damaged)
@@ -620,7 +622,7 @@ def test_record_refusals(control, damaged) -> None:
         pytest.param(alert_entry(), alert_entry() + b"\x00", id="alert trailing byte"),
     ],
 )
-def test_entry_refusals(control, damaged) -> None:
+def test_entry_refusals(control: bytes, damaged: bytes) -> None:
     from gregoreo.facts.infrastructure.event_log import decode_entry
 
     lsn = BASE + 100

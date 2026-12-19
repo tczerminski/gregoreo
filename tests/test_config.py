@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain import Delivered
-from gregoreo.facts.domain.checks import Check, Duration, Samples
+from gregoreo.facts.domain.checks import Check, Duration, Notification, Samples
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -125,7 +125,9 @@ def test_durations_have_a_unit(tmp_path: Path, text: str, ms: int) -> None:
         '{"segment_size": ' + "1" * 4301 + "}",  # json.dumps can't write it either
     ],
 )
-def test_bad_tenant_file_is_rejected_with_the_file_name(tmp_path: Path, tenant) -> None:
+def test_bad_tenant_file_is_rejected_with_the_file_name(
+    tmp_path: Path, tenant: dict[str, object]
+) -> None:
     write(tmp_path, "tenant.json", tenant)
     with pytest.raises(ValueError, match="tenant.json"):
         load_config(tmp_path)
@@ -171,7 +173,7 @@ def test_each_ha_key_has_its_own_default(tmp_path: Path) -> None:
         ([], r"tenant.json: 'ha' must be an object"),
     ],
 )
-def test_a_bad_ha_section_is_rejected(tmp_path: Path, ha, match: str) -> None:
+def test_a_bad_ha_section_is_rejected(tmp_path: Path, ha: dict[str, object], match: str) -> None:
     write(tmp_path, "tenant.json", {"ha": ha})
     with pytest.raises(ValueError, match=match):
         load_config(tmp_path)
@@ -187,7 +189,7 @@ def test_a_file_that_is_not_a_json_object_is_rejected(tmp_path: Path, text: str)
 GOOD = {"type": "threshold", "name": "cpu", "matcher": {}, "threshold": 0.9}
 
 
-def rejected(tmp_path: Path, check, match: str = "cpu.json") -> None:
+def rejected(tmp_path: Path, check: object, match: str = "cpu.json") -> None:
     write(tmp_path, "checks/cpu.json", check)
     with pytest.raises(ValueError, match=match):
         load_config(tmp_path)
@@ -250,7 +252,7 @@ def test_transitions_and_deliveries_carry_the_version() -> None:
     seen = []
 
     class Notifier:
-        def notify(self, transition):
+        def notify(self, transition: Notification) -> list[Receipt]:
             seen.append(transition)
             return [Receipt("alice", "slack", "#oncall")]
 
@@ -295,7 +297,7 @@ def test_max_gap_is_a_duration_string(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "bad", [True, 3.0, "3", "30 s", "-5s", "5x", 0, "0s", "1m30s", None, 2**32, f"{2**63}ms"]
 )
-def test_near_miss_debounce_values_are_refused(tmp_path: Path, key: str, bad) -> None:
+def test_near_miss_debounce_values_are_refused(tmp_path: Path, key: str, bad: object) -> None:
     rejected(tmp_path, GOOD | {key: bad}, match=rf"cpu\.json.*{key}")
 
 

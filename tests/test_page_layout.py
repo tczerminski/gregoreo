@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from gregoreo.query.application.evidence import EvidenceAnswer
 from tests.board_tools import Node, css_blocks, font_sizes, one, tree
 from tests.test_status_board import (
     CSS,
@@ -327,7 +328,7 @@ def test_an_alert_page_sets_its_marble_diagrams_side_by_side_under_a_full_width_
 # The flow: as many columns as fit, one on a phone.
 
 
-def _containers(board) -> list[tuple[str, Node]]:  # noqa: F811
+def _containers(board: Board) -> list[tuple[str, Node]]:  # noqa: F811
     """Every group and every row of cards on the three pages."""
     return [
         (kind, node)
@@ -398,7 +399,7 @@ MAX_HEIGHT = 400
 """The tallest a wide chart or strip may be drawn, CSS px."""
 
 
-def _wide_pictures(board) -> list[tuple[str, Node]]:  # noqa: F811
+def _wide_pictures(board: Board) -> list[tuple[str, Node]]:  # noqa: F811
     """Each alert page's wide chart and wide strip (inside `.wide`)."""
     return [
         (f"{alert['check']} {kind}", svg)
@@ -629,7 +630,7 @@ def test_a_check_page_is_headed_status_then_the_check(board: Board) -> None:  # 
         _heading_crumb(page, items, name)
 
 
-def _alert_path(alert) -> tuple[list[Node], list[tuple[str, str | None, bool]]]:
+def _alert_path(alert: Board.Alert) -> tuple[list[Node], list[tuple[str, str | None, bool]]]:
     """An alert page's crumbs: status and the check as links (the board, the
     check's page), and last the current page, the page's one h1, with the
     opening's time (a `<time>` of its moment) and the state's badges."""
@@ -703,7 +704,7 @@ def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[Board.Alert]:
 
 
 def test_a_one_group_checks_alert_page_is_headed_status_the_check_then_the_episode(
-    one_group: list[dict[str, Any]],
+    one_group: list[Board.Alert],
 ) -> None:
     """A check that groups nothing has one group, and its crumb,
     "(one group)", took a whole phone line to say nothing. Its alert page's
@@ -1088,7 +1089,7 @@ def _reduced(heads: list[str]) -> bool:
     return any("prefers-reduced-motion" in h and "reduce" in h for h in heads)
 
 
-def _anchor_targets(board) -> list[tuple[str, Node]]:  # noqa: F811
+def _anchor_targets(board: Board) -> list[tuple[str, Node]]:  # noqa: F811
     """Every element an `<a href="…#id">` of a page of the board lands on,
     with the link that names it."""
     from tests.test_status_board import resolve
@@ -1178,7 +1179,10 @@ def test_an_alert_pages_strip_has_no_legend(board: Board) -> None:  # noqa: F811
     title on the page does."""
 
     def outside_marbles(found: list[Node]) -> list[Node]:
-        marble = lambda n: n.tag == "figure" and "marble" in n.classes()  # noqa: E731
+
+        def marble(n: Node) -> bool:
+            return n.tag == "figure" and "marble" in n.classes()
+
         return [n for n in found if not marble(n) and not n.inside(marble)]
 
     for alert in board.alerts:
@@ -1196,7 +1200,7 @@ timeline holds the shard's), and the hook `#episode-timeline` keeps it;
 on the episode's own page "episode" says nothing the page does not."""
 
 
-def _alert_pages(board, tmp_path: Path) -> list[tuple[dict[str, Any], str]]:  # noqa: F811
+def _alert_pages(board: Board, tmp_path: Path) -> list[tuple[EvidenceAnswer, str]]:  # noqa: F811
     """Each alert page of the board, and one whose version changed inside
     the episode (hot at 0.9 opens it, hot at 0.8 takes over), with its
     evidence."""
@@ -1266,14 +1270,14 @@ def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(
         changes = [
             f["lsn"]
             for f in e["facts"]
-            if f["kind"] == "config_applied"
-            and f.get("change") is not None
-            and f["change"]["from"] != f["change"]["to"]
+            # Only an episode's config row has a change: the key tells it apart.
+            if "change" in f and f["change"]["from"] != f["change"]["to"]
         ]
         changed += bool(changes)
         for version in versions:
             entry = e["definitions"][version.attrs["data-identity"]]
             if entry["definition"] is None:
+                assert entry["note"] is not None
                 assert entry["note"] in version.text(), (what, version.text())
             else:
                 pre = one(version.tagged("pre"), "pre")

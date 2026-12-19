@@ -19,6 +19,7 @@ Expected values come from the boards and entries built here.
 import contextlib
 import re
 import urllib.parse
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, override
 
@@ -30,6 +31,7 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
+from gregoreo.ingest.application import Notifier
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
 from gregoreo.query.application import fragments
@@ -225,7 +227,7 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
 
 
 @contextlib.contextmanager
-def _walked(data):
+def _walked(data: Path) -> Iterator[LiveShard]:
     """The live shard over `data`, caught up."""
     with open_live_shard(data, None) as live:
         while live.tick():
@@ -233,7 +235,7 @@ def _walked(data):
         yield live
 
 
-def _banner_links(live) -> list[str]:
+def _banner_links(live: LiveShard) -> list[str]:
     status = tree(answered(live, "GET", "/").body.decode())
     return [
         a.attrs["href"]
@@ -241,7 +243,7 @@ def _banner_links(live) -> list[str]:
     ]
 
 
-def _lands(live, href: str) -> bool:
+def _lands(live: LiveShard, href: str) -> bool:
     """Whether `href`, followed from the status page as a browser does (its
     path and its query asked, its fragment looked for in the answer),
     reaches an element of the page it names."""
@@ -313,7 +315,7 @@ def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_
         assert not dangling, f"no element at {dangling} on the page each names"
 
 
-def _drop_many(data, notifier, count: int, start: int = 0) -> None:
+def _drop_many(data: Path, notifier: Notifier, count: int, start: int = 0) -> None:
     """`count` series written and dropped: each drop a timeline fact."""
     with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
         for i in range(start, start + count):
@@ -434,7 +436,7 @@ def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_liste
         assert _lands(live, href), href
 
 
-def _card_links(live, alert: str) -> list[tuple[str, str]]:
+def _card_links(live: LiveShard, alert: str) -> list[tuple[str, str]]:
     """Each link of an alert page's cards: (its card, its href as written)."""
     reply = answered(live, "GET", alert)
     assert reply.status == 200, alert

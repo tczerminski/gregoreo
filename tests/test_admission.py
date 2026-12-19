@@ -74,7 +74,7 @@ def _admit(
     registry: SeriesRegistry | None = None,
     leaders: HALeaders | None = None,
     oldest: int | None = None,
-    newest=None,
+    newest: int | None = None,
 ) -> Admitted:
     from gregoreo.ingest.application.admission import admit
 
@@ -83,15 +83,15 @@ def _admit(
     return admit(samples, registry.batch(oldest, newest), leaders.batch(), TenantLog.encode)
 
 
-def _accepted(admitted) -> list[tuple[int, list[Any]]]:
+def _accepted(admitted: Admitted) -> list[tuple[int, list[Any]]]:
     return [(index, events) for index, events, _ in admitted.accepted]
 
 
-def _refused(admitted) -> list[tuple[int, type, str]]:
+def _refused(admitted: Admitted) -> list[tuple[int, type, str]]:
     return [(i, type(e), str(e)) for i, e in admitted.rejected]
 
 
-def _outcomes(admitted) -> tuple[list[Any], list[Any], list[Any], int]:
+def _outcomes(admitted: Admitted) -> tuple[list[Any], list[Any], list[Any], int]:
     """Everything `Admitted` says besides the accepted samples and their encodings."""
     return (
         [(i, type(e)) for i, e in admitted.rejected],
@@ -101,7 +101,7 @@ def _outcomes(admitted) -> tuple[list[Any], list[Any], list[Any], int]:
     )
 
 
-def _encoded_as_the_log_encodes(admitted) -> None:
+def _encoded_as_the_log_encodes(admitted: Admitted) -> None:
     """One encoding per accepted sample, in order, each the log's own of its events."""
     assert list(admitted.encoded) == [TenantLog.encode(e) for _, e, _ in admitted.accepted]
 
