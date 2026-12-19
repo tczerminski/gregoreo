@@ -410,55 +410,6 @@ def _oob(fragment: str) -> str:
 _RUN_KIND = {DeliveryFailingEntry: "delivery_failing", DeliveryRestoredEntry: "delivery_restored"}
 
 
-def _shape(entries: Sequence[AuditEntry]) -> list[tuple[bool, tuple[int, ...]]]:
-    """The blocks a list of timeline entries renders as: (collapsed, LSNs)."""
-    kinds = [_RUN_KIND.get(type(entry), "other") for entry in entries]
-    return [
-        (end - start > 1, tuple(entry.lsn for entry in entries[start:end]))
-        for start, end in blocks(kinds)
-    ]
-
-
-def _timeline_delta(view: ShardView, new: list[str]) -> list[str]:
-    """The new rows prepended, and the rows they push past PAGE_ROWS deleted, so
-    the live list stays the newest PAGE_ROWS: the client holds exactly those
-    (the page's first render, each delta since), so which rows fall out is
-    known here, by id. Pages a reader loaded (#timeline-older) go with them:
-    once rows fall out between them and the list, they no longer join it,
-    and the button starts again below the list. Options were letting the
-    list grow (a page left open for a week holds every fact of the week) or
-    a client script trimming it (our own JS, for a count the server knows).
-
-    A collapsed run is one block of rows, so a prepend that joins a run, or a
-    trim that cuts one, would leave the page grouped otherwise than a fresh
-    render groups it. When the blocks the patch would give differ from a
-    fresh render's (compared by LSN, no HTML rendered), the whole list is
-    sent instead. Options were a run's rows kept flat in the live list
-    (the run collapsed only on a reload: the live page and the reloaded one
-    tell a flapping notifier differently) or this: the common delta stays a
-    prepend, and the rare one is a list of PAGE_ROWS rows.
-    """
-    entries = view.timeline(None, PAGE_ROWS + len(new))
-    kept = {entry.lsn for entry in entries[:PAGE_ROWS]}
-    patched = _shape(entries[: len(new)]) + [
-        block for block in _shape(entries[len(new) :]) if block[0] or block[1][0] in kept
-    ]
-    if len(new) >= PAGE_ROWS or patched != _shape(entries[:PAGE_ROWS]):
-        return [_oob(timeline_section(timeline(view, None, PAGE_ROWS)))]
-    parts = [f'<ol hx-swap-oob="afterbegin:#timeline-rows">{"".join(new)}</ol>']
-    gone = entries[PAGE_ROWS:]
-    if gone:
-        # Each by the id it was drawn with (`fact_id`): its LSN and its place.
-        places = view.timeline_positions(None, PAGE_ROWS + len(new))[PAGE_ROWS:]
-        parts += [
-            f'<li hx-swap-oob="delete" id="{fact_id(entry.lsn, index)}"></li>'
-            for entry, (_, index) in zip(gone, places, strict=True)
-        ]
-        parts.append('<ol hx-swap-oob="true" id="timeline-older" class="facts"></ol>')
-        parts.append(_oob(more_button(entries[PAGE_ROWS - 1].lsn)))
-    return parts
-
-
 def delta_fragments(
     view: ShardView,
     rows: Sequence[tuple[tuple[int, int], AuditEntry]],
@@ -485,6 +436,53 @@ def delta_fragments(
             _oob(problem_count(model["shard"])),
             _oob(checks_section(model["checks"])),
             _oob(open_alerts(model["alerts"], model["newest"])),
+        ]
+
+    def _timeline_delta() -> list[str]:
+        """The new rows prepended, and the rows they push past PAGE_ROWS deleted, so
+        the live list stays the newest PAGE_ROWS: the client holds exactly those
+        (the page's first render, each delta since), so which rows fall out is
+        known here, by id. Pages a reader loaded (#timeline-older) go with them:
+        once rows fall out between them and the list, they no longer join it,
+        and the button starts again below the list. Options were letting the
+        list grow (a page left open for a week holds every fact of the week) or
+        a client script trimming it (our own JS, for a count the server knows).
+
+        A collapsed run is one block of rows, so a prepend that joins a run, or a
+        trim that cuts one, would leave the page grouped otherwise than a fresh
+        render groups it. When the blocks the patch would give differ from a
+        fresh render's (compared by LSN, no HTML rendered), the whole list is
+        sent instead. Options were a run's rows kept flat in the live list
+        (the run collapsed only on a reload: the live page and the reloaded one
+        tell a flapping notifier differently) or this: the common delta stays a
+        prepend, and the rare one is a list of PAGE_ROWS rows.
+        """
+        entries = view.timeline(None, PAGE_ROWS + len(new))
+        kept = {entry.lsn for entry in entries[:PAGE_ROWS]}
+        patched = _shape(entries[: len(new)]) + [
+            block for block in _shape(entries[len(new) :]) if block[0] or block[1][0] in kept
+        ]
+        if len(new) >= PAGE_ROWS or patched != _shape(entries[:PAGE_ROWS]):
+            return [_oob(timeline_section(timeline(view, None, PAGE_ROWS)))]
+        patch = [f'<ol hx-swap-oob="afterbegin:#timeline-rows">{"".join(new)}</ol>']
+        gone = entries[PAGE_ROWS:]
+        if gone:
+            # Each by the id it was drawn with (`fact_id`): its LSN and its place.
+            places = view.timeline_positions(None, PAGE_ROWS + len(new))[PAGE_ROWS:]
+            patch += [
+                f'<li hx-swap-oob="delete" id="{fact_id(entry.lsn, index)}"></li>'
+                for entry, (_, index) in zip(gone, places, strict=True)
+            ]
+            patch.append('<ol hx-swap-oob="true" id="timeline-older" class="facts"></ol>')
+            patch.append(_oob(more_button(entries[PAGE_ROWS - 1].lsn)))
+        return patch
+
+    def _shape(entries: Sequence[AuditEntry]) -> list[tuple[bool, tuple[int, ...]]]:
+        """The blocks a list of timeline entries renders as: (collapsed, LSNs)."""
+        kinds = [_RUN_KIND.get(type(entry), "other") for entry in entries]
+        return [
+            (end - start > 1, tuple(entry.lsn for entry in entries[start:end]))
+            for start, end in blocks(kinds)
         ]
 
     def _fact_episodes(entry: AuditEntry) -> list[tuple[str, Labels | None]]:
@@ -523,14 +521,14 @@ def delta_fragments(
     ]
     # New timeline rows while a problem is open re-render the banners too:
     # they can push a failing delivery's row off the live list, and its
-    # banner then links to the timeline's own page (board.py, `_fact_place`).
-    # Options were the trim telling when it cuts that very row (the trim
-    # would have to know the problems) or this: a board render per timeline
-    # fact during a problem, a rare pair.
+    # banner then links to the timeline's own page (board.py, `board_model`'s
+    # `_fact_place`). Options were the trim telling when it cuts that very
+    # row (the trim would have to know the problems) or this: a board render
+    # per timeline fact during a problem, a rare pair.
     if any(isinstance(entry, _BOARD) for _, entry in rows) or (new and view.problems()):
         parts += _board()
     if new:
-        parts += _timeline_delta(view, new)
+        parts += _timeline_delta()
     # Each fact's episode (its check, and its group key when it is one
     # episode's), named for an open episode's page (alert_page.py, its newer facts
     # indicator), which listens to this stream with no board to patch. A

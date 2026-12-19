@@ -382,8 +382,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   check's page for every host's fact. The position is taken before the
   evidence is read, so a fact in between is sent again (one reload too
   many) rather than lost (a stale page with no sign).
-- **Where:** `_fact_episodes` and `_fact_marker` in
-  `gregoreo/query/application/fragments.py`, `_episode_page` in
+- **Where:** `delta_fragments`'s `_fact_episodes` and `_fact_marker` in
+  `gregoreo/query/application/fragments.py`, `respond`'s `_episode_page` in
   `gregoreo/query/adapters/http/query_http.py`, `static/shard.js`.
 
 ### `hx-swap="none"` still runs a message's out-of-band swaps
@@ -446,7 +446,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Why:** a status page with every decision would be a log, not a summary;
   and a page left open for days must not grow without bound.
 - **Where:** `gregoreo/query/application/fragments.py` (`PAGE_ROWS`,
-  `_timeline_delta`, `timeline_page`), `gregoreo/query/adapters/http/static/shard.js`.
+  `delta_fragments`'s `_timeline_delta`, `timeline_page`), `gregoreo/query/adapters/http/static/shard.js`.
 
 ### A firing duration moves only when a sample arrives
 
@@ -465,7 +465,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   those states (explorer part 2); inferred from samples, they would not be
   read from the audit.
 - **Where:** `firing_html` in `gregoreo/query/application/page_parts.py`;
-  `open_alerts` in `gregoreo/query/application/fragments.py`, `_episode` in
+  `open_alerts` in `gregoreo/query/application/fragments.py`, `check_page`'s `_episode` in
   `gregoreo/query/application/pages.py`, `status` in
   `gregoreo/query/application/alert_cards.py`.
 
