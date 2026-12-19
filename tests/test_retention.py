@@ -44,10 +44,11 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import holds
+from tests.stores import FullReplay, KeepingLog, holds
 from tests.test_quarantine import _copy
 
 CPU = {"__name__": "cpu"}
@@ -697,7 +698,7 @@ def test_a_dropped_series_stays_dropped_after_a_restart() -> None:
         s.append(_host("b"), 1000, 1.0)
         clock.now = 1200
         s.append(_host("b"), 1200, 1.0)
-    for log in (TenantLog, snap.FullReplay):
+    for log in (TenantLog, FullReplay):
         with _store(m.crash(), clock, Retention(ttl_ms=100), log=log) as s:
             assert [labels for _, labels, _ in s.latest(CPU)] == [Labels.of(_host("b"))]
 
@@ -974,35 +975,39 @@ class KeepAll(snap.Reference):
     subject's delete does: the store forgets it in both.
     """
 
-    def __init__(self, *args, gone: list[int], **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        # Not `_gone`: TenantLog has its own (a read-only full read's files gone).
-        self._first_kept = gone
+    class Log(KeepingLog):
+        """The TenantLog inside (FullReplay.Log): its listing, deletes and
+        compactions read that log's own state (its files, its open job)."""
 
-    @override
-    def segments(self) -> list[SegmentInfo]:
-        return [s for s in super().segments() if s.start >= self._first_kept[0]]
+        def __init__(self, *args: Any, gone: list[int], **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            # Not `_gone`: TenantLog has its own (a read-only full read's files gone).
+            self._first_kept = gone
 
-    @override
-    def _check_files(self, leftovers: set[int]) -> None:
-        super()._check_files(leftovers | {s for s in self._files if s < self._first_kept[0]})
+        @override
+        def segments(self) -> list[SegmentInfo]:
+            return [s for s in super().segments() if s.start >= self._first_kept[0]]
 
-    @override
-    def delete_segment(self, start: int) -> None:
-        # The segment stays; its memory went with its fact's dispatch
-        # (SeriesRegistry.apply), in the reference's store as in the
-        # subject's, and a replay of either dispatches that fact again.
-        starts = [s.start for s in self.segments()]
-        self._first_kept[0] = max(self._first_kept[0], starts[starts.index(start) + 1])
-        if self._compaction is not None and self._compaction.start == start:
-            self.abort_compaction()
+        @override
+        def _check_files(self, leftovers: set[int]) -> None:
+            super()._check_files(leftovers | {s for s in self._files if s < self._first_kept[0]})
 
-    @override
-    def compactable(self) -> int | None:
-        if self._compaction is not None:
-            return None
-        starts = [s.start for s in self.segments()]
-        return next((s for s in starts[:-2] if s not in self._facts), None)
+        @override
+        def delete_segment(self, start: int) -> None:
+            # The segment stays; its memory went with its fact's dispatch
+            # (SeriesRegistry.apply), in the reference's store as in the
+            # subject's, and a replay of either dispatches that fact again.
+            starts = [s.start for s in self.segments()]
+            self._first_kept[0] = max(self._first_kept[0], starts[starts.index(start) + 1])
+            if self._compaction is not None and self._compaction.start == start:
+                self.abort_compaction()
+
+        @override
+        def compactable(self) -> int | None:
+            if self._compaction is not None:
+                return None
+            starts = [s.start for s in self.segments()]
+            return next((s for s in starts[:-2] if s not in self._facts), None)
 
 
 class RetentionEquivalence(snap.SnapshotEquivalence):
@@ -1053,7 +1058,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     @override
     def _start(self) -> None:
         checks = self._checks()  # the reference's held to their start's hot tail
-        logs = (
+        logs: tuple[EventLog, EventLog] = (
             TenantLog(self.media[0], snap._SIZE, new_log_id=lambda: LOG),
             KeepAll(
                 self.media[1],

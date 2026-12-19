@@ -12,7 +12,7 @@ import math
 import random
 import struct
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from typing import Any, override
+from typing import Any, ClassVar, override
 
 import pytest
 from hypothesis import settings
@@ -47,7 +47,6 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.checks.decisions import Decision
-from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
@@ -72,9 +71,11 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from tests.faults import for_each_failure
 from tests.stores import (
+    FullReplay,
     KeepingLog,
     delete_oldest,
     quarantined_check,
@@ -137,46 +138,13 @@ def FullRead(*args, **kwargs) -> TenantLog:
     return TenantLog(*args, **kwargs, full_read=True)
 
 
-class FullReplay(TenantLog):
-    """A TenantLog whose recovery ignores the snapshot: the store replays everything,
-    into every check too.
-
-    Since checks warm up from the hot tail (docs/adr/0040, "The hot tail"), a
-    store that replays everything would still hold back from its checks every
-    sample before the newest closed segment, and no longer be the reference a
-    restart from a snapshot is held to: the snapshot's check states carry the
-    whole log's memory. So this log says its hot tail is the whole log. Options
-    were that, or each equivalence test comparing only checks whose memory fits
-    in the hot tail (weaker: a snapshot section that dropped old memory would
-    pass). The rule itself is tested against the real log
-    (tests/test_store_checks.py) and in the subject of every equivalence.
-    """
-
-    def __init__(self, *args, **kwargs) -> None:
-        # The whole log, read and replayed: a local start would replay the
-        # hot tail alone, from its snapshot, which this log hides.
-        super().__init__(*args, **kwargs, full_read=True)
-
-    # Wider than TenantLog's: no snapshot is what the store's port allows
-    # (EventLog.recover: "None if the log keeps none"), and what makes the
-    # store replay everything; a real TenantLog always has one.
-    @override
-    def recover(  # type: ignore[override]
-        self,
-    ) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
-        _, events = super().recover()
-        return None, events
-
-    @override
-    def hot_tail_start(self) -> int:
-        return 0
-
-
-class Reference(KeepingLog, FullReplay):
+class Reference(FullReplay):
     """The equivalence machines' reference log: it replays everything (FullReplay)
     and takes the subject's compactions without compacting (KeepingLog), so
     it gets the same SegmentCompacted facts at the same LSNs and keeps every
     segment as WAL (docs/adr/0040, "The hot tail")."""
+
+    Log: ClassVar[type[TenantLog]] = KeepingLog
 
 
 def _open(
@@ -186,7 +154,7 @@ def _open(
     *,
     segment_size: int = 32,
     log_id: bytes = LOG_A,
-    log: type[TenantLog] = TenantLog,
+    log: Callable[..., EventLog] = TenantLog,
     ha: HAConfig | None = None,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: log_id)

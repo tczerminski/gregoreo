@@ -6,17 +6,24 @@ test's directory.
 """
 
 import os
-from collections.abc import Callable, Generator, Iterable, Sequence
-from typing import TypeIs, override
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Sequence
+from typing import Any, ClassVar, TypeIs, override
 
 from gregoreo.facts.domain import (
+    CheckQuarantined,
+    ConfigApplied,
+    Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
+    HAConfigApplied,
     Projection,
     Recorded,
     RetentionForced,
     SegmentCompacted,
+    SeriesDropped,
 )
-from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import DecidingProjection, MalformedState
 from gregoreo.facts.domain.ha import HAConfig
@@ -37,7 +44,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import _open
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.store import EventLog, Quarantine
+from gregoreo.ingest.application.store import EventLog, Quarantine, Segment
 
 
 def open_disk_store(
@@ -141,10 +148,11 @@ def quarantined_check(quarantine: Quarantine) -> DecidingProjection:
 
 
 def tenant_log(store: TimeSeriesStore) -> TenantLog:
-    """The store's log as the TenantLog it is, for what only that log has
-    (its medium, its segments' names)."""
-    assert isinstance(store._log, TenantLog)
-    return store._log
+    """The store's log as the TenantLog it is, or the one inside a FullReplay,
+    for what only that log has (its medium, its segments' names)."""
+    log = store._log.log if isinstance(store._log, FullReplay) else store._log
+    assert isinstance(log, TenantLog)
+    return log
 
 
 def holds[E: DomainEvent](entry: Recorded, kind: type[E]) -> TypeIs[Recorded[E]]:
@@ -344,6 +352,139 @@ class KeepingLog(TenantLog):
         return total
 
 
+class FullReplay:
+    """A log whose recovery ignores the snapshot: the store replays everything,
+    into every check too. A TenantLog reading every retained segment
+    (`full_read`) inside, behind the store's port (EventLog).
+
+    Since checks warm up from the hot tail (docs/adr/0040, "The hot tail"), a
+    store that replays everything would still hold back from its checks every
+    sample before the newest closed segment, and no longer be the reference a
+    restart from a snapshot is held to: the snapshot's check states carry the
+    whole log's memory. So this log says its hot tail is the whole log. Options
+    were that, or each equivalence test comparing only checks whose memory fits
+    in the hot tail (weaker: a snapshot section that dropped old memory would
+    pass). The rule itself is tested against the real log
+    (tests/test_store_checks.py) and in the subject of every equivalence.
+
+    The port, not a subclass of TenantLog: recovering with no snapshot is
+    what the port allows ("None if the log keeps none") and what makes the
+    store replay everything, while a TenantLog always has one. A subclass
+    returning None would break its base's contract. `Log` is the TenantLog
+    inside, built with this one's arguments: a subclass sets its own (the
+    equivalence machines' Reference keeps compactions as `.seg`).
+    """
+
+    Log: ClassVar[type[TenantLog]] = TenantLog
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # The whole log, read and replayed: a local start would replay the
+        # hot tail alone, from its snapshot, which this log hides.
+        self.log = self.Log(*args, **kwargs, full_read=True)
+
+    def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
+        _, events = self.log.recover()
+        return None, events
+
+    def hot_tail_start(self) -> int:
+        return 0
+
+    # The rest of the port: the log inside's, as they are.
+
+    def encode(self, events: Sequence[DomainEvent]) -> Any:
+        return self.log.encode(events)
+
+    def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]:
+        return self.log.append_encoded(batch)
+
+    def append[
+        E: (
+            Delivered,
+            ConfigApplied,
+            RetentionForced,
+            SeriesDropped,
+            HAConfigApplied,
+            CheckQuarantined,
+            DeliveryFailing,
+            DeliveryRestored,
+            SegmentCompacted,
+        )
+    ](self, event: E) -> list[Recorded[E]]:
+        return self.log.append(event)
+
+    def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
+        return self.log.roll(snapshot)
+
+    def finish_recovery(self) -> None:
+        self.log.finish_recovery()
+
+    def first_snapshot(self) -> Snapshot | None:
+        return self.log.first_snapshot()
+
+    def replay_starts(self) -> list[int]:
+        return self.log.replay_starts()
+
+    def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
+        return self.log.replay(start)
+
+    def read_series(
+        self, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        return self.log.read_series(series_ids, start_ts, end_ts)
+
+    def next_series_id(self) -> int:
+        return self.log.next_series_id()
+
+    def close(self) -> None:
+        self.log.close()
+
+    def audit(self, entries: Sequence[Audited]) -> None:
+        self.log.audit(entries)
+
+    def audited_to(self) -> int | None:
+        return self.log.audited_to()
+
+    def read_audit(self) -> Iterator[AuditEntry]:
+        return self.log.read_audit()
+
+    def segments(self) -> Sequence[Segment]:
+        return self.log.segments()
+
+    def manifest(self) -> tuple[ManifestEntry, ...]:
+        return self.log.manifest()
+
+    def delete_segment(self, start: int) -> None:
+        self.log.delete_segment(start)
+
+    def size(self) -> int:
+        return self.log.size()
+
+    def compact_catalog(self, next_series_id: int) -> bool:
+        return self.log.compact_catalog(next_series_id)
+
+    @property
+    def log_id(self) -> bytes:
+        return self.log.log_id
+
+    def compactable(self) -> int | None:
+        return self.log.compactable()
+
+    def begin_compaction(self, start: int) -> None:
+        self.log.begin_compaction(start)
+
+    def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
+        self.log.write_compaction(records)
+
+    def seal_compaction(self) -> tuple[bytes, int]:
+        return self.log.seal_compaction()
+
+    def retire_segment(self, start: int) -> None:
+        self.log.retire_segment(start)
+
+    def abort_compaction(self) -> None:
+        self.log.abort_compaction()
+
+
 def forget(log: TenantLog, start: int, reason: str = "ttl") -> RetentionForced:
     """The fact retention writes before it deletes the oldest closed segment `start`
     (TimeSeriesStore._forget): the log refuses the delete without it."""
@@ -385,8 +526,7 @@ def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int
     start = store.compactable() if start is None else start
     if start is None:
         return None
-    log = store._log
-    assert isinstance(log, TenantLog)  # the one log with segments to compact
+    log = tenant_log(store)  # the one log with segments to compact
     built = compacted.build(log.log_id, start, read_segment(log._medium, start))
     assert store.compaction_begin(start)
     n = len(built.records)

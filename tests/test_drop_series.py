@@ -46,7 +46,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import copied, delete_oldest, holds
+from tests.stores import FullReplay, copied, delete_oldest, holds
 from tests.test_retention import Clock, Recorder, Uncompacted
 
 CPU = {"__name__": "cpu"}
@@ -209,7 +209,7 @@ def test_an_undelivered_firing_then_a_drop_delivers_both_in_order() -> None:
         assert all(isinstance(n, AlertTransition) for n in s.pending)  # no check removed
         owed = [(n.to_state, n.cause) for n in s.pending if isinstance(n, AlertTransition)]
         assert owed == [(FIRING, Cause.SAMPLE), (OK, Cause.SERIES_DROPPED)]
-    for log in (TenantLog, snap.FullReplay):
+    for log in (TenantLog, FullReplay):
         notifier = snap.Notifier()
         with _store(m.crash(), Clock(), hot(), notifier, log=log):
             pass
@@ -294,7 +294,7 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path() -> None:
     for t in range(2, 20):
         clock.now = t
         m = m.crash()
-        for log in (snap.FullReplay, TenantLog):
+        for log in (FullReplay, TenantLog):
             m, other = snap._fork(m)
             with _store(other, clock, retention=ttl, segment_size=64, log=log) as s:
                 assert _hosts(s) == {"b": SeriesId(2)}
@@ -344,7 +344,7 @@ def test_an_aged_out_drop_reaches_nobody_as_an_event() -> None:
     # the registry, a configured or subscribed check, a plain projection,
     # or a reader of the log.
     m, clock, _ = _aged_out_drop()
-    for log in (TenantLog, snap.FullReplay):
+    for log in (TenantLog, FullReplay):
         m, other = snap._fork(m)
         recorder = Recorder()
         hot = Check("hot", CPU, 50.0)
@@ -376,7 +376,7 @@ def test_ids_are_not_reused_after_the_highest_aged_out_with_its_drop() -> None:
             s.append_batch([(host("a"), t, 1.0), (host("b"), t, 1.0)])
         assert s._log.segments()[0].start > drop
     m = m.crash()
-    for log in (TenantLog, snap.FullReplay):
+    for log in (TenantLog, FullReplay):
         m, other = snap._fork(m)
         with _store(other, clock, segment_size=32, retention=_TTL, log=log) as s:
             assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
@@ -811,7 +811,7 @@ def test_ids_are_not_reused_after_the_highest_was_compacted_away() -> None:
         SeriesId(1),
         SeriesId(2),
     ]
-    for log in (TenantLog, snap.FullReplay):
+    for log in (TenantLog, FullReplay):
         m, other = snap._fork(m)
         with _store(other, clock, segment_size=32, retention=_TTL, log=log) as s:
             assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
@@ -932,7 +932,7 @@ def test_restart_after_the_drop_segment_is_gone_but_before_compaction_keeps_the_
     # anything of a: a stays dropped, and the next roll compacts.
     m, clock, _ = _aged_out_drop()
     assert snap._generations(m) == [CATALOG]
-    for log in (TenantLog, snap.FullReplay):
+    for log in (TenantLog, FullReplay):
         m, other = snap._fork(m)
         later = Clock(clock.now + 1)
         with _store(other, later, segment_size=32, retention=_TTL, log=log) as s:

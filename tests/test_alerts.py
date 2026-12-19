@@ -41,8 +41,8 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from tests.faults import for_each_failure
-from tests.stores import holds
-from tests.test_snapshots import FullReplay, _fork
+from tests.stores import FullReplay, holds
+from tests.test_snapshots import _fork
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 API = {"job": "api"}
