@@ -40,7 +40,7 @@ recorded. A gotcha that spans packages stays in the root
   old resends would make memory grow with the TTL again and make live and
   restart decide differently. Prometheus and vmagent resend within minutes,
   and the hot tail at 64 MiB covers hours.
-- **Where:** `SeriesRegistry` (`_is_duplicate`, `roll`) and `Series.value_at`,
+- **Where:** `SeriesRegistry.roll`, `RecordBatch.record`'s `_is_duplicate` and `Series.value_at`,
   ADR [0042](../../../docs/adr/0042-local-recovery.md) ("The behaviour that changes for
   users"), [0029](../../../docs/adr/0029-retention-ttl-per-tenant.md) (amendment, local
   recovery).
@@ -161,7 +161,7 @@ recorded. A gotcha that spans packages stays in the root
   writer's own appends or sync to the `.col` is different: that is the log's
   disk failing, and it is fail-stop (exit 70) like any other.
 - **Where:** `gregoreo/ingest/infrastructure/compactor.py` (`TIMEOUT_S`,
-  `RETRY_AFTER_S`, `maybe_start`, `_given_up`), ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("Who builds, who
+  `RETRY_AFTER_S`, `maybe_start` and its `_given_up`), ADR [0040](../../../docs/adr/0040-compacted-segments.md) ("Who builds, who
   writes, who commits": the protocol, and work reaching the writer as
   posted items, never a timer);
   `test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay`.
