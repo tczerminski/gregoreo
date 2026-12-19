@@ -257,7 +257,8 @@ def test_a_torn_last_line_is_not_the_last_position(tmp_path: Path, cut: int | st
     path = tmp_path / "journal"
     whole = line_of(transition(1), (10, 0)).encode()
     full = line_of(transition(2, series=UNICODE), (20, 3)).encode()
-    if cut == "mid-character":
+    if isinstance(cut, str):
+        assert cut == "mid-character"
         cut = full.index("🔥".encode()) + 2  # two of the emoji's four bytes
     torn = full[:cut]
     assert not torn.endswith(b"\n")

@@ -258,13 +258,18 @@ def test_a_leader_change_sets_last_seen_to_its_time() -> None:
     assert leaders.table() == {"prod": ("b", 50_000)}
 
 
+def _config(leaders: HALeaders) -> HAConfig | None:
+    """The leaders' config, read afresh after a fact changed it."""
+    return leaders.config
+
+
 def test_a_config_applied_changes_the_policy_and_keeps_the_leaders() -> None:
     leaders = HALeaders(None)
     leaders.apply(HAConfigApplied(CONFIG, 0))
     assert leaders.config == CONFIG
     _accept(leaders, _sample("a"), 1_000)
     leaders.apply(HAConfigApplied(None, 0))
-    assert leaders.config is None
+    assert _config(leaders) is None
     assert leaders.table() == {"prod": ("a", 1_000)}
     assert leaders.batch().decide(_sample("b"), 2_000) == (_sample("b"), None)
 

@@ -11,6 +11,7 @@ from gregoreo.facts.domain import (
     Delivered,
     DeliveryFailing,
     DeliveryRestored,
+    DomainEvent,
     ErrorValue,
     Labels,
     QuarantineCause,
@@ -41,7 +42,7 @@ def _failing() -> DeliveryFailing:
     return DeliveryFailing("hot", "abc", Labels.of({}), 9, DOWN, 2_000)
 
 
-def _feed(problems: Problems, *entries: tuple[int, object]) -> Problems:
+def _feed(problems: Problems, *entries: tuple[int, DomainEvent]) -> Problems:
     for lsn, event in entries:
         problems.apply(Recorded(lsn, event))
     return problems

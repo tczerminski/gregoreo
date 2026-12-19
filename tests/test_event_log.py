@@ -19,6 +19,7 @@ from gregoreo.facts.domain import (
     Delivery,
     DeliveryFailing,
     DeliveryRestored,
+    DomainEvent,
     DropReason,
     ErrorValue,
     HAConfigApplied,
@@ -388,7 +389,7 @@ def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(
 ) -> None:
     # The change goes into the same EVENTS record as its sample (one CRC,
     # one sync): durable together or not at all.
-    events = [
+    events: list[DomainEvent] = [
         SeriesDefined(SeriesId(1), Labels.of({"gregoreo_cluster": "prod-eu"})),
         change,
         SampleAppended(SeriesId(1), Sample(1_000, 0.5)),

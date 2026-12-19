@@ -81,7 +81,7 @@ def test_a_scenario_that_swallows_the_crash_is_refused() -> None:
 
 
 def test_a_scenario_without_writes_is_checked_once() -> None:
-    checked = []
+    checked: list[MemoryMedium] = []
     assert for_each_failure(lambda m: None, checked.append) == 0
     assert len(checked) == 1
     assert isinstance(checked[0], MemoryMedium)
