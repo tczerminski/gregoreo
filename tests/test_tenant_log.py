@@ -51,7 +51,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import events_from, forget
+from tests.stores import events_from, forget, tenant_log, whole_records
 from tests.test_compacted import _stream_records, _with_offsets
 from tests.test_quarantine import _copy
 
@@ -118,7 +118,8 @@ def test_lsns_are_global_across_segments() -> None:
     # Every sample's LSN is where its event really is.
     samples = [r.lsn for r in log.replay(0) if isinstance(r.event, SampleAppended)]
     assert samples == lsns
-    assert lsns[1] >= segments[1].start
+    second = lsns[1]
+    assert second is not None and second >= segments[1].start
 
 
 def test_a_segment_may_exceed_the_limit_by_one_batch() -> None:
@@ -336,7 +337,7 @@ def test_catalog_disagreeing_with_the_log_is_corruption() -> None:
         s.append(CPU, 1, 1.0)
     (lsn,) = _catalog(m)
     other = SeriesDefined(SeriesId(9), Labels.of({"__name__": "mem"}))
-    header, end = m._files[CATALOG].entries[:2]
+    header, end = whole_records(m, CATALOG)[:2]
     m.delete(CATALOG)
     catalog = m.open(CATALOG)
     list(catalog.recover())
@@ -719,8 +720,9 @@ def _verify_refuses(m: MemoryMedium, match: str) -> None:
 def _patch(m: MemoryMedium, name: str, rtype: int, change) -> None:
     """Rewrite the first record of `rtype` in a file: damage the model has no CRC to catch."""
     entries = m._files[name].entries
-    i = next(i for i, e in enumerate(entries) if e[1] == rtype)
-    lsn, _, payload = entries[i]
+    whole = whole_records(m, name)  # the same records, none torn
+    i = next(i for i, e in enumerate(whole) if e[1] == rtype)
+    lsn, _, payload = whole[i]
     entries[i] = (lsn, rtype, change(payload))
 
 
@@ -1159,7 +1161,7 @@ def test_delete_of_a_seg_holds_none_of_its_samples() -> None:
     with open_memory_store(m, segment_size=1 << 22) as s:
         for t in range(samples // 10):
             s.append_batch([({"__name__": "m", "i": str(i)}, t, float(t)) for i in range(10)])
-        s._log._segment_size = 1  # the next batch's round rolls
+        tenant_log(s)._segment_size = 1  # the next batch's round rolls
         s.append_batch([({"__name__": "m", "i": "0"}, samples, 0.0)])
     log = _recovered(m.crash())
     log.audit([])
