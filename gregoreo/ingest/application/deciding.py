@@ -91,26 +91,35 @@ class Deciding:
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
         """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
         SampleAppended]`, `labels` its series' as stored), in canonical order."""
+
+        def _decides(projection: Projection) -> bool:
+            return id(projection) in self._ids and projection.identity in self._applied  # type: ignore[attr-defined]
+
+        def _batch(check: DecidingProjection) -> CheckBatch:
+            if (batch := self._batches.get(id(check))) is None:
+                batch = self._batches[id(check)] = check.batch()
+            return batch
+
         defined, appended, undo, by_identity = None, None, [], []
         for event in events:
             match event:
                 case SeriesDefined(series_id):
                     defined = series_id
                     self._defined[series_id] = [
-                        c for c in self._checks if wants(c, labels) and self._decides(c)
+                        c for c in self._checks if wants(c, labels) and _decides(c)
                     ]
                 case SampleAppended(series_id, sample):
                     appended = event
                     route = self._defined.get(series_id)
                     if route is None:
-                        route = [p for p in self._routes[series_id] if self._decides(p)]
+                        route = [p for p in self._routes[series_id] if _decides(p)]
                     # In route order, as apply will meet them: the store
                     # quarantines the checks that raised in that order.
                     for check in route:
                         if id(check) in self._silent:
                             continue
                         try:
-                            batch = self._batch(check)
+                            batch = _batch(check)
                             if defined is not None:
                                 batch.define(series_id, labels)
                             decisions = batch.decide(series_id, sample)
@@ -153,14 +162,6 @@ class Deciding:
     def raised(self, sample: SampleAppended) -> list[tuple[DecidingProjection, Exception]]:
         """The checks whose `decide` raised at this sample, now durable, and why."""
         return self._raised.pop(sample, [])
-
-    def _decides(self, projection: Projection) -> bool:
-        return id(projection) in self._ids and projection.identity in self._applied  # type: ignore[attr-defined]
-
-    def _batch(self, check: DecidingProjection) -> CheckBatch:
-        if (batch := self._batches.get(id(check))) is None:
-            batch = self._batches[id(check)] = check.batch()
-        return batch
 
 
 def wants(projection: Projection, labels: Labels) -> bool:
@@ -404,6 +405,21 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
     the recorded AlertChanged (`DecisionLedger.fact`), what the log says was
     decided, not what this process decided again. A drop's closing goes with
     its drop, for the reason and the note."""
+
+    def _audit_key(audited: Audited) -> tuple:
+        # By identity as a string, `check@version`, as the scanner ranks and as
+        # the WAL orders a sample's decisions (decision_codec.CanonicalOrder).
+        match event := audited.event:
+            case CheckRemoved():
+                return (audited.lsn, 1, 0, f"{event.check}@{event.version}")
+            case SeriesPhaseChanged():
+                sample = audited.sample
+                series = sample.labels if sample is not None else audited.labels[0]
+                return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 0, series.pairs)
+            case AlertTransition() | AlertChanged():
+                return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 1, event.group.pairs)
+        return (audited.lsn, 0)
+
     drops = {a.lsn: a.event for a in facts if isinstance(a.event, SeriesDropped)}
     derived = [
         Audited(n.lsn, n, drop=drops.get(n.lsn))
@@ -411,18 +427,3 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
         if not (isinstance(n, AlertTransition) and n.cause is Cause.SAMPLE)
     ]
     return sorted([*facts, *derived], key=_audit_key)
-
-
-def _audit_key(audited: Audited) -> tuple:
-    # By identity as a string, `check@version`, as the scanner ranks and as
-    # the WAL orders a sample's decisions (decision_codec.CanonicalOrder).
-    match event := audited.event:
-        case CheckRemoved():
-            return (audited.lsn, 1, 0, f"{event.check}@{event.version}")
-        case SeriesPhaseChanged():
-            sample = audited.sample
-            series = sample.labels if sample is not None else audited.labels[0]
-            return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 0, series.pairs)
-        case AlertTransition() | AlertChanged():
-            return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 1, event.group.pairs)
-    return (audited.lsn, 0)

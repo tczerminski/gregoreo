@@ -204,5 +204,5 @@ recorded. A gotcha that spans packages stays in the root
 - **Rule:** a test that kills a process with children checks that the
   children go too. The pool's initializer waits on the parent's sentinel
   and exits with it.
-- **Where:** `gregoreo/ingest/infrastructure/compactor.py` (`_exit_with_parent`),
+- **Where:** `gregoreo/ingest/infrastructure/compactor.py` (`exit_with_parent`),
   `tests/test_compactor.py` (`test_a_worker_dies_with_its_parent`, `-m process`).

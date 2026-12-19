@@ -46,7 +46,6 @@ import time
 from collections.abc import Callable
 from concurrent.futures import BrokenExecutor, Executor, Future, ProcessPoolExecutor
 from dataclasses import dataclass
-from functools import partial
 
 from gregoreo.facts.infrastructure.compacted import Built, build_from_path
 from gregoreo.facts.infrastructure.tenant_log import segment_name
@@ -89,7 +88,10 @@ RETRY_AFTER_S = 60.0
 SLICE_BYTES = 256 << 10
 
 
-def _exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)
+# Public, not a closure in spawn_pool: spawn pickles the initializer by its
+# qualified name and the child imports it from this module, so it is an entry
+# point by contract, where a closure could not be pickled at all.
+def exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)
     """The pool's initializer, in the child: end it when `ingest` ends, however it ends.
 
     A pool's worker holds its own end of the call queue, so it never sees
@@ -147,7 +149,7 @@ def spawn_pool() -> ProcessPoolExecutor:
     return ProcessPoolExecutor(
         max_workers=1,
         mp_context=multiprocessing.get_context("spawn"),
-        initializer=_exit_with_parent,
+        initializer=exit_with_parent,
     )
 
 
@@ -222,6 +224,22 @@ class Compactor:
         retry waits for the first trigger after its delay: a tenant that went
         idle retries when it writes again (gregoreo/ingest/docs/gotchas.md).
         """
+
+        def _expired(job: _Job) -> None:
+            """The timeout's item: kill the build and give up, unless it answered already."""
+            if job.future.done():
+                # The build finished as the timer fired: its answer is posted (or
+                # about to be, the callback runs right after the result is set),
+                # and wins.
+                return
+            # The pool is killed, not asked: a hung child answers nothing, and
+            # killing it is the only way to get its worker back. A fresh pool
+            # is made at the next job.
+            self._discard_executor()
+            self._given_up(
+                job.start, f"ran past its timeout of {self._timeout_s}s; its child killed"
+            )
+
         if self._job is not None or self._closed or self._clock() < self._retry_at:
             return
         start = self._store.compactable()
@@ -248,7 +266,7 @@ class Compactor:
         # thread blocked in future.result(timeout) per job (the same thread,
         # less plainly) or killing the pool from the timer's thread (state
         # touched off the writer thread, raced by the build's own answer).
-        job.timer = self._timer(self._timeout_s, self._post, (self._step(job, self._expired),))
+        job.timer = self._timer(self._timeout_s, self._post, (self._step(job, _expired),))
         job.timer.daemon = True
         job.timer.start()
         # From the pool's thread (or here, if the future is done already):
@@ -340,19 +358,6 @@ class Compactor:
         self._job = None
         self.maybe_start()
 
-    def _expired(self, job: _Job) -> None:
-        """The timeout's item: kill the build and give up, unless it answered already."""
-        if job.future.done():
-            # The build finished as the timer fired: its answer is posted (or
-            # about to be, the callback runs right after the result is set),
-            # and wins.
-            return
-        # The pool is killed, not asked: a hung child answers nothing, and
-        # killing it is the only way to get its worker back. A fresh pool
-        # is made at the next job.
-        self._discard_executor()
-        self._given_up(job.start, f"ran past its timeout of {self._timeout_s}s; its child killed")
-
     def _given_up(self, start: int, why: str) -> None:
         """Drop the job: a WARNING, the retry delay if the same segment is next, then
         the next trigger.
@@ -421,11 +426,10 @@ def disk_compactor(store: TimeSeriesStore, data: str | os.PathLike) -> Callable[
     on sharing this one's working directory."""
     root = os.path.abspath(data)
 
+    def _path_in(start: int) -> str:
+        return os.path.join(root, segment_name(start))
+
     def make(post: Post) -> Compactor:
-        return Compactor(store, post, segment_path=partial(_path_in, root), log_id=store.log_id)
+        return Compactor(store, post, segment_path=_path_in, log_id=store.log_id)
 
     return make
-
-
-def _path_in(root: str, start: int) -> str:
-    return os.path.join(root, segment_name(start))

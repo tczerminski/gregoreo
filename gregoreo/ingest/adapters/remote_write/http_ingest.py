@@ -158,35 +158,36 @@ class TextParser:
         self._labels: dict[str, dict[str, str]] = {}
         self._max = max_cached
 
-    def _parse_labels(self, head: str) -> dict[str, str]:
-        # Pairs as written, not a dict built as it goes: a dict would let a
-        # name written twice win with its last value, in silence, and hide
-        # the duplicate from `normalize_labels`. The metric name before the
-        # brace is one more pair, unless it is absent: then `{__name__="m"}`
-        # alone names the metric, as Prometheus' text format allows.
-        name, brace, rest = head.partition("{")
-        name = name.strip()
-        pairs = [("__name__", name)] if name else []
-        if brace:
-            if not rest.endswith("}"):
-                raise ValueError(f"unterminated labels: {head!r}")
-            body, pos = rest[:-1], 0
-            while pos < len(body):
-                m = _PAIR.match(body, pos)
-                if m is None:
-                    raise ValueError(f"bad labels: {head!r}")
-                pairs.append((m.group(1), _unescape(m.group(2))))
-                pos = m.end()
-        try:
-            return normalize_labels(pairs)
-        except ValueError as e:
-            # The head too, as every other line error here names what it read.
-            raise ValueError(f"{e}: {head!r}") from None
-
     def parse(
         self, body: str, now_ms: int
     ) -> tuple[list[tuple[dict[str, str], int, float]], list[str]]:
         """Samples, and a message per line that could not be parsed."""
+
+        def _parse_labels(head: str) -> dict[str, str]:
+            # Pairs as written, not a dict built as it goes: a dict would let a
+            # name written twice win with its last value, in silence, and hide
+            # the duplicate from `normalize_labels`. The metric name before the
+            # brace is one more pair, unless it is absent: then `{__name__="m"}`
+            # alone names the metric, as Prometheus' text format allows.
+            name, brace, rest = head.partition("{")
+            name = name.strip()
+            pairs = [("__name__", name)] if name else []
+            if brace:
+                if not rest.endswith("}"):
+                    raise ValueError(f"unterminated labels: {head!r}")
+                body, pos = rest[:-1], 0
+                while pos < len(body):
+                    m = _PAIR.match(body, pos)
+                    if m is None:
+                        raise ValueError(f"bad labels: {head!r}")
+                    pairs.append((m.group(1), _unescape(m.group(2))))
+                    pos = m.end()
+            try:
+                return normalize_labels(pairs)
+            except ValueError as e:
+                # The head too, as every other line error here names what it read.
+                raise ValueError(f"{e}: {head!r}") from None
+
         samples, errors = [], []
         cache = self._labels
         for number, line in enumerate(body.splitlines(), 1):
@@ -206,7 +207,7 @@ class TextParser:
                     # Normalized before it is cached, and a refused head
                     # raises before it gets here: the cache only ever holds
                     # what the store may be given, so a hit needs no check.
-                    labels = self._parse_labels(head)
+                    labels = _parse_labels(head)
                     if len(cache) < self._max:
                         cache[head] = labels
                 ts = int(fields[1]) if len(fields) == 2 else now_ms
@@ -293,83 +294,6 @@ def to_samples(series: list[TimeSeries]) -> tuple[Samples, list[str]]:
     return samples, errors
 
 
-def _unzstd(body: bytes, limit: int) -> bytes:
-    """One zstd frame -> its content, never more than `limit` bytes of it in memory.
-
-    The frame header may declare the content size; senders that compress a
-    whole block at once (vmagent) do. Why both checks below, and not only one:
-    - A declared size over the limit is refused from the header alone, before
-      any decoding: the same rule as snappy's preamble. But the header is the
-      sender's word: a streamed frame declares nothing, and a hostile one may
-      declare little and hold more (the decoder rejects that, but only after
-      producing it).
-    - So the decoder is also bounded while it runs: `max_length = limit + 1`
-      makes it stop at one byte past the limit, so "over" is known, however
-      well the body compresses. The options were decoding in full and
-      checking the size after (a 100 KiB body can hold gigabytes, so no), or
-      decoding in chunks and counting (more code, same bound).
-
-    What one request may hold here, at its peak: the output twice (the
-    standard library collects it in blocks and joins them into one `bytes`
-    at the end), so about 2 x `limit`, plus libzstd's window, which is
-    capped at `limit` below. Bounded by a few times the limit, not by it.
-
-    Every failure is a Refused: a body that fails once fails every time, so
-    400 (never a 5xx, which vmagent would retry for ever), and a distinct
-    message per cause so a log line says which one it was.
-
-    One frame per request: bytes after it, or a second frame, are refused.
-    `compression.zstd.decompress` would accept concatenated frames, but no
-    sender produces them, and a body with something after the frame is more
-    likely damaged (or an attempt to hide content) than meant.
-    """
-    try:
-        info = zstd.get_frame_info(body)
-    except zstd.ZstdError as e:
-        raise Refused(
-            400, "zstd frame header is not readable (not a zstd frame, or cut short)"
-        ) from e
-    if info.dictionary_id:
-        raise Refused(400, f"zstd frame needs dictionary {info.dictionary_id}, gregoreo has none")
-    # None: the frame does not declare its size.
-    if info.decompressed_size is not None and info.decompressed_size > limit:
-        raise Refused(413, f"zstd frame declares {info.decompressed_size} bytes, limit is {limit}")
-    # The window is the decoder's other allocation, apart from the output:
-    # libzstd's default cap is 2**27 (128 MiB), so a frame could make it
-    # hold 128 MiB next to the output, whatever `limit` is. A window never
-    # needs to be larger than the content, and content over `limit` is
-    # refused anyway, so the cap is the limit's own log: a frame asking for
-    # more is refused (400) before a block is decoded. Real frames stay far
-    # below it: zstd's levels up to 19 use a window of at most 2**23 (only
-    # the --ultra levels 20-22 go to 2**25-2**27), and a one-shot frame, as
-    # vmagent sends, has one no larger than its content. Options were libzstd's
-    # default (128 MiB a request for nothing) or a smaller cap (it would
-    # refuse a legitimate one-shot frame between it and the limit, whose
-    # window is its size).
-    # (limit - 1).bit_length(): the smallest log whose power holds `limit`,
-    # 26 for MAX_DECOMPRESSED (64 MiB).
-    window_log_max = zstd.DecompressionParameter.window_log_max
-    decompressor = zstd.ZstdDecompressor(options={window_log_max: (limit - 1).bit_length()})
-    try:
-        raw = decompressor.decompress(body, max_length=limit + 1)
-    except zstd.ZstdError as e:
-        # libzstd's own reason, so a log line tells damage ("Data corruption
-        # detected", a bad checksum) from a window over the cap ("Frame
-        # requires too much memory for decoding").
-        raise Refused(400, f"zstd frame can't be decoded: {e}") from e
-    if len(raw) > limit:
-        raise Refused(413, f"zstd frame decodes to more than {limit} bytes")
-    if not decompressor.eof:
-        # Less than the limit came out and the input is spent: cut short.
-        raise Refused(400, "zstd frame is shorter than its content")
-    if decompressor.unused_data:
-        raise Refused(
-            400,
-            f"{len(decompressor.unused_data)} bytes after the zstd frame, one frame is expected",
-        )
-    return raw
-
-
 def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[str]]:
     """One remote write 1.0 request -> (samples, a reason per series refused).
 
@@ -396,6 +320,88 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
     later" (the store is busy or failed), which is safe because a resent
     sample is accepted as a duplicate, not refused.
     """
+
+    def _unzstd(limit: int) -> bytes:
+        """One zstd frame -> its content, never more than `limit` bytes of it in memory.
+
+        The frame header may declare the content size; senders that compress a
+        whole block at once (vmagent) do. Why both checks below, and not only one:
+        - A declared size over the limit is refused from the header alone, before
+          any decoding: the same rule as snappy's preamble. But the header is the
+          sender's word: a streamed frame declares nothing, and a hostile one may
+          declare little and hold more (the decoder rejects that, but only after
+          producing it).
+        - So the decoder is also bounded while it runs: `max_length = limit + 1`
+          makes it stop at one byte past the limit, so "over" is known, however
+          well the body compresses. The options were decoding in full and
+          checking the size after (a 100 KiB body can hold gigabytes, so no), or
+          decoding in chunks and counting (more code, same bound).
+
+        What one request may hold here, at its peak: the output twice (the
+        standard library collects it in blocks and joins them into one `bytes`
+        at the end), so about 2 x `limit`, plus libzstd's window, which is
+        capped at `limit` below. Bounded by a few times the limit, not by it.
+
+        Every failure is a Refused: a body that fails once fails every time, so
+        400 (never a 5xx, which vmagent would retry for ever), and a distinct
+        message per cause so a log line says which one it was.
+
+        One frame per request: bytes after it, or a second frame, are refused.
+        `compression.zstd.decompress` would accept concatenated frames, but no
+        sender produces them, and a body with something after the frame is more
+        likely damaged (or an attempt to hide content) than meant.
+        """
+        try:
+            info = zstd.get_frame_info(body)
+        except zstd.ZstdError as e:
+            raise Refused(
+                400, "zstd frame header is not readable (not a zstd frame, or cut short)"
+            ) from e
+        if info.dictionary_id:
+            raise Refused(
+                400, f"zstd frame needs dictionary {info.dictionary_id}, gregoreo has none"
+            )
+        # None: the frame does not declare its size.
+        if info.decompressed_size is not None and info.decompressed_size > limit:
+            raise Refused(
+                413, f"zstd frame declares {info.decompressed_size} bytes, limit is {limit}"
+            )
+        # The window is the decoder's other allocation, apart from the output:
+        # libzstd's default cap is 2**27 (128 MiB), so a frame could make it
+        # hold 128 MiB next to the output, whatever `limit` is. A window never
+        # needs to be larger than the content, and content over `limit` is
+        # refused anyway, so the cap is the limit's own log: a frame asking for
+        # more is refused (400) before a block is decoded. Real frames stay far
+        # below it: zstd's levels up to 19 use a window of at most 2**23 (only
+        # the --ultra levels 20-22 go to 2**25-2**27), and a one-shot frame, as
+        # vmagent sends, has one no larger than its content. Options were libzstd's
+        # default (128 MiB a request for nothing) or a smaller cap (it would
+        # refuse a legitimate one-shot frame between it and the limit, whose
+        # window is its size).
+        # (limit - 1).bit_length(): the smallest log whose power holds `limit`,
+        # 26 for MAX_DECOMPRESSED (64 MiB).
+        window_log_max = zstd.DecompressionParameter.window_log_max
+        decompressor = zstd.ZstdDecompressor(options={window_log_max: (limit - 1).bit_length()})
+        try:
+            raw = decompressor.decompress(body, max_length=limit + 1)
+        except zstd.ZstdError as e:
+            # libzstd's own reason, so a log line tells damage ("Data corruption
+            # detected", a bad checksum) from a window over the cap ("Frame
+            # requires too much memory for decoding").
+            raise Refused(400, f"zstd frame can't be decoded: {e}") from e
+        if len(raw) > limit:
+            raise Refused(413, f"zstd frame decodes to more than {limit} bytes")
+        if not decompressor.eof:
+            # Less than the limit came out and the input is spent: cut short.
+            raise Refused(400, "zstd frame is shorter than its content")
+        if decompressor.unused_data:
+            raise Refused(
+                400,
+                f"{len(decompressor.unused_data)} bytes after the zstd frame, "
+                "one frame is expected",
+            )
+        return raw
+
     # No Content-Type at all is read as 1.0 (application/x-protobuf, no
     # `proto=`), as Prometheus' own receiver does. A 2.0 sender always names
     # its message in `proto=`, so a request without the header can only mean
@@ -426,7 +432,7 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
         raise Refused(400, "remote write needs Content-Encoding: snappy or zstd")
     encoding = encoding.strip().lower()
     if encoding == "zstd":
-        raw = _unzstd(body, MAX_DECOMPRESSED)
+        raw = _unzstd(MAX_DECOMPRESSED)
     elif encoding == "snappy":
         try:
             raw = snappy.decompress(body, MAX_DECOMPRESSED)

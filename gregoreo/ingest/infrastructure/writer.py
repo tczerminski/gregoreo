@@ -408,28 +408,38 @@ class Writer:
         else:
             self._write(item)
 
-    def _gather(self, batch: list[_Request]) -> _Posted | None:
-        """Add to `batch` whatever else waits, until it reaches the cap or meets a
-        posted item, which it returns: that item runs after this batch and
-        before anything queued behind it (in order with batches).
-
-        In place, so that if this raises, every request already taken off the
-        queue is still in `batch` and gets its 503."""
-        count = sum(len(r.samples) for r in batch)
-        while count < self.max_batch_samples:
-            try:
-                item = self._take(block=False)
-            except queue.Empty:
-                break
-            if isinstance(item, _Posted):
-                return item
-            batch.append(item)
-            count += len(item.samples)
-        return None
-
     def _write(self, first: _Request) -> None:
         """`first` and whatever else waits, as one batch; every request answered.
         Then `after_batch`, then the posted item the batch stopped at, if any."""
+
+        def _gather() -> _Posted | None:
+            """Add to `batch` whatever else waits, until it reaches the cap or meets a
+            posted item, which it returns: that item runs after this batch and
+            before anything queued behind it (in order with batches).
+
+            In place, so that if this raises, every request already taken off the
+            queue is still in `batch` and gets its 503."""
+            count = sum(len(r.samples) for r in batch)
+            while count < self.max_batch_samples:
+                try:
+                    item = self._take(block=False)
+                except queue.Empty:
+                    break
+                if isinstance(item, _Posted):
+                    return item
+                batch.append(item)
+                count += len(item.samples)
+            return None
+
+        def _part(start: int, end: int) -> BatchResult:
+            """The `result` of samples [start, end) of a merged batch, indexed as their request."""
+            return BatchResult(
+                result.lsns[start:end],
+                tuple((i - start, e) for i, e in result.rejected if start <= i < end),
+                tuple(i - start for i in result.duplicates if start <= i < end),
+                tuple(i - start for i in result.not_leader if start <= i < end),
+            )
+
         batch = [first]
         # Everything in here, not only append_batch: an error in gathering,
         # splitting or answering (a bug) would otherwise end the writer thread
@@ -438,7 +448,7 @@ class Writer:
         # of the batch, the same half-applied memory as a failed write) or
         # to treat it as one (this): fail-stop, and recovery from the WAL.
         try:
-            posted = self._gather(batch)
+            posted = _gather()
             result = self._store.append_batch([s for r in batch for s in r.samples])
             # Published before any request hears back: a sender that got its
             # answer and then reads /status sees its batch in the view.
@@ -446,7 +456,7 @@ class Writer:
             start = 0
             for request in batch:
                 end = start + len(request.samples)
-                request.future.set_result(_part(result, start, end))
+                request.future.set_result(_part(start, end))
                 start = end
             # After the answers: a compaction it starts holds up none of them.
             self._after_batch()
@@ -499,13 +509,3 @@ class Writer:
                 return
             if isinstance(item, _Request):
                 item.future.set_exception(self._unavailable(cause))
-
-
-def _part(result: BatchResult, start: int, end: int) -> BatchResult:
-    """The result of samples [start, end) of a merged batch, indexed as their request."""
-    return BatchResult(
-        result.lsns[start:end],
-        tuple((i - start, e) for i, e in result.rejected if start <= i < end),
-        tuple(i - start for i in result.duplicates if start <= i < end),
-        tuple(i - start for i in result.not_leader if start <= i < end),
-    )

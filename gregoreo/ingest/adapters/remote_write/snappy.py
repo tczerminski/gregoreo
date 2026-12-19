@@ -58,21 +58,21 @@ class TooLarge(SnappyError):
         self.limit = limit
 
 
-def _read_varint(data: bytes) -> tuple[int, int]:
-    """The preamble: (value, bytes used). 7 bits per byte, low first, high bit = more."""
-    value = 0
-    for index in range(min(len(data), _MAX_VARINT_BYTES)):
-        byte = data[index]
-        value |= (byte & 0x7F) << (7 * index)
-        if not byte & 0x80:
-            return value, index + 1
-    # Either the input ended mid-number, or ten bytes all said "more".
-    raise SnappyError("snappy preamble varint is truncated or too long")
-
-
 def decompress(data: bytes, limit: int) -> bytes:
     """Decode one snappy block of at most `limit` bytes uncompressed."""
-    declared, at = _read_varint(data)
+
+    def _read_varint() -> tuple[int, int]:
+        """The preamble: (value, bytes used). 7 bits per byte, low first, high bit = more."""
+        value = 0
+        for index in range(min(len(data), _MAX_VARINT_BYTES)):
+            byte = data[index]
+            value |= (byte & 0x7F) << (7 * index)
+            if not byte & 0x80:
+                return value, index + 1
+        # Either the input ended mid-number, or ten bytes all said "more".
+        raise SnappyError("snappy preamble varint is truncated or too long")
+
+    declared, at = _read_varint()
     # Checked before the bytearray below: the whole point of the limit.
     # Order matters too: over the limit is TooLarge even when it is also over
     # 32 bits, so a client sees the one answer ("too big") either way.

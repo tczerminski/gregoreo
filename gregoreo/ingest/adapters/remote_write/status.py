@@ -47,6 +47,10 @@ def render_status(view: StatusView) -> tuple[int, bytes]:
 
 
 def _problem(problem: Problem, view: StatusView) -> dict[str, object]:
+    def _count(n: int, noun: str) -> str:
+        """ "1 open alert", "2 open alerts", "0 open alerts": English, for a person."""
+        return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
     if problem.kind == "check_quarantined":
         held = view.quarantined_alerts[problem.subject]
         impact = f"the check is blind; {_count(held, 'open alert')} quarantined"
@@ -67,8 +71,3 @@ def _problem(problem: Problem, view: StatusView) -> dict[str, object]:
     # The fact's part from the one serializer the shard answer uses too
     # (facts/domain/status_json.py), then what only the store's state now says.
     return {**problem_object(problem), "impact": impact, "remedy": remedy}
-
-
-def _count(n: int, noun: str) -> str:
-    """ "1 open alert", "2 open alerts", "0 open alerts": English, for a person."""
-    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
