@@ -3,8 +3,9 @@
 AGENTS.md ("Code style") and ADR 0066: "a function used by one function only
 is a closure inside it, not a module-level helper". Held by reviewers alone,
 the rule leaks: each helper looks harmless on its own. So this module is the
-checker, an AST scan of every `*.py` under `gregoreo/` (tests and bench are
-not scanned, and their references do not count).
+checker, an AST scan of every `*.py` under `gregoreo/`. Tests and bench are
+not scanned and their references do not count, with one exception: the
+classes of `tests/` are read for the methods they override (see "Exempt").
 
 - A **candidate** is a `def` or `async def` whose name has one leading
   underscore and is not a dunder (`_x`, not `__x__`), defined directly in a
@@ -24,8 +25,13 @@ not scanned, and their references do not count).
   remove it.
 - **Exempt by rule, never by name:** a decorated candidate (any decorator);
   a name defined as a method in more than one class of `gregoreo/` (an
-  override, or a base or Protocol hook); a candidate referenced from more
-  than one function, from module or class level, or from another module.
+  override, or a base or Protocol hook); a method a class in `tests/`
+  overrides, directly or through other test classes, its bases matched by
+  simple name (a seam a test hooks into, not a single-use helper); a
+  candidate referenced from more than one function, from module or class
+  level, or from another module.
+- A class is told apart by its module's path and its place in it, never by
+  `id()`: a scanned tree may be freed and a later class reuse its id.
 
 Why an AST scan and not a linter: no linter knows "one caller", and the
 scan needs no dependency, as tests/test_architecture.py's.
@@ -89,9 +95,7 @@ def _scan(path: str, tree: ast.Module, found: dict) -> None:
         if isinstance(node, ast.ClassDef):
             for child in node.body:
                 if isinstance(child, functions):
-                    # The node itself, not its id(): a tree scanned earlier may be
-                    # freed, and a later class could reuse its id.
-                    found["methods"].setdefault(child.name, set()).add(node)
+                    found["methods"].setdefault(child.name, set()).add(_class_key(path, node))
             for child in (*node.decorator_list, *node.bases, *node.keywords):
                 visit(child, prefix, inside, loose, False)
             for child in node.body:
@@ -119,15 +123,67 @@ def _scan(path: str, tree: ast.Module, found: dict) -> None:
         visit(child, "", (), False, True)
 
 
-def violations(sources: dict[str, str]) -> tuple[list[str], list[str]]:
-    """(used by one function, used by nothing) over `sources`, path to text, each sorted."""
+def _class_key(path: str, node: ast.ClassDef) -> tuple[str, int, int]:
+    """Which class a node is: its module's path and its place there."""
+    return path, node.lineno, node.col_offset
+
+
+def _base_name(base: ast.expr) -> str | None:
+    """A base class as its simple name: `Log`, `snap.Reference` -> `Reference`."""
+    if isinstance(base, ast.Subscript):  # Generic[T], Protocol[T]
+        base = base.value
+    if isinstance(base, ast.Attribute):
+        return base.attr
+    return base.id if isinstance(base, ast.Name) else None
+
+
+def _overridden(hooks: dict[str, str]) -> set[tuple[str, str]]:
+    """(class name, method name) for each method a class in `hooks` overrides:
+    every class it inherits from, through the classes of `hooks` themselves
+    (`KeepAll(Reference)`, `Reference(KeepingLog)`, `KeepingLog(TenantLog)`),
+    by simple name."""
+    classes: dict[str, list[tuple[list[str], list[str]]]] = {}
+    for path, source in hooks.items():
+        for node in ast.walk(ast.parse(source, path)):
+            if isinstance(node, ast.ClassDef):
+                bases = [b for b in map(_base_name, node.bases) if b is not None]
+                methods = [
+                    child.name
+                    for child in node.body
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                ]
+                classes.setdefault(node.name, []).append((bases, methods))
+    pairs = set()
+    for shapes in classes.values():
+        for bases, methods in shapes:
+            ancestors, todo = set(), list(bases)
+            while todo:
+                name = todo.pop()
+                if name not in ancestors:
+                    ancestors.add(name)
+                    todo += [b for found, _ in classes.get(name, ()) for b in found]
+            pairs |= {(ancestor, method) for ancestor in ancestors for method in methods}
+    return pairs
+
+
+def violations(
+    sources: dict[str, str], hooks: dict[str, str] | None = None
+) -> tuple[list[str], list[str]]:
+    """(used by one function, used by nothing) over `sources`, path to text, each
+    sorted; `hooks`, path to text (tests/), are read only for the methods their
+    classes override."""
     found = {"candidates": [], "references": {}, "methods": {}, "names": {}}
     for path, source in sources.items():
         _scan(path, ast.parse(source, path), found)
+    overridden = _overridden(hooks or {})
     one, unused = [], []
     for candidate in found["candidates"]:
         node = candidate.node
         if node.decorator_list or len(found["methods"].get(node.name, ())) > 1:
+            continue
+        # A method a test class overrides is a hook: its class by simple name.
+        owner = candidate.qualname.split(".")[-2] if "." in candidate.qualname else None
+        if (owner, node.name) in overridden:
             continue
         references = found["references"].get(node.name, [])
         # Recursion: a reference inside the candidate itself is no caller.
@@ -152,8 +208,8 @@ def violations(sources: dict[str, str]) -> tuple[list[str], list[str]]:
     return sorted(one), sorted(unused)
 
 
-def _package() -> dict[str, str]:
-    found = sorted((ROOT / "gregoreo").rglob("*.py"))
+def _package(directory: str = "gregoreo") -> dict[str, str]:
+    found = sorted((ROOT / directory).rglob("*.py"))
     return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in found}
 
 
@@ -161,12 +217,12 @@ def _package() -> dict[str, str]:
 
 
 def test_a_private_helper_used_by_one_function_is_a_closure():
-    one, _ = violations(_package())
+    one, _ = violations(_package(), _package("tests"))
     assert one == [], f"{len(one)} to fold into their only caller:\n" + "\n".join(one)
 
 
 def test_no_private_helper_is_left_unused():
-    _, unused = violations(_package())
+    _, unused = violations(_package(), _package("tests"))
     assert unused == [], f"{len(unused)} unused:\n" + "\n".join(unused)
 
 
@@ -346,16 +402,62 @@ def test_a_method_in_two_classes_of_two_modules_is_exempt():
     assert _check(a=base, b=child) == ([], [])
 
 
-def test_an_override_is_seen_however_many_modules_are_scanned():
-    # Classes were once told apart by id(), and a scanned module's tree may be
-    # freed before the next is parsed, so a later class reused an id and two
-    # classes counted as one: an override reported as foldable, now and then.
+def test_a_class_is_told_apart_by_its_place_not_its_object():
+    # Classes were once told apart by id(): a scanned module's tree may be
+    # freed before the next is parsed, a later class reuses the id, and two
+    # classes count as one (an override reported as foldable, now and then).
+    # The key is the place: equal for the same class parsed twice (two
+    # objects), apart for the same text in two modules.
+    source = "x = 1\n\n\nclass C:\n    pass\n"
+    [first] = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ClassDef)]
+    [again] = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ClassDef)]
+    assert first is not again
+    assert _class_key("a.py", first) == _class_key("a.py", again) == ("a.py", 4, 0)
+    assert _class_key("a.py", first) != _class_key("b.py", again)
+    # And through the checker: one class per module, at the same place in each.
     base = "class Base:\n    def run(self):\n        return self._decide()\n\n    def _decide(self):\n        return 0\n"
-    children = {
-        f"c{i}": f"class C{i}:\n    def _decide(self):\n        return {i}\n" for i in range(200)
-    }
-    for name, child in children.items():
-        assert _check(a=base, **{name: child}) == ([], []), name
+    child = "class Child:\n    def run(self):\n        return 1\n\n    def _decide(self):\n        return 1\n"
+    assert _check(a=base, b=child) == ([], [])
+
+
+def test_a_method_a_test_class_overrides_is_a_hook():
+    # A test subclass overriding a private method makes it a seam: it stays a
+    # method. The test module's references still don't count.
+    base = "class Log:\n    def recover(self):\n        return self._replay()\n\n    def _replay(self):\n        return 0\n"
+    seam = "class Interleaved(Log):\n    def _replay(self):\n        return 1\n"
+    assert violations({"log.py": base}) == (["log.py:5 Log._replay (only caller: Log.recover)"], [])
+    assert violations({"log.py": base}, {"tests/t.py": seam}) == ([], [])
+    # Nested in a test function, as tests define them, it counts too.
+    nested = "def test_x():\n    class Interleaved(Log):\n        def _replay(self):\n            return 1\n"
+    assert violations({"log.py": base}, {"tests/t.py": nested}) == ([], [])
+    # Through another test class, its base named through a module.
+    chain = (
+        "class Reference(Log):\n    pass\n\n\n"
+        "class KeepAll(snap.Reference):\n    def _replay(self):\n        return 1\n"
+    )
+    assert violations({"log.py": base}, {"tests/t.py": chain}) == ([], [])
+    # A generic base, by its class.
+    typed = "class Typed(Log[int]):\n    def _replay(self):\n        return 1\n"
+    assert violations({"log.py": base}, {"tests/t.py": typed}) == ([], [])
+    # A test class of the same method name that inherits nothing of it: no hook.
+    alike = "class Machine(RuleBasedStateMachine):\n    def _replay(self):\n        return 1\n"
+    assert violations({"log.py": base}, {"tests/t.py": alike}) == (
+        ["log.py:5 Log._replay (only caller: Log.recover)"],
+        [],
+    )
+    # A module function is no method: a test method of its name changes nothing.
+    helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
+    same = "class Log:\n    def _h(self):\n        return 1\n"
+    assert violations({"m.py": helper}, {"tests/t.py": same}) == (
+        ["m.py:1 _h (only caller: f)"],
+        [],
+    )
+    # A test's call of a helper is no caller, and a test function is no class.
+    calls = "def _h():\n    return 1\n\n\ndef test_y(m):\n    return m._h(), _h()\n"
+    assert violations({"m.py": "def _h():\n    return 1\n"}, {"tests/t.py": calls}) == (
+        [],
+        ["m.py:1 _h (no caller)"],
+    )
 
 
 def test_a_reference_from_another_module_exempts():
