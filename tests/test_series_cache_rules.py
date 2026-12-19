@@ -681,7 +681,7 @@ class _Odd(Exception):
 
 
 def test_a_waiter_still_fails_when_the_leaders_error_cannot_be_copied() -> None:
-    flights = Flights()
+    flights: Flights[str, None] = Flights()  # the load never returns: it raises
     started, release = threading.Event(), threading.Event()
 
     def load():

@@ -438,7 +438,7 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
     with serving(data) as (url, live):
         # A second server, bound and never served: enough to call its
         # handler of errors as socketserver does, inside the except.
-        server = _Server(("127.0.0.1", 0), handler(0.25, 15.0, 30.0), live)
+        server = _Server(("127.0.0.1", 0), handler(live, 0.25, 15.0, 30.0))
         try:
             with caplog.at_level("INFO", logger="gregoreo.query.adapters.http.query_http"):
                 try:
