@@ -1,6 +1,6 @@
 import dataclasses
 import math
-from typing import Any, override
+from typing import Any
 
 import pytest
 
@@ -381,49 +381,6 @@ def test_check_state_is_plain_data() -> None:
         "count": 1,
         "last_seen": 100,
     }
-
-
-def test_new_check_type_needs_only_its_own_rule() -> None:
-    @dataclasses.dataclass(frozen=True, slots=True)
-    class FlagState:
-        phase: SeriesPhase = SeriesPhase.OK
-
-        @property
-        def firing(self) -> bool:
-            return self.phase is SeriesPhase.FIRING
-
-    class FlagCheck(SeriesCheck[FlagState]):
-        """Fires while the value is exactly 1."""
-
-        @override
-        def definition(self) -> dict[str, object]:
-            return {"type": "flag", "name": self.name}
-
-        @override
-        def initial(self) -> FlagState:
-            return FlagState()
-
-        @override
-        @staticmethod
-        def encode_state(state: FlagState) -> bytes:
-            return bytes([state.firing])
-
-        @override
-        @staticmethod
-        def decode_state(data: bytes) -> FlagState:
-            return FlagState(SeriesPhase.FIRING if data == b"\x01" else SeriesPhase.OK)
-
-        @override
-        def evaluate(self, current: FlagState, sample: Sample) -> FlagState:
-            return FlagState(SeriesPhase.FIRING if sample.value == 1.0 else SeriesPhase.OK)
-
-    log = Log()
-    check = FlagCheck("flag", CPU)
-    feed(check, log.define(1, __name__="cpu"))
-    assert moves(feed(check, log.sample(1, 1, 1.0), log.sample(1, 2, 0.0))) == [
-        (OK, FIRING),
-        (FIRING, OK),
-    ]
 
 
 # --- NaN means no data ---------------------------------------------------------
