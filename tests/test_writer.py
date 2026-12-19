@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import settings
@@ -188,7 +188,7 @@ def _join(thread) -> None:
 # --- grouping changes nothing (the central property) -------------------------------
 
 
-def _outcome(result: BatchResult) -> tuple:
+def _outcome(result: BatchResult) -> tuple[Any, ...]:
     """A request's answer without LSNs: those depend on grouping by design.
 
     Which samples were written, which were duplicates, which a non-leader's
@@ -206,7 +206,7 @@ def _outcome(result: BatchResult) -> tuple:
 _DATA = SeriesDefined | SampleAppended | HALeaderChanged | HAConfigApplied
 
 
-def _data(store) -> list:
+def _data(store) -> list[Any]:
     """The data events in order, the HA leader changes and configuration included
     (an HA configuration without its wall-clock time: when each store opened)."""
     return [
@@ -216,7 +216,7 @@ def _data(store) -> list:
     ]
 
 
-def _decided(store, recorder) -> list:
+def _decided(store, recorder) -> list[Any]:
     """Every transition decided so far (sent, then owed), each with the sample that caused it."""
     caused_by = {r.lsn: r.event for r in store._log.replay(0)}
     return [
@@ -943,7 +943,7 @@ def test_concurrent_parses_share_the_cache_safely() -> None:
     parser = TextParser(max_cached=4)
     threads = 8
     start = threading.Barrier(threads)
-    results: dict[int, list] = {}
+    results: dict[int, list[Any]] = {}
 
     def parse(i) -> None:
         start.wait(WAIT)
@@ -973,7 +973,7 @@ class _Calls:
 
     def __init__(self, store) -> None:
         self.store = store
-        self.calls: list = []
+        self.calls: list[Any] = []
 
     def append_batch(self, samples):
         self.calls.append(len(samples))

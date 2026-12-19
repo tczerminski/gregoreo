@@ -27,6 +27,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -60,7 +61,7 @@ _HOSTS = ("a", "b")
 CPU = {"__name__": "cpu"}
 
 
-def _checks() -> list:
+def _checks() -> list[Any]:
     # A check, and a notifier that is always down: `pending` then holds
     # what the store owes, which a restart must owe alike.
     return [Check("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))]
@@ -202,7 +203,7 @@ def _local(m) -> TenantLog:
 # The restart's log: the full read, and the local start (the default).
 RESTARTS: dict[str, Callable[[object], TenantLog]] = {"full_read": _full_read, "local": _local}
 
-Answers = tuple
+Answers = tuple[Any, ...]
 
 
 def _answers(store: TimeSeriesStore, resends: tuple[Resend, ...] = ()) -> Answers:
@@ -320,7 +321,7 @@ def _models(name: str) -> Models:
     """The scenario's models, from an unfaulted run on MemoryMedium."""
     state = State(SCENARIOS[name])
     models = Models()
-    facts: list = []
+    facts: list[Any] = []
 
     def observe(store: TimeSeriesStore) -> None:
         models.answers.append(_answers(store, state.scenario.resends))
@@ -398,7 +399,7 @@ def _models_of(state: State) -> Models:
     return _models(name)
 
 
-def _sweep_cases() -> list:
+def _sweep_cases() -> list[Any]:
     return [(name, restart) for name in SCENARIOS for restart in RESTARTS]
 
 

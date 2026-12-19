@@ -14,6 +14,7 @@ start at an arbitrary value.
 import csv
 import json
 from pathlib import Path
+from typing import Any
 
 from matplotlib.ticker import FuncFormatter
 
@@ -25,7 +26,7 @@ from bench.charts import LIGHT, THEMED, C, _frame, _marker, _save, use
 PROCS = {"gregoreo": ("gregoreo",), "vm": ("vm", "vmalert")}
 
 
-def load(results: Path) -> tuple[list[dict], dict]:
+def load(results: Path) -> tuple[list[dict[str, Any]], dict]:
     rows = []
     with open(results / "stack.csv") as f:
         for row in csv.DictReader(f):
@@ -48,7 +49,7 @@ def load(results: Path) -> tuple[list[dict], dict]:
     return rows, meta
 
 
-def _setup(r: dict) -> str:
+def _setup(r: dict[str, Any]) -> str:
     if r["system"] == "gregoreo":
         return "gregoreo"
     if not r["k"]:
@@ -57,7 +58,7 @@ def _setup(r: dict) -> str:
     return f"VictoriaMetrics + vmalert every {r['interval']} s{tuned}"
 
 
-def stacks(rows: list[dict]) -> list[dict]:
+def stacks(rows: list[dict[str, Any]]) -> list[dict]:
     """One row per run: the whole stack's CPU (cores), RSS and disk (MiB), and its alerting part."""
     totals = []
     for r in rows:
@@ -88,7 +89,7 @@ def stacks(rows: list[dict]) -> list[dict]:
     return totals
 
 
-def _short(t: dict) -> str:
+def _short(t: dict[str, Any]) -> str:
     """A label short enough to sit next to a bar or a dot."""
     if t["system"] == "gregoreo":
         return "gregoreo"
@@ -97,7 +98,7 @@ def _short(t: dict) -> str:
     return f"VM + vmalert {t['interval']} s" + (", offset 1 s" if t["tuned"] else "")
 
 
-def _colour(t: dict) -> str:
+def _colour(t: dict[str, Any]) -> str:
     if t["system"] == "gregoreo":
         return C.push
     if not t["k"]:
@@ -111,7 +112,7 @@ def _cores(v: float) -> str:
     return f"{v * 1000:.3g} millicores" if abs(v) < 1 else f"{v:.3g} cores"
 
 
-def _order(t: dict) -> tuple:
+def _order(t: dict[str, Any]) -> tuple[Any, ...]:
     return (t["system"] != "gregoreo", t["k"] > 0, t["interval"] or 0, t["tuned"])
 
 
@@ -247,7 +248,7 @@ def _m(v: float | None) -> str:
     return "-" if v is None else f"{v * 1000:.3g}"
 
 
-def _input_path(meta: dict) -> str:
+def _input_path(meta: dict[str, Any]) -> str:
     """How both stacks were fed. Runs from before remote write have no `protocol`: text."""
     if meta.get("protocol", "text") == "text":
         how = "as Prometheus' text format to `/api/v1/import/prometheus`"

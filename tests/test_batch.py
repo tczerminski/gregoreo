@@ -1,6 +1,7 @@
 import os
 import struct
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -59,7 +60,7 @@ def records(path) -> list[tuple[int, int]]:
         wal.close()
 
 
-def events(path) -> list:
+def events(path) -> list[Any]:
     return disk_events(path)
 
 
@@ -271,7 +272,7 @@ def _medium_store(projections=()) -> tuple[MemoryMedium, TimeSeriesStore]:
     return medium, open_memory_store(medium, projections)
 
 
-def _written(medium: MemoryMedium) -> dict[str, list]:
+def _written(medium: MemoryMedium) -> dict[str, list[Any]]:
     """Everything durable on the medium, to show a call wrote nothing."""
     return {name: list(file.entries) for name, file in medium._files.items()}
 

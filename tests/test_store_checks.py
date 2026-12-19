@@ -1,7 +1,7 @@
 import math
 import random
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -455,7 +455,7 @@ _HA = HAConfig(failover_timeout_ms=250)
 _PAIR = {"__name__": "cpu", "gregoreo_cluster": "c1"}
 
 
-def _twins(checkpoint: int) -> list:
+def _twins(checkpoint: int) -> list[Any]:
     """The checks the time-lapse warms up: a timed threshold, a counted one and
     one that waits 3 samples (once an n-of-m, ADR 0043), one alert per host,
     so each decides from more than its last sample. The counted one waits 1
@@ -492,7 +492,7 @@ def _twins(checkpoint: int) -> list:
     ]
 
 
-def _model(log_events, hot: int, checkpoint: int) -> list:
+def _model(log_events, hot: int, checkpoint: int) -> list[Any]:
     """The trivially simple model of a warm-up: fresh checks fed every event in
     LSN order, skipping only the samples before `hot`."""
     checks = _twins(checkpoint)
@@ -506,7 +506,7 @@ def _model(log_events, hot: int, checkpoint: int) -> list:
     return checks
 
 
-def _sampled(notifier: RecordingNotifier) -> list[tuple]:
+def _sampled(notifier: RecordingNotifier) -> list[tuple[Any, ...]]:
     """What the samples decided, without LSNs: a recovered twin's log holds its
     own ConfigApplied, so its LSNs run ahead of the subscribing store's."""
     return [
@@ -531,7 +531,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting) -> None:
     m = MemoryMedium()
     t = 0
 
-    def window(steps: int) -> list[tuple[dict, int, float]]:
+    def window(steps: int) -> list[tuple[dict[str, Any], int, float]]:
         """The next samples: hosts a and b, c too from t=1500 on (a series
         defined mid-run), values above and below 0.9 at random; and the
         pair's replicas, a until t=800, b always (a leads, then falls

@@ -10,7 +10,7 @@ import math
 import re
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 from gregoreo.facts.domain import (
     Delivered,
@@ -98,9 +98,9 @@ class Segments(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.found: list[dict] = []
+        self.found: list[dict[str, Any]] = []
         self.words: dict[str, str] = {}
-        self._in: dict | None = None
+        self._in: dict[str, Any] | None = None
         self._depth = 0
         self._field: str | None = None
         self._word: str | None = None
@@ -158,7 +158,7 @@ class Segments(HTMLParser):
             self._in[self._field] += data
 
 
-def segments(svg: str) -> list[dict]:
+def segments(svg: str) -> list[dict[str, Any]]:
     parser = Segments()
     parser.feed(svg)
     for seg in parser.found:

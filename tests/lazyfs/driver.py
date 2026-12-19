@@ -83,7 +83,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))  # run as a script: `tests` must import as a package
@@ -156,7 +156,7 @@ class SkipSegmentFsync(FileOps):
         self._segments: set[int] = set()
 
     @override
-    def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         if os.path.basename(os.path.dirname(os.fspath(path))) != "wal":
             return super().open(path, flags, mode)
         # The rotation: the segments before are synced now, and before the
@@ -241,7 +241,9 @@ def ingest_mutant(argv: list[str]) -> None:
 # --- LazyFS ----------------------------------------------------------------------
 
 
-def _wait_mounted(process: subprocess.Popen, mount: Path, stderr: Path, deadline_s: float) -> None:
+def _wait_mounted(
+    process: subprocess.Popen[Any], mount: Path, stderr: Path, deadline_s: float
+) -> None:
     """Return once `mount` is mounted; else fail with what LazyFS said.
 
     A LazyFS that exited (a missing /dev/fuse, a bad option, a crash) fails
@@ -429,7 +431,7 @@ def run(seed: int, cuts: int) -> int:
     config = work / "config"
     write_config(config)
     rng = random.Random(seed)
-    out: dict = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
+    out: dict[str, Any] = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
     deleted_any = False
     startup = 0.3  # seconds from Popen to bound, measured at every start that waits
     unbound_cuts = 0

@@ -35,6 +35,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -59,7 +60,7 @@ SCRIPT = ROOT / "gregoreo" / "query" / "adapters" / "http" / "static" / "shard.j
 HARNESS = ROOT / "tests" / "js" / "shard_harness.js"
 
 
-def run(*scenarios: list) -> list[list]:
+def run(*scenarios: list[Any]) -> list[list]:
     done = subprocess.run(
         ["node", str(HARNESS)],
         input=json.dumps({"script": str(SCRIPT), "scenarios": list(scenarios)}),
@@ -330,7 +331,7 @@ IDENT = re.compile(r"-?[_a-zA-Z][_a-zA-Z0-9-]*")
 """A CSS <custom-ident> without escapes: what a view-transition-name may be."""
 
 
-def run_page(*scenarios: dict) -> list[list]:
+def run_page(*scenarios: dict[str, Any]) -> list[list[Any]]:
     done = subprocess.run(
         ["node", str(PAGE_HARNESS)],
         input=json.dumps({"script": str(SCRIPT), "scenarios": list(scenarios)}),
@@ -343,12 +344,12 @@ def run_page(*scenarios: dict) -> list[list]:
     return json.loads(done.stdout)
 
 
-def body_of(html: str) -> list[dict]:
+def body_of(html: str) -> list[dict[str, Any]]:
     [body] = tree(html).tagged("body")
     return [as_json(child) for child in body.children if not isinstance(child, str)]
 
 
-def oob_sections(fragments: str) -> list[dict]:
+def oob_sections(fragments: str) -> list[dict[str, Any]]:
     """A delta's sections that replace their namesakes by id (`hx-swap-oob=
     "true"`), as htmx swaps them: without the attribute. The timeline's
     prepends and deletes carry no keyed rows, and are left out."""
@@ -384,7 +385,7 @@ def a_delta():
     return before, oob_sections(fragments), changed
 
 
-def json_html(node: dict) -> str:
+def json_html(node: dict[str, Any]) -> str:
     """A harness node back as HTML, for tests/board_tools.py's `tree`."""
     if "text" in node:
         return html.escape(node["text"], quote=False)
@@ -393,7 +394,7 @@ def json_html(node: dict) -> str:
     return f"<{node['tag']}{attrs}>{inner}</{node['tag']}>"
 
 
-def keyed(answer: list[dict]) -> dict[str, dict]:
+def keyed(answer: list[dict[str, Any]]) -> dict[str, dict]:
     return {element["attrs"]["data-key"]: element for element in answer}
 
 
@@ -427,7 +428,7 @@ def test_under_reduced_motion_a_delta_marks_nothing() -> None:
     assert answers == [[], 0]
 
 
-def transition_names(answer: list[dict]) -> dict[str, str]:
+def transition_names(answer: list[dict[str, Any]]) -> dict[str, str]:
     return {
         key: element["style"].get("view-transition-name", "")
         for key, element in keyed(answer).items()
@@ -472,7 +473,7 @@ def test_the_boards_rows_each_get_their_own_name(board) -> None:  # noqa: F811
 # that listen to them (`htmx:sseMessage`, and a swap for an `sse-swap`).
 
 
-def _open_alert(board) -> dict:  # noqa: F811
+def _open_alert(board) -> dict[str, Any]:  # noqa: F811
     [alert] = [a for a in board.alerts if a["check"] == "hot" and a["evidence"]["closed"] is None][
         :1
     ]
@@ -509,16 +510,16 @@ def _removal_of(check: str) -> str:
     return delta_fragments(view, rows)
 
 
-def _indicator(answer: list[dict]) -> bool:
+def _indicator(answer: list[dict[str, Any]]) -> bool:
     """Whether the one #newer-facts is shown (no `hidden` attribute)."""
     [element] = answer
     return "hidden" not in element["attrs"]
 
 
-def _with_check(body: list[dict], check: str) -> list[dict]:
+def _with_check(body: list[dict[str, Any]], check: str) -> list[dict]:
     """The page's body with its indicator waiting for `check` instead."""
 
-    def walk(node: dict) -> dict:
+    def walk(node: dict[str, Any]) -> dict:
         if "text" in node:
             return node
         attrs = dict(node["attrs"])

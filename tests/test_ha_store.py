@@ -11,6 +11,7 @@ import dataclasses
 import functools
 import struct
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -72,7 +73,7 @@ def _open(
         raise
 
 
-def _logged(store: TimeSeriesStore, kind: type) -> list:
+def _logged(store: TimeSeriesStore, kind: type) -> list[Any]:
     return [r.event for r in store._log.replay(0) if isinstance(r.event, kind)]
 
 
@@ -338,7 +339,7 @@ _FAILOVER = [
 _FAST = HAConfig(failover_timeout_ms=30)
 
 
-def _failover(m: MemoryMedium, tables: list, written: list) -> None:
+def _failover(m: MemoryMedium, tables: list[Any], written: list) -> None:
     with _open(m, ha=_FAST, segment_size=64) as s:
         tables.append(s._ha.table())
         written.append(0)
@@ -349,8 +350,8 @@ def _failover(m: MemoryMedium, tables: list, written: list) -> None:
 
 
 def test_recovery_gives_the_same_leaders_from_any_crash_point() -> None:
-    tables: list = []
-    written: list = []
+    tables: list[Any] = []
+    written: list[Any] = []
     _failover(MemoryMedium(), tables, written)
     assert tables[-1] == {"eu": ("b", 40), "us": ("y", 80)}
 
@@ -377,7 +378,7 @@ def _bits(value: float) -> bytes:
     return struct.pack("<d", value)
 
 
-def _ha_entries(store: TimeSeriesStore) -> list[tuple]:
+def _ha_entries(store: TimeSeriesStore) -> list[tuple[Any, ...]]:
     """The audit's HA leader entries, comparable with NaN: LSN, change, labels, value bits."""
     return [
         (e.lsn, e.change, e.sample.labels, _bits(e.sample.value))

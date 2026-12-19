@@ -80,10 +80,10 @@ class CachingOps(FileOps):
 
     def __init__(
         self,
-        root: str | os.PathLike,
+        root: str | os.PathLike[str],
         *,
         strict: bool | None = None,
-        seed: str | os.PathLike | None = None,
+        seed: str | os.PathLike[str] | None = None,
     ) -> None:
         # The data directory exists (the operator made it, and its own entry
         # is not ours to sync); nothing else does yet, unless `seed` names a
@@ -187,7 +187,7 @@ class CachingOps(FileOps):
 
     # --- paths ----------------------------------------------------------------
 
-    def _parts(self, path: str | os.PathLike) -> list[str]:
+    def _parts(self, path: str | os.PathLike[str]) -> list[str]:
         rel = os.path.relpath(os.fspath(path), self.root)
         if rel == os.curdir:
             return []
@@ -196,7 +196,7 @@ class CachingOps(FileOps):
             raise OSError(errno.EACCES, f"{path} is outside the model's root {self.root}")
         return parts
 
-    def _parent(self, path: str | os.PathLike) -> tuple[_Dir, str]:
+    def _parent(self, path: str | os.PathLike[str]) -> tuple[_Dir, str]:
         *dirs, name = self._parts(path)
         node: _File | _Dir = self._tree
         for part in dirs:
@@ -209,7 +209,7 @@ class CachingOps(FileOps):
             raise NotADirectoryError(errno.ENOTDIR, "Not a directory", os.fspath(path))
         return node, name
 
-    def _node(self, path: str | os.PathLike) -> _File | _Dir:
+    def _node(self, path: str | os.PathLike[str]) -> _File | _Dir:
         if not self._parts(path):
             return self._tree
         parent, name = self._parent(path)
@@ -217,11 +217,11 @@ class CachingOps(FileOps):
             raise FileNotFoundError(errno.ENOENT, "No such file", os.fspath(path))
         return parent.entries[name]
 
-    def _owe(self, path: str | os.PathLike, change: str) -> None:
+    def _owe(self, path: str | os.PathLike[str], change: str) -> None:
         if self.strict:
             self._owed = (tuple(self._parts(path)[:-1]), f"{change} of {os.fspath(path)}")
 
-    def _dir(self, path: str | os.PathLike) -> _Dir:
+    def _dir(self, path: str | os.PathLike[str]) -> _Dir:
         node = self._node(path)
         if not isinstance(node, _Dir):
             raise NotADirectoryError(errno.ENOTDIR, "Not a directory", os.fspath(path))
@@ -235,13 +235,13 @@ class CachingOps(FileOps):
     # --- FileOps --------------------------------------------------------------
 
     @override
-    def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         creates = bool(flags & os.O_CREAT)
         name = "create" if creates else "open"
         with self._effect(name) as failing:
             return self._open(path, flags, creates, failing)
 
-    def _open(self, path: str | os.PathLike, flags: int, creates: bool, failing: bool) -> int:
+    def _open(self, path: str | os.PathLike[str], flags: int, creates: bool, failing: bool) -> int:
         try:
             node = self._node(path)
         except FileNotFoundError:
@@ -308,7 +308,7 @@ class CachingOps(FileOps):
             file.data += bytes(size - len(file.data))
 
     @override
-    def unlink(self, path: str | os.PathLike) -> None:
+    def unlink(self, path: str | os.PathLike[str]) -> None:
         with self._effect("unlink") as failing:
             parent, name = self._parent(path)
             node = parent.entries.get(name)
@@ -321,7 +321,7 @@ class CachingOps(FileOps):
                 self._owe(path, "an unlink")
 
     @override
-    def sync_directory(self, path: str | os.PathLike) -> None:
+    def sync_directory(self, path: str | os.PathLike[str]) -> None:
         if self._owed is not None:
             owed, self._owed = self._owed, None
             if tuple(self._parts(path)) != owed[0]:
@@ -331,12 +331,12 @@ class CachingOps(FileOps):
             directory.durable = dict(directory.entries)
 
     @override
-    def listdir(self, path: str | os.PathLike) -> list[str]:
+    def listdir(self, path: str | os.PathLike[str]) -> list[str]:
         with self._effect("listdir"):
             return list(self._dir(path).entries)
 
     @override
-    def mkdir(self, path: str | os.PathLike) -> None:
+    def mkdir(self, path: str | os.PathLike[str]) -> None:
         with self._effect("mkdir"):
             parent, name = self._parent(path)
             if name in parent.entries:

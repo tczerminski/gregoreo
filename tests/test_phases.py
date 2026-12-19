@@ -6,7 +6,7 @@ never imported from the code: a table compared with itself proves nothing.
 """
 
 import itertools
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -27,7 +27,7 @@ def _phases():
     return phases
 
 
-def _expected() -> dict:
+def _expected() -> dict[str, Any]:
     """The 13 rows of the diagram: 10 a sample makes, 3 a dropped series makes."""
     E = _phases().PhaseEdge
     SAMPLE, DROPPED = Cause.SAMPLE, Cause.SERIES_DROPPED

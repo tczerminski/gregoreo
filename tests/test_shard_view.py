@@ -9,6 +9,7 @@ then its announcements) and read back what it says.
 
 import ast
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -56,7 +57,7 @@ from tests.audit_entries import (
 )
 
 
-def everything(view: ShardView) -> tuple:
+def everything(view: ShardView) -> tuple[Any, ...]:
     """All the view answers, as one comparable value."""
     checks = view.checks()
     return (

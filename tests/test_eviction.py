@@ -13,7 +13,7 @@ late).
 """
 
 import dataclasses
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import given, settings
@@ -232,7 +232,7 @@ def test_restore_newest_then_replay_equals_live(ops, pick) -> None:
     # segment's snapshot takes room, so a start is always past the last
     # LSN), and deletions of the oldest closed segment, the newest closed
     # one included (a disk limit), each a fact in the active segment.
-    steps: list[tuple] = []
+    steps: list[tuple[Any, ...]] = []
     lsn, t, retained, defined = 0, 0, [0], {}
     for op in ops:
         if op[0] == "sample":
@@ -321,7 +321,7 @@ def _store(m: MemoryMedium, *, segment_size: int = 32, retention=None, clock=Non
         raise
 
 
-def _decision(store: TimeSeriesStore, labels: dict, t: int, value: float) -> str:
+def _decision(store: TimeSeriesStore, labels: dict[str, Any], t: int, value: float) -> str:
     """What the store answers a resend: a duplicate, or why it is refused. A resend
     of a sample once written is never new, so nothing is written here."""
     result = store.append_batch([(labels, t, value)])
@@ -331,7 +331,9 @@ def _decision(store: TimeSeriesStore, labels: dict, t: int, value: float) -> str
     return type(result.rejected[0][1]).__name__
 
 
-def _answers(store: TimeSeriesStore, resends: list[tuple[dict, int, float]]) -> tuple:
+def _answers(
+    store: TimeSeriesStore, resends: list[tuple[dict[str, Any], int, float]]
+) -> tuple[Any, ...]:
     return (
         store.latest({}),
         store.read_series({}, 0, 2**62),
@@ -492,7 +494,7 @@ def test_a_roll_reads_no_segment(retention) -> None:
 def test_snapshot_carries_newest_samples() -> None:
     m = MemoryMedium()
     store = _store(m, segment_size=128)
-    newest: dict = {}
+    newest: dict[str, Any] = {}
     t = 1
     count = len(store._log.segments())
     while len(store._log.segments()) == count:

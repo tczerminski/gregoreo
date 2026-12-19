@@ -9,7 +9,7 @@ resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.
 import contextlib
 import json
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -52,7 +52,7 @@ class Recorder:
     """Every notification it is given, in order; sends each to one receiver."""
 
     def __init__(self) -> None:
-        self.sent: list = []
+        self.sent: list[Any] = []
         self.down = False
 
     def notify(self, notification):
@@ -62,7 +62,7 @@ class Recorder:
         return [Receipt("ops", "", "")]
 
 
-def scrape(rows: dict[str, str]) -> list[list]:
+def scrape(rows: dict[str, str]) -> list[list[Any]]:
     """Marble rows ({"host=a,cluster=x": "· ▲ ▲ ..."}) as one batch per scrape, rows in order."""
     series = [
         ({"__name__": "cpu", **API, **dict(p.split("=") for p in name.split(","))}, marbles.split())
@@ -75,7 +75,7 @@ def scrape(rows: dict[str, str]) -> list[list]:
     ]
 
 
-def heard(notifications) -> list[tuple]:
+def heard(notifications) -> list[tuple[Any, ...]]:
     """(group, state, t in s, causing host) per alert notification."""
     return [
         (dict(n.group.pairs), n.to_state, n.timestamp // 1000, dict(n.labels.pairs)["host"])
@@ -83,7 +83,7 @@ def heard(notifications) -> list[tuple]:
     ]
 
 
-def run(rows: dict[str, str], check=None) -> list:
+def run(rows: dict[str, str], check=None) -> list[Any]:
     notifier = Recorder()
     with open_memory_store(MemoryMedium(), [check or cpu_high()], notifier) as store:
         for batch in scrape(rows):
@@ -211,7 +211,7 @@ def test_a_dropped_series_closes_the_alert_it_held_open() -> None:
     assert closed.value is None  # no sample decided it
 
 
-def run_dropping(rows: dict[str, str]) -> list:
+def run_dropping(rows: dict[str, str]) -> list[Any]:
     """`run`, where ✕ drops the row's series through the store before that
     column's scrape, at that column's wall time; the row ends there."""
     notifier, now = Recorder(), [0]
@@ -308,7 +308,7 @@ def test_changing_independent_by_is_a_new_identity() -> None:
 # --- delivery ----------------------------------------------------------------------
 
 
-def _key(n) -> tuple:
+def _key(n) -> tuple[Any, ...]:
     return (n.check, n.version, n.group, n.lsn)
 
 

@@ -45,6 +45,7 @@ import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.domain.checks import AlertChanged, Check, Samples, SeriesPhaseChanged
@@ -90,7 +91,9 @@ def _scrapes(series: int, samples: int, shape: str):
         yield batch
 
 
-def _run(directory: Path, checks: list, series: int, samples: int, shape: str) -> dict:
+def _run(
+    directory: Path, checks: list[Any], series: int, samples: int, shape: str
+) -> dict[str, Any]:
     """Feed one store, then measure its files: segments, closed segments
     compacted, the audit, and the WAL's samples and edges per segment."""
     os.makedirs(directory)
@@ -134,14 +137,14 @@ def _run(directory: Path, checks: list, series: int, samples: int, shape: str) -
     }
 
 
-def _per(total: float, edges: int) -> dict:
+def _per(total: float, edges: int) -> dict[str, Any]:
     """`total` bytes per edge and per flap (two edges), None without edges."""
     if not edges:
         return {"per_edge": None, "per_flap": None}
     return {"per_edge": round(total / edges, 3), "per_flap": round(2 * total / edges, 3)}
 
 
-def measure(directory: Path, series: int, samples: int, shape: str) -> dict:
+def measure(directory: Path, series: int, samples: int, shape: str) -> dict[str, Any]:
     flapping = _run(directory / "with-check", [_check()], series, samples, shape)
     quiet = _run(directory / "without-check", [], series, samples, shape)
     edges = flapping["edges"]

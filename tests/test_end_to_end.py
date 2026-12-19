@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -50,7 +51,7 @@ def data(tmp_path: Path) -> Path:
     return directory
 
 
-def start(*arguments: str) -> subprocess.Popen:
+def start(*arguments: str) -> subprocess.Popen[Any]:
     """`python -m gregoreo` with `arguments`, its stderr kept for the report."""
     return subprocess.Popen(
         [sys.executable, "-m", "gregoreo", *arguments],
@@ -62,18 +63,18 @@ def start(*arguments: str) -> subprocess.Popen:
     )
 
 
-def start_deliver(data: Path, journal: Path) -> subprocess.Popen:
+def start_deliver(data: Path, journal: Path) -> subprocess.Popen[Any]:
     return start("deliver", "--data", str(data), "--journal", str(journal))
 
 
-def terminate(process: subprocess.Popen) -> tuple[int, str]:
+def terminate(process: subprocess.Popen[Any]) -> tuple[int, str]:
     """SIGTERM, then its exit code and what it wrote to stderr."""
     process.send_signal(signal.SIGTERM)
     _, err = process.communicate(timeout=DEADLINE)
     return process.returncode, err
 
 
-def killed(*processes: subprocess.Popen | IngestProcess) -> None:
+def killed(*processes: subprocess.Popen[Any] | IngestProcess) -> None:
     """Kill whatever is still running: a failed test leaves no child behind."""
     for process in processes:
         # An IngestProcess's stderr is its drain thread's to close.
@@ -92,7 +93,7 @@ def lines(journal: Path) -> list[bytes]:
     return journal.read_bytes().split(b"\n")[:-1]
 
 
-def wait_for_lines(journal: Path, count: int, deliver: subprocess.Popen) -> list[bytes]:
+def wait_for_lines(journal: Path, count: int, deliver: subprocess.Popen[Any]) -> list[bytes]:
     """Until the journal holds `count` complete lines, at most DEADLINE seconds."""
     deadline = time.monotonic() + DEADLINE
     while len(held := lines(journal)) < count:
@@ -105,7 +106,7 @@ def wait_for_lines(journal: Path, count: int, deliver: subprocess.Popen) -> list
     return held
 
 
-def listening(query: subprocess.Popen) -> str:
+def listening(query: subprocess.Popen[Any]) -> str:
     """`query`'s URL from the one line it prints once bound, at most DEADLINE seconds."""
     ready, _, _ = select.select([query.stderr], [], [], DEADLINE)
     assert ready, "query did not print its listening line"
@@ -126,14 +127,14 @@ def opening_lsn(url: str) -> int:
         time.sleep(0.05)
 
 
-def transition(line: bytes) -> dict:
+def transition(line: bytes) -> dict[str, Any]:
     """A journal line without its audit position, which no input determines."""
     held = json.loads(line)
     assert type(held.pop("audit_offset")) is int and type(held.pop("audit_index")) is int
     return held
 
 
-def expected(version: str, states: tuple[str, str], timestamp: int, value: float) -> dict:
+def expected(version: str, states: tuple[str, str], timestamp: int, value: float) -> dict[str, Any]:
     """The line an alert transition of hot must be, from the samples written."""
     return {
         "notification": "alert_transition",

@@ -17,6 +17,7 @@ import threading
 import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -77,7 +78,9 @@ def serving(data: Path, config=None, *, live_options=None, **options):
         assert not thread.is_alive()
 
 
-def get(url: str, path: str, method: str = "GET", headers=None) -> tuple[int, dict, bytes]:
+def get(
+    url: str, path: str, method: str = "GET", headers=None
+) -> tuple[int, dict[str, Any], bytes]:
     parsed = urllib.parse.urlsplit(url)
     connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
     try:
@@ -91,7 +94,7 @@ def get(url: str, path: str, method: str = "GET", headers=None) -> tuple[int, di
         connection.close()
 
 
-def get_json(url: str, path: str) -> tuple[int, dict]:
+def get_json(url: str, path: str) -> tuple[int, dict[str, Any]]:
     status, headers, body = get(url, path)
     assert headers["Content-Type"] == "application/json; charset=utf-8"
     return status, json.loads(body)
@@ -314,7 +317,7 @@ class SseClient:
             name, _, value = line.decode().partition(":")
             self.headers[name] = value.strip()
 
-    def event(self) -> dict:
+    def event(self) -> dict[str, Any]:
         fields: dict[str, list[str]] = {}
         while True:
             line = self.file.readline()
@@ -455,7 +458,7 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
 # What reaches the server as bytes: every answer is JSON, whatever was sent.
 
 
-def raw_request(url: str, request: bytes) -> tuple[int, dict, bytes]:
+def raw_request(url: str, request: bytes) -> tuple[int, dict[str, Any], bytes]:
     """Send `request` as it is, read the answer to its end: status, headers, body."""
     parsed = urllib.parse.urlsplit(url)
     with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:

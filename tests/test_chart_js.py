@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -51,7 +52,7 @@ SCALE = 2
 viewBox x it points at."""
 
 
-def run(*scenarios: dict) -> list[list]:
+def run(*scenarios: dict[str, Any]) -> list[list[Any]]:
     assert SCRIPT.is_file(), "no static/chart.js"
     done = subprocess.run(
         ["node", str(HARNESS)],
@@ -80,12 +81,12 @@ def page(board):  # noqa: F811
     return tree(found[0]["html"])
 
 
-def body_of(page) -> list[dict]:
+def body_of(page) -> list[dict[str, Any]]:
     [body] = page.tagged("body")
     return [as_json(child) for child in body.children if not isinstance(child, str)]
 
 
-def scenario(page, steps, *, width: float, reduced: bool = False, body=None) -> dict:
+def scenario(page, steps, *, width: float, reduced: bool = False, body=None) -> dict[str, Any]:
     return {
         "body": body_of(page) if body is None else body,
         "rect": {"width": width * SCALE, "height": 440},
@@ -103,11 +104,11 @@ def points_of(svg) -> list[tuple[float, float, int, str]]:
     return sorted((p for line in series_lines(svg) for p in plotted(line)), key=lambda p: p[2])
 
 
-def readouts(answer: list[dict]) -> list[str]:
+def readouts(answer: list[dict[str, Any]]) -> list[str]:
     return [found["text"] for found in answer]
 
 
-def hidden_now(label: list[dict], active: list[dict]) -> bool:
+def hidden_now(label: list[dict[str, Any]], active: list[dict]) -> bool:
     """The readout shows nothing: its label is empty, or the chart is not
     active (shard.css hides an inactive chart's readout)."""
     return all(t.strip() == "" for t in readouts(label)) or active == []
@@ -226,7 +227,7 @@ def test_the_readout_shows_the_servers_values_as_text_never_its_own(page) -> Non
     the readout shows the token, as text."""
     body = body_of(page)
 
-    def swap(node: dict) -> None:
+    def swap(node: dict[str, Any]) -> None:
         if "attrs" not in node:
             return
         if "data-v" in node["attrs"]:
@@ -261,7 +262,7 @@ def test_the_readout_shows_the_servers_values_as_text_never_its_own(page) -> Non
 # The marble replay.
 
 
-def diagrams(page) -> list:
+def diagrams(page) -> list[Any]:
     """The page's wide marble diagrams: its opening's and its resolving's (a
     phone's layout of each, `data-phone`, aside)."""
     found = [
@@ -271,7 +272,7 @@ def diagrams(page) -> list:
     return found
 
 
-def steps_of(answer: list[dict]) -> tuple[set[int], set[int]]:
+def steps_of(answer: list[dict[str, Any]]) -> tuple[set[int], set[int]]:
     shown = {int(a["attrs"]["data-step"]) for a in answer if not a["hidden"]}
     hidden = {int(a["attrs"]["data-step"]) for a in answer if a["hidden"]}
     return shown, hidden
@@ -422,7 +423,7 @@ def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page)
     script read `points[0]` of an empty list)."""
     body = body_of(page)
 
-    def strip_lines(node: dict) -> None:
+    def strip_lines(node: dict[str, Any]) -> None:
         children = node.get("children", ())
         node["children"] = [
             child
@@ -485,7 +486,7 @@ def test_a_window_ending_at_midnight_is_one_day_and_says_no_day(page) -> None:
     end = (last // day + 1) * day  # the midnight after the last point, UTC
     start = end - day  # the midnight before it: one whole day
 
-    def window(node: dict) -> None:
+    def window(node: dict[str, Any]) -> None:
         if node.get("tag") == "svg" and "chart" in node.get("attrs", {}).get("class", "").split():
             node["attrs"]["data-start"], node["attrs"]["data-end"] = str(start), str(end)
         for child in node.get("children", ()):

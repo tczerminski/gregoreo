@@ -20,6 +20,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from gregoreo.facts.domain.events import SampleAppended, SeriesDefined
 from tests.ingest_process import IngestProcess, series
@@ -52,7 +53,7 @@ def hosts(phase: int) -> set[str]:
 
 
 def sent_batches(
-    process: IngestProcess, phase: int, first: int, stop: threading.Event, out: dict
+    process: IngestProcess, phase: int, first: int, stop: threading.Event, out: dict[str, Any]
 ) -> None:
     """Send batch after batch until stopped or the process is gone.
 
@@ -84,7 +85,7 @@ def sent_batches(
 
 def recovered(data: Path) -> dict[int, set[tuple[str, int]]]:
     """The batches the log holds: value n -> {(host, timestamp)}."""
-    labels: dict = {}
+    labels: dict[str, Any] = {}
     found: dict[int, set[tuple[str, int]]] = {}
     for recorded in disk_events(data):
         event = recorded.event
@@ -96,7 +97,7 @@ def recovered(data: Path) -> dict[int, set[tuple[str, int]]]:
     return found
 
 
-def check(kill: int, found: dict[int, set[tuple[str, int]]], out: dict, now: int) -> None:
+def check(kill: int, found: dict[int, set[tuple[str, int]]], out: dict[str, Any], now: int) -> None:
     # Nothing never sent: every value in the log is a batch we sent, and
     # whole (a batch is one record, all its samples or none).
     for n, samples in found.items():

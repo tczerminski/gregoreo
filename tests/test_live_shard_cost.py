@@ -7,7 +7,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -91,7 +91,7 @@ def test_a_request_reads_no_file_however_long_the_history(tmp_path: Path, episod
         assert (audit, series) == ({}, {})
 
 
-def _idle_tick_calls(data: Path) -> tuple[dict, dict]:
+def _idle_tick_calls(data: Path) -> tuple[dict[str, Any], dict]:
     with counted(data) as (live, audit, series):
         live.tick()
         return dict(audit), dict(series)

@@ -8,6 +8,8 @@ that came. Receivers are
 never left with an alert nobody will resolve.
 """
 
+from typing import Any
+
 import pytest
 
 from gregoreo.facts.domain import (
@@ -88,7 +90,7 @@ def configs(m: MemoryMedium) -> list[Recorded[ConfigApplied]]:
     return [r for r in events(m) if isinstance(r.event, ConfigApplied)]
 
 
-def what(n: Notification) -> tuple:
+def what(n: Notification) -> tuple[Any, ...]:
     if isinstance(n, CheckRemoved):
         return (n.check, REMOVED)
     return (n.check, n.from_state, n.to_state)
@@ -400,7 +402,7 @@ def test_a_subscribed_check_whose_resolve_was_owed_is_resolved_on_the_next_start
 def test_config_applied_reaches_every_projection() -> None:
     class Recorder:
         def __init__(self) -> None:
-            self.seen: list = []
+            self.seen: list[Any] = []
 
         def apply(self, entry) -> None:
             self.seen.append(entry.event)

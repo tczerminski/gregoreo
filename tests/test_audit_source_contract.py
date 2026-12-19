@@ -13,6 +13,7 @@ same, poll by poll.
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -42,7 +43,7 @@ def _written(tmp_path: Path) -> tuple[MemoryMedium, list[int]]:
     return medium, lsns
 
 
-def _reference(medium: MemoryMedium) -> tuple[list[list], int | None]:
+def _reference(medium: MemoryMedium) -> tuple[list[list[Any]], int | None]:
     """What a plain follower reads, poll by poll, with positions; and after how
     many polls its problem was set (None if never)."""
     follower = AuditFollower(medium)

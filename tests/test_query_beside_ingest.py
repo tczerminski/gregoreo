@@ -21,6 +21,7 @@ the segments an old episode's chart reads.
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -42,7 +43,7 @@ TTL = 4_000
 TEMP = {"__name__": "temp"}
 
 
-def _clean(answer: dict) -> None:
+def _clean(answer: dict[str, Any]) -> None:
     assert answer["reader"] == {
         "caught_up": True,
         "audit_problem": None,

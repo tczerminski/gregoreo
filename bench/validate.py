@@ -23,6 +23,7 @@ import json
 import statistics
 import time
 from pathlib import Path
+from typing import Any
 
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
@@ -91,7 +92,7 @@ def _real_poll(workload: Workload, start_ns: int) -> _RealRun:
     return run
 
 
-def _compare(name: str, detections: list[Detection], real: _RealRun, virtual_ms) -> dict:
+def _compare(name: str, detections: list[Detection], real: _RealRun, virtual_ms) -> dict[str, Any]:
     rows = []
     for d in detections:
         hits = sorted(

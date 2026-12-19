@@ -17,6 +17,7 @@ undone, as for a sample the log refuses, and the twin never sees it.
 """
 
 import math
+from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -81,19 +82,19 @@ class Twins:
             check.decided()
             check.drain()
 
-    def twin_decides(self, event_) -> list:
+    def twin_decides(self, event_) -> list[Any]:
         self.twin.apply(self.entry(event_))
         return self.twin.decided()
 
 
-def _seen(check) -> tuple:
+def _seen(check) -> tuple[Any, ...]:
     """Everything a batch must leave untouched. `decided()` and `drain()`
     are outboxes, emptied by reading; `_seen` is taken after `settle`, so
     they must still be empty."""
     return check.snapshot(), check.alerts(), check.decided(), check.drain()
 
 
-def _count(decisions: list) -> None:
+def _count(decisions: list[Any]) -> None:
     for d in decisions:
         if isinstance(d, SeriesPhaseChanged):
             event(f"edge: {d.edge.name}")

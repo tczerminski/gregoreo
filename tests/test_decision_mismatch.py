@@ -21,7 +21,7 @@ assertion is on the log or the audit read back, or on a restarted store.
 import shutil
 from dataclasses import replace
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -74,11 +74,11 @@ def _open(m: MemoryMedium, checks, notifier=None, **kwargs):
     return _store(m, Clock(AT), list(checks), notifier, **kwargs)
 
 
-def _log(m: MemoryMedium) -> list:
+def _log(m: MemoryMedium) -> list[Any]:
     return memory_events(copied(m))
 
 
-def _facts(m: MemoryMedium) -> list:
+def _facts(m: MemoryMedium) -> list[Any]:
     return [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
 
 
@@ -314,7 +314,7 @@ def test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit()
         assert list(s.audit()) == live
 
 
-def _audit_records(m: MemoryMedium) -> list:
+def _audit_records(m: MemoryMedium) -> list[Any]:
     return [e for e in m._files[AUDIT].entries if isinstance(e, tuple)]
 
 
@@ -638,7 +638,7 @@ def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
     from tests.test_verify import Clock as VerifyClock
     from tests.test_verify import _built, _memory_store
 
-    def facts(directory) -> list:
+    def facts(directory) -> list[Any]:
         read = tmp_path / f"{directory.name}-read"
         shutil.rmtree(read, ignore_errors=True)
         shutil.copytree(directory, read)

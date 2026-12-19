@@ -40,7 +40,7 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import HealthCheck, event, settings
@@ -144,7 +144,7 @@ def _name(identity: str) -> str:
     return identity.rpartition("@")[0]
 
 
-def _without_impact(row: dict) -> dict:
+def _without_impact(row: dict[str, Any]) -> dict:
     return {k: v for k, v in row.items() if k not in ("impact", "remedy")}
 
 
@@ -159,14 +159,14 @@ class ShardMachine(RuleBasedStateMachine):
         self.config = config
         self.ever: set[str] = set()
         self.store = None
-        self.checks: list = []
+        self.checks: list[Any] = []
         self.subscribed = False
         # Episodes the model expects per (check name, group): an alert that
         # was not open after one step and is after the next opened one. A new
         # version of an open alert's check keeps it open: no new episode.
-        self.was_open: set = set()
-        self.opened: Counter = Counter()
-        self.closed: Counter = Counter()  # (name, group, closed_by)
+        self.was_open: set[Any] = set()
+        self.opened: Counter[Any] = Counter()
+        self.closed: Counter[Any] = Counter()  # (name, group, closed_by)
         self._open()
         self.chunk = chunk
         self.live = None
@@ -226,7 +226,7 @@ class ShardMachine(RuleBasedStateMachine):
         self.failed_polls = 0
         self._track()
 
-    def _firing(self) -> set:
+    def _firing(self) -> set[Any]:
         # Open alerts: what the store decided last per alert (OpenAlerts: its
         # own record of the decisions it kept), for the identities it runs, a
         # quarantined one's included (frozen where it raised). Not the checks'
@@ -465,7 +465,7 @@ class ShardMachine(RuleBasedStateMachine):
         assert _same(live_state, everything(_folded_up_to(self.data, position)))
 
 
-def _same(live: tuple, restart: tuple) -> bool:
+def _same(live: tuple[Any, ...], restart: tuple) -> bool:
     """Equal answers, a NaN equal to a NaN: a quarantine's cause keeps its
     sample's value, and two folds decode two NaN objects, which == calls
     unequal (and a tuple compares by identity first, so one fold equals

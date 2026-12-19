@@ -17,6 +17,8 @@ Imports of `gregoreo.ingest.application.admission` sit inside the helpers, so th
 file collects before the module exists.
 """
 
+from typing import Any
+
 from gregoreo.facts.domain import (
     HALeaderChanged,
     Labels,
@@ -74,7 +76,7 @@ def _admit(samples, registry=None, leaders=None, oldest=None, newest=None):
     return admit(samples, registry.batch(oldest, newest), leaders.batch(), TenantLog.encode)
 
 
-def _accepted(admitted) -> list[tuple[int, list]]:
+def _accepted(admitted) -> list[tuple[int, list[Any]]]:
     return [(index, events) for index, events, _ in admitted.accepted]
 
 
@@ -82,7 +84,7 @@ def _refused(admitted) -> list[tuple[int, type, str]]:
     return [(i, type(e), str(e)) for i, e in admitted.rejected]
 
 
-def _outcomes(admitted) -> tuple[list, list, list, int]:
+def _outcomes(admitted) -> tuple[list[Any], list, list, int]:
     """Everything `Admitted` says besides the accepted samples and their encodings."""
     return (
         [(i, type(e)) for i, e in admitted.rejected],

@@ -39,7 +39,7 @@ from gregoreo.ingest.application.config import Config, Retention
 
 
 def open_disk_store(
-    directory: str | os.PathLike,
+    directory: str | os.PathLike[str],
     projections: Iterable[Projection] = (),
     notifier: Notifier | None = None,
     clock: Callable[[], int] | None = None,
@@ -87,7 +87,7 @@ def open_disk_store(
     return store
 
 
-def disk_events(directory: str | os.PathLike) -> list[Recorded[DomainEvent]]:
+def disk_events(directory: str | os.PathLike[str]) -> list[Recorded[DomainEvent]]:
     """Every event the log in `directory` recovers, read as a new process would.
 
     Not read only: recovery is not finished, so nothing is cut, deleted or
@@ -123,7 +123,7 @@ def events_from(log, lsn: int = 0) -> Iterator[Recorded[DomainEvent]]:
     return (r for r in log.replay(0) if r.lsn >= lsn)
 
 
-def audit_writes(directory: str | os.PathLike) -> dict[int, list[AuditEntry]]:
+def audit_writes(directory: str | os.PathLike[str]) -> dict[int, list[AuditEntry]]:
     """audit.log in `directory` read back write by write: each write's entries,
     in order, by the offset of its first record. Through the record framing
     and the entry codec only, not through a reader of the view's (no
@@ -148,7 +148,7 @@ def audit_writes(directory: str | os.PathLike) -> dict[int, list[AuditEntry]]:
     return writes
 
 
-def log_bytes(directory: str | os.PathLike) -> int:
+def log_bytes(directory: str | os.PathLike[str]) -> int:
     """The bytes of every file under `directory`: what a write that wrote nothing leaves as is."""
     return sum(
         os.path.getsize(os.path.join(root, name))

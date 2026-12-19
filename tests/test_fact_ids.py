@@ -20,7 +20,7 @@ import contextlib
 import re
 import urllib.parse
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -70,7 +70,7 @@ def changed(tmp_path_factory: pytest.TempPathFactory):
         return pages
 
 
-def fact_rows(html: str) -> list:
+def fact_rows(html: str) -> list[Any]:
     """Every fact row: `li.fact` with its record's LSN in its title."""
     return [
         n

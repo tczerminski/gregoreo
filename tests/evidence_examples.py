@@ -21,6 +21,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from gregoreo.query import open_explorer
 from gregoreo.query.application.evidence import evidence
@@ -30,7 +31,7 @@ from tests.stores import open_disk_store
 FIXTURE = Path(__file__).parent / "fixtures" / "evidence-example.json"
 
 
-def _example(data: Path, threshold: float) -> dict:
+def _example(data: Path, threshold: float) -> dict[str, Any]:
     """`hot` fired at 0.95; `ingest` restarted with `hot(threshold)` a minute of
     wall time later; 0.5 resolved it; the episode's evidence, read with the
     second config."""
@@ -50,15 +51,15 @@ def _example(data: Path, threshold: float) -> dict:
         )
 
 
-def resolved(data: Path) -> dict:
+def resolved(data: Path) -> dict[str, Any]:
     return _example(data, 0.9)
 
 
-def version_changed(data: Path) -> dict:
+def version_changed(data: Path) -> dict[str, Any]:
     return _example(data, 0.8)
 
 
-def pretty(found: dict) -> str:
+def pretty(found: dict[str, Any]) -> str:
     """As the docs show JSON: 2-space indent, a key per line, no trailing newline."""
     return json.dumps(found, indent=2)
 

@@ -5,6 +5,7 @@ restart, and an alert it held open is closed by the drop, which says so.
 """
 
 import contextlib
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -738,7 +739,7 @@ def test_a_restart_from_the_composition_root_reads_drops_too() -> None:
 # --- the catalog shrinks: generations (docs/adr/0030) ----------------------------------
 
 
-def _entries(m: MemoryMedium, name: str) -> dict:
+def _entries(m: MemoryMedium, name: str) -> dict[str, Any]:
     """A generation's entries, base and appended: WAL LSN -> definition or drop."""
     return snap._catalog_entries(m, name)
 
@@ -931,7 +932,7 @@ def test_restart_after_the_drop_segment_is_gone_but_before_compaction_keeps_the_
 # --- refusals of a generation, the medium left as found ----------------------------------
 
 
-def _generation(m: MemoryMedium) -> list:
+def _generation(m: MemoryMedium) -> list[Any]:
     """The records of the medium's one generation, to damage in place."""
     [name] = snap._generations(m)
     return m._files[name].entries

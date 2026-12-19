@@ -33,6 +33,7 @@ The expected values are written by hand, from the stores' own data times.
 
 import re
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from hypothesis import event, given, settings
@@ -140,7 +141,7 @@ def assert_the_axis_ticks(svg: Node, events: list[int], said) -> None:
             assert not DATE.search(text.text()), (said, text.text())
 
 
-def _events(evidence: dict) -> list[int]:
+def _events(evidence: dict[str, Any]) -> list[int]:
     """An episode's events on its chart: each decision with a finite input,
     a dot (query/application/pages.py)."""
     return [
@@ -210,7 +211,7 @@ THREE_SECONDS = 1_734_000_003_000
 
 
 @pytest.fixture(scope="module")
-def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> dict:
+def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     """The alert page of an episode that fired 3 s after its chart starts, as
     `query` serves it (the demo's cpu_high fired 2.5 s after its start):
     `hot` (0.9) on host a, below the threshold at 10:40:00 (the chart's
@@ -273,7 +274,7 @@ SECOND = 1_000
 
 
 @pytest.fixture(scope="module")
-def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> dict:
+def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     """The alert page of an episode that fired at 00:00:20 and resolved at
     00:03:40, 200 s later (data time), as `query` serves it: `hot` (0.9) on
     host a, a sample below the threshold at 23:57:20 the day before (the

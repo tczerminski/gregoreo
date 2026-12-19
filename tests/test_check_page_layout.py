@@ -17,6 +17,7 @@ here: 60 series that fired and resolved, then 7 that fire and stay open.
 
 import json
 import threading
+from typing import Any
 
 import pytest
 
@@ -90,7 +91,7 @@ TIMELINE = timeline_href(1 << 40)
 a test board reaches."""
 
 
-def _measured(tmp_path_factory: pytest.TempPathFactory) -> list[dict]:
+def _measured(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, Any]]:
     done = _harness(tmp_path_factory, ["/checks/hot"])
     assert done.returncode == 0, done.stderr
     measured = json.loads(done.stdout)

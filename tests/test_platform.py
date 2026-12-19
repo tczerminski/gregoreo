@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -160,7 +161,7 @@ def test_linux_is_not_refused(capsys: pytest.CaptureFixture[str], tmp_path: Path
 # --- The test run stops on another host (tests/conftest.py) -----------------
 
 
-def _pytest_as_if_on(platform: str | None, plugins: Path) -> subprocess.CompletedProcess:
+def _pytest_as_if_on(platform: str | None, plugins: Path) -> subprocess.CompletedProcess[Any]:
     """A collection of one small test file, in a new pytest, as if on `platform`.
 
     `sys.platform` is patched by a plugin's `pytest_configure`, run first:

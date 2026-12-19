@@ -19,6 +19,7 @@ import copy
 import functools
 import random
 from dataclasses import dataclass, replace
+from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -423,7 +424,7 @@ def _scenario(m: MemoryMedium, returned: list[int]) -> None:
 # --- a forced deletion reads what it deletes, and nothing else --------------------
 
 
-def _limited(m: MemoryMedium) -> tuple:
+def _limited(m: MemoryMedium) -> tuple[Any, ...]:
     """A store whose three oldest segments are `.col`, about to delete exactly the
     oldest (by a disk limit, within the TTL) at its next batch's roll; that
     batch, and the oldest segment's start."""
@@ -632,7 +633,7 @@ def test_open_memory_store_compacts() -> None:
         assert compact_inline(store) == 0
 
 
-def _decided_unit(t: int) -> list:
+def _decided_unit(t: int) -> list[Any]:
     """One sample of a series the store's batches never name, and the two
     decisions it caused, as the write path records them (docs/adr/0049): in
     the sample's own record, after it."""
@@ -713,7 +714,7 @@ def _labels(host: int) -> dict[str, str]:
     return {**CPU, "host": f"h{host}"}
 
 
-def _key(labels) -> tuple:
+def _key(labels) -> tuple[Any, ...]:
     return tuple(sorted(dict(labels).items()))
 
 
@@ -801,7 +802,7 @@ class TimeLapse:
         # called alike, which the equal pending lists below check.
         self.notifiers = [snap.Notifier(seed, rate=0.02), snap.Notifier(seed, rate=0.02)]
         self.checks = [functools.partial(_hot, debounces)]
-        self.model: dict[tuple, list[tuple[int, float]]] = {}
+        self.model: dict[tuple[Any, ...], list[tuple[int, float]]] = {}
         # Every segment the subject ever had, by start, as last seen: what
         # retention may have deleted since.
         self.seen: dict[int, object] = {}
@@ -995,7 +996,7 @@ class TimeLapse:
 
     # What is observable --------------------------------------------------------------
 
-    def _observed(self, store) -> tuple:
+    def _observed(self, store) -> tuple[Any, ...]:
         window = (self.clock() - self.ttl // 2, self.clock() - self.ttl // 4)
         return (
             [snap._plain(n) for n in store.pending],
@@ -1011,18 +1012,18 @@ class TimeLapse:
         )
 
     @staticmethod
-    def _plain(rows) -> list[tuple]:
+    def _plain(rows) -> list[tuple[Any, ...]]:
         # Comparable with ==: the values here are never NaN (_value).
         return [(sid, labels, s.timestamp, s.value) for sid, labels, s in rows]
 
     @staticmethod
-    def _as_model(rows) -> list[tuple]:
+    def _as_model(rows) -> list[tuple[Any, ...]]:
         """A read API answer (_plain) as the model keeps samples: (labels, time,
         value), sorted as the model is; the read's own order is compared
         between the twins whole (checkpoint)."""
         return sorted((_key(labels.pairs), t, v) for _, labels, t, v in rows)
 
-    def _scanned(self, store, a: int, b: int) -> list[tuple]:
+    def _scanned(self, store, a: int, b: int) -> list[tuple[Any, ...]]:
         """The same window read by scanning the log's events (`read`): what
         `read_series` is held to beside the model, through the log's other
         read path (a `.col` expanded whole, not read through its index).
@@ -1056,7 +1057,7 @@ class TimeLapse:
             reader.close()
         return sorted(found)
 
-    def _resend(self, now: int) -> list[tuple]:
+    def _resend(self, now: int) -> list[tuple[Any, ...]]:
         """Each series' oldest sample the model has within the TTL, as it was sent."""
         oldest = now - self.ttl
         resend = []
@@ -1078,7 +1079,7 @@ class TimeLapse:
         gone = [s.newest_timestamp for s in self.seen.values() if s.start < first]
         return max([self.clock() - self.ttl, *(t + 1 for t in gone if t is not None)])
 
-    def _modelled(self, a: int, b: int) -> list[tuple]:
+    def _modelled(self, a: int, b: int) -> list[tuple[Any, ...]]:
         return sorted(
             (k, t, v) for k, samples in self.model.items() for t, v in samples if a <= t < b
         )
@@ -1205,7 +1206,7 @@ class TimeLapse:
         self.held_checked += 1
 
 
-def _answered(result) -> tuple:
+def _answered(result) -> tuple[Any, ...]:
     """A batch's answer, comparable across stores: what was refused (as what), the
     duplicates, and how many were written."""
     return (

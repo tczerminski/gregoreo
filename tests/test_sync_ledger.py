@@ -27,6 +27,7 @@ pytest's own files can't reach the ledger.
 
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -69,7 +70,7 @@ def data(tmp_path: Path) -> Path:
     return directory
 
 
-def _taken(ledger: list) -> list:
+def _taken(ledger: list[Any]) -> list:
     """The ledger so far, emptied: the next operation's calls start from nothing."""
     taken = list(ledger)
     ledger.clear()

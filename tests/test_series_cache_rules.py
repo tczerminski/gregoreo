@@ -9,7 +9,7 @@ import threading
 import time
 from array import array
 from dataclasses import replace
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -40,7 +40,7 @@ B = {**CPU, "host": "b"}
 C = {**CPU, "host": "c"}
 
 
-def _cached(cache: SeriesCache, labels, start: int, end: int, as_of=None) -> dict:
+def _cached(cache: SeriesCache, labels, start: int, end: int, as_of=None) -> dict[str, Any]:
     return series_window(cache, Selector(Labels.of(labels)), start, end, as_of_lsn=as_of)
 
 
@@ -62,7 +62,7 @@ class Script:
     """A LogFeed whose changes the test queues and whose files are dicts."""
 
     def __init__(self) -> None:
-        self.queued: list = []
+        self.queued: list[Any] = []
         self.problem: str | None = None
         self.doubt: str | None = None  # the port's: a scripted feed states it too
         self.segs: dict[int, dict[int, list[tuple[int, float]]]] = {}
@@ -70,7 +70,7 @@ class Script:
         self.heads: dict[int, dict[int, int]] = {}
         self.calls: list[tuple[str, int]] = []
         self.during: dict[str, object] = {}  # call name -> what to do while in it
-        self.wanted: list = []  # the series each `columns` call asked for
+        self.wanted: list[Any] = []  # the series each `columns` call asked for
 
     def poll(self):
         queued, self.queued = self.queued, []
@@ -140,7 +140,7 @@ def _scripted(cache_bytes: int = DEFAULT_CACHE_BYTES) -> tuple[Script, SeriesCac
     return script, cache
 
 
-def _points(cache: SeriesCache, host: str, start: int = 0, end: int = 100, as_of=None) -> list:
+def _points(cache: SeriesCache, host: str, start: int = 0, end: int = 100, as_of=None) -> list[Any]:
     return _cached(cache, {**CPU, "host": host}, start, end, as_of)["points"]
 
 
@@ -369,9 +369,9 @@ def test_reads_between_polls_from_another_thread_see_whole_polls() -> None:
     assert len(_points(cache, "a", 0, 10**9)) == 2_003
 
 
-def _read_meanwhile() -> tuple[threading.Thread, list]:
+def _read_meanwhile() -> tuple[threading.Thread, list[Any]]:
     """A read from another thread, started now; what it answered, once it did."""
-    answered: list = []
+    answered: list[Any] = []
 
     def read() -> None:
         answered.append(_points(cache_under_test[0], "a"))
@@ -396,7 +396,7 @@ class _Slow(Script):
             thread.join(timeout=5)
             self.meanwhile.append(list(answered))
 
-    meanwhile: list
+    meanwhile: list[Any]
 
 
 def _slow() -> tuple[_Slow, SeriesCache]:
@@ -438,7 +438,7 @@ def test_a_refold_is_built_aside_and_swapped_in() -> None:
 def test_concurrent_first_readers_wait_for_one_load() -> None:
     script, cache = _scripted()
     script.during["columns"] = lambda: time.sleep(0.2)
-    answers: list = []
+    answers: list[Any] = []
     threads = [
         threading.Thread(target=lambda: answers.append(_points(cache, "a"))) for _ in range(8)
     ]
@@ -459,7 +459,7 @@ def test_a_failed_load_is_every_waiting_readers_failure() -> None:
 
     script.during["columns"] = fail
     script.during["head"] = None
-    answers: list = []
+    answers: list[Any] = []
     threads = [
         threading.Thread(target=lambda: answers.append(_cached(cache, A, 0, 100))) for _ in range(4)
     ]

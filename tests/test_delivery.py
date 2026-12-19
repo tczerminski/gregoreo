@@ -1,6 +1,6 @@
 import logging
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -55,7 +55,7 @@ def path(tmp_path: Path):
     return tmp_path / "data"
 
 
-def records(path) -> list:
+def records(path) -> list[Any]:
     return disk_events(path)
 
 
@@ -199,7 +199,7 @@ class Everything:
     """A projection that records every event it is given."""
 
     def __init__(self) -> None:
-        self.events: list = []
+        self.events: list[Any] = []
 
     def apply(self, entry) -> None:
         self.events.append(entry.event)
@@ -337,7 +337,7 @@ def test_delivery_rounds_go_to_plain_projections_not_to_observers() -> None:
 
         def __init__(self, metric: str) -> None:
             self.metric = metric
-            self.events: list = []
+            self.events: list[Any] = []
 
         def observes(self, labels) -> bool:
             return dict(labels.pairs)["__name__"] == self.metric
@@ -364,11 +364,11 @@ def _store_on(medium, projections=(), notifier=None) -> TimeSeriesStore:
     return open_memory_store(medium, list(projections), notifier, lambda: 7)
 
 
-def _logged(medium) -> list:
+def _logged(medium) -> list[Any]:
     return memory_events(medium)
 
 
-def _problem_facts(medium) -> list:
+def _problem_facts(medium) -> list[Any]:
     kinds = (Delivered, DeliveryFailing, DeliveryRestored)
     return [r.event for r in _logged(medium) if isinstance(r.event, kinds)]
 

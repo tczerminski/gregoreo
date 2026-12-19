@@ -9,6 +9,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from bench.presets import Job, Preset, plan
 from bench.rules import checks_per_series, make_rules
@@ -49,7 +50,7 @@ def _ms(ns: float | None) -> float | None:
     return None if ns is None else ns / 1e6
 
 
-def row(result: RunResult, repeat: int) -> dict:
+def row(result: RunResult, repeat: int) -> dict[str, Any]:
     w = result.workload
     detections = result.detections()
     hits = [d for d in detections if d.fired is not None]
@@ -98,7 +99,7 @@ def _by_duration(detections) -> dict[str, list[int]]:
     return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
 
 
-def attach_eval_cost(rows: list[dict]) -> None:
+def attach_eval_cost(rows: list[dict[str, Any]]) -> None:
     """Evaluation cost per ingested sample.
 
     poll: its evaluation wall time / samples ingested.
@@ -108,7 +109,7 @@ def attach_eval_cost(rows: list[dict]) -> None:
     In wal mode that difference is far below the run-to-run noise of the
     syncs, so it is left empty rather than reported.
     """
-    baseline: dict[tuple, list[float]] = {}
+    baseline: dict[tuple[Any, ...], list[float]] = {}
     for r in rows:
         if r["model"] == "poll":
             r["eval_us_per_sample"] = r["eval_ms"] * 1e3 / r["samples"]
@@ -159,7 +160,7 @@ def cpu_model() -> str:
     return platform.processor() or platform.machine()
 
 
-def machine_meta() -> dict:
+def machine_meta() -> dict[str, Any]:
     commit = _git("rev-parse", "--short", "HEAD")
     dirty = bool(_git("status", "--porcelain", "--untracked-files=no"))
     return {
@@ -192,7 +193,7 @@ def run(preset: Preset, out_root: Path = RESULTS) -> Path:
     for cap in preset.caps:
         print(f"  cap: {cap}")
 
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     t_start = time.perf_counter()
     with open(out / "timeline.csv", "w", newline="") as tf:
         timeline = csv.writer(tf)

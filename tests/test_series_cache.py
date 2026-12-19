@@ -16,7 +16,7 @@ import threading
 import time
 import tracemalloc
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -51,7 +51,7 @@ def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def _oracle(data: Path, selector, start: int, end: int, as_of=None) -> dict:
+def _oracle(data: Path, selector, start: int, end: int, as_of=None) -> dict[str, Any]:
     with open_series_log(data) as log:
         return series_window(log, _selector(selector), start, end, as_of_lsn=as_of)
 
@@ -60,7 +60,7 @@ def _selector(selector) -> Selector:
     return selector if isinstance(selector, Selector) else Selector(Labels.of(selector))
 
 
-def _cached(cache: SeriesCache, selector, start: int, end: int, as_of=None) -> dict:
+def _cached(cache: SeriesCache, selector, start: int, end: int, as_of=None) -> dict[str, Any]:
     return series_window(cache, _selector(selector), start, end, as_of_lsn=as_of)
 
 
@@ -235,7 +235,7 @@ def test_series_cache_ignores_decisions(data) -> None:
 
     series, version = SeriesId(1_000), "0123456789abcdef"
 
-    def decided(t: int) -> list:
+    def decided(t: int) -> list[Any]:
         """C's sample at `t`, and the decisions it caused, in its record:
         past the store's admission, which does not record decisions yet."""
         edge = (SeriesPhase.PENDING, SeriesPhase.FIRING, Window(t, 3))
@@ -387,7 +387,7 @@ class _Decodes:
     """A follower's `columns`, counted, each call held long enough to overlap."""
 
     def __init__(self, follower) -> None:
-        self.calls: list = []
+        self.calls: list[Any] = []
         self._columns = follower.columns
         follower.columns = self
 
@@ -407,7 +407,7 @@ def test_concurrent_first_readers_of_a_cold_seg_decode_it_once(data) -> None:
         cache = SeriesCache(follower)
         cache.poll()
         start = threading.Barrier(8)
-        answers: list = []
+        answers: list[Any] = []
 
         def reader() -> None:
             start.wait()

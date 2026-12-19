@@ -19,6 +19,7 @@ written.
 import dataclasses
 import math
 import struct
+from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -66,12 +67,12 @@ def _bits(value: float) -> int:
     return struct.unpack("<Q", struct.pack("<d", value))[0]
 
 
-def _plain(rows) -> list[tuple]:
+def _plain(rows) -> list[tuple[Any, ...]]:
     """A store's answer, comparable with == whatever the values: (id, labels, t, bits)."""
     return [(sid, labels, s.timestamp, _bits(s.value)) for sid, labels, s in rows]
 
 
-def _key(labels) -> tuple:
+def _key(labels) -> tuple[Any, ...]:
     """Labels as a model's key: from a dict as written, or a store's Labels."""
     return labels.pairs if isinstance(labels, Labels) else tuple(sorted(labels.items()))
 
@@ -562,7 +563,7 @@ def _differential(script, ttl, reads, many_blocks: bool = False) -> None:
     subject_m, twin_m = MemoryMedium(), MemoryMedium()
     subject = _store(subject_m, clock=clock, retention=retention)
     twin = _store(twin_m, clock=clock, retention=retention, log=KeepingLog)
-    model: dict[tuple, list[tuple[int, int]]] = {}
+    model: dict[tuple[Any, ...], list[tuple[int, int]]] = {}
     try:
         for pause, kind, *args in script:
             clock.now += pause
@@ -581,7 +582,7 @@ def _differential(script, ttl, reads, many_blocks: bool = False) -> None:
             else:
                 _compact_all(subject, twin)
 
-        def modelled(matcher, a, b) -> list[tuple]:
+        def modelled(matcher, a, b) -> list[tuple[Any, ...]]:
             oldest = -1 if ttl is None else clock.now - ttl
             return sorted(
                 (key, t, bits)
@@ -591,7 +592,7 @@ def _differential(script, ttl, reads, many_blocks: bool = False) -> None:
                 if a <= t < b and t >= oldest
             )
 
-        def as_model(rows) -> list[tuple]:
+        def as_model(rows) -> list[tuple[Any, ...]]:
             return sorted((_key(labels), t, bits) for _, labels, t, bits in rows)
 
         reads = [(m, (clock.now - back, clock.now - back + n)) for m, (back, n) in reads]

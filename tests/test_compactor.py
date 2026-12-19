@@ -35,7 +35,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import HealthCheck, event, example, given, settings
@@ -91,8 +91,8 @@ class InlineExecutor:
     def __init__(self) -> None:
         self.shut = False
 
-    def submit(self, fn, *args) -> Future:
-        future: Future = Future()
+    def submit(self, fn, *args) -> Future[Any]:
+        future: Future[Any] = Future()
         try:
             future.set_result(fn(*args))
         except Exception as error:
@@ -509,8 +509,8 @@ class _Interrupted(InlineExecutor):
     reached the child returns through future.result()."""
 
     @override
-    def submit(self, fn, *args) -> Future:
-        future: Future = Future()
+    def submit(self, fn, *args) -> Future[Any]:
+        future: Future[Any] = Future()
         future.set_exception(KeyboardInterrupt())
         return future
 
@@ -840,10 +840,10 @@ class _Held(InlineExecutor):
 
     def __init__(self) -> None:
         super().__init__()
-        self.held: tuple[Future, Built] | None = None
+        self.held: tuple[Future[Any], Built] | None = None
 
     @override
-    def submit(self, fn, *args) -> Future:
+    def submit(self, fn, *args) -> Future[Any]:
         if self.held is not None:
             return super().submit(fn, *args)
         self.held = (Future(), fn(*args))

@@ -11,7 +11,7 @@ import hashlib
 import math
 import random
 import struct
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import settings
@@ -77,7 +77,7 @@ MEM = {"__name__": "mem"}
 LOG_A, LOG_B = bytes(16), bytes([1]) * 16
 
 
-def _checks() -> list:
+def _checks() -> list[Any]:
     return [
         Check("hot", CPU, threshold=50.0, debounce=Duration(2), resolve_debounce=Duration(2)),
         Check("flappy", CPU, threshold=50.0, debounce=Samples(2)),
@@ -93,7 +93,7 @@ class Notifier:
         self.fail_on = set(fail_on)
         self.down = False
         self.calls = 0
-        self.sent: list = []
+        self.sent: list[Any] = []
 
     def notify(self, notification):
         self.calls += 1
@@ -170,12 +170,12 @@ def _open(
         raise
 
 
-def _files(m: MemoryMedium) -> dict:
+def _files(m: MemoryMedium) -> dict[str, Any]:
     """Everything the medium holds, to show a refusal changed nothing."""
     return {name: (f.base, list(f.entries)) for name, f in m._files.items()}
 
 
-def _logical(m: MemoryMedium, open_job: int | None = None) -> dict:
+def _logical(m: MemoryMedium, open_job: int | None = None) -> dict[str, Any]:
     """`_files`, with each `.col` as the `.seg` it holds: its records, expanded,
     under the `.seg`'s name and base. What compaction must leave unchanged:
     a store that compacted and one that kept WAL compare equal through it,
@@ -277,7 +277,7 @@ def _rolled(log_id: bytes = LOG_A, values=(1.0, 2.0, 3.0)) -> MemoryMedium:
     return m
 
 
-def _key(n) -> tuple:
+def _key(n) -> tuple[Any, ...]:
     """(check, version, group, LSN, state) of a notification or of a Delivery of one."""
     if isinstance(n, CheckRemoved):
         return (n.check, n.version, None, n.lsn, Alert.State.OK)
@@ -286,16 +286,16 @@ def _key(n) -> tuple:
     return (n.check, n.version, n.group, n.lsn, n.to_state)
 
 
-def _plain(n) -> tuple:
+def _plain(n) -> tuple[Any, ...]:
     """A notification as a comparable value, its type's name first."""
     return (type(n).__name__, *dataclasses.astuple(n))
 
 
-def _without_lsn(n) -> tuple:
+def _without_lsn(n) -> tuple[Any, ...]:
     return _plain(dataclasses.replace(n, lsn=0))
 
 
-def _state(store: TimeSeriesStore, checks: list, *, lsns: bool = True) -> tuple:
+def _state(store: TimeSeriesStore, checks: list[Any], *, lsns: bool = True) -> tuple[Any, ...]:
     """What a restart rebuilds: check states, owed notifications, open alerts, guard."""
     alerts = store._open.snapshot()
     if lsns:
@@ -317,7 +317,7 @@ def _state(store: TimeSeriesStore, checks: list, *, lsns: bool = True) -> tuple:
 # --- the equivalence, by example ---------------------------------------------
 
 
-def _per_host() -> list:
+def _per_host() -> list[Any]:
     """The checks, one alert per host: the workload's 20 series then make
     hundreds of decisions, not the two of one alert per check."""
     return [
@@ -333,7 +333,7 @@ def _per_host() -> list:
     ]
 
 
-def _workload(seed: int) -> list[list]:
+def _workload(seed: int) -> list[list[Any]]:
     """2,000 samples of 20 series around both checks' threshold, in 100 batches."""
     rng = random.Random(seed)
     return [
@@ -357,7 +357,7 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed) -> None:
         sent.append([_without_lsn(n) for n in notifier.sent])
     assert sent[0] == sent[1] and len(sent[0]) > 100
 
-    def reopened(m: MemoryMedium, size: int) -> tuple:
+    def reopened(m: MemoryMedium, size: int) -> tuple[Any, ...]:
         checks = _per_host()
         with _open(m, checks, _down(), segment_size=size) as s:
             return _state(s, checks, lsns=False)
@@ -383,7 +383,7 @@ def test_restart_mid_count_window_equals_live() -> None:
     # Each append rolls (32-byte segments), and the MEM samples after the
     # count push both CPU samples out of the hot tail: the restart can only
     # know the count from the snapshot, not by replaying them.
-    def checks() -> list:
+    def checks() -> list[Any]:
         return [Check("hot", CPU, 50.0, debounce=Samples(3))]
 
     def history(s) -> None:
@@ -598,7 +598,7 @@ class _DecidesNothing:
     def define(self, series_id, labels) -> None:
         pass
 
-    def decide(self, series_id, sample) -> list:
+    def decide(self, series_id, sample) -> list[Any]:
         return []
 
     def undo(self) -> None:
@@ -1178,11 +1178,11 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
 # --- owed is the same on every path ------------------------------------------
 
 
-def _checked(store: TimeSeriesStore) -> list:
+def _checked(store: TimeSeriesStore) -> list[Any]:
     return [(c.identity, c.states()) for c in store._checks]
 
 
-def _both(m: MemoryMedium, checks) -> tuple:
+def _both(m: MemoryMedium, checks) -> tuple[Any, ...]:
     """What a restart from snapshots owes and holds, and what a full replay does."""
     a, b = _fork(m)
     out = []
@@ -1451,7 +1451,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.job: _Job | None = None
         self._start()
 
-    def _checks(self) -> tuple[list, list]:
+    def _checks(self) -> tuple[list[Any], list]:
         """This start's checks: the subject's, and the reference's held to the hot
         tail its state began at.
 
@@ -1533,7 +1533,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             )
         ]
 
-    def _batch(self, values: list[float]) -> list:
+    def _batch(self, values: list[float]) -> list[Any]:
         self.t += 1
         return [({**CPU, "host": f"h{i}"}, self.t, v) for i, v in enumerate(values)]
 
@@ -1566,7 +1566,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for store in self.stores:
             store.append_batch(batch)
 
-    def _pair_sample(self, cluster, replica, late, value) -> tuple:
+    def _pair_sample(self, cluster, replica, late, value) -> tuple[Any, ...]:
         labels = {**self.PAIR, "gregoreo_cluster": cluster, "__replica__": replica}
         return labels, self.t - late, value
 
@@ -1767,7 +1767,7 @@ class _Job:
         return self.written == len(self.built[0].records)
 
 
-def _latest(store: TimeSeriesStore) -> list[tuple]:
+def _latest(store: TimeSeriesStore) -> list[tuple[Any, ...]]:
     """`latest({})`, each value by its bits: a NaN (the machine writes them) is
     never == itself, and two NaN payloads are different samples."""
     return [(i, k, x.timestamp, struct.pack("<d", x.value)) for i, k, x in store.latest({})]
@@ -1777,11 +1777,11 @@ def _starts_of(store: TimeSeriesStore) -> set[int]:
     return {s.start for s in store._log.segments()}
 
 
-def _quarantined(store: TimeSeriesStore) -> list:
+def _quarantined(store: TimeSeriesStore) -> list[Any]:
     return [(q.projection.identity, q.lsn, q.error) for q in store.quarantined]
 
 
-def _leaders(store: TimeSeriesStore) -> tuple:
+def _leaders(store: TimeSeriesStore) -> tuple[Any, ...]:
     """Who leads each HA cluster since when, and by which configuration."""
     return store._ha.table(), store._ha.config
 

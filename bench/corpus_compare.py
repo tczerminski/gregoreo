@@ -57,6 +57,7 @@ from datetime import UTC, datetime
 from heapq import merge
 from itertools import repeat
 from pathlib import Path
+from typing import Any
 
 from bench.corpus import Corpus, bits_of, corpus_digest, read_corpus, value_of
 from bench.corpus_anonymize import WALL_CLOCK_SECONDS
@@ -325,7 +326,7 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
     config = Config(Retention(ttl_ms=2 * (last - first) + _DAY_MS), segment_size, ())
     failed = threading.Event()
     started = threading.Event()
-    servers: list = []
+    servers: list[Any] = []
 
     def ready(server) -> None:
         servers.append(server)
@@ -686,9 +687,9 @@ class ReadBack:
     values_differ_in_shifted: int = 0
     max_abs_diff: float = 0.0
     max_rel_diff: float = 0.0
-    largest: dict | None = None
+    largest: dict[str, Any] | None = None
     by_metric: dict[str, int] = field(default_factory=dict)
-    examples: list[dict] = field(default_factory=list)
+    examples: list[dict[str, Any]] = field(default_factory=list)
     missing: int = 0
     extra: int = 0
     timestamps_differ: int = 0
@@ -735,7 +736,7 @@ def read_back(shifted: Corpus, lines: Iterator[bytes], unshift_ms: int = 0) -> R
             # would otherwise leave one compared and the other invisible.
             result.duplicate_timestamps += int(t) in samples
             samples[int(t)] = _exported_value(raw)
-    first_by_metric: dict[str, dict] = {}
+    first_by_metric: dict[str, dict[str, Any]] = {}
     for series in shifted.series:
         got = exported.pop(series.labels, {})
         name = dict(series.labels).get("__name__", "")
@@ -952,7 +953,7 @@ DEFAULT_TARGETS = (26, 64, 512, 4096)
 _STALE_BITS = 0x7FF0000000000002
 
 
-def _corpus_facts(name: str, corpus: Corpus) -> dict:
+def _corpus_facts(name: str, corpus: Corpus) -> dict[str, Any]:
     stale = nans = 0
     for series in corpus.series:
         for bits in series.bits:
@@ -999,7 +1000,7 @@ def compare(
     corpus_path: Path,
     targets: tuple[int, ...] = DEFAULT_TARGETS,
     work: Path | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """`load` then `compare_corpus`."""
     return compare_corpus(load(corpus_path, targets), corpus_path.name, targets, work)
 
@@ -1009,7 +1010,7 @@ def compare_corpus(
     name: str,
     targets: tuple[int, ...] = DEFAULT_TARGETS,
     work: Path | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """Replay a corpus into gregoreo once per target and into VictoriaMetrics once; JSON-able.
 
     ONE `now_ms` goes to both sides and into the result: the wall clock
@@ -1067,7 +1068,7 @@ def compare_corpus(
     }
 
 
-def _render_read_back(back: dict | None) -> list[str]:
+def _render_read_back(back: dict[str, Any] | None) -> list[str]:
     """The read-back section: what VictoriaMetrics gave back, against the corpus."""
     lines = ["## Read back from VictoriaMetrics", ""]
     if back is None:
@@ -1134,7 +1135,7 @@ def _render_read_back(back: dict | None) -> list[str]:
     return lines
 
 
-def _render_merge(vm: dict) -> str:
+def _render_merge(vm: dict[str, Any]) -> str:
     """One line: the evidence that VictoriaMetrics' size was read after a merge."""
     if "merge_wait_ended" not in vm:
         return "- VictoriaMetrics' merge: not recorded (a report from before it was)."
@@ -1146,7 +1147,7 @@ def _render_merge(vm: dict) -> str:
     )
 
 
-def render(result: dict) -> str:
+def render(result: dict[str, Any]) -> str:
     """The Markdown report: what was measured, the table, and what it does not say."""
     c, vm = result["corpus"], result["victoria_metrics"]
     interval = f"{c['interval_s']} s" if c["interval_s"] is not None else "unknown"
@@ -1232,7 +1233,7 @@ def render(result: dict) -> str:
     return "\n".join(lines)
 
 
-def write_report(result: dict, results: Path | None = None) -> Path:
+def write_report(result: dict[str, Any], results: Path | None = None) -> Path:
     """Write CORPUS.md and corpus.json under `results/<UTC timestamp>/`; return that directory.
 
     Two runs can finish in the same second (the nightly test writes one

@@ -36,6 +36,7 @@ hold the model's state and go on deciding as the model does.
 
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
@@ -243,14 +244,14 @@ class PhaseMachine(RuleBasedStateMachine):
             event(f"row: {was.name} -> {m.phase.name} {expected or 'no fact'}")
 
     @staticmethod
-    def _decisions(lane: Lane, was: SeriesPhase, taken, series: SeriesId) -> list:
+    def _decisions(lane: Lane, was: SeriesPhase, taken, series: SeriesId) -> list[Any]:
         """What the check must hand over for this sample, built by hand: the
         edge's event with its window, then the alert's change when the one
         series crossed FIRING (RESOLVING still counts as FIRING)."""
         if taken is None:
             return []
         check, now = lane.check, lane.model.phase
-        out: list = [
+        out: list[Any] = [
             SeriesPhaseChanged(check.name, check.version, series, was, now, Window(*taken[1]))
         ]
         firing = {P.FIRING, P.RESOLVING}

@@ -19,7 +19,7 @@ import functools
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import event, settings
@@ -91,7 +91,7 @@ def _store(
         raise
 
 
-def _resend(store: TimeSeriesStore, labels: dict, t: int, value: float) -> str:
+def _resend(store: TimeSeriesStore, labels: dict[str, Any], t: int, value: float) -> str:
     """What the store would answer a resend, decided as append_batch decides it but
     not written: "new", "duplicate", or why it is refused."""
     try:
@@ -101,7 +101,7 @@ def _resend(store: TimeSeriesStore, labels: dict, t: int, value: float) -> str:
     return "duplicate" if not events else "new"
 
 
-def _answers(store: TimeSeriesStore, resends=()) -> tuple:
+def _answers(store: TimeSeriesStore, resends=()) -> tuple[Any, ...]:
     return (
         store.latest({}),
         store.read_series({}, -(2**62), 2**62),
@@ -122,7 +122,7 @@ class Built:
     def log(self) -> TenantLog:
         return self.store._log
 
-    def write(self, labels: dict = CPU) -> None:
+    def write(self, labels: dict[str, Any] = CPU) -> None:
         t = self.clock.now
         self.store.append_batch([({**labels, "host": h}, t, self.value) for h in "ab"])
         self.clock.now += 1
@@ -528,7 +528,7 @@ def test_a_same_size_replacement_inside_the_hot_tail_is_refused() -> None:
 # --- the review focus cases, local ------------------------------------------------------
 
 
-def _full_read_answers(m: MemoryMedium, resends=(), **kwargs) -> tuple:
+def _full_read_answers(m: MemoryMedium, resends=(), **kwargs) -> tuple[Any, ...]:
     store = _store(copied(m), full_read=True, **kwargs)
     try:
         return _answers(store, resends)
@@ -682,7 +682,7 @@ def test_local_start_equals_full_read_in_the_log() -> None:
     assert compact_inline(store) == base.older[2]
     store.close()
 
-    def view(log: TenantLog) -> tuple:
+    def view(log: TenantLog) -> tuple[Any, ...]:
         return (
             log.manifest(),
             log.segments(),
@@ -795,13 +795,13 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         self.poison: float | None = None
         self.limit: int | None = None
         # Every sample written: what a resend is drawn from.
-        self.history: list[tuple[dict, int, float]] = []
+        self.history: list[tuple[dict[str, Any], int, float]] = []
         self.lsns: list[int] = []  # each one's LSN, for the hot tail's boundary
         # Which sample of the history the invariant resends: drawn (`pick`).
         self.picked = 0
         # A compaction begun and not finished: (start, its records, how many
         # were written, its physical hash).
-        self.job: tuple[int, list, int, bytes] | None = None
+        self.job: tuple[int, list[Any], int, bytes] | None = None
         self.store = self._open(self.m)
 
     def _config(self) -> Config:
@@ -910,7 +910,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
     def pick(self, index) -> None:
         self.picked = index
 
-    def _answers(self, store: TimeSeriesStore) -> tuple:
+    def _answers(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         """What the store answers: reads, check states, problems, what it owes."""
         return (
             store.latest({}),
@@ -920,11 +920,11 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
             store.pending,
         )
 
-    def _live_answers(self, store: TimeSeriesStore) -> tuple:
+    def _live_answers(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         """What live and a restart are compared on: every answer."""
         return self._answers(store)
 
-    def _log_view(self, store: TimeSeriesStore) -> tuple:
+    def _log_view(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         """Where its log stands, and what it decides for resends of the history: a
         drawn sample, and the first one at or after the live hot tail's start
         (the boundary a resend is refused as late below)."""
@@ -984,7 +984,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
     included, and live with them on every other answer."""
 
     @override
-    def _live_answers(self, store: TimeSeriesStore) -> tuple:
+    def _live_answers(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         # Built here, not taken from _answers with its read dropped: calling
         # it would run the read anyway (what this machine first did, so the
         # live store read every segment at the first step after a restart).

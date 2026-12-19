@@ -22,6 +22,7 @@ the samples' times and `zoneinfo`.
 import json
 import threading
 from datetime import datetime
+from typing import Any
 
 import pytest
 
@@ -50,7 +51,7 @@ BAD = "9" * 120
 
 
 @pytest.fixture(scope="module")
-def laid_out(tmp_path_factory: pytest.TempPathFactory) -> dict:
+def laid_out(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     """The harness's measures of the newest timeline page and of the bad
     address (`measured`), with the board: its timeline facts' ids, newest
     first (`ids`), and its newest sample's time (`newest`)."""

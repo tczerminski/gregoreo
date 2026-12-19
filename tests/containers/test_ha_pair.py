@@ -11,6 +11,8 @@ that the traffic rolled a segment and that the audit agrees with the WAL
 election is known: `p0` leads until it stops.
 """
 
+from typing import Any
+
 import pytest
 
 from gregoreo.facts.domain import HALeaderChanged
@@ -60,7 +62,7 @@ def _replica(prometheus, target, gregoreo: Gregoreo, name: str) -> Sender:
     return sender
 
 
-def _up_test(gregoreo: Gregoreo, target) -> tuple:
+def _up_test(gregoreo: Gregoreo, target) -> tuple[Any, ...]:
     instance = f"{gregoreo.host_alias}:{target.port}"
     return key({"__name__": "up_test", "job": JOB, "instance": instance, **CLUSTER})
 

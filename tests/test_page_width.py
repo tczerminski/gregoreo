@@ -39,6 +39,7 @@ the phone widths in the fast gate.
 
 import copy
 import re
+from typing import Any
 
 import pytest
 
@@ -192,7 +193,7 @@ def _fed(monkeypatch: pytest.MonkeyPatch, *rules: tuple[str, str]) -> None:
     """The cascade reads `rules` (selector, declarations) instead of shard.css."""
     from tests import test_page_layout
 
-    filed: dict[str, list] = {}
+    filed: dict[str, list[Any]] = {}
     for order, (selector, body) in enumerate(rules):
         filed.setdefault(test_page_layout._subject(selector), []).append((order, 0, selector, body))
     monkeypatch.setattr(test_page_layout, "_filed", lambda: filed)

@@ -27,7 +27,7 @@ import math
 import re
 from decimal import Decimal
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -139,7 +139,7 @@ class Board:
             a["html"] for a in self.alerts
         ]
 
-    def alert(self, check: str, host: str, *, open_: bool | None = None) -> dict:
+    def alert(self, check: str, host: str, *, open_: bool | None = None) -> dict[str, Any]:
         found = [
             a
             for a in self.alerts
@@ -159,7 +159,7 @@ def _get(live, path: str) -> str:
 @pytest.fixture(scope="module")
 def board(tmp_path_factory: pytest.TempPathFactory) -> Board:
     data = tmp_path_factory.mktemp("board") / "data"
-    status: list = []
+    status: list[Any] = []
     written = board_store(data, status)
     with open_live_shard(data, board_config()) as live:
         for _ in range(10_000):
@@ -172,16 +172,16 @@ def board(tmp_path_factory: pytest.TempPathFactory) -> Board:
         return board
 
 
-def blocked(alert_evidence: dict) -> bool:
+def blocked(alert_evidence: dict[str, Any]) -> bool:
     return alert_evidence["blocked_by"] is not None
 
 
-def under_quarantine(alert_evidence: dict) -> bool:
+def under_quarantine(alert_evidence: dict[str, Any]) -> bool:
     held = alert_evidence["quarantined_since"]
     return held is not None and held["until"] is None
 
 
-def evidence_of(board: Board, alert: dict) -> dict:
+def evidence_of(board: Board, alert: dict[str, Any]) -> dict:
     """The open alert's evidence, as its alert page was built from."""
     for a in board.alerts:
         e = a["evidence"]
@@ -1085,7 +1085,7 @@ EVENT_KINDS = {
 is the version lane's."""
 
 
-def fact_symbol(row: dict) -> str:
+def fact_symbol(row: dict[str, Any]) -> str:
     """The symbol the facts list draws for a fact (a decision's: its state's)."""
     from gregoreo.query.application.page_parts import KIND_ICONS, STATE_ICONS
 
@@ -1129,7 +1129,7 @@ KIND_WORDS = {
 """What an event icon's title calls its fact: the words the legend gave it."""
 
 
-def assert_marks_name_their_facts(strip: Node, e: dict, what) -> int:
+def assert_marks_name_their_facts(strip: Node, e: dict[str, Any], what) -> int:
     """Each event mark of `strip` describes itself (`described`): its title
     names its fact, by its kind's word (KIND_WORDS) and its `LSN n`, and for
     a decision the state it moved to. One mark per fact the lane draws (each
@@ -1195,7 +1195,7 @@ def assert_no_event_mark_clipped(strip: Node, said: str) -> None:
             assert x >= -0.05 and x + w <= width * scale + 0.05, (said, scale, x, w, width)
 
 
-def a_decision_its_delivery_and_a_quarantine(board) -> tuple[dict, int, int]:
+def a_decision_its_delivery_and_a_quarantine(board) -> tuple[dict[str, Any], int, int]:
     """hot's open episode on host a (one decision at t1, its delivery placed
     at t1) with nanny's quarantine added, its failing sample at t2 = t1 +
     30 s: three marks, two of them at one time."""
@@ -1347,20 +1347,20 @@ def test_the_alert_page_runs_only_the_chart_script_and_the_check_page_none(board
 # The marble diagram: the check's phase machine around each edge.
 
 
-def edges_of(evidence: dict) -> list[str]:
+def edges_of(evidence: dict[str, Any]) -> list[str]:
     """The FSM edges an episode's page draws a diagram of: its opening, and its
     resolving when a sample closed it."""
     closed = evidence["closed"]
     return ["open"] + ([] if closed is None or closed["clock"] != "data" else ["resolve"])
 
 
-def all_marble_diagrams(alert: dict) -> list[Node]:
+def all_marble_diagrams(alert: dict[str, Any]) -> list[Node]:
     """Every marble diagram of an alert page, a phone's layouts (`data-phone`)
     included."""
     return [n for n in tree(alert["html"]).tagged("svg") if "marbles" in n.classes()]
 
 
-def marble_diagrams(alert: dict) -> list[Node]:
+def marble_diagrams(alert: dict[str, Any]) -> list[Node]:
     """An alert page's wide marble diagrams, one per edge, in order (a phone's
     layout of each, `data-phone`, aside)."""
     found = [n for n in all_marble_diagrams(alert) if "data-phone" not in n.attrs]
@@ -1782,7 +1782,7 @@ FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30)
 RESTORED = DeliveryRestoredEntry(4, DeliveryRestored(40))
 
 
-def board_numbers(html: str) -> dict:
+def board_numbers(html: str) -> dict[str, Any]:
     """What the page says of cpu: its row's state and notified line, the open
     alert's state and ✓/✗, and each banner's count."""
     page = tree(html)
@@ -1982,7 +1982,7 @@ def test_a_row_says_sent_or_not_sent_with_one_mark(board) -> None:
 # The marble diagram: the cap, the elision, the words of each debounce.
 
 
-def wide_diagram(board: Board, check: str, host: str, edge: str) -> tuple[dict, Node]:
+def wide_diagram(board: Board, check: str, host: str, edge: str) -> tuple[dict[str, Any], Node]:
     alert = board.alert(check, host)
     [diagram] = [d for d in marble_diagrams(alert) if d.attrs["data-edge"] == edge]
     return alert, diagram
@@ -2418,7 +2418,7 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board) -> None:
     assert [g for g in page.tagged("g") if "band" in g.classes()] == []
 
 
-def two_versions(tmp_path: Path) -> dict:
+def two_versions(tmp_path: Path) -> dict[str, Any]:
     """An episode of hot whose version changed after its opening: hot at 0.9
     opens it at 1 s, hot at 0.8 takes over with a sample at 2 s."""
     from gregoreo.query.application.evidence import evidence
@@ -2615,19 +2615,19 @@ def span(root: Node, name: str) -> tuple[Node, int] | None:
     return node, round(float(match[1]) * 1000)
 
 
-def firing_of(board: Board, e: dict) -> int:
+def firing_of(board: Board, e: dict[str, Any]) -> int:
     """The reference FIRING, from the fixture's timestamps: opened to closed,
     or to the newest sample written."""
     closed = e["closed"]
     return (board.newest if closed is None else closed["at"]) - e["opened"]["at"]
 
 
-def data_clocked(e: dict) -> bool:
+def data_clocked(e: dict[str, Any]) -> bool:
     closed = e["closed"]
     return e["opened"]["clock"] == "data" and (closed is None or closed["clock"] == "data")
 
 
-def status_card(alert: dict) -> Node:
+def status_card(alert: dict[str, Any]) -> Node:
     return one(tree(alert["html"]).having("data-card", "status"), "status cards")
 
 
@@ -2854,7 +2854,7 @@ def test_each_not_sent_says_its_cross_once(board) -> None:
 # The alert page's cards: its state now, and each fact's evidence line.
 
 
-def expected_badges(e: dict) -> list[str]:
+def expected_badges(e: dict[str, Any]) -> list[str]:
     """The episode's state now, as its title chip says it (by the evidence):
     firing, or closed. A quarantine holding it is its check's state, said
     beside the check's name, not here."""
@@ -2927,7 +2927,7 @@ EVIDENCE_LINE = "evidence"
 """The class of a card's last line: the LSN of the fact the card states."""
 
 
-def evidence_lsns(e: dict) -> dict[str, int | None]:
+def evidence_lsns(e: dict[str, Any]) -> dict[str, int | None]:
     """The fact each card states, by its LSN (None: it states none). Why: the
     deciding sample's decision, the opening. Status: the
     closing, once closed (while open, the state now is no fact yet). Who

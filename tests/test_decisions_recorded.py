@@ -18,7 +18,7 @@ import shutil
 import struct
 from dataclasses import replace
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import event, given, settings
@@ -301,7 +301,7 @@ def test_evaluate_runs_twice_per_sample_live_once_on_replay() -> None:
 # --- what is not recorded ------------------------------------------------------------
 
 
-def _decisions(m: MemoryMedium) -> list:
+def _decisions(m: MemoryMedium) -> list[Any]:
     return [e.event for e in _log(m) if _is_decision(e)]
 
 
@@ -510,7 +510,7 @@ def _fold_agrees(m: MemoryMedium, checks) -> None:
     """Each fresh check, fed the log, decides at each sample exactly what the
     log recorded of its identity there, and the log records nothing else."""
     events = _log(m)
-    recorded: dict[tuple[str, int], list] = {}
+    recorded: dict[tuple[str, int], list[Any]] = {}
     for entry in events:
         if _is_decision(entry):
             d = entry.event
@@ -531,7 +531,7 @@ def _fold_agrees(m: MemoryMedium, checks) -> None:
     assert recorded == {}
 
 
-def _decisions_by_sample(m: MemoryMedium) -> list[tuple[Labels, float, list]]:
+def _decisions_by_sample(m: MemoryMedium) -> list[tuple[Labels, float, list[Any]]]:
     """Each sample by its labels and value, with its decisions: what a run
     recorded, whatever records and LSNs it took."""
     labels = {
@@ -842,9 +842,9 @@ def test_subscribe_warms_up_with_what_dispatch_would_hand_over() -> None:
 # --- the audit -----------------------------------------------------------------------
 
 
-def _audit_calls(monkeypatch: pytest.MonkeyPatch) -> list[list]:
+def _audit_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
     """What each write of the store hands the audit (TenantLog.audit)."""
-    calls: list[list] = []
+    calls: list[list[Any]] = []
     original = TenantLog.audit
 
     def audit(self, entries):
@@ -855,7 +855,7 @@ def _audit_calls(monkeypatch: pytest.MonkeyPatch) -> list[list]:
     return calls
 
 
-def _flapping_hot_tail(m: MemoryMedium) -> list:
+def _flapping_hot_tail(m: MemoryMedium) -> list[Any]:
     """A hot tail of recorded decisions, every write audited; the entries of
     each live write, as handed to the audit."""
     hot = Check("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
@@ -1115,7 +1115,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_whatever_the_config() -> No
     ]
 
 
-def _batches(seed: int, count: int) -> list[list[tuple[dict, int, float]]]:
+def _batches(seed: int, count: int) -> list[list[tuple[dict[str, Any], int, float]]]:
     rng = random.Random(seed)
     out, t = [], 0
     for _ in range(count):
@@ -1430,7 +1430,7 @@ def _series_runs(draw):
     return runs
 
 
-def _interleave(runs: dict, order: list[str]) -> list[tuple[dict, int, float]]:
+def _interleave(runs: dict[str, Any], order: list[str]) -> list[tuple[dict, int, float]]:
     """The runs as one batch, taking the next sample of the host `order` names."""
     cursors = dict.fromkeys(runs, 0)
     batch = []
@@ -1444,7 +1444,7 @@ def _interleave(runs: dict, order: list[str]) -> list[tuple[dict, int, float]]:
     return batch
 
 
-def _by_sample(m: MemoryMedium) -> dict:
+def _by_sample(m: MemoryMedium) -> dict[str, Any]:
     """(labels, time) of each sample -> its decisions, series named by labels."""
     events = _log(m)
     labels = {
@@ -1460,7 +1460,7 @@ def _by_sample(m: MemoryMedium) -> dict:
     return out
 
 
-def _without_series(decision) -> tuple:
+def _without_series(decision) -> tuple[Any, ...]:
     if isinstance(decision, SeriesPhaseChanged):
         return (decision.check, decision.from_phase, decision.to_phase, decision.window)
     return (decision.check, decision.group, decision.from_state, decision.to_state)
@@ -1724,7 +1724,7 @@ def _disk_open(path):
     return open_disk_store(path, _disk_checks(), snap._down(), Clock(1_000))
 
 
-def _state(path) -> tuple:
+def _state(path) -> tuple[Any, ...]:
     """What a start of `path` makes of it: the events, the checks' states and the
     audit's entries; and `path`'s files as the start left them."""
     checks = _disk_checks()

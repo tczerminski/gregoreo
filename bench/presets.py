@@ -7,6 +7,7 @@ the WAL grid. Every cap is written down here, in meta.json and in SUMMARY.md.
 """
 
 from dataclasses import asdict, dataclass, field
+from typing import Any
 
 from bench.workload import SCENARIOS
 
@@ -34,7 +35,7 @@ class Preset:
     scenarios: tuple[str, ...] = SCENARIOS
     caps: tuple[str, ...] = field(default=())
 
-    def to_json(self) -> dict:
+    def to_json(self) -> dict[str, Any]:
         d = asdict(self)
         d["memory_durations"] = {str(k): v for k, v in self.memory_durations.items()}
         d["wal_durations"] = {str(k): v for k, v in self.wal_durations.items()}

@@ -41,6 +41,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -227,7 +228,7 @@ def test_the_reader_reads_what_the_workflows_use() -> None:
 
 
 @functools.cache
-def _workflows() -> dict[str, dict]:
+def _workflows() -> dict[str, dict[str, Any]]:
     return {path.name: _parse(path.read_text()) for path in sorted(WORKFLOWS.glob("*.yml"))}
 
 
@@ -304,7 +305,7 @@ def _pytest_arguments(command: str) -> list[list[str]]:
     return found
 
 
-def _jobs(workflow: dict) -> dict[str, list[list[str]]]:
+def _jobs(workflow: dict[str, Any]) -> dict[str, list[list[str]]]:
     """Each job of `workflow`, with the arguments of each pytest it runs."""
     assert "PYTEST_ADDOPTS" not in (workflow.get("env") or {}), "PYTEST_ADDOPTS is not modelled"
     jobs = {}
@@ -369,7 +370,7 @@ def _all_container_tests() -> frozenset[str]:
     return _collected(("-m", "containers"))
 
 
-def _runs(event: str, changed: str | None = None) -> Counter:
+def _runs(event: str, changed: str | None = None) -> Counter[Any]:
     """How many jobs run each container test in a run caused by `event`."""
     counts = Counter()
     for workflow in _workflows().values():
@@ -380,7 +381,7 @@ def _runs(event: str, changed: str | None = None) -> Counter:
     return counts
 
 
-def _expected(replay: int) -> Counter:
+def _expected(replay: int) -> Counter[Any]:
     counts = Counter(dict.fromkeys(_all_container_tests(), 1))
     counts[REPLAY] = replay
     return +counts

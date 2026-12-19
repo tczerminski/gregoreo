@@ -8,6 +8,7 @@ repeats nothing.
 
 import struct
 import typing
+from typing import Any
 
 import pytest
 
@@ -104,7 +105,7 @@ def _of[T](store: TimeSeriesStore, kind: type[T]) -> list[T]:
     return [e for e in store.audit() if isinstance(e, kind)]
 
 
-def _audit_records(m: MemoryMedium) -> list:
+def _audit_records(m: MemoryMedium) -> list[Any]:
     return list(m._files[AUDIT].entries)
 
 
@@ -353,7 +354,7 @@ def _scenario(m: MemoryMedium) -> None:
             s.append_batch([(host("d"), t, 99.0 if t % 2 else 10.0)])
 
 
-def _uncrashed() -> list:
+def _uncrashed() -> list[Any]:
     m = MemoryMedium()
     _scenario(m)
     m = m.crash()
@@ -450,7 +451,7 @@ def _owed_closing(m: MemoryMedium) -> None:
 _SHORT = Retention(ttl_ms=5)
 
 
-def _restart_owed(m: MemoryMedium) -> list:
+def _restart_owed(m: MemoryMedium) -> list[Any]:
     with _store(m, Clock(40), [_hot()], snap._down(), segment_size=64, retention=_SHORT) as s:
         return list(s.audit())
 
@@ -502,7 +503,7 @@ def test_a_crash_with_a_drop_closing_owed_is_caught_up_once() -> None:
     assert for_each_failure(_owed_closing, check, deletes=True) > 50
 
 
-def _audited_as_found(m: MemoryMedium) -> list:
+def _audited_as_found(m: MemoryMedium) -> list[Any]:
     """The audit's whole writes on a medium as a crash left it, read without a
     start: what a reader of audit.log alone (the audit dashboard) sees."""
     if AUDIT not in m.names():
@@ -547,7 +548,7 @@ def test_a_crash_creating_the_log_leaves_one_audit_header() -> None:
     assert for_each_failure(lambda m: _store(m, Clock(0)).close(), check) > 2
 
 
-def _fragmented(checks=None) -> tuple[MemoryMedium, list]:
+def _fragmented(checks=None) -> tuple[MemoryMedium, list[Any]]:
     """A drop whose note makes its audit write span records (docs/adr/0031)."""
     m, clock = MemoryMedium(), Clock(1_000)
     with _store(m, clock, [_hot()] if checks is None else checks, snap._down()) as s:
@@ -700,13 +701,13 @@ def test_a_segment_the_audit_has_not_reached_is_not_deleted() -> None:
     log.close()
 
 
-def _defined(t: int) -> list:
+def _defined(t: int) -> list[Any]:
     from gregoreo.facts.domain import SeriesDefined
 
     return [SeriesDefined(SeriesId(t), Labels.of(host(str(t))))]
 
 
-def _sampled(t: int) -> list:
+def _sampled(t: int) -> list[Any]:
     from gregoreo.facts.domain import Sample, SampleAppended
 
     return [SampleAppended(SeriesId(t), Sample(t, 1.0))]
@@ -1680,7 +1681,7 @@ def test_an_alert_change_makes_the_same_entry_as_its_transition(group, frm, to) 
 # drop's has its drop, of the same reason (and note).
 
 
-def _scanned(*entries) -> list:
+def _scanned(*entries) -> list[Any]:
     scanner = AuditScanner()
     return [e for r in write_records(entries) for e in scanner.feed(0, RecordType.AUDIT, r)]
 
@@ -1710,7 +1711,7 @@ def _sampled_phase(lsn: int, frm, to, value: float):
     )
 
 
-def _orders() -> dict[str, tuple]:
+def _orders() -> dict[str, tuple[Any, ...]]:
     """Name: (control, the same damaged in one place, what the refusal says).
     Built when a test runs: PhaseEntry is new, and a module that fails to
     import would hide every other test in it."""

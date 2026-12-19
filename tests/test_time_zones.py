@@ -66,6 +66,7 @@ over the hand-picked offsets, never from gregoreo's output.
 import copy
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from hypothesis import event, given, settings
@@ -317,7 +318,7 @@ def test_the_toggle_hidden_by_the_server_stays_hidden_by_the_stylesheet(board) -
 # The axis.
 
 
-def _alert_charts(board) -> list[tuple[Node, list[int], tuple]]:  # noqa: F811
+def _alert_charts(board) -> list[tuple[Node, list[int], tuple[Any, ...]]]:  # noqa: F811
     out = []
     for i, alert in enumerate(board.alerts):
         for svg in charts(tree(alert["html"])):

@@ -57,6 +57,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -93,7 +94,7 @@ def _module(path: str) -> str:
 
 
 @functools.cache
-def _refs(sources: tuple[tuple[str, str], ...]) -> dict[str, list[dict]]:
+def _refs(sources: tuple[tuple[str, str], ...]) -> dict[str, list[dict[str, Any]]]:
     """Each module's references as mypy resolves them: (line, column,
     fully qualified target) entries from `--export-ref-info`. One mypy run
     per set of sources, cached for the session: the package's is shared by
@@ -127,7 +128,7 @@ def _refs(sources: tuple[tuple[str, str], ...]) -> dict[str, list[dict]]:
         return found
 
 
-def _scan(path: str, tree: ast.Module, refs: list[dict], found: dict) -> None:
+def _scan(path: str, tree: ast.Module, refs: list[dict[str, Any]], found: dict) -> None:
     """Add one module's candidates, references, unresolved attributes,
     methods and function names to `found`."""
     functions = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -299,7 +300,7 @@ def unresolved_bases(sources: dict[str, str], hooks: dict[str, str]) -> list[str
     return sorted(wrong)
 
 
-def _found(sources: dict[str, str]) -> dict:
+def _found(sources: dict[str, str]) -> dict[str, Any]:
     items = tuple(sorted(sources.items()))
     refs = _refs(items)
     found = {"candidates": [], "references": [], "unresolved": [], "methods": {}, "names": {}}

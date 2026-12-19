@@ -44,6 +44,7 @@ import random
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -72,7 +73,7 @@ def _cols(data) -> list[str]:
     return [name for name in os.listdir(data / "wal") if name.endswith(".col")]
 
 
-def decisions_whole(kill: int, data, out: dict) -> None:
+def decisions_whole(kill: int, data, out: dict[str, Any]) -> None:
     """Every sample with its decisions, and no check quarantined (docs/adr/0049).
 
     The check fires on every host at its first sample above its threshold
@@ -87,7 +88,7 @@ def decisions_whole(kill: int, data, out: dict) -> None:
         if n > CHECK["threshold"]:
             first.setdefault(phase, n)
     events = disk_events(data)
-    hosts: dict = {}
+    hosts: dict[str, Any] = {}
     expected, found = [], []
     for i, recorded in enumerate(events):
         event = recorded.event
@@ -122,7 +123,7 @@ def test_kill9_at_random_points_recovers(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     rng = random.Random(SEED)
-    out: dict = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
+    out: dict[str, Any] = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
     deleted_any = False
     startup = 0.1  # seconds from Popen to bound, measured at every start that waits
     unbound_kills = 0

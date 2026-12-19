@@ -21,6 +21,7 @@ order, the pairing of an alert change with its phase change).
 """
 
 import struct
+from typing import Any
 
 import pytest
 from hypothesis import event, find, given, settings
@@ -384,7 +385,7 @@ _LABELS = st.dictionaries(st.text(min_size=1, max_size=3), st.text(max_size=3), 
 
 
 @st.composite
-def decisions_of(draw, series: SeriesId) -> list:
+def decisions_of(draw, series: SeriesId) -> list[Any]:
     """A sample's decisions in canonical order: identities ascending, each a
     phase change, then its alert change when the move crosses FIRING."""
     # By `check@version` as one string; a version holds no "@" (a real one
@@ -409,7 +410,7 @@ def decisions_of(draw, series: SeriesId) -> list:
 
 
 @st.composite
-def units(draw) -> list[list]:
+def units(draw) -> list[list[Any]]:
     """One record's units: [SeriesDefined?, SampleAppended, decisions...] each."""
     out = []
     for _ in range(draw(st.integers(1, 4))):

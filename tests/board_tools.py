@@ -14,7 +14,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import override
+from typing import Any, override
 
 VOID = {"meta", "link", "br", "img", "input", "hr", "wbr", "source"}
 """HTML elements with no end tag. SVG shapes close themselves (`<rect/>`),
@@ -40,7 +40,7 @@ class Node:
 
     tag: str
     attrs: dict[str, str]
-    children: list = field(default_factory=list)
+    children: list[Any] = field(default_factory=list)
     parent: Node | None = field(default=None, repr=False)
 
     def walk(self):
@@ -130,7 +130,7 @@ def tree(html: str) -> Node:
     return builder.root
 
 
-def as_json(node: Node) -> dict:
+def as_json(node: Node) -> dict[str, Any]:
     """An element as the node harness builds its DOM from (tests/js/chart_harness.js)."""
     return {
         "tag": node.tag,
@@ -432,7 +432,7 @@ def css_blocks(css: str) -> list[tuple[list[str], str]]:
     return out
 
 
-def one(found: list, what: str):
+def one(found: list[Any], what: str):
     """The one element of `found`; a failure naming `what` otherwise."""
     assert len(found) == 1, f"{len(found)} of {what}, not one"
     return found[0]

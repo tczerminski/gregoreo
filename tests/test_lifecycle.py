@@ -22,7 +22,7 @@ import shutil
 import tempfile
 from itertools import product
 from pathlib import Path
-from typing import override
+from typing import Any, override
 from unittest import mock
 
 import pytest
@@ -307,7 +307,7 @@ class DelivererMachine(RuleBasedStateMachine):
         self.start_after = self.after = held
         self.lines = [] if held is None else [(held, removal(0))]
         self.sink = MemorySink(self.lines)
-        self.script: list[list] = []
+        self.script: list[list[Any]] = []
         self.source = ScriptedAuditSource(self.script)
         self.deliverer = Deliverer(self.source, self.sink)
         self.state, self.bucket, self.offset = D.RESUMING, [], 0

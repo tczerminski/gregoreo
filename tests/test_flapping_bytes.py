@@ -11,6 +11,7 @@ only in how many flaps they hold.
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -137,7 +138,9 @@ def test_the_bench_counts_an_edge_for_every_sample_of_every_series(
 AUDIT_RECORD = 17 + 1
 
 
-def _bench(directory: Path, series: int, samples: int, capsys: pytest.CaptureFixture[str]) -> dict:
+def _bench(
+    directory: Path, series: int, samples: int, capsys: pytest.CaptureFixture[str]
+) -> dict[str, Any]:
     from bench import flapping
 
     flapping.main(["--series", str(series), "--samples", str(samples), "--data", str(directory)])
@@ -149,7 +152,7 @@ def _segments(directory: Path) -> list[int]:
     return sorted(int(p.name.removesuffix(".seg")) for p in (directory / "wal").glob("*.seg"))
 
 
-def _per_flap_is_two_edges(figures: dict) -> None:
+def _per_flap_is_two_edges(figures: dict[str, Any]) -> None:
     # Both rounded to 3 places from the same total: at most a unit apart.
     assert figures["per_flap"] == pytest.approx(2 * figures["per_edge"], abs=0.0011)
 

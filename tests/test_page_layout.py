@@ -19,6 +19,7 @@ import functools
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -84,7 +85,7 @@ def _subject(selector: str) -> str:
 @functools.cache
 def _filed() -> dict[str, tuple[tuple[int, int, str, str], ...]]:
     """`_rules()`, each with its place in the stylesheet, filed by `_subject`."""
-    filed: dict[str, list] = {}
+    filed: dict[str, list[Any]] = {}
     for order, (floor, selector, body) in enumerate(_rules()):
         filed.setdefault(_subject(selector), []).append((order, floor, selector, body))
     return {key: tuple(rules) for key, rules in filed.items()}
@@ -666,7 +667,7 @@ def test_a_grouped_checks_alert_page_is_headed_status_the_check_the_group_then_t
 
 
 @pytest.fixture(scope="module")
-def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[dict]:
+def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, Any]]:
     """The alert pages of `solo`, a check that groups nothing (no
     `independent_by`), as `query` serves them: an episode it resolved and
     one still open. The board's checks all group by host."""
@@ -1190,7 +1191,7 @@ timeline holds the shard's), and the hook `#episode-timeline` keeps it;
 on the episode's own page "episode" says nothing the page does not."""
 
 
-def _alert_pages(board, tmp_path: Path) -> list[tuple[dict, str]]:  # noqa: F811
+def _alert_pages(board, tmp_path: Path) -> list[tuple[dict[str, Any], str]]:  # noqa: F811
     """Each alert page of the board, and one whose version changed inside
     the episode (hot at 0.9 opens it, hot at 0.8 takes over), with its
     evidence."""

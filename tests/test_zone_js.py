@@ -50,6 +50,7 @@ import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -87,7 +88,7 @@ by three and a half (two and a half in summer): a whole, a half-hour and a
 negative offset."""
 
 
-def run(tz: str, *scenarios: dict, scripts=(ZONE,)) -> list[list]:
+def run(tz: str, *scenarios: dict[str, Any], scripts=(ZONE,)) -> list[list[Any]]:
     for script in scripts:
         assert script.is_file(), f"no {script.name}"
     done = subprocess.run(
@@ -103,12 +104,14 @@ def run(tz: str, *scenarios: dict, scripts=(ZONE,)) -> list[list]:
     return json.loads(done.stdout)
 
 
-def body_of(page: Node) -> list[dict]:
+def body_of(page: Node) -> list[dict[str, Any]]:
     [body] = page.tagged("body")
     return [as_json(child) for child in body.children if not isinstance(child, str)]
 
 
-def scenario(body: list[dict], steps: list, storage=None, width: float = 800) -> dict:
+def scenario(
+    body: list[dict[str, Any]], steps: list[Any], storage=None, width: float = 800
+) -> dict:
     out = {"body": body, "rect": {"width": width * SCALE, "height": 440}, "steps": steps}
     out["storage"] = {} if storage is None else storage
     return out
@@ -137,7 +140,9 @@ def chosen(tz: str, choice: str):
     return local, (lambda _: None)
 
 
-def assert_moments_in(answer: list[dict], server: list[Node], tz: str, choice: str, what) -> None:
+def assert_moments_in(
+    answer: list[dict[str, Any]], server: list[Node], tz: str, choice: str, what
+) -> None:
     """Each `<time>` of `answer` as the script left it, against the server's
     own (`server`, the same elements in order): a moment in the chosen zone
     with the other in its tooltip, an age untouched."""
@@ -165,7 +170,7 @@ def times_of(page: Node) -> list[Node]:
     return page.tagged("time")
 
 
-def toggle_steps() -> list:
+def toggle_steps() -> list[Any]:
     return [
         ["query", 'button[value="local"]'],
         ["query", 'button[value="utc"]'],
@@ -173,7 +178,7 @@ def toggle_steps() -> list:
     ]
 
 
-def assert_pressed(page: Node, answer: list[list[dict]], choice: str, what) -> None:
+def assert_pressed(page: Node, answer: list[list[dict[str, Any]]], choice: str, what) -> None:
     """The toggle shown (its group's `hidden` taken off) and its chosen button
     pressed, the other not."""
     local, utc, groups = answer
@@ -351,7 +356,7 @@ def _stream():
     return page, sections, prepended
 
 
-def _swapped(steps_before: list, page: Node, sections: list[Node], rows: list[Node]) -> list:
+def _swapped(steps_before: list[Any], page: Node, sections: list[Node], rows: list[Node]) -> list:
     steps = list(steps_before)
     steps += [["oob", as_json(s)] for s in sections]
     steps += [["prepend", ["#timeline-rows", 0], as_json(r)] for r in reversed(rows)]
@@ -416,7 +421,7 @@ def test_a_moment_on_another_day_in_the_zone_says_that_days_date(board) -> None:
 # The axis.
 
 
-def _ticks_steps(svgs: list[Node]) -> list:
+def _ticks_steps(svgs: list[Node]) -> list[Any]:
     steps = []
     for i in range(len(svgs)):
         steps += [
@@ -427,7 +432,7 @@ def _ticks_steps(svgs: list[Node]) -> list:
     return [*steps, ["query", "[data-zone-at]"]]
 
 
-def assert_axes_in(answer: list, svgs: list[Node], tz: str, choice: str, what) -> None:
+def assert_axes_in(answer: list[Any], svgs: list[Node], tz: str, choice: str, what) -> None:
     shown, other = chosen(tz, choice)
     *per_svg, zones = answer
     for i, svg in enumerate(svgs):
@@ -495,7 +500,9 @@ def test_after_a_switch_the_axis_says_the_other_zone(board) -> None:  # noqa: F8
 # The readout.
 
 
-def _readout(page: Node, steps_before: list, scripts, tz: str, storage=None) -> tuple[int, str]:
+def _readout(
+    page: Node, steps_before: list[Any], scripts, tz: str, storage=None
+) -> tuple[int, str]:
     svg = charts(page)[0]
     width = view_box(svg)[2]
     x, y, t, _ = sorted(

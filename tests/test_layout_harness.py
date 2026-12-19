@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,7 +41,7 @@ port with the harness' own `port`, bounded by `bound` ms: what `port`
 answered, as JSON."""
 
 
-def wait_for_port(tmp_path: Path, script: str, bound: int) -> dict:
+def wait_for_port(tmp_path: Path, script: str, bound: int) -> dict[str, Any]:
     found = subprocess.run(
         ["node", "-e", DRIVER, str(HARNESS), str(tmp_path), script, str(bound)],
         capture_output=True,

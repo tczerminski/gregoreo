@@ -37,6 +37,7 @@ import statistics
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.infrastructure import compacted
@@ -75,7 +76,7 @@ def _log_id(records: list[tuple[int, int, bytes]]) -> bytes:
     return decode_segment_header(rtype, payload).log_id
 
 
-def _measure(start: int, records, target: int, scratch: Path) -> dict:
+def _measure(start: int, records, target: int, scratch: Path) -> dict[str, Any]:
     compacted.COL_RECORD_TARGET = target
     built = compacted.build(_log_id(records), start, records)
     syncs: list[int] = []
@@ -143,7 +144,7 @@ def _samples(records):
                     yield recorded.event
 
 
-def run(data: Path, targets: tuple[int, ...] = DEFAULT_TARGETS) -> list[dict]:
+def run(data: Path, targets: tuple[int, ...] = DEFAULT_TARGETS) -> list[dict[str, Any]]:
     segments = _segments(data / "wal")
     original = compacted.COL_RECORD_TARGET
     rows = []

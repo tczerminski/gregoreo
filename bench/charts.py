@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import matplotlib
 
@@ -91,8 +92,8 @@ BLOG = Format("", (8.0, 5.0), 200, 1.0)  # 1600 x 1000 px: 2x of an 800 px colum
 SLIDE = Format("-slide", (13.333, 7.5), 144, 1.55)  # 1920 x 1080 px
 
 
-def load(results: Path) -> tuple[list[dict], list[dict], dict, dict | None]:
-    def typed(row: dict) -> dict:
+def load(results: Path) -> tuple[list[dict[str, Any]], list[dict], dict, dict | None]:
+    def typed(row: dict[str, Any]) -> dict:
         out = {}
         for key, value in row.items():
             if value in ("", None):
@@ -118,11 +119,11 @@ def load(results: Path) -> tuple[list[dict], list[dict], dict, dict | None]:
     return rows, timeline, meta, validation
 
 
-def select(rows: list[dict], **where) -> list[dict]:
+def select(rows: list[dict[str, Any]], **where) -> list[dict]:
     return [r for r in rows if r.get("repeat", 0) == 0 and all(r[k] == v for k, v in where.items())]
 
 
-def one(rows: list[dict], **where) -> dict | None:
+def one(rows: list[dict[str, Any]], **where) -> dict | None:
     found = select(rows, **where)
     return found[0] if found else None
 
@@ -130,7 +131,7 @@ def one(rows: list[dict], **where) -> dict | None:
 # ---------------------------------------------------------------- figure frame
 
 
-def _footer(meta: dict) -> str:
+def _footer(meta: dict[str, Any]) -> str:
     return (
         f"gregoreo {meta['commit']} · {meta['sync_method']} · Python {meta['python']} · "
         f"{meta['cpu']} · {meta['os']} · preset {meta['preset']['name']}"
@@ -141,7 +142,7 @@ def _frame(
     fmt: Format,
     title: str,
     subtitle: str,
-    meta: dict,
+    meta: dict[str, Any],
     note: str | None = None,
     left: float = 0.12,
     right: float = 0.76,
@@ -271,7 +272,7 @@ def _log_ms_axis(ax) -> None:
 # ---------------------------------------------------------------- the charts
 
 
-def reference_n(rows: list[dict], min_ticks: int = 5) -> int | None:
+def reference_n(rows: list[dict[str, Any]], min_ticks: int = 5) -> int | None:
     """The N whose steady memory run gives every poll interval enough ticks for
     latency and miss statistics (the longest data time wins)."""
     candidates = []
@@ -809,7 +810,7 @@ def render(results: Path) -> list[tuple[str, str]]:
     """Render every chart the data supports; write SUMMARY.md. Returns (name, title)."""
     rows, timeline, meta, validation = load(results)
     out = results / "charts"
-    charts: list[tuple[str, Callable]] = [
+    charts: list[tuple[str, Callable[..., Any]]] = [
         ("latency", lambda fmt: chart_latency(rows, meta, fmt)),
         ("mixed", lambda fmt: chart_mixed(rows, meta, fmt)),
         # "cost" and "utilization" compared push with an in-process poll; that

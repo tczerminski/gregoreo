@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -364,7 +364,7 @@ def test_stack_drives_both_through_api_v1_write(recorder, tmp_path: Path) -> Non
     for part in (requests[:per_stack], requests[per_stack:]):
         samples = [s for r in part for s in _decoded(r)]
         assert len(samples) == 2 * 2500
-        by_ts: dict[int, list] = {}
+        by_ts: dict[int, list[Any]] = {}
         for labels, ts, value in samples:
             by_ts.setdefault(ts, []).append((labels, value))
         assert len(by_ts) == 2
@@ -386,7 +386,7 @@ def test_ha_run_sends_two_replicas(recorder, tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 100, 30, 7)
     _run_both(tmp_path, workload, ticks=3, ha=True)
 
-    replicas: dict[str, list] = {}
+    replicas: dict[str, list[Any]] = {}
     for request in recorder.requests:
         for labels, ts, value in _decoded(request):
             assert labels["gregoreo_cluster"] == stack.HA_CLUSTER

@@ -3,7 +3,7 @@ import dataclasses
 import itertools
 import logging
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import event, settings
@@ -227,12 +227,12 @@ def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(
 # --- problems as facts (docs/adr/0038) ---
 
 
-def _events(medium: MemoryMedium) -> list:
+def _events(medium: MemoryMedium) -> list[Any]:
     """Every event the log holds, as a restart would read it."""
     return memory_events(medium)
 
 
-def _facts(medium: MemoryMedium) -> list:
+def _facts(medium: MemoryMedium) -> list[Any]:
     return [r for r in _events(medium) if isinstance(r.event, CheckQuarantined)]
 
 
@@ -550,7 +550,7 @@ def _copy(medium: MemoryMedium) -> MemoryMedium:
     return after
 
 
-def _files(medium: MemoryMedium) -> dict:
+def _files(medium: MemoryMedium) -> dict[str, Any]:
     return {name: (f.base, list(f.entries)) for name, f in medium._files.items()}
 
 
@@ -575,7 +575,7 @@ def _open(kind: str, medium: MemoryMedium, checks, notifier=None, clock=lambda: 
         raise
 
 
-def _logged(medium: MemoryMedium) -> list:
+def _logged(medium: MemoryMedium) -> list[Any]:
     """Every retained event, as a restart would read it; `medium` stays alive."""
     copy = _copy(medium)
     log = TenantLog(copy, _SEGMENT, full_read=True)
@@ -585,11 +585,11 @@ def _logged(medium: MemoryMedium) -> list:
         log.close()
 
 
-def _of(medium: MemoryMedium, event_type) -> list:
+def _of(medium: MemoryMedium, event_type) -> list[Any]:
     return [r for r in _logged(medium) if isinstance(r.event, event_type)]
 
 
-def _state(store: TimeSeriesStore) -> tuple:
+def _state(store: TimeSeriesStore) -> tuple[Any, ...]:
     """What live and recovered must agree on: quarantines, problems, decisions,
     what is open and how far delivery got."""
     return (
@@ -932,7 +932,7 @@ class _Watching(TimeSeriesStore):
     what replay left, before that config closes anything. Noted as the start
     hands the fact to its log, which it applies right after."""
 
-    seen: list = []
+    seen: list[Any] = []
 
     def __init__(self, log: TenantLog, *args, **kwargs) -> None:
         append = log.append
@@ -1207,7 +1207,7 @@ def _warm_up_quarantine(medium: MemoryMedium) -> None:
         pass
 
 
-def _audit_of_a_restart(medium: MemoryMedium) -> tuple[list, list, TimeSeriesStore]:
+def _audit_of_a_restart(medium: MemoryMedium) -> tuple[list[Any], list, TimeSeriesStore]:
     """(audit, log, store) after a restart with the buggy check configured."""
     with _open("tenant", medium, _tenant_checks(), RecordingNotifier()) as store:
         return list(store.audit()), _logged(medium), store
@@ -1261,7 +1261,7 @@ class Toggle:
 
     def __init__(self) -> None:
         self.down = False
-        self.sent: list = []
+        self.sent: list[Any] = []
 
     def notify(self, transition) -> tuple[()]:
         if self.down:
@@ -1331,7 +1331,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         checks = [*_MACHINE_CONFIGS[self.config](), seen]
         return _open("tenant", medium, checks, notifier, full_read=full_read)
 
-    def _batch(self, values) -> list:
+    def _batch(self, values) -> list[Any]:
         self.t += 1
         return [({**CPU, "host": f"h{i}"}, self.t, v) for i, v in enumerate(values)]
 

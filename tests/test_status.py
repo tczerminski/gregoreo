@@ -18,7 +18,7 @@ import threading
 import urllib.error
 import urllib.request
 from types import MappingProxyType
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -76,7 +76,7 @@ def _failing(lsn: int = 917100):
     return Problem(lsn, "delivery_failing", "notifier", lsn, AT + 5_000, DOWN, None)
 
 
-def _rendered(view: StatusView) -> tuple[int, dict]:
+def _rendered(view: StatusView) -> tuple[int, dict[str, Any]]:
     status, body = render_status(view)
     assert body.endswith(b"\n")
     return status, json.loads(body)
@@ -400,7 +400,7 @@ def _serving(store):
         assert not thread.is_alive(), "serve did not return"
 
 
-def _get(url: str, timeout: float = WAIT, path: str = "/status") -> tuple[int, str, dict]:
+def _get(url: str, timeout: float = WAIT, path: str = "/status") -> tuple[int, str, dict[str, Any]]:
     try:
         with urllib.request.urlopen(url + path, timeout=timeout) as r:
             assert r.headers["Cache-Control"] == "no-store"
@@ -411,7 +411,7 @@ def _get(url: str, timeout: float = WAIT, path: str = "/status") -> tuple[int, s
             return e.code, e.headers["Content-Type"], json.loads(e.read())
 
 
-def _head(url: str, path: str) -> tuple[int, dict, bytes]:
+def _head(url: str, path: str) -> tuple[int, dict[str, Any], bytes]:
     host, port = url.removeprefix("http://").split(":")
     conn = http.client.HTTPConnection(host, int(port), timeout=WAIT)
     try:
@@ -428,7 +428,7 @@ def _post(url: str, body: str) -> int:
         return r.status
 
 
-def _events(medium: MemoryMedium) -> list:
+def _events(medium: MemoryMedium) -> list[Any]:
     return memory_events(medium)
 
 

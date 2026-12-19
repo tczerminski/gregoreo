@@ -22,6 +22,8 @@ Read from the markup, with the placement helper (tests/board_tools.py) and
 a monospace advance per character; no browser.
 """
 
+from typing import Any
+
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
@@ -625,7 +627,7 @@ _EDGE_TIMES = st.sampled_from([0, 1, 935, 990, 995, 998, 999]) | st.integers(0, 
 
 
 @st.composite
-def _episodes(draw) -> tuple[list, bool, int]:
+def _episodes(draw) -> tuple[list[Any], bool, int]:
     """An episode's decisions, whether it is open, and its series' last
     sample: FIRING, then any number of flaps (RESOLVING, FIRING again), then,
     closed, RESOLVING or not and RESOLVED; times biased to the edges."""

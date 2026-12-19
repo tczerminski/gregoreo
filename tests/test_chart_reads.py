@@ -15,7 +15,7 @@ import math
 import os
 import tempfile
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -68,7 +68,7 @@ def _ingest(data: Path, clock: Clock, *, retention: bool = True, segment_size=SI
     )
 
 
-def _fill(store, clock: Clock, times, hosts: str = "ab") -> list[tuple[dict, int, float]]:
+def _fill(store, clock: Clock, times, hosts: str = "ab") -> list[tuple[dict[str, Any], int, float]]:
     """A batch per time, a sample of each host at it, the clock at it; what was written."""
     written = []
     for t in times:
@@ -83,7 +83,7 @@ def _expected(written, labels, start, end):
     return [[t, v] for lab, t, v in written if lab == labels and start <= t < end]
 
 
-def _read(data: Path, labels, start, end, as_of=None) -> dict:
+def _read(data: Path, labels, start, end, as_of=None) -> dict[str, Any]:
     with open_series_log(data) as log:
         return series_window(log, Labels.of(labels), start, end, as_of_lsn=as_of)
 
@@ -630,7 +630,7 @@ def _histories(draw):
     return hosts, rows, start, end
 
 
-def _json(written, labels, start, end) -> list[list]:
+def _json(written, labels, start, end) -> list[list[Any]]:
     """The samples written in the window, as the answer spells them (NaN and the
     infinities as strings, whatever a NaN's payload)."""
     return [[t, number(v)] for t, v in _expected(written, labels, start, end)]
@@ -684,7 +684,7 @@ def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(histor
 # --- an episode's chart, end to end ----------------------------------------------------
 
 
-def _explained(data: Path, config, name: str = "hot") -> dict:
+def _explained(data: Path, config, name: str = "hot") -> dict[str, Any]:
     with open_explorer(data, config) as explorer:
         explorer.refresh()
         [episode] = explorer.view.episodes(name)
@@ -778,7 +778,7 @@ def test_a_drop_closing_names_the_series_without_a_config(data) -> None:
 SECOND = {**NODE, "instance": "y:9100"}
 
 
-def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[list]:
+def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[list[Any]]:
     """`warm` opened by a config with NODE firing; SECOND, of the same group,
     defined after the opening, fires (no transition: the group fires
     already); NODE returns to OK; SECOND is dropped, which closes the alert

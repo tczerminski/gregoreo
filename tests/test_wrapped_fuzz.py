@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import example, given, settings
@@ -41,7 +42,7 @@ SCRIPT = ROOT / "gregoreo" / "query" / "adapters" / "http" / "static" / "chart.j
 RUNNER = ROOT / "tests" / "js" / "wrapped_runner.js"
 
 
-def run(cases: list[dict]) -> list[dict]:
+def run(cases: list[dict[str, Any]]) -> list[dict]:
     done = subprocess.run(
         ["node", str(RUNNER)],
         input=json.dumps({"script": str(SCRIPT), "cases": cases}),

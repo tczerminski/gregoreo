@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -194,7 +194,7 @@ class Facts:
     def __init__(self, name: str | None = None) -> None:
         if name is not None:
             self.observes = lambda labels: dict(labels.pairs)["__name__"] == name
-        self.facts: list = []
+        self.facts: list[Any] = []
 
     def apply(self, entry) -> None:
         if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
@@ -204,7 +204,7 @@ class Facts:
 class FactsCheck(CountingCheck):
     def __init__(self, name: str, matcher) -> None:
         super().__init__(name, matcher)
-        self.facts: list = []
+        self.facts: list[Any] = []
 
     @override
     def apply(self, entry) -> None:

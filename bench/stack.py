@@ -71,7 +71,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import psutil
 
@@ -251,7 +251,7 @@ def match_detections(
     an alert still on from an earlier anomaly does not count (as `merged` in
     the virtual-clock benchmark).
     """
-    by_series: dict[int, list] = {}
+    by_series: dict[int, list[Any]] = {}
     for a in workload.anomalies:
         by_series.setdefault(a.series, []).append(a)
     out: list[float | None] = []
@@ -383,7 +383,7 @@ class _Meter:
         self.t0, self.cpu0 = time.time(), self._cpu()
         self._thread.start()
 
-    def stop(self) -> dict:
+    def stop(self) -> dict[str, Any]:
         cpu1, t1 = self._cpu(), time.time()
         self._stop.set()
         self._thread.join()
@@ -402,7 +402,7 @@ def _sleep_until(deadline: float) -> None:
         time.sleep(remaining)
 
 
-def _summarize(latencies: list[float | None]) -> dict:
+def _summarize(latencies: list[float | None]) -> dict[str, Any]:
     got = sorted(x for x in latencies if x is not None)
     q = statistics.quantiles(got, n=100) if len(got) >= 2 else got * 99
     return {
@@ -475,7 +475,7 @@ def _send(requests: list[urllib.request.Request]) -> None:
 
 def _drive(
     base_url: str, workload: Workload, ticks: int, meter: _Meter, protocol: str, ha: bool
-) -> tuple[float, dict]:
+) -> tuple[float, dict[str, Any]]:
     """Send every scrape to `base_url` in real time; measure from WARMUP_S to the end.
 
     Both stacks are driven by this one function: the same bodies, the same
@@ -518,7 +518,7 @@ def _drive(
     return t0, row
 
 
-def _stop_all(procs: dict[str, subprocess.Popen]) -> None:
+def _stop_all(procs: dict[str, subprocess.Popen[Any]]) -> None:
     for p in procs.values():
         if p.poll() is None:
             p.terminate()
@@ -529,7 +529,9 @@ def _stop_all(procs: dict[str, subprocess.Popen]) -> None:
             p.kill()
 
 
-def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ticks: int) -> dict:
+def _run_vm(
+    cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ticks: int
+) -> dict[str, Any]:
     vm_port = _free_port()
     vm_url = f"http://127.0.0.1:{vm_port}"
     delay = TUNED_DELAY_S if cfg.tuned else DEFAULT_DELAY_S
@@ -556,7 +558,7 @@ def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ti
             f"-relabelConfig={d / 'relabel.yml'}",
             f"-dedup.minScrapeInterval={SCRAPE_S}s",
         ]
-    procs: dict[str, subprocess.Popen] = {}
+    procs: dict[str, subprocess.Popen[Any]] = {}
     receiver = None
     logs = []
     try:
@@ -604,7 +606,7 @@ def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ti
     return row
 
 
-def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict:
+def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict[str, Any]:
     port = _free_port()
     out = d / "fired.json"
     (d / "wal").mkdir()
@@ -731,7 +733,7 @@ def run_stack(
     return out
 
 
-def _write_csv(path: Path, rows: list[dict]) -> None:
+def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
     keys: list[str] = []
     for row in rows:
         keys += [k for k in row if k not in keys]

@@ -246,7 +246,7 @@ class WALContents:
             type(r.event).__name__ for r in self.events if not isinstance(r.event, SeriesDefined)
         )
 
-    def of(self, kind: type) -> list:
+    def of(self, kind: type) -> list[Any]:
         return [r.event for r in self.events if isinstance(r.event, kind)]
 
 
@@ -346,8 +346,8 @@ class Gregoreo:
         directory: Path,
         host_alias: str,
         *,
-        checks: tuple[dict, ...] = (),
-        ha: dict | None = None,
+        checks: tuple[dict[str, Any], ...] = (),
+        ha: dict[str, Any] | None = None,
         answer: Callable[[Message, str], tuple[int, bytes] | None] | None = None,
         segment_size: int = 2048,
         compact: bool = False,
@@ -790,7 +790,7 @@ def prometheus_raw_samples(
 # --- assertions shared by the tests ----------------------------------------------------
 
 
-def assert_wal_equals_prometheus(contents: WALContents, oracle: dict) -> int:
+def assert_wal_equals_prometheus(contents: WALContents, oracle: dict[str, Any]) -> int:
     """gregoreo's samples equal Prometheus' own, exactly, over the steady window.
 
     The window is (start, cut]: `start` is the first scrape of the series

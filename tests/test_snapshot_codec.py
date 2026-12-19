@@ -4,6 +4,7 @@ import dataclasses
 import random
 import struct
 import zlib
+from typing import Any
 
 import pytest
 
@@ -48,7 +49,7 @@ from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 
 
-class AnyLabels(dict):
+class AnyLabels(dict[str, Any]):
     """Labels for every series, as a registry that knows them all would give."""
 
     def __missing__(self, series_id):
@@ -851,7 +852,7 @@ def _nan(bits: int) -> float:
     return struct.unpack("<d", bits.to_bytes(8, "little"))[0]
 
 
-def _bits(snapshot: Snapshot) -> dict:
+def _bits(snapshot: Snapshot) -> dict[str, Any]:
     """The newest samples with each value as its 8 bytes: NaN != NaN, its bits are equal."""
     return {
         series_id: (sample.timestamp, struct.pack("<d", sample.value), lsn)

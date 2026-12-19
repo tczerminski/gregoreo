@@ -2,7 +2,7 @@ import errno
 import os
 import struct
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -124,7 +124,7 @@ def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch: pytest.MonkeyPatch):
     return loaded
 
 
-def _recording_syncs(monkeypatch: pytest.MonkeyPatch) -> list:
+def _recording_syncs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """Every open, fsync, fdatasync and fcntl from now on, by the path its fd names.
 
     fcntl.fcntl is recorded and not made: F_FULLFSYNC is no command on Linux.

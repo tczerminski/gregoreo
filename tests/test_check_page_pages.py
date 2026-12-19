@@ -36,6 +36,7 @@ import math
 import re
 import urllib.parse
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -53,7 +54,7 @@ LISTS = (("series", SERIES_PAGE), ("episodes", EPISODES_PAGE))
 HOST = re.compile(r"s\d{3}")
 
 
-def temp(host: str) -> dict:
+def temp(host: str) -> dict[str, Any]:
     return {"__name__": "temp", "host": host}
 
 
@@ -115,7 +116,7 @@ def get(board: Board, target: str):
         return respond(live, "GET", target.partition("#")[0])
 
 
-def page(board: Board, **query: int) -> tuple:
+def page(board: Board, **query: int) -> tuple[Any, ...]:
     """The check page at `query`: its tree and its HTML."""
     target = "/checks/hot" + ("?" + urllib.parse.urlencode(query) if query else "")
     reply = get(board, target)

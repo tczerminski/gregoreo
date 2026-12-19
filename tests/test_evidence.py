@@ -18,7 +18,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -124,7 +124,7 @@ def only_episode(explorer: Explorer, name: str = "hot"):
     return episode
 
 
-def explain(explorer: Explorer, episode) -> dict:
+def explain(explorer: Explorer, episode) -> dict[str, Any]:
     found = evidence(
         explorer.view, episode.check, episode.group_key, episode.opening_lsn, explorer.definition
     )
@@ -158,12 +158,12 @@ def assert_one_cause_vocabulary(answer) -> None:
             assert_one_cause_vocabulary(value)
 
 
-def position(episode, i: int) -> dict:
+def position(episode, i: int) -> dict[str, Any]:
     p = episode.positions[i]
     return {"offset": p.offset, "index": p.index}
 
 
-def delivery_position(episode, i: int) -> dict:
+def delivery_position(episode, i: int) -> dict[str, Any]:
     p = episode.delivery_positions[i]
     return {"offset": p.offset, "index": p.index}
 

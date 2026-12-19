@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -179,7 +180,7 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config) -> None:
         now = int(time.time() * 1000)
         assert ingest.write([series({"__name__": "temp", "host": "a"}, now, 0.95)]) == 204
 
-        def open_alerts() -> list:
+        def open_alerts() -> list[Any]:
             return get_json(url, "/api/shard")[1]["open_alerts"]
 
         wait_until(lambda: open_alerts() != [], timeout=20)

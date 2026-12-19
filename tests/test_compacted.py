@@ -11,6 +11,7 @@ import hashlib
 import random
 import struct
 from compression import zstd
+from typing import Any
 
 import pytest
 from hypothesis import event, given, settings
@@ -81,11 +82,11 @@ def _bits(b: int) -> float:
     return struct.unpack("<d", struct.pack("<Q", b))[0]
 
 
-def _sample(series: int, t: int, v: float) -> list:
+def _sample(series: int, t: int, v: float) -> list[Any]:
     return [SampleAppended(SeriesId(series), Sample(t, v))]
 
 
-def _defined(series: int) -> list:
+def _defined(series: int) -> list[Any]:
     return [
         SeriesDefined(SeriesId(series), Labels.of({"__name__": f"s{series}"})),
         *_sample(series, 1, 1.0),
@@ -626,7 +627,7 @@ def _header(head, **changes):
     return [(RecordType.COL_HEADER, payload), *head[1:]]
 
 
-def _forged(how: str) -> tuple[list, str]:
+def _forged(how: str) -> tuple[list[Any], str]:
     """A forged `.col` and what expand says about it."""
     # Series 0 and 1, each defined, then one more sample of 0: two blocks,
     # two definitions in RECORDS, one EVENTS record in the frame.
@@ -1030,7 +1031,7 @@ def test_a_range_read_refuses_an_index_entry_inside_a_block() -> None:
 # what `skim` says equals what a full `expand` says.
 
 
-def _expanded_answer(records) -> list:
+def _expanded_answer(records) -> list[Any]:
     """The non-sample events, from the records."""
     others = []
     for lsn, rtype, payload in records:
@@ -1208,7 +1209,7 @@ def _decided_segment() -> list[tuple[int, int, bytes]]:
     return _closed_segment(_DECIDED_STEPS)
 
 
-def _decided_in(records) -> list:
+def _decided_in(records) -> list[Any]:
     """Each decision of the segment's records with the LSN of the sample
     entry before it in its record: the WAL's own decoder, not a `.col`."""
     out = []
@@ -1394,7 +1395,7 @@ _GROUP = st.dictionaries(
 
 
 @st.composite
-def _decisions(draw, series: int) -> list:
+def _decisions(draw, series: int) -> list[Any]:
     """A sample's decisions in their canonical order: identities ascending,
     each a phase change, then its alert change when the move crosses FIRING."""
     n = draw(st.sampled_from([1, 2, 2, 3, 4]))  # mostly several
@@ -1413,7 +1414,7 @@ def _decisions(draw, series: int) -> list:
 
 
 @st.composite
-def _decided(draw) -> list:
+def _decided(draw) -> list[Any]:
     series = draw(_SERIES)
     head = []
     if draw(st.booleans()):
@@ -1426,7 +1427,7 @@ _UNITS = st.one_of(_decided(), _decided(), _SAMPLE_EVENTS, _DEFINITION_EVENTS, _
 
 
 @st.composite
-def _steps_with_decisions(draw) -> list:
+def _steps_with_decisions(draw) -> list[Any]:
     steps = draw(st.lists(st.lists(_UNITS, min_size=1, max_size=5) | _FACTS, max_size=6))
     if not steps or draw(st.booleans()):
         steps.append([draw(_decided())])  # the segment's last sample decided

@@ -16,7 +16,7 @@ import os
 import shutil
 from collections import Counter
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -724,7 +724,7 @@ def test_the_restart_sweep_catches_a_restart_that_forgets_its_fsyncs(tmp_path: P
 # two samples.
 
 _DECIDING_SIZE = 600
-_DECIDING_OPS: list[tuple[str, list]] = [
+_DECIDING_OPS: list[tuple[str, list[Any]]] = [
     ("batch", [(A, 1, 10.0), (B, 1, 10.0)]),
     ("batch", [(A, 2, 99.0), (B, 2, 99.0)]),  # hot PENDING twice; forgetful mismatches at a2
     ("batch", [(A, 3, 99.0), (B, 3, 10.0)]),  # hot fires a, cancels b: the notifier is down
@@ -737,7 +737,7 @@ _DECIDING_OPS: list[tuple[str, list]] = [
 ]
 
 
-def _deciding_checks() -> list:
+def _deciding_checks() -> list[Any]:
     from gregoreo.facts.domain.checks import Check, Samples
     from tests.test_decision_mismatch import Liar
     from tests.test_decisions_recorded import Forgetful
@@ -749,7 +749,7 @@ def _deciding_checks() -> list:
     ]
 
 
-def _deciding_store(m: DiskMedium, checks: list | None = None) -> TimeSeriesStore:
+def _deciding_store(m: DiskMedium, checks: list[Any] | None = None) -> TimeSeriesStore:
     from tests.test_snapshots import _down
 
     checks = _deciding_checks() if checks is None else checks
@@ -782,7 +782,7 @@ def _deciding_scenario(journal: list[int], upto: int = len(_DECIDING_OPS)):
     return scenario
 
 
-def _deciding_state(root) -> tuple:
+def _deciding_state(root) -> tuple[Any, ...]:
     """What a start of `root` makes of it, through the real calls without syncs."""
     from tests.stores import events_from
 
@@ -803,7 +803,7 @@ def _deciding_state(root) -> tuple:
         m.close()
 
 
-def _deciding_references(tmp_path: Path) -> list[tuple]:
+def _deciding_references(tmp_path: Path) -> list[tuple[Any, ...]]:
     """The uncrashed run's state after each number of ops (0: the store opened)."""
     references = []
     for upto in range(len(_DECIDING_OPS) + 1):
@@ -985,7 +985,7 @@ class _FailsOneSync(FileOps):
         super().close(fd)
 
 
-def _sweep_checks() -> list:
+def _sweep_checks() -> list[Any]:
     from gregoreo.facts.domain.checks import Check, Samples
 
     return [
@@ -1036,7 +1036,7 @@ def _sweep_history(root, ops: FileOps) -> None:
                 m.close()
 
 
-def _sweep_decisions(root) -> tuple[Counter, Counter, int]:
+def _sweep_decisions(root) -> tuple[Counter[Any], Counter, int]:
     """After recovery by a new store: the WAL's recorded decisions and the
     audit's, each counted by the LSN of the sample that caused them, and the
     number of segments."""

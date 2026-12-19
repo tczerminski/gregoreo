@@ -19,7 +19,7 @@ import urllib.parse
 import zlib
 from compression import zstd
 from email.message import Message
-from typing import override
+from typing import Any, override
 
 import pytest
 import zstandard
@@ -331,7 +331,7 @@ def test_any_bytes_parse_as_whole_records_or_are_corruption(data, base) -> None:
     assert [lsn for lsn, _, _ in records][:1] in ([], [base])
 
 
-def _image(base: int, records: list[tuple[int, bytes]]) -> tuple[bytes, list]:
+def _image(base: int, records: list[tuple[int, bytes]]) -> tuple[bytes, list[Any]]:
     image, written, lsn = b"", [], base
     for rtype, payload in records:
         written.append((lsn, rtype, payload))
@@ -962,7 +962,7 @@ def _labels_bytes(pairs: dict[str, str]) -> bytes:
     )
 
 
-def _decision_bytes(decision: dict, back: int) -> bytes:
+def _decision_bytes(decision: dict[str, Any], back: int) -> bytes:
     head = struct.pack("<HQBB", back, decision["series"], decision["from"], decision["to"])
     names = _str_or_raw(decision["check"]) + _str_or_raw(decision["version"])
     if decision["kind"] == "phase":
@@ -1370,7 +1370,7 @@ def test_threshold_shaped_state_decodes_exactly_or_is_refused(data, timestamp, v
     _series_state_holds(data, timestamp, value)
 
 
-class _AllLabels(dict):
+class _AllLabels(dict[str, Any]):
     def __missing__(self, series_id):
         return Labels(())
 
@@ -1559,7 +1559,7 @@ def _manifests(draw, below: int):
 
 
 @st.composite
-def _newest_samples(draw, last_timestamps: dict, below: int):
+def _newest_samples(draw, last_timestamps: dict[str, Any], below: int):
     """Newest samples as a snapshot at LSN `below` holds them: some of its
     series, each at that series' newest time, any value bits (NaN payloads,
     -0.0, the infinities), written below the snapshot."""

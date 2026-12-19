@@ -43,7 +43,7 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
 
@@ -430,7 +430,7 @@ def test_the_sprite_holds_circle_pause_and_no_snowflake() -> None:
     assert '<symbol id="snowflake"' not in sprite  # only the symbols the pages use
 
 
-def quarantined_episodes(board) -> list[dict]:  # noqa: F811
+def quarantined_episodes(board) -> list[dict[str, Any]]:  # noqa: F811
     held = [
         a
         for a in board.alerts

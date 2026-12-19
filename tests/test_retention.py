@@ -9,7 +9,7 @@ with cause `series_dropped`.
 
 import dataclasses
 import math
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import assume, settings
@@ -67,7 +67,7 @@ class Recorder:
     """A plain projection: every event it is fed."""
 
     def __init__(self) -> None:
-        self.events: list = []
+        self.events: list[Any] = []
 
     def apply(self, entry: Recorded) -> None:
         self.events.append(entry.event)
@@ -96,7 +96,7 @@ class _LSNRecorder:
     """A plain projection: every event it is fed, with its LSN."""
 
     def __init__(self) -> None:
-        self.entries: list = []
+        self.entries: list[Any] = []
 
     def apply(self, entry: Recorded) -> None:
         self.entries.append((entry.lsn, entry.event))
@@ -189,7 +189,7 @@ def test_retention_does_not_change_any_decision(seed) -> None:
 
 def _reopened(
     m: MemoryMedium, clock: Clock, retention: Retention | None, *, lsns: bool = True
-) -> tuple:
+) -> tuple[Any, ...]:
     """The state a restart of the workload's store rebuilds (with a notifier that is down)."""
     checks = snap._per_host()
     with _store(m, clock, retention, checks, snap._down(), segment_size=512) as s:
@@ -416,7 +416,7 @@ def test_old_samples_leave_ram_but_latest_still_answers() -> None:
         assert again.id not in (new.id, SeriesId(1)) and again.samples == [Sample(1101, 5.0)]
 
 
-def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list:
+def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list[Any]:
     """What a store restarted on `m` at `now` answers to `latest({})`; `m` is left as is."""
     with _store(_copy(m), Clock(now), retention) as restarted:
         return restarted.latest({})
@@ -466,7 +466,7 @@ def test_latest_forgets_a_series_whose_segment_a_disk_limit_deleted() -> None:
         assert [dict(labels.pairs)["host"] for _, labels, _ in live] == ["b"]
 
 
-def _resent(store: TimeSeriesStore, sample) -> tuple:
+def _resent(store: TimeSeriesStore, sample) -> tuple[Any, ...]:
     """What a batch of one resent sample gets: refused (and as what), a
     duplicate, or written."""
     result = store.append_batch([sample])
@@ -696,7 +696,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
     # recovering store has no retention, so only a drop the log holds counts.
     # After any crash the drop is whole or not there: either a is alive (its
     # FIRING owed or delivered) or gone, its closing owed or delivered.
-    def hot() -> list:
+    def hot() -> list[Any]:
         return [Check("hot", CPU, 50.0)]
 
     clock = Clock()
@@ -1308,7 +1308,7 @@ def _changes(store: TimeSeriesStore) -> list[HALeaderChanged]:
     return [r.event for r in store._log.replay(0) if isinstance(r.event, HALeaderChanged)]
 
 
-def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list, list[int]]:
+def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list[Any], list[int]]:
     """A new series every ms, written once: each goes quiet and the TTL drops
     it. Returns how many segments the log kept (counted before the store
     closes: a closed log's files refuse every call), every RetentionForced

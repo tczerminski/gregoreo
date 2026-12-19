@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import cramjam
 import pytest
@@ -372,7 +372,7 @@ class StubVictoriaMetrics:
         exported: Callable[[float], float] = lambda value: value,
     ) -> None:
         self.calls: list[str] = []
-        self.samples: dict[tuple, dict[int, float]] = {}
+        self.samples: dict[tuple[Any, ...], dict[int, float]] = {}
         self.exported = exported
         self.export_queries: list[str] = []
         self.received = 0
@@ -772,7 +772,7 @@ def test_read_back_counts_differences_in_the_shifted_wall_clock_series_apart() -
     assert (back.values_differ, back.values_differ_in_shifted) == (2, 1)
 
 
-def differing(name: str) -> tuple[CorpusSeries, dict]:
+def differing(name: str) -> tuple[CorpusSeries, dict[str, Any]]:
     """A series of two 1.5s and an export that gives both back as 1.25."""
     series = CorpusSeries(labels(name, job="node"), (1, 2), (bits_of(1.5),) * 2)
     return series, {"metric": dict(series.labels), "values": [1.25, 1.25], "timestamps": [1, 2]}

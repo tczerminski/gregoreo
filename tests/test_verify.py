@@ -18,7 +18,7 @@ import pathlib
 import re
 from pathlib import Path
 from types import SimpleNamespace
-from typing import override
+from typing import Any, override
 
 import pytest
 from hypothesis import HealthCheck, example, given, settings
@@ -1042,7 +1042,7 @@ def test_verify_refuses_a_col_it_read_that_went_and_came_back(full_reads) -> Non
     # `.col`: no writer of ours deletes a committed `.col` and writes it again.
     m, store, clock = _serving()
     col = next(s for s in store._log.segments() if s.compacted).name
-    away: dict = {}
+    away: dict[str, Any] = {}
 
     def on_names(medium) -> None:
         if medium.full and col in medium.read and not away:

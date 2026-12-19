@@ -6,6 +6,7 @@ import html
 import math
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,7 +33,7 @@ def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def explained(data: Path, name: str = "hot", config=None) -> dict:
+def explained(data: Path, name: str = "hot", config=None) -> dict[str, Any]:
     with explored(data, config) as explorer:
         episode = only_episode(explorer, name)
         found = evidence(
@@ -42,7 +43,7 @@ def explained(data: Path, name: str = "hot", config=None) -> dict:
     return found
 
 
-def assert_every_state_segment_has_text(svg: str) -> list[dict]:
+def assert_every_state_segment_has_text(svg: str) -> list[dict[str, Any]]:
     """Colour is never the only carrier: each state segment wide enough for one
     (GLYPH_WIDTH and its margins) has a word or a glyph, and every one a
     title with an LSN. A narrower one carries none: glyphs in slivers pile on
@@ -246,7 +247,7 @@ def test_a_check_dropped_by_config_ends_its_last_band_at_the_closing(data) -> No
     assert band.end == 1_000  # placed at the last data time before the removal
 
 
-def fixture_evidence(*transitions: tuple[str, str, int]) -> dict:
+def fixture_evidence(*transitions: tuple[str, str, int]) -> dict[str, Any]:
     """Evidence of fixture transitions (from, to, at): what a later branch's
     PENDING and RESOLVING facts are expected to read as (a transition row
     whose state is "pending" or "resolving")."""
@@ -325,7 +326,7 @@ def test_when_says_the_clock_or_that_there_is_none() -> None:
 # A check's history, by LSN.
 
 
-def answer_of(data: Path, name: str, config=None) -> dict:
+def answer_of(data: Path, name: str, config=None) -> dict[str, Any]:
     with explored(data, config) as explorer:
         found = check(explorer.view, name, explorer.definition)
     assert found is not None
@@ -496,7 +497,7 @@ def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
     ]
 
 
-def _check_with(groups: int) -> dict:
+def _check_with(groups: int) -> dict[str, Any]:
     """A live check whose `groups` hosts each fired once, in turn."""
     return {
         "lsn": 10 * groups + 10,

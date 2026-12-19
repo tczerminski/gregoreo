@@ -65,7 +65,7 @@ import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import override
+from typing import Any, override
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -177,7 +177,7 @@ LONG_FIRING = 0.9876543210987654
 than 14em."""
 
 
-def vary(data: Path, written: dict) -> None:
+def vary(data: Path, written: dict[str, Any]) -> None:
     """The board, with rows whose texts differ in width: 400 days after its
     story host e reports once more (still OK), so every series that changed
     long ago is `400d 0h data` old and every open episode `firing 400d 0h
@@ -205,7 +205,7 @@ def vary(data: Path, written: dict) -> None:
             written[labels["host"]].append((at, value))
 
 
-def hovered(html: str, evidence: dict, written: dict) -> list[int]:
+def hovered(html: str, evidence: dict[str, Any], written: dict) -> list[int]:
     """The data times the readout is probed at on an alert page: its chart's
     first and last vertex (the left and right edges), its highest sample
     (the top edge) and every decision's sample (a marker's point)."""
@@ -223,7 +223,7 @@ def hovered(html: str, evidence: dict, written: dict) -> list[int]:
     return sorted({times[0], times[-1], highest, *decided})
 
 
-def decisions(evidence: dict) -> dict[int, dict]:
+def decisions(evidence: dict[str, Any]) -> dict[int, dict]:
     """Each decision's transition fact, by the data time of its sample."""
     return {
         sample["timestamp"]: fact
@@ -240,7 +240,7 @@ limit) beside a parallel test run, when the timeout errored every test of
 the module at once. Generous, as it only bounds a hang."""
 
 
-def laid_out_by_harness(given: str) -> subprocess.CompletedProcess:
+def laid_out_by_harness(given: str) -> subprocess.CompletedProcess[Any]:
     """The harness run on `given`, in a process group of its own: on a
     timeout the group is stopped whole, so no headless Chrome outlives it
     (killing node alone left its Chrome running)."""
@@ -262,12 +262,12 @@ def laid_out_by_harness(given: str) -> subprocess.CompletedProcess:
 
 
 @pytest.fixture(scope="module")
-def run(tmp_path_factory: pytest.TempPathFactory) -> dict:
+def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     """Every page's measures at every width in every view (`measured`), the
     board's samples as written (`written`, by host) and each alert page's
     evidence (`evidence`, by path), as the query API answers it."""
     data = tmp_path_factory.mktemp("boxes") / "data"
-    status: list = []
+    status: list[Any] = []
     written = board_store(data, status)
     vary(data, written)
     with open_live_shard(data, board_config()) as live:
@@ -334,7 +334,7 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict:
 
 
 @pytest.fixture(scope="module")
-def laid_out(run) -> list[dict]:
+def laid_out(run) -> list[dict[str, Any]]:
     """Every page's measures at every width in every view."""
     return run["measured"]
 
@@ -587,7 +587,7 @@ def expected_words(run, m, chart, t, zone) -> list[str]:
     return words
 
 
-def said(label: dict | None, word: str) -> bool:
+def said(label: dict[str, Any] | None, word: str) -> bool:
     """`word` stands whole in the label: in its text, its lines (`tspan`s)
     read apart (a line's end is a word's end), read on (a long selector
     wrapped across lines) or read on across a space (a moment wrapped
@@ -899,7 +899,7 @@ def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run) -> None:
     assert decided and plain and picked, (decided, plain, picked)
 
 
-def _key(text: dict) -> tuple:
+def _key(text: dict[str, Any]) -> tuple[Any, ...]:
     """A text by its words and where it is drawn (the page is not laid out
     again while a point is shown)."""
     return (text["text"], *(round(c) for c in text["rect"]))
@@ -915,7 +915,7 @@ def test_a_text_the_label_hid_shows_again_at_the_next_point(run) -> None:
     found, again = [], 0
     for m, chart in readouts(run):
         rest = {_key(t): t for t in chart["restTexts"]}
-        hidden_before: set = set()
+        hidden_before: set[Any] = set()
         for h in chart["hovers"]:
             if h["backing"] is None:
                 continue
@@ -965,7 +965,7 @@ def _places(box: list[float], dot: tuple[float, float], plot: list[float]) -> li
     return out
 
 
-def _cost(texts: list, points: list):
+def _cost(texts: list[Any], points: list):
     """A place's cost: the texts it covers, then the line's points it does."""
 
     def cost(box: list[float]) -> tuple[int, int]:
@@ -1421,7 +1421,9 @@ def hex_colour(computed: str) -> str:
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
-def stacking_found(m: dict, column: list[str] | None = None, headed: bool = False) -> list:
+def stacking_found(
+    m: dict[str, Any], column: list[str] | None = None, headed: bool = False
+) -> list[Any]:
     """What breaks a page's stacking in one measure `m` of the harness: an
     empty list when it holds.
 
