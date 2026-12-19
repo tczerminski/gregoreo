@@ -38,3 +38,50 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `Deliverer.__init__` in
   `gregoreo/deliver/application/deliverer.py`, ADR
   [0065](../../../docs/adr/0065-one-directory-per-process.md).
+
+### A journal kept across a replaced data directory skips notifications
+
+- **You might expect:** `deliver` to notice that its journal came from
+  another audit.
+- **What happens:** nothing checks it today. An audit position is an
+  offset and an index in `audit.log`, with no log id, so a journal kept
+  while the data directory is replaced (a restore, a new tenant, another
+  `--data`) resumes at its old position in the new audit and silently
+  skips every notification up to it.
+- **Why:** the journal's lines carry the position only; the audit has no
+  log id the journal could carry yet. Planned: each line carries the
+  audit's log id, and a mismatch at open is refused (exit 65). Until then,
+  a new data directory gets a new journal.
+- **Where:** `Journal.__init__` in
+  `gregoreo/deliver/adapters/journal/journal.py`, `owed` in
+  `gregoreo/deliver/domain/owed.py`, ADR
+  [0065](../../../docs/adr/0065-one-directory-per-process.md).
+
+### The journal is read as UTF-8 only
+
+- **You might expect:** any line `json.loads` accepts to count as a line.
+- **What happens:** each line is decoded as UTF-8 before it is parsed, and
+  a line that is not UTF-8 is skipped, as a torn one is. A UTF-16 object
+  that holds a position is no line.
+- **Why:** `json.loads` on bytes guesses UTF-16 or UTF-32 from the byte
+  pattern, so it would read a line no UTF-8 writer wrote, and resume from
+  a position this journal never held. The journal is written in UTF-8, and
+  read the same way.
+- **Where:** `Journal.__init__` in
+  `gregoreo/deliver/adapters/journal/journal.py`
+  (`test_a_utf16_object_is_no_line`).
+
+### A journal this writer did not write is refused
+
+- **You might expect:** a last line that is JSON but not a notification
+  line to be skipped, as a torn one is.
+- **What happens:** the open is refused (`Journal.Refused`, "line N is not
+  a notification"), no byte changes, a torn tail is not sealed, and
+  `deliver` exits 65.
+- **Why:** such a file is not this writer's journal; resuming from an
+  earlier line, or from the start, would skip or repeat notifications
+  without a word. What is no JSON at all (a torn line, invalid UTF-8, a
+  number past Python's digit limit, nesting past its recursion limit) is
+  skipped, as a crash can leave it.
+- **Where:** `Journal.__init__` in
+  `gregoreo/deliver/adapters/journal/journal.py`, [journal.md](journal.md).

@@ -272,8 +272,8 @@ read-only, without a lock, beside `ingest`. In a third terminal:
 uv run python -m gregoreo deliver --data data --journal journal.jsonl
 ```
 
-It appends one JSON line per alert transition in the audit to
-`journal.jsonl`, and resumes after its last complete line when restarted
+It appends one JSON line per alert transition and check removal in the
+audit to `journal.jsonl`, and resumes after its last complete line when restarted
 ([gregoreo/deliver/README.md](gregoreo/deliver/README.md)). The end-to-end
 path, held by the `-m process` tests: a sample enters `ingest` by remote
 write, its check decides in the write path, `query` shows the alert with

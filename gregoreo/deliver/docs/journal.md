@@ -61,8 +61,15 @@ A check removal:
 ## The resume rule
 
 At open, the journal's last position is the audit position of its last
-line whose bytes parse as a JSON object, and `deliver` hands on only the
-audit's entries strictly after it, compared as pairs (offset, then index).
+line that is JSON in UTF-8, and `deliver` hands on only the audit's
+entries strictly after it, compared as pairs (offset, then index). That
+line must be a notification line: an object whose `audit_offset` and
+`audit_index` are integers (booleans not counted) in [0, 2**64), unsigned
+64-bit as a Rust reader holds them. Any other JSON there is a file this
+writer did not write: the open is refused (`Journal.Refused`, "line N is
+not a notification", N counted from 1), no byte changes, and `deliver`
+exits 65. What is no JSON (a torn line, invalid UTF-8, a number past
+Python's digit limit, nesting past its recursion limit) is skipped.
 `\n` terminates a line; it does not commit one. A new or empty journal has
 no position, and the whole audit is journaled.
 

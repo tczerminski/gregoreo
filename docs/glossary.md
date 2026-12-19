@@ -478,6 +478,13 @@ and posts the slices and the commit to the writer thread. Enforces
 `TIMEOUT_S` and `RETRY_AFTER_S`. Not the builder; it writes nothing itself.
 → [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/ingest/infrastructure/compactor.py)
 
+**Composition root (`gregoreo/__main__.py`, `gregoreo/deliver/compose.py`).**
+The one module of a process that builds its adapters and hands them to
+its core through the ports; the only modules that import a process's
+adapters. `__main__.py` wires `ingest`, `query`, `verify` and `explain`,
+and calls `deliver`'s own, `compose.run`. Not a port and not an adapter.
+→ [ADR 0065](adr/0065-one-directory-per-process.md)
+
 **Config compiler, analyzer (planned).** The library that checks a config
 and its checks and returns every diagnostic at once, compiler-style, in
 place of today's raise-on-first-error loading. Static (syntax, types,
@@ -485,6 +492,11 @@ cycles, the state budget; fast enough for CI) and data-aware (matchers
 that match nothing, cost estimates, the backtest; its own process reading
 the logs). `ingest` refuses an invalid config through the same library.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+
+**Configured checks (`ConfiguredChecks`).** What `query` needs from a
+config: only its `checks`, a protocol `ingest`'s `Config` satisfies, so
+`query` gets definitions without depending on `ingest`. →
+[gregoreo/query/README.md](../gregoreo/query/README.md)
 
 **Conformance case (planned).** One block of the check language standard
 that is a test: a marble diagram, a step table, a canonical tree with its
@@ -1016,7 +1028,11 @@ disk.
 file with one compact JSON line per notification, each synced, carrying
 its *audit position*. Where `deliver` resumes from (its last complete
 line), not a second source of truth: deleted, it is rebuilt from the
-audit. → [gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md)
+audit. A journal whose last JSON line is no notification line (an object
+whose `audit_offset` and `audit_index` are integers in [0, 2**64)) is a
+file this writer did not write: its open is refused (`Journal.Refused`)
+and changes no byte, and `deliver` exits 65.
+→ [gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md)
 
 **Journal tail (`Journal.Tail`; `EMPTY`, `COMPLETE`, `TORN`, `UNSYNCED`).**
 The state of the journal's last bytes: no bytes, a last line ended by
@@ -1195,7 +1211,7 @@ recorded as `Delivered`. → [`checks/base.py`](../gregoreo/facts/domain/checks/
 **Notification adapter (planned).** An output adapter behind the
 delivery port that `deliver` owns: email over SMTP, a generic webhook,
 Slack, PagerDuty, Opsgenie, and `gregoreo` (to an *aggregating shard*).
-Each lives in `gregoreo/adapters/notifier/<name>/`, is an optional extra
+Each lives in `gregoreo/deliver/adapters/<name>/`, is an optional extra
 and is imported only when the config names it. Not the *notification*,
 which is what it sends. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 

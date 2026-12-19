@@ -106,14 +106,19 @@ process, and everything on one host for an end-to-end test.
   1. Every module lives in `gregoreo/facts/`, a `gregoreo/P/` or
      `gregoreo/verify/`, or is `gregoreo/__init__.py` or
      `gregoreo/__main__.py`; no other directory exists directly under
-     `gregoreo/`. `__pycache__` directories are ignored, except a
+     `gregoreo/` (a `gregoreo/docs/` too is refused: `docs/` is exempt
+     only inside a package, under rule 10). `__pycache__` directories are ignored, except a
      directory that holds **only** `__pycache__` (the ghost of a deleted
      package), which is refused wherever it is.
   2. `gregoreo/__init__.py` imports nothing from `gregoreo`; nothing
      imports `gregoreo.__main__`; only `gregoreo/__main__.py` and
      `gregoreo/verify/` import from more than one process `P` (every
      module may import `facts` and its own package); nothing but
-     `gregoreo/__main__.py` imports `gregoreo.verify` (a leaf).
+     `gregoreo/__main__.py` imports `gregoreo.verify` (a leaf). "Only
+     `__main__.py` and `verify/` import more than one process" is not
+     checked a second time: it follows from rules 1 and 3, since rule 1
+     puts every other module in a package and rule 3 holds each package
+     to `facts` and itself.
   3. A module under `gregoreo/P/` imports from `gregoreo` only
      `gregoreo.facts…` and `gregoreo.P…`; a module under
      `gregoreo/facts/` only `gregoreo.facts…`; a module under
@@ -124,8 +129,12 @@ process, and everything on one host for an end-to-end test.
      `X.domain…`. Any standard module is allowed here (`socket`, `time`),
      which is weaker than AGENTS.md's "no I/O, no clock";
      `tests/test_check_purity.py` keeps the stricter rule for the checks.
-  5. `X/application/` imports no `….infrastructure…` and no
-     `….adapters…`.
+  5. `X/application/` imports from `gregoreo` only
+     `gregoreo.facts.domain…`, `gregoreo.X.domain…` and
+     `gregoreo.X.application…`: an allow-list, so no infrastructure, no
+     adapter, and no module beside the layers either, neither a package
+     root (`gregoreo`, `gregoreo.<package>`, which wire infrastructure)
+     nor a module directly under `P/` (`deliver/compose.py`).
   6. Outside `P/adapters/`, only the composition roots import
      `gregoreo.P.adapters…`: `gregoreo/__main__.py` and
      `gregoreo/deliver/compose.py` (named in the test, each with ADR 0065
@@ -148,7 +157,9 @@ process, and everything on one host for an end-to-end test.
      defines a function or method with a `read_only` parameter; when it
      does not, the entry is stale and the test fails, so the list cannot
      outlive the split. `audit_log.py` defines no `read_only` parameter
-     and is not listed.
+     and is not listed. Known limits, by name only: a call through an
+     alias (`from … import DiskMedium as DM; DM(path)`) and a dynamic
+     import (`importlib.import_module`) are not seen.
   10. Every package directory present (`facts`, `verify`, and each of
       `ingest`, `query`, `compact`, `deliver` that exists) has a
       `README.md` and a `docs/` holding at least one `.md`. Besides
@@ -159,7 +170,8 @@ process, and everything on one host for an end-to-end test.
       (`**…**`, with or without a code span, compared whole:
       `**Evidence.**` is not `**Evidence (the evidence contract).**`). No
       paragraph of `gregoreo/**/README.md` or `gregoreo/**/docs/*.md`
-      opens with one.
+      opens with one; every Markdown file under `gregoreo/` is read, not
+      only the READMEs and `docs/`.
   12. **`ingest` does not know `.col`.** No module under
       `gregoreo/ingest/` imports the `.col` codec
       (`gregoreo.facts.infrastructure.column_codec` or
@@ -172,7 +184,10 @@ process, and everything on one host for an end-to-end test.
       `gregoreo/ingest/infrastructure/compactor.py`, "ADR 0065: compaction
       is scheduled inside ingest until compact is its own process"; a
       path through an entry is not reported. An entry is stale, and the
-      test fails, once its module no longer imports `compacted`.
+      test fails, once its module imports neither `column_codec` nor
+      `compacted`. The walk also enters the `__init__.py` of every
+      ancestor package of each module it visits, since Python runs them
+      on import.
 
 - **Adapters live beside their process**, at
   `gregoreo/<process>/adapters/<name>/`. This amends ADR 0044 Decision 7

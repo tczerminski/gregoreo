@@ -83,6 +83,13 @@ same process; across a restart the limit stands. It is the lesson
 PostgreSQL learned in 2018: a failed fsync is not retried as if nothing
 happened, and what was in the page cache is not proof of what is on disk.
 
+A known limit, not checked today: an audit position carries no log id. A
+journal kept across a replaced data directory (another audit log) resumes
+from its old position in the new audit, and silently skips every
+notification up to it. Planned: each line carries the audit's log id, and
+a mismatch at open is refused (65)
+([gotchas](docs/gotchas.md#a-journal-kept-across-a-replaced-data-directory-skips-notifications)).
+
 ## Running and testing
 
 ```sh
@@ -91,11 +98,17 @@ uv run python -m gregoreo deliver --data data --journal journal.jsonl
 
 Its composition root, `compose.py`, opens the data directory read-only
 first and the journal after it, so a refused data directory leaves no
-journal behind; then it polls every 200 ms until SIGTERM or SIGINT. The
-exit code follows the `Deliverer`'s final state: 0 once STOPPED; once
-FAILED, 65 for damage in the audit and 70 for a journal that failed. An
-unusable `--data` or journal path is 2, before the first poll; a disk
-error (EIO) opening `--data` is 70, as for `query`. The table:
+journal behind; then it polls every 200 ms until SIGTERM or SIGINT.
+Exit codes:
+
+| Code | When | The `Deliverer` |
+|---|---|---|
+| 0 | SIGTERM or SIGINT, once the poll in progress is done | STOPPED |
+| 2 | an unusable `--data` (missing, not a directory, not ours to read) or journal path (its directory missing, a directory, no permission), before the first poll | never built |
+| 65 | damage in the audit | FAILED |
+| 65 | a journal whose last JSON line is no notification line (`Journal.Refused`), before the first poll; nothing in it changed | never built |
+| 70 | the journal failed while running (a write or a sync) | FAILED |
+| 70 | any other error opening `--data` (EIO), as for `query` | never built | The table:
 [docs/features.md](../../docs/features.md#handing-notifications-on-deliver).
 
 Its tests run in the gates (AGENTS.md, "Gates"):
