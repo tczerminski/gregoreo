@@ -120,6 +120,8 @@ def test_a_failed_write_holds_nothing_new(kind):
     with pytest.raises(OSError) as raised:
         sink.notify(removal(2), (20, 0))
     assert raised.value.errno == errno.ENOSPC
+    # The live sink still says what it held before: half a line is no position.
+    assert sink.last_position() == (10, 0)
     with pytest.raises(IllegalTransition):
         sink.notify(transition(3), (30, 0))
     sink = kind.reopen(sink)
