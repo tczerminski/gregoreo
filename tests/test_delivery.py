@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, override
 
@@ -11,7 +12,9 @@ from gregoreo.facts.domain import (
     DeliveryRestored,
     ErrorValue,
     Labels,
+    Projection,
     Receipt,
+    Recorded,
     SampleAppended,
 )
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckRemoved, Notification
@@ -20,7 +23,7 @@ from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
-from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from tests.faults import for_each_failure
 from tests.stores import disk_events, memory_events, open_disk_store
 from tests.test_drop_series import _store as _tenant_store
@@ -65,7 +68,7 @@ def path(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def records(path) -> list[Any]:
+def records(path: Path) -> list[Any]:
     return disk_events(path)
 
 
@@ -75,7 +78,7 @@ def delivered_up_to(path: Path) -> int | None:
     return max(marks) if marks and max(marks) >= 0 else None
 
 
-def deliveries(path) -> list[Delivery]:
+def deliveries(path: Path) -> list[Delivery]:
     return [d for r in records(path) if isinstance(r.event, Delivered) for d in r.event.deliveries]
 
 
@@ -171,7 +174,7 @@ def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(
 
 
 def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(path: Path) -> None:
-    def checks():
+    def checks() -> list[Check]:
         return [
             Check("cpu_high", CPU, threshold=0.9),
             Check("cpu_very_high", CPU, threshold=0.95),
@@ -218,7 +221,7 @@ class Everything:
     def __init__(self) -> None:
         self.events: list[Any] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         self.events.append(entry.event)
 
 
@@ -242,7 +245,7 @@ def test_projections_see_delivered_live_on_replay_and_on_warm_up(path: Path) -> 
 
 def test_delivered_records_what_to_whom_how_where_and_when(path: Path) -> None:
     class TwoWays:
-        def notify(self, transition):
+        def notify(self, transition: Notification) -> list[Receipt]:
             return [
                 Receipt("alice", "slack", "#oncall", reference="msg-1"),
                 Receipt("bob", "pager", "+48 600 000 000"),
@@ -284,7 +287,7 @@ def test_delivered_records_what_to_whom_how_where_and_when(path: Path) -> None:
 
 def test_sent_to_nobody_still_moves_the_position(path: Path) -> None:
     class Nobody:
-        def notify(self, transition):
+        def notify(self, transition: Notification) -> list[Receipt]:
             return []
 
     with open_disk_store(path, [cpu_high()], Nobody()) as store:
@@ -299,7 +302,7 @@ def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it
 ) -> None:
     # 2,000 alerts (one per host) fire in one batch: about 70 bytes per
     # delivery, so the round needs more than one 64 KiB record.
-    def per_host():
+    def per_host() -> Check:
         return Check("cpu_high", CPU, threshold=0.9, independent_by=["host"])
 
     with open_disk_store(path, [per_host()], FlakyNotifier()) as store:
@@ -318,7 +321,9 @@ def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it
     assert again.transitions == []
 
 
-def _memory_store(medium, projections=(), notifier=None) -> TimeSeriesStore:
+def _memory_store(
+    medium: MemoryMedium, projections: Iterable[Projection] = (), notifier: Notifier | None = None
+) -> TimeSeriesStore:
     return open_memory_store(medium, projections, notifier)
 
 
@@ -331,7 +336,7 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing() -> None:
         def __init__(self) -> None:
             self.calls = 0
 
-        def notify(self, transition):
+        def notify(self, transition: Notification) -> list[Receipt]:
             self.calls += 1
             if self.calls > 1:
                 raise RuntimeError("notifier is down")
@@ -364,7 +369,7 @@ def test_delivery_rounds_go_to_plain_projections_not_to_observers() -> None:
         def observes(self, labels: Labels) -> bool:
             return dict(labels.pairs)["__name__"] == self.metric
 
-        def apply(self, entry) -> None:
+        def apply(self, entry: Recorded) -> None:
             self.events.append(entry.event)
 
     live = Watching("cpu")
@@ -382,7 +387,9 @@ def test_delivery_rounds_go_to_plain_projections_not_to_observers() -> None:
 # --- problems as facts: delivery's two-state machine ------------------------------
 
 
-def _store_on(medium, projections=(), notifier=None) -> TimeSeriesStore:
+def _store_on(
+    medium: MemoryMedium, projections: Iterable[Projection] = (), notifier: Notifier | None = None
+) -> TimeSeriesStore:
     return open_memory_store(medium, list(projections), notifier, lambda: 7)
 
 
@@ -506,7 +513,7 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
                 raise ZeroDivisionError("bug")
             return super().evaluate(current, sample)
 
-    def healthy():
+    def healthy() -> list[Check]:
         return [cpu_high(), Check("cpu_very_high", CPU, 0.95)]
 
     m = MemoryMedium()
@@ -560,7 +567,7 @@ def test_a_crash_appending_a_delivery_fact_stops_the_store() -> None:
         DeliveryRestored,
     ]
 
-    def check(medium) -> None:
+    def check(medium: MemoryMedium) -> None:
         kept = _logged(medium)
         assert kept == every[: len(kept)]
         medium = medium.crash()  # _logged killed it, as a crash would

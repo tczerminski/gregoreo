@@ -18,7 +18,7 @@ hour against a plain list of samples.
 import copy
 import functools
 import random
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -28,6 +28,8 @@ from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
     Labels,
+    Projection,
+    Recorded,
     RetentionForced,
     Sample,
     SampleAppended,
@@ -49,7 +51,7 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
-from gregoreo.facts.infrastructure.compacted import Skimmed
+from gregoreo.facts.infrastructure.compacted import Built, Skimmed
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentInfo,
@@ -59,10 +61,11 @@ from gregoreo.facts.infrastructure.tenant_log import (
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store, open_tenant_store
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import Notifier
-from gregoreo.ingest.application.store import TimeSeriesStore
+from gregoreo.ingest.application.store import EventLog
 from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
@@ -93,9 +96,13 @@ def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
     return [({**CPU, "host": h}, t, t / 3 + i) for i, h in enumerate("abc")]
 
 
-def _store(m: MemoryMedium, clock=None, retention=None, projections=(), log=TenantLog):
-    from gregoreo.ingest.application import TimeSeriesStore
-
+def _store(
+    m: MemoryMedium,
+    clock: Callable[[], int] | None = None,
+    retention: Retention | None = None,
+    projections: Iterable[Projection] = (),
+    log: Callable[..., EventLog] = TenantLog,
+) -> TimeSeriesStore:
     tenant = log(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
     return TimeSeriesStore(tenant, projections, clock=clock or Clock(0), retention=retention)
 
@@ -104,7 +111,7 @@ def _forms(m: MemoryMedium) -> list[str]:
     return [n for n in m.names() if n.startswith("wal/")]
 
 
-def _rolled(m: MemoryMedium, batches: int, **kwargs):
+def _rolled(m: MemoryMedium, batches: int, **kwargs: Any) -> TimeSeriesStore:
     """A store with `batches` batches written, each its own segment."""
     store = _store(m, **kwargs)
     for t in range(1, batches + 1):
@@ -128,6 +135,7 @@ def test_compact_through_the_store_appends_and_audits_the_fact() -> None:
     facts = [r for r in store._log.replay(0) if isinstance(r.event, SegmentCompacted)]
     assert [r for r in store._log.replay(0) if r not in facts] == before
     [fact] = facts
+    assert isinstance(fact.event, SegmentCompacted)
     assert (fact.event.start, fact.event.end) == (oldest.start, oldest.end)
     # Audited, as RetentionForced is: a domain fact, not data (docs/adr/0031).
     assert SegmentCompactedEntry(fact.lsn, fact.event) in list(store.audit())
@@ -204,6 +212,7 @@ def test_write_and_commit_of_a_job_not_open_are_cancelled() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4)
     start = store.compactable()
+    assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
     files = _files(m)
     # Never begun, or begun for another segment: the caller drops the job.
@@ -223,6 +232,7 @@ def test_abort_deletes_the_col_and_keeps_the_seg() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4)
     start = store.compactable()
+    assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
     files = _files(m)
     assert store.compaction_begin(start)
@@ -242,6 +252,7 @@ def test_commit_with_wrong_hash_aborts() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4)
     start = store.compactable()
+    assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
     files, events = _files(m), list(store._log.replay(0))
     assert store.compaction_begin(start)
@@ -260,6 +271,7 @@ def test_commit_of_a_col_that_does_not_seal_aborts() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4)
     start = store.compactable()
+    assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
     files = _files(m)
     assert store.compaction_begin(start)
@@ -270,10 +282,13 @@ def test_commit_of_a_col_that_does_not_seal_aborts() -> None:
     store.close()
 
 
-def _half_compacted(m: MemoryMedium, clock: Clock, retention: Retention | None):
+def _half_compacted(
+    m: MemoryMedium, clock: Clock, retention: Retention | None
+) -> tuple[TimeSeriesStore, int, Built]:
     """Three closed segments, and the oldest's job begun with three records written."""
     store = _rolled(m, 3, clock=clock, retention=retention)
     start = store.compactable()
+    assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
     assert store.compaction_begin(start)
     assert store.compaction_write(start, built.records[:3])
@@ -438,7 +453,7 @@ def _limited(m: MemoryMedium) -> tuple[Any, ...]:
     oldest (by a disk limit, within the TTL) at its next batch's roll; that
     batch, and the oldest segment's start."""
 
-    def built(m: MemoryMedium):
+    def built(m: MemoryMedium) -> TimeSeriesStore:
         store = _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12))
         for t in range(1, 7):
             store.append_batch(_batch(t))
@@ -461,7 +476,7 @@ def _limited(m: MemoryMedium) -> tuple[Any, ...]:
     return store, _batch(7), oldest
 
 
-def _forced_starts(store) -> list[int]:
+def _forced_starts(store: TimeSeriesStore) -> list[int]:
     """The starts every RetentionForced names (a whole read: every `.col` expanded)."""
     return [r.event.start for r in store._log.replay(0) if isinstance(r.event, RetentionForced)]
 
@@ -554,6 +569,7 @@ def test_a_store_closed_mid_compaction_restarts_with_the_seg() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4)
     start = store.compactable()
+    assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
     assert store.compaction_begin(start)
     assert store.compaction_write(start, built.records[:2])
@@ -681,11 +697,13 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
     before = list(store._log.replay(0))
     decided = [r for r in before if isinstance(r.event, SeriesPhaseChanged | AlertChanged)]
     assert len(decided) == 4
-    samples = {r.lsn: r for r in before if isinstance(r.event, SampleAppended)}
+    samples = {r.lsn: r.event for r in before if isinstance(r.event, SampleAppended)}
     # Each decision's cause: its sample, 25 bytes (one sample entry) back,
     # or 25 + the phase change's own bytes for the alert change after it.
     for r in decided:
-        assert samples[r.cause].event.series_id == r.event.series_id
+        assert r.cause is not None
+        assert isinstance(r.event, SeriesPhaseChanged | AlertChanged)
+        assert samples[r.cause].series_id == r.event.series_id
         assert r.lsn - r.cause in (25, 25 + 45 + len("cpu_high"))
     holding = max(s.start for s in store._log.segments() if s.start <= decided[0].lsn)
     assert holding < store._log.segments()[-1].start  # closed
@@ -731,7 +749,7 @@ def _labels(host: int) -> dict[str, str]:
     return {**CPU, "host": f"h{host}"}
 
 
-def _key(labels) -> tuple[Any, ...]:
+def _key(labels: Mapping[str, str]) -> tuple[Any, ...]:
     return tuple(sorted(dict(labels).items()))
 
 
@@ -773,7 +791,7 @@ class Forced:
     def __init__(self) -> None:
         self.starts: set[int] = set()
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, RetentionForced):
             self.starts.add(entry.event.start)
 
@@ -921,7 +939,7 @@ class TimeLapse:
         segments = self.stores[0]._log.segments()
         assert (report.segments, report.start) == (len(segments), segments[0].start)
 
-    def _do(self, call):
+    def _do[T](self, call: Callable[[TimeSeriesStore], T]) -> list[T]:
         """`call` on both stores; notes a roll (and so retention's cutoff) if any."""
         before = self.stores[0]._log.segments()[-1].start
         results = [call(store) for store in self.stores]
@@ -957,7 +975,7 @@ class TimeLapse:
 
     # The script -------------------------------------------------------------------
 
-    def scrape(self, t: int, hosts) -> None:
+    def scrape(self, t: int, hosts: Iterable[int]) -> None:
         self.clock.now = t
         batch = [(_labels(h), t, _value(h, t)) for h in hosts]
         results = self._do(lambda store: store.append_batch(batch))
@@ -1037,11 +1055,11 @@ class TimeLapse:
         return [(sid, labels, s.timestamp, s.value) for sid, labels, s in rows]
 
     @staticmethod
-    def _as_model(rows) -> list[tuple[Any, ...]]:
+    def _as_model(rows: Iterable[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
         """A read API answer (_plain) as the model keeps samples: (labels, time,
         value), sorted as the model is; the read's own order is compared
         between the twins whole (checkpoint)."""
-        return sorted((_key(labels.pairs), t, v) for _, labels, t, v in rows)
+        return sorted((_key(dict(labels.pairs)), t, v) for _, labels, t, v in rows)
 
     def _scanned(self, store: TimeSeriesStore, a: int, b: int) -> list[tuple[Any, ...]]:
         """The same window read by scanning the log's events (`read`): what
@@ -1054,7 +1072,7 @@ class TimeLapse:
         window is a contiguous run of it. A short read, so a `.col` is
         expanded only where the window is.
         """
-        live = {i: _key(labels.pairs) for i, labels in store._registry.labels().items()}
+        live = {i: _key(dict(labels.pairs)) for i, labels in store._registry.labels().items()}
         segments = [
             s
             for s in store._log.segments()
@@ -1209,7 +1227,7 @@ class TimeLapse:
             assert self._scanned(store, a, b) == modelled
         self.sizes.append((now, subject._log.size()))
 
-    def _held_bounded(self, subject) -> None:
+    def _held_bounded(self, subject: TimeSeriesStore) -> None:
         """The registry's memory is bounded by the hot tail, not the TTL: at most
         the samples in the log at or after `hot_tail_start()`, plus one per
         live series (its newest, kept below the hot tail for the order
@@ -1412,7 +1430,7 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
 
 
 @st.composite
-def hours_drawn(draw) -> list[Hour]:
+def hours_drawn(draw: st.DrawFn) -> list[Hour]:
     """Eight hours over a pool of six hosts: who scrapes changes every hour (series
     appear, fall silent, come back), with gaps, drops, restarts, and a check
     added at a drawn hour."""
@@ -1483,7 +1501,7 @@ def _drawn(
     limit: int | None,
     lapse_type: type[TimeLapse] = TimeLapse,
     debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES,
-):
+) -> TimeLapse:
     """One drawn script on `lapse_type` (tests/test_compactor.py runs it through
     a Writer and a Compactor), with the hot check's `debounces`; the lapse, closed."""
     lapse = lapse_type(

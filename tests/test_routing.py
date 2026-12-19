@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, override
 
@@ -58,7 +59,7 @@ class Counting:
 
 
 class CountingCheck(Check):
-    def __init__(self, name: str, matcher) -> None:
+    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
         super().__init__(name, matcher, threshold=0.9)
         self.samples = 0
 
@@ -69,7 +70,7 @@ class CountingCheck(Check):
         super().apply(entry)
 
 
-def write(store) -> None:
+def write(store: TimeSeriesStore) -> None:
     for ts in range(3):
         store.append(CPU_A, timestamp=ts, value=1.0)
         store.append(CPU_B, timestamp=ts, value=0.1)
@@ -97,15 +98,15 @@ def test_definitions_reach_every_projection_and_plain_ones_get_every_sample(path
 class Unrouted:
     """Hides a check behind a plain projection: no observes, so every sample reaches it."""
 
-    def __init__(self, check) -> None:
+    def __init__(self, check: Check) -> None:
         self.check = check
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         self.check.apply(entry)
 
 
 def test_routing_changes_no_decision(path: Path) -> None:
-    def checks():
+    def checks() -> list[Check]:
         return [Check("cpu", {"__name__": "cpu"}, 0.9), Check("all", {}, 0.9)]
 
     routed, unrouted = checks(), checks()
@@ -149,7 +150,7 @@ class BrokenSelects(Counting):
         super().__init__()
         self.observes = self._observes
 
-    def _observes(self, labels) -> bool:
+    def _observes(self, labels: Labels) -> bool:
         if dict(labels.pairs)["__name__"] == "mem":
             raise KeyError("bug in observes")
         return True
@@ -173,7 +174,7 @@ def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path:
 
 
 class CountingDrains(Check):
-    def __init__(self, name: str, matcher) -> None:
+    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
         super().__init__(name, matcher, threshold=0.9)
         self.drains = 0
 
@@ -205,18 +206,18 @@ class Facts:
             self.observes = lambda labels: dict(labels.pairs)["__name__"] == name
         self.facts: list[Any] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
             self.facts.append(entry.event)
 
 
 class FactsCheck(CountingCheck):
-    def __init__(self, name: str, matcher) -> None:
+    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
         super().__init__(name, matcher)
         self.facts: list[Any] = []
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
             self.facts.append(entry.event)
         super().apply(entry)
@@ -273,7 +274,7 @@ class IdentityCounting(Check):
     `version` and `identity` reads (the base computes the version from the
     definition, and the identity from the version)."""
 
-    def __init__(self, name: str, matcher) -> None:
+    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
         super().__init__(name, matcher, threshold=0.9)
         self.definitions = self.versions = self.identities = 0
 
@@ -303,7 +304,9 @@ class IdentityCounting(Check):
 VALUES = [1.0, 1.0, 0.1, 0.1, 1.0, 1.0]
 
 
-def _run(directory, configured: int):
+def _run(
+    directory: Path, configured: int
+) -> tuple[list[IdentityCounting], IdentityCounting, list[tuple[int, int, int]]]:
     """`configured` checks, the last one on series `a` (CPU_A), the others on
     host b, which no sample has; each check's counts after the store opened
     and after the first sample (which defines `a`), and the routed check's."""
@@ -337,7 +340,9 @@ def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_p
     assert one[1].counts() == fifty[1].counts()
 
     # And the whole store's, past setup: the same with 1 check or 50.
-    def per_samples(run) -> tuple[int, ...]:
+    def per_samples(
+        run: tuple[list[IdentityCounting], IdentityCounting, list[tuple[int, int, int]]],
+    ) -> tuple[int, ...]:
         others, routed, set_up = run
         after = [c.counts() for c in [*others, routed]]
         return tuple(sum(a[i] - b[i] for a, b in zip(after, set_up, strict=True)) for i in range(3))
