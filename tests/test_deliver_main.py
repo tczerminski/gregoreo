@@ -133,13 +133,15 @@ def kept(monkeypatch) -> list[object]:
     """
     held: list[object] = []
 
+    # A subclass, not a function: the patched name stays the class, so what
+    # the composition root reads from it (`Journal.Refused`) is still there.
     def keeping(kind):
-        def make(*args, **options):
-            made = kind(*args, **options)
-            held.append(made)
-            return made
+        class Kept(kind):
+            def __init__(self, *args, **options) -> None:
+                super().__init__(*args, **options)
+                held.append(self)
 
-        return make
+        return Kept
 
     monkeypatch.setattr("gregoreo.deliver.compose.Journal", keeping(Journal))
     monkeypatch.setattr("gregoreo.deliver.compose.DiskMedium", keeping(DiskMedium))
