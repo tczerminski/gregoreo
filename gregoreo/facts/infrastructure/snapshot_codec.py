@@ -175,9 +175,134 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         raise WALCorrupted("snapshot length does not match its payloads")
     if zlib.crc32(stream[_HEAD.size :]) != crc:
         raise WALCorrupted("snapshot checksum mismatch")
-    reader = _Reader(stream, _HEAD.size)
-    snapshot = _decode_body(reader)
-    if reader.pos != len(stream):
+    r = _Reader(stream, _HEAD.size)
+
+    def _strictly_ascending(keys: Sequence, what: str) -> None:
+        if any(a >= b for a, b in zip(keys, keys[1:], strict=False)):
+            raise WALCorrupted(f"snapshot {what} not sorted or not unique")
+
+    def _decode_notification() -> Notification:
+        (kind,) = r.unpack(_FLAG)
+        check, version = r.string(), r.string()
+        if kind == _REMOVED_KIND:
+            return CheckRemoved(check, version, r.unpack(_I64)[0])
+        if kind != _ALERT_KIND:
+            raise WALCorrupted(f"unknown notification kind {kind}")
+        group = r.labels()
+        from_code, to_code, cause_code, lsn, timestamp, series_id, has_value, value = r.unpack(
+            _ALERT
+        )
+        # One encoding per decision, so decoding stays exact: a flag is 0 or 1,
+        # no value is 0.0, and a value is never NaN (a NaN sample is no sample,
+        # it decides nothing: SeriesCheck.apply).
+        if has_value > 1:
+            raise WALCorrupted("bad value flag in a pending alert")
+        if not has_value and r.data[r.pos - len(_ZERO) : r.pos] != _ZERO:  # VALUE ends _ALERT
+            raise WALCorrupted("a value where a pending alert has none")
+        if has_value and math.isnan(value):
+            raise WALCorrupted("NaN value in a pending alert")
+        labels = r.labels()
+        try:
+            return AlertTransition(
+                check,
+                version,
+                group,
+                _state(from_code),
+                _state(to_code),
+                lsn,
+                timestamp,
+                SeriesId(series_id),
+                labels,
+                value if has_value else None,
+                _cause(cause_code),
+            )
+        except ValueError:
+            raise WALCorrupted("a pending alert that is not as we write them") from None
+
+    def _decode_problem() -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:
+        lsn, rtype, length = r.unpack(_PROBLEM)
+        payload = r.raw(length)
+        match rtype:
+            case RecordType.CHECK_QUARANTINED:
+                return Recorded(lsn, decode_quarantine_at(lsn, payload))
+            case RecordType.DELIVERY_FAILING:
+                return Recorded(lsn, decode_delivery_failing(payload))
+        raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
+
+    # The body, in the order `encode` wrote it.
+    lsn, delivered = r.unpack(_POSITIONS)
+    config = _decode_config(r)
+
+    checks = r.items(lambda: (r.string(), r.raw(r.unpack(_COUNT)[0])))
+    _strictly_ascending([identity for identity, _ in checks], "checks")
+
+    def stamp():
+        series_id, timestamp, has_sample = r.unpack(_STAMP)
+        if has_sample > 1:
+            raise WALCorrupted(f"bad newest-sample flag {has_sample} in a snapshot")
+        if not has_sample:
+            return series_id, timestamp, None
+        value, written = r.unpack(_HELD)
+        if written >= lsn:
+            raise WALCorrupted(f"a newest sample written after its snapshot, at LSN {written}")
+        return series_id, timestamp, (Sample(timestamp, value), written)
+
+    timestamps = r.items(stamp)
+    _strictly_ascending([series_id for series_id, _, _ in timestamps], "timestamps")
+
+    def decided():
+        identity, group = r.string(), r.labels()
+        at, code = r.unpack(_DECIDED)
+        # An alert is OK or FIRING by its type: a stored 1, once pending,
+        # has no code and is refused by _state as any unknown one.
+        return identity, group, at, _state(code)
+
+    decided_entries = r.items(decided)
+    _strictly_ascending([(i, g.pairs) for i, g, *_ in decided_entries], "open alerts")
+    closed = r.items(lambda: (r.string(), r.unpack(_I64)[0]))
+    _strictly_ascending([identity for identity, _ in closed], "closings")
+
+    pending = r.items(_decode_notification)
+
+    ha_config, r.pos = decode_ha_config(r.data, r.pos)
+    leaders = r.items(lambda: (r.string(), (r.string(), r.unpack(_LAST_SEEN)[0])))
+    _strictly_ascending([cluster for cluster, _ in leaders], "HA leaders")
+    problems = r.items(_decode_problem)
+    _strictly_ascending([entry.lsn for entry in problems], "problems")
+    if any(entry.lsn >= lsn for entry in problems):
+        raise WALCorrupted("a problem opened after its snapshot")
+    # Per kind and subject as the projection holds them: one, or of a
+    # quarantine two, the second failing earlier than the first (Problems
+    # keeps the opening fact and the one that failed earliest). Anything
+    # else would not restore to itself, so decoding would not be exact.
+    firsts: dict[str | None, Recorded] = {}
+    seconds: set[str | None] = set()
+    for entry in problems:
+        key = entry.event.identity if isinstance(entry.event, CheckQuarantined) else None
+        first = firsts.setdefault(key, entry)
+        if first is entry:
+            continue
+        if key is None or key in seconds or entry.event.failed_lsn >= first.event.failed_lsn:
+            raise WALCorrupted("two open problems of one kind and subject in a snapshot")
+        seconds.add(key)
+    manifest = _decode_manifest(r)
+    if manifest and manifest[-1].end > lsn:
+        raise WALCorrupted(f"manifest ends after its snapshot: {manifest[-1].end} > {lsn}")
+    snapshot = Snapshot(
+        lsn,
+        dict(checks),
+        tuple(pending),
+        delivered,
+        OpenAlertsState(tuple(decided_entries), tuple(closed)),
+        {SeriesId(series_id): timestamp for series_id, timestamp, _ in timestamps},
+        config,
+        ha_config,
+        dict(leaders),
+        tuple(problems),
+        {SeriesId(series_id): held for series_id, _, held in timestamps if held is not None},
+        manifest,
+    )
+    if r.pos != len(stream):
         raise WALCorrupted("trailing bytes in snapshot")
     return snapshot
 
@@ -360,11 +485,6 @@ class _Reader:
         return [read() for _ in range(count)]
 
 
-def _strictly_ascending(keys: Sequence, what: str) -> None:
-    if any(a >= b for a, b in zip(keys, keys[1:], strict=False)):
-        raise WALCorrupted(f"snapshot {what} not sorted or not unique")
-
-
 def _state(code: int):
     try:
         return CODE_STATE[code]
@@ -377,81 +497,6 @@ def _cause(code: int):
         return CODE_CAUSE[code]
     except KeyError:
         raise WALCorrupted(f"unknown cause {code}") from None
-
-
-def _decode_body(r: _Reader) -> Snapshot:
-    lsn, delivered = r.unpack(_POSITIONS)
-    config = _decode_config(r)
-
-    checks = r.items(lambda: (r.string(), r.raw(r.unpack(_COUNT)[0])))
-    _strictly_ascending([identity for identity, _ in checks], "checks")
-
-    def stamp():
-        series_id, timestamp, has_sample = r.unpack(_STAMP)
-        if has_sample > 1:
-            raise WALCorrupted(f"bad newest-sample flag {has_sample} in a snapshot")
-        if not has_sample:
-            return series_id, timestamp, None
-        value, written = r.unpack(_HELD)
-        if written >= lsn:
-            raise WALCorrupted(f"a newest sample written after its snapshot, at LSN {written}")
-        return series_id, timestamp, (Sample(timestamp, value), written)
-
-    timestamps = r.items(stamp)
-    _strictly_ascending([series_id for series_id, _, _ in timestamps], "timestamps")
-
-    def decided():
-        identity, group = r.string(), r.labels()
-        at, code = r.unpack(_DECIDED)
-        # An alert is OK or FIRING by its type: a stored 1, once pending,
-        # has no code and is refused by _state as any unknown one.
-        return identity, group, at, _state(code)
-
-    decided_entries = r.items(decided)
-    _strictly_ascending([(i, g.pairs) for i, g, *_ in decided_entries], "open alerts")
-    closed = r.items(lambda: (r.string(), r.unpack(_I64)[0]))
-    _strictly_ascending([identity for identity, _ in closed], "closings")
-
-    pending = r.items(lambda: _decode_notification(r))
-
-    ha_config, r.pos = decode_ha_config(r.data, r.pos)
-    leaders = r.items(lambda: (r.string(), (r.string(), r.unpack(_LAST_SEEN)[0])))
-    _strictly_ascending([cluster for cluster, _ in leaders], "HA leaders")
-    problems = r.items(lambda: _decode_problem(r))
-    _strictly_ascending([entry.lsn for entry in problems], "problems")
-    if any(entry.lsn >= lsn for entry in problems):
-        raise WALCorrupted("a problem opened after its snapshot")
-    # Per kind and subject as the projection holds them: one, or of a
-    # quarantine two, the second failing earlier than the first (Problems
-    # keeps the opening fact and the one that failed earliest). Anything
-    # else would not restore to itself, so decoding would not be exact.
-    firsts: dict[str | None, Recorded] = {}
-    seconds: set[str | None] = set()
-    for entry in problems:
-        key = entry.event.identity if isinstance(entry.event, CheckQuarantined) else None
-        first = firsts.setdefault(key, entry)
-        if first is entry:
-            continue
-        if key is None or key in seconds or entry.event.failed_lsn >= first.event.failed_lsn:
-            raise WALCorrupted("two open problems of one kind and subject in a snapshot")
-        seconds.add(key)
-    manifest = _decode_manifest(r)
-    if manifest and manifest[-1].end > lsn:
-        raise WALCorrupted(f"manifest ends after its snapshot: {manifest[-1].end} > {lsn}")
-    return Snapshot(
-        lsn,
-        dict(checks),
-        tuple(pending),
-        delivered,
-        OpenAlertsState(tuple(decided_entries), tuple(closed)),
-        {SeriesId(series_id): timestamp for series_id, timestamp, _ in timestamps},
-        config,
-        ha_config,
-        dict(leaders),
-        tuple(problems),
-        {SeriesId(series_id): held for series_id, _, held in timestamps if held is not None},
-        manifest,
-    )
 
 
 def decode_manifest(data: bytes) -> tuple[ManifestEntry, ...]:
@@ -505,17 +550,6 @@ def _decode_manifest(r: _Reader) -> tuple[ManifestEntry, ...]:
     return entries
 
 
-def _decode_problem(r: _Reader) -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:
-    lsn, rtype, length = r.unpack(_PROBLEM)
-    payload = r.raw(length)
-    match rtype:
-        case RecordType.CHECK_QUARANTINED:
-            return Recorded(lsn, decode_quarantine_at(lsn, payload))
-        case RecordType.DELIVERY_FAILING:
-            return Recorded(lsn, decode_delivery_failing(payload))
-    raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
-
-
 def _decode_config(r: _Reader) -> ConfigApplied | None:
     (present,) = r.unpack(_FLAG)
     if present == 0:
@@ -529,40 +563,3 @@ def _decode_config(r: _Reader) -> ConfigApplied | None:
         return ConfigApplied(sha, tuple(identities), at)
     except ValueError:
         raise WALCorrupted("config identities not sorted or not unique") from None
-
-
-def _decode_notification(r: _Reader) -> Notification:
-    (kind,) = r.unpack(_FLAG)
-    check, version = r.string(), r.string()
-    if kind == _REMOVED_KIND:
-        return CheckRemoved(check, version, r.unpack(_I64)[0])
-    if kind != _ALERT_KIND:
-        raise WALCorrupted(f"unknown notification kind {kind}")
-    group = r.labels()
-    from_code, to_code, cause_code, lsn, timestamp, series_id, has_value, value = r.unpack(_ALERT)
-    # One encoding per decision, so decoding stays exact: a flag is 0 or 1,
-    # no value is 0.0, and a value is never NaN (a NaN sample is no sample,
-    # it decides nothing: SeriesCheck.apply).
-    if has_value > 1:
-        raise WALCorrupted("bad value flag in a pending alert")
-    if not has_value and r.data[r.pos - len(_ZERO) : r.pos] != _ZERO:  # VALUE ends _ALERT
-        raise WALCorrupted("a value where a pending alert has none")
-    if has_value and math.isnan(value):
-        raise WALCorrupted("NaN value in a pending alert")
-    labels = r.labels()
-    try:
-        return AlertTransition(
-            check,
-            version,
-            group,
-            _state(from_code),
-            _state(to_code),
-            lsn,
-            timestamp,
-            SeriesId(series_id),
-            labels,
-            value if has_value else None,
-            _cause(cause_code),
-        )
-    except ValueError:
-        raise WALCorrupted("a pending alert that is not as we write them") from None
