@@ -58,7 +58,7 @@ from heapq import merge
 from http.server import HTTPServer
 from itertools import repeat
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from bench.corpus import Corpus, bits_of, corpus_digest, read_corpus, value_of
 from bench.corpus_anonymize import WALL_CLOCK_SECONDS
@@ -823,9 +823,26 @@ def _wall_clock_hour_ms() -> int:
     return int(time.time() // 3600) * 3_600_000
 
 
+class VMContainer(Protocol):
+    """A started VictoriaMetrics, as `measure_vm` uses it."""
+
+    def url(self, exposed: int) -> str: ...
+    def wait_ready(self, exposed: int, path: str, what: str) -> None: ...
+    def remove(self) -> None: ...
+
+
+class VMRuntime(Protocol):
+    """The seam `measure_vm` starts VictoriaMetrics through: PodmanOrDockerRuntime,
+    or a fake. `collect`'s Runtime has no flags and no URL; this one needs both."""
+
+    def start(
+        self, image: str, exposed: int, files: dict[str, bytes], command: str | None = None
+    ) -> VMContainer: ...
+
+
 def measure_vm(
     corpus: Corpus,
-    runtime: PodmanOrDockerRuntime | None = None,
+    runtime: VMRuntime | None = None,
     now_ms: int | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,

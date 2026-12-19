@@ -9,6 +9,7 @@ production.
 
 import json
 import math
+import os
 import re
 import sys
 import threading
@@ -181,7 +182,7 @@ def no_fsync(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skip the syncs: what is measured is bytes on disk, not durability, and a
     sync per append would only slow the replay."""
     monkeypatch.setattr(wal_module, "sync", lambda fd: None)
-    monkeypatch.setattr(wal_module.os, "fsync", lambda fd: None)  # a directory's sync
+    monkeypatch.setattr(os, "fsync", lambda fd: None)  # a directory's sync
 
 
 def test_measure_gregoreo_holds_every_corpus_sample(tmp_path: Path, no_fsync: None) -> None:
@@ -374,6 +375,7 @@ class StubVictoriaMetrics:
         exported: Callable[[float], float] = lambda value: value,
     ) -> None:
         self.calls: list[str] = []
+        self.headers: dict[str, str] = {}  # the last write's
         self.samples: dict[tuple[Any, ...], dict[int, float]] = {}
         self.exported = exported
         self.export_queries: list[str] = []
@@ -821,6 +823,7 @@ def test_read_back_keeps_the_sample_with_the_largest_relative_difference() -> No
         corpus_of(a), lines({"metric": metric, "values": [1.25, 99.0, 7], "timestamps": [1, 2, 3]})
     )
     # 0.25 / 1.5 is larger than 1 / 100, though the second is the larger absolute difference.
+    assert back.largest is not None
     assert back.largest["t"] == 1 and back.largest["corpus"] == "1.5"
     assert back.examples[0] == back.largest  # the first difference, here the same sample
     assert (
@@ -876,7 +879,7 @@ def written(tmp_path: Path, corpus):
 @pytest.fixture
 def stubbed(monkeypatch: pytest.MonkeyPatch):
     """`compare` with both measurements replaced; `seen` records what each was given."""
-    seen = {"gregoreo": [], "vm": []}
+    seen: dict[str, list[Any]] = {"gregoreo": [], "vm": []}
 
     def fake_gregoreo(corpus, target, work, now_ms=None):
         seen["gregoreo"].append((target, work, now_ms))
