@@ -15,6 +15,7 @@ import os
 import threading
 import time
 import tracemalloc
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any, override
 
@@ -39,6 +40,7 @@ from gregoreo.query.application.series_cache import (
     DEFAULT_CACHE_BYTES,
     SeriesCache,
 )
+from gregoreo.query.application.series_feed import Columns
 from gregoreo.query.application.series_state import Cold
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, Receipts, hot, tenant
@@ -55,7 +57,13 @@ def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def _oracle(data: Path, selector, start: int, end: int, as_of=None) -> ChartAnswer:
+def _oracle(
+    data: Path,
+    selector: Selector | Mapping[str, str],
+    start: int,
+    end: int,
+    as_of: int | None = None,
+) -> ChartAnswer:
     with open_series_log(data) as log:
         return series_window(log, _selector(selector), start, end, as_of_lsn=as_of)
 
@@ -65,15 +73,21 @@ def _newest(cache: SeriesCache) -> int | None:
     return cache.newest
 
 
-def _selector(selector) -> Selector:
+def _selector(selector: Selector | Mapping[str, str]) -> Selector:
     return selector if isinstance(selector, Selector) else Selector(Labels.of(selector))
 
 
-def _cached(cache: SeriesCache, selector, start: int, end: int, as_of=None) -> ChartAnswer:
+def _cached(
+    cache: SeriesCache,
+    selector: Selector | Mapping[str, str],
+    start: int,
+    end: int,
+    as_of: int | None = None,
+) -> ChartAnswer:
     return series_window(cache, _selector(selector), start, end, as_of_lsn=as_of)
 
 
-def _same(cache: SeriesCache, data: Path, queries) -> None:
+def _same(cache: SeriesCache, data: Path, queries: Iterable[tuple[Any, ...]]) -> None:
     """Every query answered by the cache as a fresh read answers it."""
     for query in queries:
         assert _cached(cache, *query) == _oracle(data, *query), query
@@ -385,12 +399,14 @@ def test_a_poll_costs_the_new_records_not_the_log(tmp_path: Path) -> None:
 class _Decodes:
     """A follower's `columns`, counted, each call held long enough to overlap."""
 
-    def __init__(self, follower) -> None:
+    def __init__(self, follower: LogFollower) -> None:
         self.calls: list[Any] = []
         self._columns = follower.columns
-        follower.columns = self
+        vars(follower)["columns"] = self
 
-    def __call__(self, start, series_ids=None):
+    def __call__(
+        self, start: int, series_ids: Collection[int] | None = None
+    ) -> Mapping[int, Columns]:
         self.calls.append((start, series_ids))
         time.sleep(0.05)
         return self._columns(start, series_ids)

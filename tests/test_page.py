@@ -9,6 +9,7 @@ import threading
 import urllib.parse
 from pathlib import Path
 from threading import Thread
+from typing import Any, NoReturn
 
 import pytest
 from hypothesis import example, given, settings
@@ -27,7 +28,7 @@ from gregoreo.query.application.live_shard import (
     event_id,
     parse_event_id,
 )
-from tests.board_tools import charts, series_lines, tree, view_box
+from tests.board_tools import Node, charts, series_lines, tree, view_box
 from tests.explain_store import WALL, A, B, Receipts, hot
 from tests.page_tools import (
     answered,
@@ -322,7 +323,7 @@ def test_a_page_and_its_stream_miss_nothing_written_between_them(tmp_path: Path)
     assert shown(apply_swaps(page, event["data"])) == shown(fresh.decode())
 
 
-def follow_events(live, **options):
+def follow_events(live: LiveShard, **options: Any) -> tuple[list[Event | None], Thread]:
     events: list[Event | None] = []
     thread = threading.Thread(
         target=live.follow, args=(None, events.append), kwargs=options, daemon=True
@@ -345,13 +346,21 @@ def test_every_stream_starts_with_the_reader_state(tmp_path: Path) -> None:
         live.stop()
         thread.join(5)
         late_thread.join(5)
-    [event] = events
+    [event] = _events(events)
     assert event.kind == "reader" and event.position == live.position
     assert json.loads(event.data) == live.shard()["reader"]
     assert [e and e.kind for e in late] == ["reset", "reader"]  # its catch-up, then the state
 
 
-def follow_events_after(live, after, **options) -> tuple[list[Event | None], Thread]:
+def _events(seen: list[Event | None]) -> list[Event]:
+    """The events a follower was sent, where no keepalive came (the tests' is 60 s)."""
+    assert None not in seen
+    return [e for e in seen if e is not None]
+
+
+def follow_events_after(
+    live: LiveShard, after: tuple[int, int], **options: Any
+) -> tuple[list[Event | None], Thread]:
     events: list[Event | None] = []
     thread = threading.Thread(
         target=live.follow, args=(after, events.append), kwargs=options, daemon=True
@@ -369,19 +378,21 @@ def test_a_change_of_only_the_reader_state_is_pushed(tmp_path: Path) -> None:
         events, thread = follow_events(live, keepalive=60, coalesce=0.01)
         wait_until(lambda: len(events) == 1)  # the state on connect
 
-        def broken(max_writes=None):
+        def broken(max_writes: int | None = None) -> NoReturn:
             raise RuntimeError("a bug in the fold")
 
-        live._explorer.read = broken
+        vars(live._explorer)["read"] = broken
         poller = threading.Thread(target=live.run, args=(0.01,), daemon=True)
         poller.start()
         poller.join(5)
         wait_until(lambda: len(events) == 2)
         live.stop()
         thread.join(5)
-    assert [e.kind for e in events] == ["reader", "reader"]
-    assert json.loads(events[0].data)["poller_failure"] is None
-    assert json.loads(events[1].data)["poller_failure"] == "RuntimeError: a bug in the fold"
+    assert [e.kind for e in _events(events)] == ["reader", "reader"]
+    assert json.loads(_events(events)[0].data)["poller_failure"] is None
+    assert (
+        json.loads(_events(events)[1].data)["poller_failure"] == "RuntimeError: a bug in the fold"
+    )
 
 
 def test_the_first_catch_up_is_a_reader_change_too(tmp_path: Path) -> None:
@@ -399,9 +410,9 @@ def test_the_first_catch_up_is_a_reader_change_too(tmp_path: Path) -> None:
         thread.join(5)
     # The state on connect, then the catch-up (a reset: history), then the
     # state again, caught up now.
-    assert [e.kind for e in events] == ["reader", "reset", "reader"]
-    assert json.loads(events[0].data)["caught_up"] is False
-    assert json.loads(events[2].data)["caught_up"] is True
+    assert [e.kind for e in _events(events)] == ["reader", "reset", "reader"]
+    assert json.loads(_events(events)[0].data)["caught_up"] is False
+    assert json.loads(_events(events)[2].data)["caught_up"] is True
 
 
 def test_a_hot_alert_page_charts_through_the_cache(tmp_path: Path) -> None:
@@ -411,10 +422,12 @@ def test_a_hot_alert_page_charts_through_the_cache(tmp_path: Path) -> None:
         store.append(A, 2_000, 0.97)
     with live_of(data) as live:
         live.tick()
-        evidence, chart = live.alert_chart("hot", KEY_A, opened)
+        assert opened is not None
+        charted = live.alert_chart("hot", KEY_A, opened)
+        assert charted is not None
+        evidence, chart = charted
         assert chart == live.series("hot", KEY_A, opened)
         assert evidence == live.alert("hot", KEY_A, opened)
-        assert opened is not None
         assert live.alert_chart("hot", KEY_A, opened + 1) is None
     assert [point[1] for point in chart["points"]] == [0.95, 0.97]
 
@@ -431,7 +444,7 @@ def test_only_scripts_and_stylesheets_are_served_from_the_directory(tmp_path: Pa
 # The detail pages, as a browser showed them.
 
 
-def widest_chart(page: str):
+def widest_chart(page: str) -> Node:
     """The page's chart laid out for the widest screen (each variant is its own
     `<svg class="chart">`, its width its own `data-layout-width`)."""
     found = charts(tree(page))
@@ -525,11 +538,14 @@ def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_i
         # b never crosses the threshold: it opens nothing, and is the newest data.
         for minute in range(1, 61):
             store.append(B, 2_000 + minute * 60_000, 0.5)
+    assert opened is not None
     newest = 2_000 + hour
     with live_of(data) as live:
         live.tick()
         page = answered(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
-        _, chart = live.alert_chart("hot", KEY_A, opened)
+        charted = live.alert_chart("hot", KEY_A, opened)
+    assert charted is not None
+    _, chart = charted
     # Its own facts reach 1_000 (the opening): 5 minutes past is far short of b.
     assert newest > 1_000 + 5 * 60_000
     start, end = chart_window_drawn(page)
@@ -563,7 +579,7 @@ def first_page(live: LiveShard) -> tuple[str, tuple[int, int]]:
     return page, position
 
 
-def ask_older(live, page: str) -> tuple[int, str] | None:
+def ask_older(live: LiveShard, page: str) -> tuple[int, str] | None:
     """What the page's "older facts" button asks, and the answer, as served."""
     before = older_button(page)
     if before is None:
@@ -578,7 +594,7 @@ def outside_timeline(page: str) -> str:
     return shown(page[:s] + page[e:])
 
 
-def assert_timeline_whole(page: str, live) -> None:
+def assert_timeline_whole(page: str, live: LiveShard) -> None:
     """The page's timeline is the shard's, newest first, with no row lost or
     shown twice: the live list is the newest PAGE_ROWS exactly, the older
     pages continue it with no gap, the button asks for what comes next, and

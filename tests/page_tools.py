@@ -69,17 +69,17 @@ class Structure(HTMLParser):
         self.values: list[str] = []
 
     @override
-    def handle_starttag(self, tag, attrs) -> None:
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.tags.append((tag, tuple(name for name, _ in attrs)))
         self.values += [value or "" for _, value in attrs]
 
     @override
-    def handle_startendtag(self, tag, attrs) -> None:
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
         self.tags.append(("/" + tag, ()))
 
     @override
-    def handle_endtag(self, tag) -> None:
+    def handle_endtag(self, tag: str) -> None:
         self.tags.append(("/" + tag, ()))
 
     @override
@@ -112,12 +112,12 @@ class Segments(HTMLParser):
         """The first viewBox's width seen: what a width in % is a share of."""
 
     @override
-    def handle_starttag(self, tag, attrs) -> None:
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
         if tag == "svg" and self.layout is None and "viewbox" in values:
-            self.layout = float(values["viewbox"].split()[2])
+            self.layout = float((values["viewbox"] or "").split()[2])
         if tag == "text" and self._in is None and "data-seg" in values:
-            self._word = values["data-seg"]
+            self._word = values["data-seg"] or ""
             self.words.setdefault(self._word, "")
         elif tag == "g" and "seg" in (values.get("class") or "").split():
             self._in = {"class": values["class"], "title": "", "text": "", "fill": None}
@@ -140,7 +140,7 @@ class Segments(HTMLParser):
         self.handle_starttag(tag, attrs)
 
     @override
-    def handle_endtag(self, tag) -> None:
+    def handle_endtag(self, tag: str) -> None:
         if tag == "text":
             self._word = None
         if self._in is None:
@@ -155,7 +155,7 @@ class Segments(HTMLParser):
                 self._depth -= 1
 
     @override
-    def handle_data(self, data) -> None:
+    def handle_data(self, data: str) -> None:
         if self._word is not None:
             self.words[self._word] += data
         if self._in is not None and self._field is not None:

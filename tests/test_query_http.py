@@ -59,7 +59,7 @@ def serving(
     data: Path,
     config: ConfiguredChecks | None = None,
     *,
-    live_options: dict[str, Any] | None = None,
+    live_options: LiveShard.Options | None = None,
     **options: Any,
 ) -> Iterator[tuple[str, LiveShard]]:
     """`serve_query` on port 0 in a thread, over `data`: (base URL, LiveShard)."""

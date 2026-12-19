@@ -117,9 +117,9 @@ def _scalar(text: str) -> Any:
 _KEY = re.compile(r"^([^\s:#'\"][^:]*?|\"[^\"]*\"|'[^']*'):(?:\s+(.*))?$")
 
 
-def _parse(text: str):
+def _parse(text: str) -> Any:
     """The document `text` as dicts, lists and strings."""
-    lines = []
+    lines: list[tuple[int, str, str]] = []
     for raw in text.splitlines():
         stripped = _strip_comment(raw)
         lines.append((len(raw) - len(raw.lstrip(" ")), stripped.strip(), raw))
@@ -127,13 +127,13 @@ def _parse(text: str):
     return value
 
 
-def _next(lines, i):
+def _next(lines: list[tuple[int, str, str]], i: int) -> int:
     while i < len(lines) and not lines[i][1]:
         i += 1
     return i
 
 
-def _block(lines: list[tuple[int, str, str]], i: int, indent: int):
+def _block(lines: list[tuple[int, str, str]], i: int, indent: int) -> tuple[Any, int]:
     i = _next(lines, i)
     if i >= len(lines) or lines[i][0] < indent:
         return None, i
@@ -143,8 +143,8 @@ def _block(lines: list[tuple[int, str, str]], i: int, indent: int):
     return _mapping(lines, i, indent)
 
 
-def _sequence(lines, i, indent):
-    items = []
+def _sequence(lines: list[tuple[int, str, str]], i: int, indent: int) -> tuple[list[Any], int]:
+    items: list[Any] = []
     while (i := _next(lines, i)) < len(lines) and lines[i][0] == indent:
         content = lines[i][1]
         assert content.startswith("-"), f"expected a list item: {lines[i][2]!r}"
@@ -163,14 +163,15 @@ def _sequence(lines, i, indent):
     return items, i
 
 
-def _mapping(lines, i, indent):
-    result = {}
+def _mapping(lines: list[tuple[int, str, str]], i: int, indent: int) -> tuple[dict[str, Any], int]:
+    result: dict[str, Any] = {}
     while (i := _next(lines, i)) < len(lines) and lines[i][0] == indent:
         match = _KEY.match(lines[i][1])
         assert match, f"not a key the reader knows: {lines[i][2]!r}"
         key, rest = _scalar(match[1]), (match[2] or "").strip()
         if rest in ("|", "|-", "|+", ">", ">-", ">+"):
-            body, i = [], i + 1
+            body: list[str] = []
+            i += 1
             while i < len(lines) and (not lines[i][2].strip() or lines[i][0] > indent):
                 body.append(lines[i][2])
                 i += 1
@@ -260,7 +261,7 @@ def _path_matches(patterns: list[str], path: str) -> bool:
     return matched
 
 
-def _triggered(on, event: str, changed: str | None = None) -> bool:
+def _triggered(on: Any, event: str, changed: str | None = None) -> bool:
     """Whether a workflow with `on` runs for `event` (a PR to master changing `changed`)."""
     if isinstance(on, str):
         on = {on: None}

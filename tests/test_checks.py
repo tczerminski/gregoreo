@@ -1,5 +1,6 @@
 import dataclasses
 import math
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -95,15 +96,20 @@ def _state(check: Check, series: int) -> SeriesState.Variant:
     return state
 
 
-def feed(check, *entries: Recorded) -> list[Move]:
-    out = []
+def feed(check: Check, *entries: Recorded) -> list[Move]:
+    out: list[Move] = []
     for entry in entries:
         series_id: SeriesId | None = getattr(entry.event, "series_id", None)
+        if series_id is None:
+            check.apply(entry)
+            continue
         before = check.state(series_id)
         check.apply(entry)
         after = check.state(series_id)
-        if series_id is not None and before is not None and outward(after) != outward(before):
-            out.append(Move(series_id, outward(before), outward(after), entry.lsn))
+        if before is not None:
+            assert after is not None
+            if outward(after) != outward(before):
+                out.append(Move(series_id, outward(before), outward(after), entry.lsn))
     check.drain()
     return out
 
@@ -300,9 +306,9 @@ def test_threshold_automaton_edge(
     to_phase: SeriesPhase,
     to_since: int | None,
     to_count: int,
-    overrides,
+    overrides: dict[str, Any],
 ) -> None:
-    params = {
+    params: dict[str, Any] = {
         "threshold": 0.9,
         "debounce": Duration(30),
         "resolve_debounce": Duration(20),
@@ -453,7 +459,9 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule() -> None:
         "threshold -inf",
     ],
 )
-def test_a_check_that_could_never_behave_is_refused_when_configured(make) -> None:
+def test_a_check_that_could_never_behave_is_refused_when_configured(
+    make: Callable[[], Check],
+) -> None:
     with pytest.raises(ValueError):
         make()
 
@@ -568,7 +576,7 @@ def test_a_check_ignores_a_drop_of_series_it_does_not_track() -> None:
 
 
 def test_transition_cause_and_value_agree() -> None:
-    def make(value, cause, to=OK):
+    def make(value: float | None, cause: Cause, to: Alert.State = OK) -> AlertTransition:
         frm = FIRING if to is OK else OK
         return AlertTransition(
             "c", "v", Labels(()), frm, to, 1, 1, SeriesId(1), Labels(()), value, cause
@@ -593,7 +601,7 @@ def test_transition_cause_and_value_agree() -> None:
 @pytest.mark.parametrize(
     "make", [lambda: Samples(0), lambda: Samples(-1), lambda: Duration(0), lambda: Duration(-5)]
 )
-def test_debounce_values_refuse_non_positive(make) -> None:
+def test_debounce_values_refuse_non_positive(make: Callable[[], Samples | Duration]) -> None:
     with pytest.raises(ValueError):
         make()
 
@@ -644,9 +652,9 @@ def _one_series(check: Check) -> Log:
     return log
 
 
-def _phases(check, log: Log, *samples: tuple[int, float]) -> list[Watched]:
+def _phases(check: Check, log: Log, *samples: tuple[int, float]) -> list[Watched]:
     """The public state of series 1 after each (timestamp, value)."""
-    out = []
+    out: list[Watched] = []
     for ts, value in samples:
         feed(check, log.sample(1, ts, value))
         out.append(outward(_state(check, 1)))

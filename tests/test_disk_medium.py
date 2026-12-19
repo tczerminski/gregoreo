@@ -6,6 +6,7 @@ one-writer lock, the names it lists and refuses, and stray files.
 """
 
 import os
+from collections.abc import Callable
 from os import PathLike
 from pathlib import Path
 from typing import override
@@ -17,6 +18,7 @@ from gregoreo.facts.domain.audit import OperatorDropEntry
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
+from gregoreo.facts.infrastructure.medium import Medium
 from gregoreo.facts.infrastructure.tenant_log import (
     TenantLog,
     base_of,
@@ -32,7 +34,7 @@ from tests.test_retention import Clock
 CPU = {"__name__": "cpu"}
 
 
-def _tree(root) -> dict[str, bytes | None]:
+def _tree(root: str | PathLike[str]) -> dict[str, bytes | None]:
     """Every entry under `root` with its bytes (None: a directory): what "unchanged" means."""
     found: dict[str, bytes | None] = {}
     for parent, dirs, files in os.walk(root):
@@ -53,7 +55,7 @@ class Recording(FileOps):
         self._paths: dict[int, str] = {}
 
     @override
-    def open(self, path, flags: int, mode: int = 0o644) -> int:
+    def open(self, path: str | PathLike[str], flags: int, mode: int = 0o644) -> int:
         fd = super().open(path, flags, mode)
         self._paths[fd] = os.fspath(path)
         created = bool(flags & os.O_CREAT)
@@ -66,12 +68,12 @@ class Recording(FileOps):
         super().mkdir(path)
 
     @override
-    def unlink(self, path) -> None:
+    def unlink(self, path: str | PathLike[str]) -> None:
         self.calls.append(("unlink", os.fspath(path)))
         super().unlink(path)
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | PathLike[str]) -> None:
         self.calls.append(("sync_directory", os.fspath(path)))
         super().sync_directory(path)
 
@@ -183,7 +185,7 @@ def test_a_failing_directory_sync_after_unlink_fails_the_delete(tmp_path: Path) 
         fail = False
 
         @override
-        def sync_directory(self, path) -> None:
+        def sync_directory(self, path: str | PathLike[str]) -> None:
             if self.fail:
                 raise OSError("sync failed")
             super().sync_directory(path)
@@ -355,7 +357,13 @@ def test_base_of_reads_a_segment_name_and_nothing_else() -> None:
         assert base_of(name) == 0
 
 
-def _store(m, clock, *, segment_size, retention=None) -> TimeSeriesStore:
+def _store(
+    m: Medium,
+    clock: Callable[[], int],
+    *,
+    segment_size: int,
+    retention: Retention | None = None,
+) -> TimeSeriesStore:
     log = TenantLog(m, segment_size)
     try:
         return TimeSeriesStore(log, [], clock=clock, retention=retention)

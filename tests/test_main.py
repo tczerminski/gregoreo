@@ -19,18 +19,20 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import override
+from typing import NoReturn, override
 
 import pytest
 
 from gregoreo.__main__ import main
+from gregoreo.facts.domain import Recorded
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import Sample
-from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, parse_records
 from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
@@ -230,8 +232,8 @@ def test_module_runs_main(
 # --- Other failures before binding ---------------------------------------------
 
 
-def _raises(error: BaseException):
-    def fail(*args, **kwargs):
+def _raises(error: BaseException) -> Callable[..., NoReturn]:
+    def fail(*args: object, **kwargs: object) -> NoReturn:
         raise error
 
     return fail
@@ -252,7 +254,7 @@ def test_a_system_call_failing_while_the_store_opens_exits_70(
     monkeypatch: pytest.MonkeyPatch,
     config: Path,
     data: Path,
-    error,
+    error: OSError,
     line: str,
 ) -> None:
     """A log failure, as under a batch: fail-stop's code, one line, never "None"."""
@@ -272,7 +274,7 @@ def test_an_io_error_while_the_medium_opens_exits_70(
     # moment later in recovery: the same code, 70, so a supervisor treats a
     # failing disk the same whichever call met it first. 2 is for what the
     # operator must fix in the arguments.
-    def failing(self, path):
+    def failing(self: FileOps, path: str | os.PathLike[str]) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error")
 
     monkeypatch.setattr("gregoreo.facts.infrastructure.disk_medium.FileOps.sync_directory", failing)
@@ -484,7 +486,7 @@ def test_verify_reports_a_quarantine_its_facts_say_too(
 
     class Buggy(Check):
         @override
-        def apply(self, entry):
+        def apply(self, entry: Recorded) -> None:
             if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 0.5:
                 raise ZeroDivisionError("bug in hot")
             super().apply(entry)
@@ -697,7 +699,13 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
     class Bound:
         server_address = ("127.0.0.1", 1)
 
-    def serve(store, host, port, ready, **options):  # options: the compactor, say
+    def serve(
+        store: TimeSeriesStore,
+        host: str,
+        port: int,
+        ready: Callable[[Bound], object],
+        **options: object,  # the compactor, say
+    ) -> NoReturn:
         store.close()
         ready(Bound())
         raise OSError(errno.EBADF, "Bad file descriptor")
