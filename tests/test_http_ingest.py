@@ -15,7 +15,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import Labels, SeriesDefined
-from gregoreo.facts.domain.checks import Alert, Check
+from gregoreo.facts.domain.checks import Alert, Check, Notification
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import segment_name
@@ -79,9 +79,9 @@ def test_a_label_set_is_parsed_once() -> None:
 
 class _Recorder:
     def __init__(self) -> None:
-        self.decisions = []
+        self.decisions: list[Notification] = []
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> tuple[()]:
         self.decisions.append(notification)
         return ()
 
@@ -196,7 +196,7 @@ def test_serve_without_a_ready_callback_just_serves(monkeypatch: pytest.MonkeyPa
 PROTOBUF = "application/x-protobuf"
 
 
-def _rw(url, body, *, content_type=PROTOBUF, encoding: str = "snappy", query: str = ""):
+def _rw(url, body, *, content_type=PROTOBUF, encoding: str | None = "snappy", query: str = ""):
     """POST `body` to the remote write path with the headers Prometheus sends."""
     headers = {"X-Prometheus-Remote-Write-Version": "0.1.0", "Content-Type": content_type}
     if encoding is not None:
@@ -814,7 +814,9 @@ def test_truncated_zstd_frame_is_400(server, tmp_path: Path) -> None:
 
 def _dictionary_frame():
     rng = random.Random(1)
-    samples = [f"sample {i} {rng.randrange(10**6)} hello world".encode() * 3 for i in range(2000)]
+    samples: list[bytes | bytearray | memoryview] = [
+        f"sample {i} {rng.randrange(10**6)} hello world".encode() * 3 for i in range(2000)
+    ]
     dictionary = zstandard.train_dictionary(2048, samples)
     return dictionary, zstandard.ZstdCompressor(dict_data=dictionary).compress(b"hello world" * 10)
 
@@ -972,6 +974,7 @@ def test_normalize_labels_is_the_old_remote_write_rule(pairs) -> None:
     # Differential against the rule as to_samples held it: pulling it out
     # into one function changed nothing for remote write.
     expected = _rule_before_adr_0037(pairs)
+    got: dict[str, str] | str
     try:
         got = normalize_labels(pairs)
     except ValueError as error:
