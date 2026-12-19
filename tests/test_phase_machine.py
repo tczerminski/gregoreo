@@ -246,7 +246,9 @@ class PhaseMachine(RuleBasedStateMachine):
             event(f"row: {was.name} -> {m.phase.name} {expected or 'no fact'}")
 
     @staticmethod
-    def _decisions(lane: Lane, was: SeriesPhase, taken, series: SeriesId) -> list[Any]:
+    def _decisions(
+        lane: Lane, was: SeriesPhase, taken: tuple[str, tuple[int, int]] | None, series: SeriesId
+    ) -> list[Any]:
         """What the check must hand over for this sample, built by hand: the
         edge's event with its window, then the alert's change when the one
         series crossed FIRING (RESOLVING still counts as FIRING)."""
@@ -266,23 +268,23 @@ class PhaseMachine(RuleBasedStateMachine):
         return out
 
     @rule(step=st.integers(1, STEP))
-    def above(self, step) -> None:
+    def above(self, step: int) -> None:
         self._sample(step, ABOVE)
 
     @rule(step=st.integers(1, STEP))
-    def below(self, step) -> None:
+    def below(self, step: int) -> None:
         self._sample(step, BELOW)
 
     @rule(step=st.integers(1, STEP))
-    def nan(self, step) -> None:
+    def nan(self, step: int) -> None:
         self._sample(step, math.nan)
 
     @rule(extra=st.integers(1, 30))
-    def gap_then_above(self, extra) -> None:
+    def gap_then_above(self, extra: int) -> None:
         self._sample(SILENCE + extra, ABOVE)
 
     @rule(extra=st.integers(1, 30))
-    def gap_then_below(self, extra) -> None:
+    def gap_then_below(self, extra: int) -> None:
         self._sample(SILENCE + extra, BELOW)
 
     @rule()

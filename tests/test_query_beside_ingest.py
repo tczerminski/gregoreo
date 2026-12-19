@@ -18,7 +18,7 @@ episodes' and closed ones', the chart a fresh read of the files gives
 the segments an old episode's chart reads.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -85,7 +85,7 @@ class Ingest:
     """A store in `data` with one check, a clock in data time, and `query`
     ticked at every place the test names."""
 
-    def __init__(self, data: Path, live_ticks) -> None:
+    def __init__(self, data: Path, live_ticks: Callable[[], None]) -> None:
         self.clock = Clock(1_000)
         self.store = open_disk_store(
             data,

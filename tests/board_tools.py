@@ -106,7 +106,7 @@ class _Builder(HTMLParser):
         self.at = self.root
 
     @override
-    def handle_starttag(self, tag, attrs) -> None:
+    def handle_starttag(self, tag: str, attrs) -> None:
         node = Node(tag, {k: v or "" for k, v in attrs}, parent=self.at)
         self.at.children.append(node)
         if tag not in VOID:

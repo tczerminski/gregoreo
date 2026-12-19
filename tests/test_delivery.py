@@ -15,6 +15,8 @@ from gregoreo.facts.domain import (
     SampleAppended,
 )
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckRemoved, Notification
+from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
@@ -67,7 +69,7 @@ def records(path) -> list[Any]:
     return disk_events(path)
 
 
-def delivered_up_to(path) -> int | None:
+def delivered_up_to(path: Path) -> int | None:
     """The position the Delivered records in the log give (the highest), if any."""
     marks = [r.event.up_to for r in records(path) if isinstance(r.event, Delivered)]
     return max(marks) if marks and max(marks) >= 0 else None
@@ -384,11 +386,11 @@ def _store_on(medium, projections=(), notifier=None) -> TimeSeriesStore:
     return open_memory_store(medium, list(projections), notifier, lambda: 7)
 
 
-def _logged(medium) -> list[Any]:
+def _logged(medium: MemoryMedium) -> list[Any]:
     return memory_events(medium)
 
 
-def _problem_facts(medium) -> list[Any]:
+def _problem_facts(medium: MemoryMedium) -> list[Any]:
     kinds = (Delivered, DeliveryFailing, DeliveryRestored)
     return [r.event for r in _logged(medium) if isinstance(r.event, kinds)]
 
@@ -499,7 +501,7 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
     # move the audit past decisions not yet in it).
     class Buggy(Check):
         @override
-        def evaluate(self, current, sample):
+        def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
             if sample.value == 666.0:
                 raise ZeroDivisionError("bug")
             return super().evaluate(current, sample)
@@ -531,7 +533,7 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
         assert list(store.audit())[: len(entries)] == entries
 
 
-def _failing_scenario(medium) -> None:
+def _failing_scenario(medium: MemoryMedium) -> None:
     notifier = FlakyNotifier(down=True)
     store = _store_on(medium, [cpu_high()], notifier)
     store.append(CPU, timestamp=1, value=1.0)  # fails: DeliveryFailing

@@ -165,7 +165,7 @@ def test_a_check_removal_is_its_own_shape(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("value", "spelled"), [(math.inf, "+Inf"), (-math.inf, "-Inf")])
 def test_a_non_finite_value_is_written_as_prometheus_spells_it(
-    tmp_path: Path, value, spelled
+    tmp_path: Path, value, spelled: str
 ) -> None:
     entry = transition(7, value=value)
     raw = _one_line(tmp_path, entry, (100, 0))

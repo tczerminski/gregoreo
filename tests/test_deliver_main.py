@@ -186,7 +186,7 @@ class AtOnce:
     def __init__(self) -> None:
         self.installed: list[int] = []
 
-    def __call__(self, number, handler) -> None:
+    def __call__(self, number: int, handler) -> None:
         self.installed.append(number)
         handler(number, None)
 

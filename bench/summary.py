@@ -1,5 +1,6 @@
 """SUMMARY.md: the key numbers, the caps, the noise and the caveats, next to the charts."""
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -93,7 +94,7 @@ def _noise(rows: list[dict[str, Any]]) -> list[str]:
 
 
 def _caveats(
-    rows: list[dict[str, Any]], meta: dict[str, Any], validation: dict[str, Any] | None
+    rows: list[dict[str, Any]], meta: Mapping[str, Any], validation: Mapping[str, Any] | None
 ) -> list[str]:
     main = _main(rows)
     out = []
@@ -235,8 +236,8 @@ def _caveats(
 def write_summary(
     results: Path,
     rows: list[dict[str, Any]],
-    meta: dict[str, Any],
-    validation: dict[str, Any] | None,
+    meta: Mapping[str, Any],
+    validation: Mapping[str, Any] | None,
     charts: list[tuple[str, str]],
 ) -> None:
     preset = meta["preset"]

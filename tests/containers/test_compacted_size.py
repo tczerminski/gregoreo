@@ -29,13 +29,14 @@ appears after three segments (the active one and the newest closed one stay
 """
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.wal import parse_records
-from tests.containers.conftest import eventually, prometheus_config
+from tests.containers.conftest import Exporter, Gregoreo, Sender, eventually, prometheus_config
 
 pytestmark = pytest.mark.containers
 
@@ -62,7 +63,10 @@ def _row(col: Path) -> tuple[int, int, int, int]:
 
 
 def test_bytes_per_sample_of_node_exporter_as_seg_and_col(
-    gregoreo_server, node_exporter, prometheus, capsys: pytest.CaptureFixture[str]
+    gregoreo_server: Callable[..., Gregoreo],
+    node_exporter: Exporter,
+    prometheus: Callable[[str], Sender],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     gregoreo = gregoreo_server(segment_size=SEGMENT_SIZE, compact=True)
     prometheus(prometheus_config(node_exporter, gregoreo))

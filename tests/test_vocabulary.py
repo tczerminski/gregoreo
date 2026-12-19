@@ -52,6 +52,7 @@ from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.static_files import DIRECTORY
+from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.domain.episodes import ClosedBy
 from tests.board_tools import Node, badges, css_blocks, one, tree
@@ -101,7 +102,7 @@ def assert_closings_cover_the_domain() -> None:
 # The pages.
 
 
-def _get(live, path: str) -> str:
+def _get(live: LiveShard, path: str) -> str:
     reply = answered(live, "GET", path)
     assert reply.status == 200, (path, reply.status)
     return reply.body.decode()
@@ -255,7 +256,7 @@ def test_a_strip_before_its_opening_says_its_state_in_lowercase(board: Board) ->
     assert seen, "no strip has a segment before its opening"
 
 
-def marbles(board) -> list[tuple[str, Node]]:  # noqa: F811
+def marbles(board: Board) -> list[tuple[str, Node]]:  # noqa: F811
     found = [
         (f"{alert['check']} {alert['evidence']['opened']['lsn']}", figure)
         for alert in board.alerts

@@ -15,6 +15,7 @@ import re
 import socket
 import threading
 import urllib.parse
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ from gregoreo.query.adapters.http.query_http import (
     serve_query,
     sse_frame,
 )
-from gregoreo.query.application.live_shard import UNKNOWN, Event, event_id
+from gregoreo.query.application.live_shard import UNKNOWN, Event, LiveShard, event_id
 from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts
 from tests.page_tools import answered
@@ -232,7 +233,9 @@ REFUSED = [
 
 
 @pytest.fixture(scope="module")
-def served(tmp_path_factory: pytest.TempPathFactory):
+def served(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[tuple[str, LiveShard, Path, int]]:
     """One server for every refusal: they change nothing, so they can share it,
     and each test checks that the state is what it was."""
     data = tmp_path_factory.mktemp("refusals") / "data"
@@ -243,7 +246,9 @@ def served(tmp_path_factory: pytest.TempPathFactory):
 
 
 @pytest.mark.parametrize(("target", "status"), REFUSED)
-def test_a_refused_request_says_why_and_changes_nothing(served, target, status) -> None:
+def test_a_refused_request_says_why_and_changes_nothing(
+    served: tuple[str, LiveShard, Path, int], target, status: int
+) -> None:
     url, live, data, opened = served
     target = target.format(key=KEY_A, opened=opened)
     before = (live.position, live.kept, tree(data))
@@ -259,7 +264,9 @@ def test_a_refused_request_says_why_and_changes_nothing(served, target, status) 
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
-def test_anything_but_get_is_405_and_changes_nothing(served, method: str) -> None:
+def test_anything_but_get_is_405_and_changes_nothing(
+    served: tuple[str, LiveShard, Path, int], method: str
+) -> None:
     url, live, data, _ = served
     before = (live.position, live.kept, tree(data))
     status, headers, body = get(url, "/api/shard", method)
@@ -434,7 +441,7 @@ def test_shutdown_ends_the_streams(tmp_path: Path) -> None:
 
 def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
-):
+) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with serving(data) as (url, live):
@@ -494,7 +501,7 @@ RAW = [
 
 @pytest.mark.parametrize(("request_bytes", "status"), RAW)
 def test_any_request_is_answered_json_with_a_documented_status(
-    served, request_bytes, status
+    served: tuple[str, LiveShard, Path, int], request_bytes, status: int
 ) -> None:
     """The standard library's own refusals (a method with no handler, a target
     too long, too many headers, a bad version) answer as the routes do: JSON
@@ -511,7 +518,9 @@ def test_any_request_is_answered_json_with_a_documented_status(
     assert (live.position, live.kept, tree(data)) == before
 
 
-def test_a_refused_two_word_request_gets_a_status_line(served) -> None:
+def test_a_refused_two_word_request_gets_a_status_line(
+    served: tuple[str, LiveShard, Path, int],
+) -> None:
     """`POST /api/shard`: two words, so a request line of HTTP/0.9's shape,
     but HTTP/0.9 has GET alone, so it is refused, and the refusal goes out
     with a status line and headers, then JSON `{"error"}`. It had the bare
@@ -522,7 +531,9 @@ def test_a_refused_two_word_request_gets_a_status_line(served) -> None:
     assert_status_line_and_json(raw_answer(url, b"POST /api/shard\r\n"))
 
 
-def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(served) -> None:
+def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(
+    served: tuple[str, LiveShard, Path, int],
+) -> None:
     """`0 \\xa0 HTTP/1.1`: a method, a target that is the one byte 0xA0 (NBSP
     in latin-1, as the standard library reads the line), and a version,
     split by spaces. Counted with `str.split()`, which splits on NBSP too,
@@ -590,7 +601,9 @@ bare body; `split()` alone counted `0 \xa0 HTTP/1.1` as two."""
 
 
 @pytest.mark.parametrize("line", STATUS_LINE_CASES.values(), ids=STATUS_LINE_CASES.keys())
-def test_a_request_line_that_is_not_http_0_9_gets_a_status_line(served, line) -> None:
+def test_a_request_line_that_is_not_http_0_9_gets_a_status_line(
+    served: tuple[str, LiveShard, Path, int], line
+) -> None:
     url, _, _, _ = served
     assert not http_0_9(line)
     assert_status_line_and_json(raw_answer(url, line))
@@ -610,7 +623,9 @@ BAD_SLASH = (
 `Server` (it names the Python version) and `Date`."""
 
 
-def test_a_two_word_refusal_is_the_same_bytes_whatever_the_python(served) -> None:
+def test_a_two_word_refusal_is_the_same_bytes_whatever_the_python(
+    served: tuple[str, LiveShard, Path, int],
+) -> None:
     """`BAD /`: a refusal of HTTP/0.9's shape. CPython 3.14.5 left
     `request_version` at HTTP/0.9 when it refused it, and 3.14.11 clears it
     first, so the same server sent a bare body on one and a status line on
@@ -624,7 +639,7 @@ def test_a_two_word_refusal_is_the_same_bytes_whatever_the_python(served) -> Non
     assert masked == BAD_SLASH, answer
 
 
-def test_a_real_http_0_9_get_keeps_its_bare_body(served) -> None:
+def test_a_real_http_0_9_get_keeps_its_bare_body(served: tuple[str, LiveShard, Path, int]) -> None:
     """`GET /api/shard`, two words: HTTP/0.9, answered with its body alone, no
     status line and no headers, as HTTP/0.9 reads it."""
     url, _, _, _ = served
@@ -635,7 +650,7 @@ def test_a_real_http_0_9_get_keeps_its_bare_body(served) -> None:
     assert "lsn" in json.loads(answer), answer[:80]
 
 
-def test_a_refused_head_request_gets_headers_only(served) -> None:
+def test_a_refused_head_request_gets_headers_only(served: tuple[str, LiveShard, Path, int]) -> None:
     url, _, _, _ = served
     parsed = urllib.parse.urlsplit(url)
     with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
@@ -663,7 +678,9 @@ from a chat lands here, in a browser."""
 
 
 @pytest.mark.parametrize("target", PAGE_NOT_FOUND)
-def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(served, target) -> None:
+def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(
+    served: tuple[str, LiveShard, Path, int], target: str
+) -> None:
     """A browser shown `{"error": ...}` is at a dead end: a page route
     answers 404 with an HTML page that says what is missing and links back
     to the status page, and changes nothing. Its API twin stays JSON

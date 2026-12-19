@@ -179,7 +179,9 @@ def test_malformed_check_state_is_refused(decode, data: bytes) -> None:
 # --- a check's snapshot -----------------------------------------------------
 
 
-def _events(rng: random.Random, series=(1, 2, 3), count: int = 120):
+def _events(
+    rng: random.Random, series: tuple[int, int, int] = (1, 2, 3), count: int = 120
+) -> list[Recorded]:
     entries: list[Recorded] = []
     lsn = 0
     for s in series:
@@ -689,7 +691,7 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) ->
         (_body(leaders=_n(1, _str("x")), problems=b"", manifest=b""), "truncated string"),
     ],
 )
-def test_a_damaged_ha_section_is_corruption(body, match) -> None:
+def test_a_damaged_ha_section_is_corruption(body, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(body))
 
@@ -846,7 +848,7 @@ def test_a_quarantine_s_second_fact_failing_earlier_is_valid() -> None:
         (_n(1, _problem(20, _q(failed_lsn=21))), "not below its own"),
     ],
 )
-def test_a_damaged_problems_section_is_corruption(problems, match) -> None:
+def test_a_damaged_problems_section_is_corruption(problems, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(_body(pos=_AT_1000, problems=problems)))
 
@@ -949,7 +951,7 @@ def test_a_manifest_ending_at_its_snapshot_round_trips() -> None:
         ((dataclasses.replace(_COL, newest_timestamp=-1),), "can't be encoded"),
     ],
 )
-def test_encode_manifest_writes_only_what_decode_manifest_reads(entries, match) -> None:
+def test_encode_manifest_writes_only_what_decode_manifest_reads(entries, match: str | None) -> None:
     if match is None:
         assert snapshot_codec.decode_manifest(snapshot_codec.encode_manifest(entries)) == entries
     else:
@@ -970,7 +972,7 @@ def test_encode_manifest_writes_only_what_decode_manifest_reads(entries, match) 
         (dict(size=0), "size"),
     ],
 )
-def test_a_manifest_entry_that_names_no_segment_is_refused(change, match) -> None:
+def test_a_manifest_entry_that_names_no_segment_is_refused(change, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         dataclasses.replace(_SEG, **change)
 
@@ -1005,7 +1007,7 @@ def test_a_manifest_entry_that_names_no_segment_is_refused(change, match) -> Non
         ),
     ],
 )
-def test_encode_refuses_what_decode_would(change, match) -> None:
+def test_encode_refuses_what_decode_would(change, match: str) -> None:
     # The encoder never writes what does not decode back to itself: a
     # snapshot the decoder refuses would turn the next start into exit 65,
     # so the roll that tries to write it fails instead, where the bug is.
@@ -1089,7 +1091,7 @@ def test_a_crafted_manifest_is_valid() -> None:
         (_n(1, _entry(0, 1000)) + b"x", "trailing bytes in manifest"),
     ],
 )
-def test_decode_manifest_refuses(data, match) -> None:
+def test_decode_manifest_refuses(data, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode_manifest(data)
     # The same bytes as a snapshot's last section are refused the same way
@@ -1129,6 +1131,6 @@ def test_a_crafted_newest_sample_is_valid() -> None:
         (_n(1, _stamp()[:-1]), "truncated"),
     ],
 )
-def test_a_damaged_newest_sample_is_corruption(stamps, match) -> None:
+def test_a_damaged_newest_sample_is_corruption(stamps, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(_body(pos=_AT_1000, stamps=stamps)))

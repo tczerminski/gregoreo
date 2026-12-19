@@ -6,6 +6,7 @@ one-writer lock, the names it lists and refuses, and stray files.
 """
 
 import os
+from os import PathLike
 from pathlib import Path
 from typing import override
 
@@ -52,7 +53,7 @@ class Recording(FileOps):
         self._paths: dict[int, str] = {}
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path, flags: int, mode: int = 0o644) -> int:
         fd = super().open(path, flags, mode)
         self._paths[fd] = os.fspath(path)
         created = bool(flags & os.O_CREAT)
@@ -60,7 +61,7 @@ class Recording(FileOps):
         return fd
 
     @override
-    def mkdir(self, path) -> None:
+    def mkdir(self, path: str | PathLike[str]) -> None:
         self.calls.append(("mkdir", os.fspath(path)))
         super().mkdir(path)
 
@@ -75,7 +76,7 @@ class Recording(FileOps):
         super().sync_directory(path)
 
     @override
-    def fsync(self, fd) -> None:
+    def fsync(self, fd: int) -> None:
         self.calls.append(("fsync", self._paths[fd]))
         super().fsync(fd)
 
@@ -136,7 +137,7 @@ class _FailingSync(FileOps):
     fail = False
 
     @override
-    def sync_directory(self, path):
+    def sync_directory(self, path: str | PathLike[str]) -> None:
         if self.fail:
             raise OSError("sync failed")
         super().sync_directory(path)
@@ -182,7 +183,7 @@ def test_a_failing_directory_sync_after_unlink_fails_the_delete(tmp_path: Path) 
         fail = False
 
         @override
-        def sync_directory(self, path):
+        def sync_directory(self, path) -> None:
             if self.fail:
                 raise OSError("sync failed")
             super().sync_directory(path)
@@ -218,7 +219,7 @@ def test_a_lock_that_fails_otherwise_is_raised_and_leaks_nothing(tmp_path: Path)
     # for a second process that isn't there.
     class NoLocks(FileOps):
         @override
-        def lock(self, fd):
+        def lock(self, fd: int) -> None:
             raise OSError("no locks available")
 
     before = len(os.listdir("/dev/fd"))
@@ -499,7 +500,7 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path: 
 # --- read-only: verify's medium, beside ingest -------------------------------------------
 
 
-def _written_log(root) -> None:
+def _written_log(root: Path) -> None:
     with DiskMedium(root, base_of) as medium:
         store = _store(medium, Clock(), segment_size=256)
         for t in range(1, 20):

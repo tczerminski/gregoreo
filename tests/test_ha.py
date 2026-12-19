@@ -310,7 +310,9 @@ def test_ha_config_defaults_follow_adr_0035() -> None:
         ({"failover_timeout_ms": 2**64}, "failover_timeout"),
     ],
 )
-def test_ha_config_refuses_what_has_no_meaning(kwargs, match) -> None:
+def test_ha_config_refuses_what_has_no_meaning(
+    kwargs: dict[str, int] | dict[str, str], match: str
+) -> None:
     with pytest.raises(ValueError, match=match):
         HAConfig(**kwargs)
 
@@ -334,7 +336,9 @@ def _strip(labels: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in labels.items() if k != "__replica__"}
 
 
-def _run(timeout: int, stream, batch_size: int):
+def _run(
+    timeout: int, stream, batch_size: int
+) -> tuple[list[tuple[dict[str, str] | None, HALeaderChanged | None]], HALeaders]:
     """Decide the stream in batches of `batch_size`, applying each batch afterwards
     as the store does. Returns the decisions and the leaders."""
     leaders = HALeaders(HAConfig(failover_timeout_ms=timeout))
@@ -355,7 +359,9 @@ def _run(timeout: int, stream, batch_size: int):
 
 
 @given(_TIMEOUTS, _STREAM)
-def test_one_leader_per_cluster_and_only_its_samples_are_accepted(timeout, stream) -> None:
+def test_one_leader_per_cluster_and_only_its_samples_are_accepted(
+    timeout: int, stream: list[tuple[str, str, int]]
+) -> None:
     decisions, _ = _run(timeout, stream, 1)
     leader: dict[str, str] = {}
     for (cluster, replica, _), (stripped, change) in zip(stream, decisions, strict=True):
@@ -369,7 +375,9 @@ def test_one_leader_per_cluster_and_only_its_samples_are_accepted(timeout, strea
 
 
 @given(_TIMEOUTS, _STREAM)
-def test_a_takeover_happens_only_strictly_after_the_timeout(timeout, stream) -> None:
+def test_a_takeover_happens_only_strictly_after_the_timeout(
+    timeout: int, stream: list[tuple[str, str, int]]
+) -> None:
     leaders = HALeaders(HAConfig(failover_timeout_ms=timeout))
     for cluster, replica, t in stream:
         before = leaders.table().get(cluster)
@@ -387,7 +395,9 @@ def test_a_takeover_happens_only_strictly_after_the_timeout(timeout, stream) -> 
 
 
 @given(_TIMEOUTS, _STREAM, st.integers(1, 8))
-def test_decisions_depend_on_sample_timestamps_only(timeout, stream, batch_size) -> None:
+def test_decisions_depend_on_sample_timestamps_only(
+    timeout: int, stream: list[tuple[str, str, int]], batch_size: int
+) -> None:
     # The same input in the same order gives the same decisions: twice, in
     # batches of any size (a merged batch decides as its samples one by one),
     # and with every clock the process has made unreadable.
@@ -406,7 +416,9 @@ def _no_clock(*_args):
 
 
 @given(_TIMEOUTS, _STREAM)
-def test_replaying_the_accepted_stream_gives_the_same_leaders(timeout, stream) -> None:
+def test_replaying_the_accepted_stream_gives_the_same_leaders(
+    timeout: int, stream: list[tuple[str, str, int]]
+) -> None:
     # Replay sees only what was written: the changes, and the accepted
     # samples without their replica label. It must arrive at the same table.
     decisions, live = _run(timeout, stream, 1)
@@ -428,7 +440,12 @@ def test_replaying_the_accepted_stream_gives_the_same_leaders(timeout, stream) -
     st.booleans(),
 )
 def test_a_lone_label_is_always_rejected(
-    timeout, stream, cluster, replica, t, keep_cluster
+    timeout: int,
+    stream: list[tuple[str, str, int]],
+    cluster: str,
+    replica: str,
+    t: int,
+    keep_cluster: bool,
 ) -> None:
     _, leaders = _run(timeout, stream, 1)
     before = leaders.table()
@@ -445,7 +462,9 @@ _MIXED = st.lists(st.tuples(_MANY_CLUSTERS, _REPLICAS, st.integers(0, 200)), max
 
 
 @given(_TIMEOUTS, _MIXED, st.integers(1, 8))
-def test_each_cluster_decides_as_if_it_were_alone(timeout, stream, batch_size) -> None:
+def test_each_cluster_decides_as_if_it_were_alone(
+    timeout: int, stream: list[tuple[str, str, int]], batch_size: int
+) -> None:
     # Mixed in one stream, merged into batches of any size, each cluster's
     # decisions are exactly those of its own substream decided alone.
     mixed, _ = _run(timeout, stream, batch_size)
@@ -460,7 +479,9 @@ def test_each_cluster_decides_as_if_it_were_alone(timeout, stream, batch_size) -
     st.lists(st.tuples(_CLUSTERS, _REPLICAS, st.integers(0, 200), st.booleans()), max_size=60),
     st.integers(1, 8),
 )
-def test_decide_then_undo_is_never_deciding(timeout, stream, batch_size) -> None:
+def test_decide_then_undo_is_never_deciding(
+    timeout: int, stream: list[tuple[str, str, int, bool]], batch_size: int
+) -> None:
     # The path of a sample the registry refuses, or finds a duplicate (it
     # writes nothing, so replay never sees it): decide, then undo, and drop
     # the change it returned. That must equal never having decided it, for

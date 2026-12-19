@@ -2,13 +2,13 @@
 
 import pytest
 
-from bench.runner import run_poll, run_push
+from bench.runner import RunResult, run_poll, run_push
 from bench.workload import SPIKE_FACTOR, THRESHOLD, Anomaly, Workload
 from gregoreo.facts.domain.checks import Samples
 from tests.stores import fd_path
 
 
-def decisions(result):
+def decisions(result: RunResult) -> list[tuple[int, int, str, str]]:
     """(series, data time, from, to) of every transition of every check."""
     return sorted(result.transitions)
 
@@ -60,7 +60,7 @@ def test_spike_multiplies_the_series_for_its_window() -> None:
     assert workload.series_at(window.stop) == 10
 
 
-def tiny(*anomalies):
+def tiny(*anomalies) -> Workload:
     return Workload("steady", n=1, duration=50, seed=0, anomalies=anomalies)
 
 

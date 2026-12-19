@@ -29,12 +29,13 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.board_tools import as_json, charts, plotted, series_lines, tree, view_box
+from tests.board_tools import Node, as_json, charts, plotted, series_lines, tree, view_box
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 pytestmark = [
@@ -68,7 +69,7 @@ def run(*scenarios: dict[str, Any]) -> list[list[Any]]:
 
 
 @pytest.fixture(scope="module")
-def page(board: Board):  # noqa: F811
+def page(board: Board) -> Node:  # noqa: F811
     """The alert page of slow on host a, its first episode: closed, so it has
     two marble diagrams (its opening and its resolving)."""
     found = [
@@ -87,7 +88,9 @@ def body_of(page) -> list[dict[str, Any]]:
     return [as_json(child) for child in body.children if not isinstance(child, str)]
 
 
-def scenario(page, steps, *, width: float, reduced: bool = False, body=None) -> dict[str, Any]:
+def scenario(
+    page, steps: Sequence[object], *, width: float, reduced: bool = False, body=None
+) -> dict[str, Any]:
     return {
         "body": body_of(page) if body is None else body,
         "rect": {"width": width * SCALE, "height": 440},
@@ -100,7 +103,7 @@ def clock_text(t: int) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(t / 1000))
 
 
-def points_of(svg) -> list[tuple[float, float, int, str]]:
+def points_of(svg: Node) -> list[tuple[float, float, int, str]]:
     """Every plotted point of a chart, by time."""
     return sorted((p for line in series_lines(svg) for p in plotted(line)), key=lambda p: p[2])
 
@@ -118,7 +121,7 @@ def hidden_now(label: list[dict[str, Any]], active: list[dict[str, Any]]) -> boo
 # The hover readout.
 
 
-def test_nothing_shows_and_nothing_runs_on_load(page) -> None:
+def test_nothing_shows_and_nothing_runs_on_load(page: Node) -> None:
     [answers] = run(
         scenario(
             page,
@@ -131,7 +134,7 @@ def test_nothing_shows_and_nothing_runs_on_load(page) -> None:
     assert hidden == [] and pending == 0
 
 
-def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(page) -> None:
+def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(page: Node) -> None:
     """The point nearest the pointer, on the screen: a pointer on a vertex
     shows that vertex, though decimation keeps up to four points in one
     pixel column (the nearest by x alone showed the column's earliest)."""
@@ -164,7 +167,7 @@ def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(pag
                 assert abs(float(line["attrs"]["x2"]) - x) < 0.05
 
 
-def test_the_keyboard_moves_the_readout_point_by_point(page) -> None:
+def test_the_keyboard_moves_the_readout_point_by_point(page: Node) -> None:
     svg = charts(page)[0]
     points = points_of(svg)
     target = ["svg.chart", 0]
@@ -204,7 +207,7 @@ def test_the_keyboard_moves_the_readout_point_by_point(page) -> None:
     assert hidden_now(said[-1], active), gone
 
 
-def test_the_readout_leaves_with_the_pointer(page) -> None:
+def test_the_readout_leaves_with_the_pointer(page: Node) -> None:
     svg = charts(page)[0]
     x = points_of(svg)[0][0]
     target = ["svg.chart", 0]
@@ -223,12 +226,12 @@ def test_the_readout_leaves_with_the_pointer(page) -> None:
     assert hidden_now(*answers), answers
 
 
-def test_the_readout_shows_the_servers_values_as_text_never_its_own(page) -> None:
+def test_the_readout_shows_the_servers_values_as_text_never_its_own(page: Node) -> None:
     """Each value token replaced by one no y coordinate gives, markup included:
     the readout shows the token, as text."""
     body = body_of(page)
 
-    def swap(node: dict[str, Any]) -> None:
+    def swap(node: Mapping[str, Any]) -> None:
         if "attrs" not in node:
             return
         if "data-v" in node["attrs"]:
@@ -279,7 +282,7 @@ def steps_of(answer: list[dict[str, Any]]) -> tuple[set[int], set[int]]:
     return shown, hidden
 
 
-def test_a_replay_reveals_one_step_at_a_time_and_ends_whole(page) -> None:
+def test_a_replay_reveals_one_step_at_a_time_and_ends_whole(page: Node) -> None:
     for diagram in diagrams(page):
         ident = diagram.attrs["id"]
         count = len({n.attrs["data-step"] for n in diagram.having("data-step")})
@@ -301,7 +304,7 @@ def test_a_replay_reveals_one_step_at_a_time_and_ends_whole(page) -> None:
         assert anywhere == []
 
 
-def test_a_replay_shows_the_count_phase_and_notify_of_a_step_with_its_value(page) -> None:
+def test_a_replay_shows_the_count_phase_and_notify_of_a_step_with_its_value(page: Node) -> None:
     diagram = diagrams(page)[0]
     ident = diagram.attrs["id"]
     [answers] = run(
@@ -325,7 +328,7 @@ def test_a_replay_shows_the_count_phase_and_notify_of_a_step_with_its_value(page
     assert all(hidden == {True} for step, hidden in by_step.items() if step > 1)
 
 
-def test_under_reduced_motion_a_replay_shows_everything_at_once(page) -> None:
+def test_under_reduced_motion_a_replay_shows_everything_at_once(page: Node) -> None:
     diagram = diagrams(page)[0]
     ident = diagram.attrs["id"]
     [answers] = run(
@@ -343,7 +346,7 @@ def test_under_reduced_motion_a_replay_shows_everything_at_once(page) -> None:
     assert answers == [[], 0]
 
 
-def test_a_second_click_starts_the_replay_again(page) -> None:
+def test_a_second_click_starts_the_replay_again(page: Node) -> None:
     diagram = diagrams(page)[0]
     ident = diagram.attrs["id"]
     button = [f'button[aria-controls="{ident}"]', 0]
@@ -357,7 +360,7 @@ def test_a_second_click_starts_the_replay_again(page) -> None:
     assert shown == {0}
 
 
-def test_one_diagrams_replay_leaves_the_other_whole(page) -> None:
+def test_one_diagrams_replay_leaves_the_other_whole(page: Node) -> None:
     first, second = diagrams(page)[:2]
     [answers] = run(
         scenario(
@@ -376,7 +379,7 @@ def test_one_diagrams_replay_leaves_the_other_whole(page) -> None:
 # The readout by keyboard alone, and on a chart with nothing plotted.
 
 
-def test_focus_alone_shows_a_point_and_escape_hides_it(page) -> None:
+def test_focus_alone_shows_a_point_and_escape_hides_it(page: Node) -> None:
     """Tab to the chart: a point is shown at once (a reader who can't point
     sees that the chart answers keys); Escape hides it, as leaving does."""
     svg = charts(page)[0]
@@ -404,7 +407,7 @@ def test_focus_alone_shows_a_point_and_escape_hides_it(page) -> None:
     assert hidden_now(said[-1], active), gone
 
 
-def test_focus_shows_the_newest_point(page) -> None:
+def test_focus_shows_the_newest_point(page: Node) -> None:
     """Focus alone shows the newest point: where a reader looks first, and
     where the keys move back from."""
     svg = charts(page)[0]
@@ -418,7 +421,7 @@ def test_focus_shows_the_newest_point(page) -> None:
     assert clock_text(points[-1][2]) in shown, (shown, points[-1])
 
 
-def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page) -> None:
+def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page: Node) -> None:
     """A chart whose window holds no finite sample draws no series line: the
     pointer, focus and keys find no point, and the readout stays empty (the
     script read `points[0]` of an empty list)."""
@@ -461,7 +464,7 @@ def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page)
     assert " ".join(readouts(answers[0])).strip() == ""
 
 
-def test_a_second_click_mid_replay_leaves_one_timer(page) -> None:
+def test_a_second_click_mid_replay_leaves_one_timer(page: Node) -> None:
     """The replay's next step is one timer; a click while it runs restarts it,
     and the old one is cancelled, not left to step the diagram twice."""
     diagram = diagrams(page)[0]
@@ -476,7 +479,7 @@ def test_a_second_click_mid_replay_leaves_one_timer(page) -> None:
     assert answers[-1] == 1, answers
 
 
-def test_a_window_ending_at_midnight_is_one_day_and_says_no_day(page) -> None:
+def test_a_window_ending_at_midnight_is_one_day_and_says_no_day(page: Node) -> None:
     """The window is `[start, end)`: one that ends exactly at midnight holds
     no moment of the next day, so the label says no day. Its last moment
     is `end - 1`; read as `end`, a whole day's window looked like two."""
@@ -487,7 +490,7 @@ def test_a_window_ending_at_midnight_is_one_day_and_says_no_day(page) -> None:
     end = (last // day + 1) * day  # the midnight after the last point, UTC
     start = end - day  # the midnight before it: one whole day
 
-    def window(node: dict[str, Any]) -> None:
+    def window(node: Mapping[str, Any]) -> None:
         if node.get("tag") == "svg" and "chart" in node.get("attrs", {}).get("class", "").split():
             node["attrs"]["data-start"], node["attrs"]["data-end"] = str(start), str(end)
         for child in node.get("children", ()):

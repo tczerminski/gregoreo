@@ -15,6 +15,7 @@ import os
 import threading
 import time
 from contextlib import ExitStack, contextmanager
+from os import PathLike
 from pathlib import Path
 from typing import override
 
@@ -84,7 +85,7 @@ class NoSync(FileOps):
     the tests of timing (the reader sees the same bytes either way)."""
 
     @override
-    def fsync(self, fd) -> None:
+    def fsync(self, fd: int) -> None:
         pass
 
     @override
@@ -421,7 +422,7 @@ class _FailingReads(FileOps):
         self.fail = 0
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
         if self.fail:
             self.fail -= 1
             raise OSError(errno.EIO, "Input/output error")
@@ -437,7 +438,7 @@ class _NoFiles(FileOps):
         self.fail = 0
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path: str | PathLike[str], flags: int, mode: int = 0o644) -> int:
         if self.fail:
             self.fail -= 1
             raise self.error

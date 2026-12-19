@@ -14,7 +14,7 @@ commit, sync method, Python and machine.
 import csv
 import json
 import textwrap
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,7 +137,7 @@ def one(rows: list[Row], **where: object) -> Row | None:
 # ---------------------------------------------------------------- figure frame
 
 
-def _footer(meta: dict[str, Any]) -> str:
+def _footer(meta: Mapping[str, Any]) -> str:
     return (
         f"gregoreo {meta['commit']} · {meta['sync_method']} · Python {meta['python']} · "
         f"{meta['cpu']} · {meta['os']} · preset {meta['preset']['name']}"
@@ -148,7 +148,7 @@ def _frame(
     fmt: Format,
     title: str,
     subtitle: str,
-    meta: dict[str, Any],
+    meta: Mapping[str, Any],
     note: str | None = None,
     left: float = 0.12,
     right: float = 0.76,

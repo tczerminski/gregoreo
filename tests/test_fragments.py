@@ -13,8 +13,25 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
-from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.audit import (
+    CheckQuarantinedEntry,
+    CheckRemovedEntry,
+    ConfigEntry,
+    DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
+    HAConfigEntry,
+    HALeaderEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    RetentionEntry,
+    SegmentCompactedEntry,
+    TransitionEntry,
+    TTLDropEntry,
+)
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.application import fragments
@@ -364,7 +381,7 @@ class Hostile(Check):
         self._text = text
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         event = entry.event
         if isinstance(event, SampleAppended) and math.isnan(event.sample.value):
             raise ValueError(self._text)
@@ -378,7 +395,7 @@ class Down(Receipts):
         self.text, self.up = text, True
 
     @override
-    def notify(self, notification):
+    def notify(self, notification) -> tuple[Receipt, ...]:
         if not self.up:
             raise NotifierUnavailable(self.text)
         return super().notify(notification)
@@ -445,7 +462,7 @@ the series already has (the text is a label name too)."""
 @example("</title><script>x</script>")
 @example("..")
 def test_any_text_never_breaks_out_of_its_element_or_attribute(
-    tmp_path_factory: pytest.TempPathFactory, text
+    tmp_path_factory: pytest.TempPathFactory, text: str
 ) -> None:
     """Fuzzed, the corpus first: any text as label, check name and errors gives
     pages of the same structure (tags and attribute names, in order) as a
@@ -498,7 +515,7 @@ def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text() -> None:
 @example(PAYLOADS[0])
 @example(PAYLOADS[3])
 @example(PAYLOADS[7])
-def test_any_text_in_a_fragment_stays_in_its_place(text) -> None:
+def test_any_text_in_a_fragment_stays_in_its_place(text: str) -> None:
     """Every dict-to-HTML fragment, fed `text` in every string it shows."""
     alert = {
         "check": text,
@@ -582,7 +599,27 @@ def folded(*entries):
     return view, rows
 
 
-def _placed(view, entries):
+def _placed(
+    view: ShardView, entries
+) -> list[
+    tuple[
+        TransitionEntry
+        | PhaseEntry
+        | CheckRemovedEntry
+        | ConfigEntry
+        | OperatorDropEntry
+        | TTLDropEntry
+        | RetentionEntry
+        | SegmentCompactedEntry
+        | DeliveredEntry
+        | HALeaderEntry
+        | HAConfigEntry
+        | CheckQuarantinedEntry
+        | DeliveryFailingEntry
+        | DeliveryRestoredEntry,
+        tuple[int, int],
+    ]
+]:
     seen: dict[int, int] = {}
     out = []
     for offset, entry in writes(entries):

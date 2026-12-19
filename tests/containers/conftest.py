@@ -41,7 +41,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from email.message import Message
 from pathlib import Path
@@ -71,7 +71,7 @@ from gregoreo.facts.domain.audit import (
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
+from gregoreo.facts.domain.checks import AlertChanged, Cause, Notification, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import Delivered, Receipt
 from gregoreo.facts.domain.events import ConfigApplied, Recorded
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -83,6 +83,8 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     serve,
 )
 from gregoreo.ingest.application.config import Config, load_config
+from gregoreo.ingest.application.delivery import Notifier
+from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from gregoreo.ingest.infrastructure.writer import Unavailable
 from tests.containers.targets import MetricsTarget
@@ -296,7 +298,7 @@ class Recorder:
     def __init__(self) -> None:
         self.sent: list[Any] = []
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> tuple[Receipt]:
         self.sent.append(notification)
         return (Receipt("it", "test", "recorder"),)
 
@@ -307,7 +309,7 @@ class Down:
     nothing and the store writes nothing. With something owed, that round
     would fail and write a DeliveryFailing (docs/adr/0038)."""
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> tuple[Receipt]:
         raise RuntimeError("down: a store opened to read back delivers nothing")
 
 
@@ -347,7 +349,7 @@ class Gregoreo:
         host_alias: str,
         *,
         checks: tuple[dict[str, Any], ...] = (),
-        ha: dict[str, Any] | None = None,
+        ha: Mapping[str, Any] | None = None,
         answer: Callable[[Message, str], tuple[int, bytes] | None] | None = None,
         segment_size: int = 2048,
         compact: bool = False,
@@ -386,7 +388,7 @@ class Gregoreo:
     def write_url(self) -> str:
         return f"http://{self.host_alias}:{self.port}{WRITE_PATH}"
 
-    def _open(self, medium: DiskMedium, notifier):
+    def _open(self, medium: DiskMedium, notifier: Notifier) -> TimeSeriesStore:
         # The config loaded again for each store, as each process would: a
         # check holds its alerts' state, so two stores must never share one.
         return open_tenant_store(medium, load_config(self.directory), notifier)

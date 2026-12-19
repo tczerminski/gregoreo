@@ -435,7 +435,7 @@ def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list[A
 
 
 @pytest.mark.parametrize(("now", "kept"), [(1100, True), (1101, False)])
-def test_an_idle_tenants_latest_is_what_a_restart_answers(now, kept) -> None:
+def test_an_idle_tenants_latest_is_what_a_restart_answers(now: int, kept: bool) -> None:
     # No write after the sample, so no roll and no eviction: the TTL passes
     # in silence. At the cutoff exactly (1100 - 100 = 1000) the sample is
     # kept, one ms later it is not, live and restarted alike: the restart's
@@ -472,7 +472,7 @@ def test_latest_forgets_a_series_whose_segment_a_disk_limit_deleted() -> None:
         assert [dict(labels.pairs)["host"] for _, labels, _ in live] == ["b"]
 
 
-def _resent(store: TimeSeriesStore, sample) -> tuple[Any, ...]:
+def _resent(store: TimeSeriesStore, sample: tuple[dict[str, str], int, float]) -> tuple[Any, ...]:
     """What a batch of one resent sample gets: refused (and as what), a
     duplicate, or written."""
     result = store.append_batch([sample])
@@ -628,7 +628,9 @@ def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause() 
 
 
 @pytest.mark.parametrize(("now", "dropped"), [(1100, False), (1101, True)])
-def test_a_series_is_dropped_only_when_its_newest_sample_is_before_the_cutoff(now, dropped) -> None:
+def test_a_series_is_dropped_only_when_its_newest_sample_is_before_the_cutoff(
+    now: int, dropped: bool
+) -> None:
     # The same comparison as the registry's eviction and the segments': a
     # sample exactly at now - ttl is within the TTL.
     clock, recorder = Clock(1000), Recorder()
@@ -841,7 +843,7 @@ _GOOD = encode_retention_forced(RetentionForced(0, 10, "x", 0))
         ),
     ],
 )
-def test_a_damaged_retention_forced_record_is_corruption(payload, match) -> None:
+def test_a_damaged_retention_forced_record_is_corruption(payload, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.RETENTION_FORCED, payload))
 
@@ -1074,13 +1076,13 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
 
     @override
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
-    def append(self, values) -> None:
+    def append(self, values: list[float]) -> None:
         super().append(values)
 
     # With every host, as append: see quiet.
     @override
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
-    def raise_in_apply(self, values) -> None:
+    def raise_in_apply(self, values: list[float]) -> None:
         super().raise_in_apply(values)
 
     # With every host: a ms without them would leave the gap in their series
@@ -1092,7 +1094,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         value=st.sampled_from([10.0, 99.0]),
     )
     @override
-    def pair(self, cluster, replica, late, value) -> None:
+    def pair(self, cluster: str, replica: str, late: int, value: float) -> None:
         batch = self._batch([value] * 3)
         batch.append(self._pair_sample(cluster, replica, late, value))
         for store in self.stores:
@@ -1106,7 +1108,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     # pairs: the extra series fall silent until the next wide batch, and
     # checks are not what this is about.
     @rule(extra=st.integers(4, 12))
-    def wide(self, extra) -> None:
+    def wide(self, extra: int) -> None:
         self.append([99.0, 10.0, 60.0])
         batch = [({"__name__": "wide", "host": f"w{i}"}, self.t, 10.0) for i in range(extra)]
         for store in self.stores:
@@ -1117,11 +1119,11 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     # (the inherited rule compares `latest` across it) must answer as the
     # live store did (live equals restart, ADR 0029).
     @rule(ms=st.integers(1, 2 * _MACHINE_TTL))
-    def idle(self, ms) -> None:
+    def idle(self, ms: int) -> None:
         self.t += ms
 
     @rule(value=st.sampled_from([10.0, 99.0]))
-    def quiet(self, value) -> None:
+    def quiet(self, value: float) -> None:
         # h1 and h2 fall silent, and stay so until a roll drops them, on
         # both stores: that is what makes the TTL drop happen. Formerly a
         # silent series not dropped yet would have been seen by the
@@ -1140,7 +1142,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         torn=st.booleans(),
     )
     @override
-    def crash_during_a_batch(self, values, n, torn) -> None:
+    def crash_during_a_batch(self, values: list[float], n: int, torn: bool) -> None:
         # With every host, as append. Time stays where the lost batch took
         # it: a gap of a ms, as `idle` makes longer ones. It used to go back
         # to the newest durable sample, so the next batch took the lost

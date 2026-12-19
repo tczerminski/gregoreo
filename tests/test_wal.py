@@ -1,6 +1,7 @@
 import errno
 import os
 import struct
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, override
 
@@ -16,7 +17,7 @@ def path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def wal(path: Path):
+def wal(path: Path) -> Iterator[WriteAheadLog]:
     log = WriteAheadLog(path)
     list(log.recover())
     yield log
@@ -32,14 +33,14 @@ def test_append_and_read_before_recover_are_refused(path: Path) -> None:
     log.close()
 
 
-def test_records_carry_their_lsn(wal) -> None:
+def test_records_carry_their_lsn(wal: WriteAheadLog) -> None:
     first = wal.append(1, b"abc")
     second = wal.append(0, b"")
     assert list(wal.read()) == [(first, 1, b"abc"), (second, 0, b"")]
     assert list(wal.read(start=second)) == [(second, 0, b"")]
 
 
-def test_recover_truncates_torn_tail(path: Path, wal) -> None:
+def test_recover_truncates_torn_tail(path: Path, wal: WriteAheadLog) -> None:
     first = wal.append(0, b"first")
     good_end = wal.end
     wal.append(0, b"second")
@@ -50,7 +51,7 @@ def test_recover_truncates_torn_tail(path: Path, wal) -> None:
     assert os.path.getsize(path) == good_end
 
 
-def test_read_never_modifies_the_file(path: Path, wal) -> None:
+def test_read_never_modifies_the_file(path: Path, wal: WriteAheadLog) -> None:
     wal.append(0, b"first")
     end = wal.end
     with open(path, "ab") as f:
@@ -61,7 +62,7 @@ def test_read_never_modifies_the_file(path: Path, wal) -> None:
     assert os.path.getsize(path) > end
 
 
-def test_recover_rejects_corruption_before_tail(path: Path, wal) -> None:
+def test_recover_rejects_corruption_before_tail(path: Path, wal: WriteAheadLog) -> None:
     wal.append(0, b"first")
     wal.append(0, b"y" * 60_000)
     wal.append(0, b"z" * 60_000)
@@ -73,7 +74,9 @@ def test_recover_rejects_corruption_before_tail(path: Path, wal) -> None:
         list(wal.recover())
 
 
-def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path: Path, wal) -> None:
+def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(
+    path: Path, wal: WriteAheadLog
+) -> None:
     # Small records: the corrupted one sits well within the last 64 KiB,
     # where a byte-window heuristic would have mistaken it for a torn write.
     lsns = [wal.append(0, b"sample") for _ in range(100)]
@@ -85,7 +88,7 @@ def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path:
         list(wal.recover())
 
 
-def test_recover_truncates_garbage_after_last_record(path: Path, wal) -> None:
+def test_recover_truncates_garbage_after_last_record(path: Path, wal: WriteAheadLog) -> None:
     first = wal.append(0, b"first")
     good_end = wal.end
     with open(path, "ab") as f:
@@ -250,26 +253,32 @@ def test_a_file_is_not_synced_as_a_directory(tmp_path: Path) -> None:
 class _Ops(FileOps):
     """The real calls, with directory syncs noted and chosen calls failing."""
 
-    def __init__(self, *, fail_sync_directory: bool = False, write=None, fsync=None) -> None:
+    def __init__(
+        self,
+        *,
+        fail_sync_directory: bool = False,
+        write: Callable[[int, bytes], int] | None = None,
+        fsync: Callable[[int], None] | None = None,
+    ) -> None:
         self.synced: list[str] = []
         self._fail_sync_directory = fail_sync_directory
         self._write = write
         self._fsync = fsync
 
     @override
-    def sync_directory(self, path):
+    def sync_directory(self, path) -> None:
         if self._fail_sync_directory:
             raise OSError("sync failed")
         self.synced.append(os.fspath(path))
 
     @override
-    def write(self, fd, data):
+    def write(self, fd: int, data: bytes) -> int:
         if self._write is not None:
             return self._write(fd, data)
         return super().write(fd, data)
 
     @override
-    def fsync(self, fd) -> None:
+    def fsync(self, fd: int) -> None:
         if self._fsync is not None:
             self._fsync(fd)
         super().fsync(fd)
@@ -375,7 +384,9 @@ def test_after_a_failed_sync_the_handle_refuses_everything(path: Path, where: st
     fresh.close()
 
 
-def test_an_append_to_a_file_that_grew_under_the_log_is_refused(path: Path, wal) -> None:
+def test_an_append_to_a_file_that_grew_under_the_log_is_refused(
+    path: Path, wal: WriteAheadLog
+) -> None:
     wal.append(0, b"first")
     with open(path, "ab") as f:
         f.write(b"garbage past the durable end")
@@ -407,7 +418,9 @@ def test_records_carry_their_lsn_from_the_base(path: Path) -> None:
 
 
 @pytest.mark.parametrize("wrong", ["length past the end", "checksum"])
-def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path: Path, wal, wrong: str) -> None:
+def test_bytes_that_only_look_like_a_record_are_a_torn_tail(
+    path: Path, wal: WriteAheadLog, wrong: str
+) -> None:
     # Recovery tells a torn tail from corruption by searching the rest of the
     # file for a valid record. A header that names its own position is not
     # enough to count as one: its length must fit and its checksum match.
@@ -542,17 +555,17 @@ class _Calls(FileOps):
         self.flags: list[int] = []
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path, flags: int, mode: int = 0o644) -> int:
         self.flags.append(flags)
         return super().open(path, flags, mode)
 
     @override
-    def fsync(self, fd) -> None:
+    def fsync(self, fd: int) -> None:
         self.calls.append("fsync")
         super().fsync(fd)
 
     @override
-    def truncate(self, fd, size) -> None:
+    def truncate(self, fd: int, size: int) -> None:
         self.calls.append("truncate")
         super().truncate(fd, size)
 

@@ -13,6 +13,7 @@ refuses the next notify until a reopen.
 
 import errno
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ class _Fake:
     def open(self):
         return MemorySink()
 
-    def reopen(self, sink):
+    def reopen(self, sink) -> MemorySink:
         return MemorySink(sink.lines)
 
     def fail_next(self, sink) -> None:
@@ -37,13 +38,13 @@ class _Fake:
 
 
 class _Real:
-    def __init__(self, path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.path = path
         self.monkeypatch = monkeypatch
         self.writes = WriteFailure()
         monkeypatch.setattr(JOURNAL_OPEN, self.writes.open, raising=False)
 
-    def open(self):
+    def open(self) -> Journal:
         self.last = Journal(self.path)
         return self.last
 
@@ -66,7 +67,9 @@ class _Real:
 
 
 @pytest.fixture(params=["fake", "real"])
-def kind(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def kind(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[_Fake | _Real]:
     if request.param == "fake":
         yield _Fake()
         return
@@ -76,13 +79,13 @@ def kind(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Mon
     real.last.close()
 
 
-def test_a_new_sink_has_no_last_position(kind) -> None:
+def test_a_new_sink_has_no_last_position(kind: _Fake | _Real) -> None:
     sink = kind.open()
     assert sink.last_position() is None
     assert kind.reopen(sink).last_position() is None
 
 
-def test_the_last_position_is_the_last_notified(kind) -> None:
+def test_the_last_position_is_the_last_notified(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     assert sink.last_position() == (10, 0)
@@ -91,7 +94,7 @@ def test_the_last_position_is_the_last_notified(kind) -> None:
     assert sink.last_position() == (250, 0)
 
 
-def test_a_reopened_sink_reports_the_last_position_it_holds(kind) -> None:
+def test_a_reopened_sink_reports_the_last_position_it_holds(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     sink.notify(removal(2), (40, 2))
@@ -101,7 +104,7 @@ def test_a_reopened_sink_reports_the_last_position_it_holds(kind) -> None:
     assert kind.reopen(sink).last_position() == (90, 0)
 
 
-def test_a_failed_notify_holds_nothing_new(kind) -> None:
+def test_a_failed_notify_holds_nothing_new(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     kind.fail_next(sink)
@@ -119,7 +122,7 @@ def test_a_failed_notify_holds_nothing_new(kind) -> None:
     assert kind.reopen(sink).last_position() == (40, 0)
 
 
-def test_a_failed_write_holds_nothing_new(kind) -> None:
+def test_a_failed_write_holds_nothing_new(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     kind.fail_next_write(sink)

@@ -139,7 +139,7 @@ def test_a_phone_gets_a_strip_laid_out_for_its_width(board: Board) -> None:  # n
 # Row strips: the state now, readable, on one axis.
 
 
-def all_row_strips(served) -> list[tuple[str, Node, Node]]:
+def all_row_strips(served: Board) -> list[tuple[str, Node, Node]]:
     pages = [("/", tree(served.status_html))]
     pages += [(name, tree(html)) for name, (_, html) in served.checks.items()]
     return [(where, row, strip) for where, page in pages for row, strip in row_strips(page)]

@@ -45,6 +45,7 @@ is tests/test_shard_js.py's, under node.
 """
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from gregoreo.facts.domain import DeliveryFailing
@@ -75,7 +76,7 @@ HX_VERBS = ("get", "post", "put", "patch", "delete")
 and swaps the answer."""
 
 
-def _href(alert: dict[str, Any]) -> str:
+def _href(alert: Mapping[str, Any]) -> str:
     from gregoreo.query.application.page_parts import alert_href
 
     e = alert["evidence"]

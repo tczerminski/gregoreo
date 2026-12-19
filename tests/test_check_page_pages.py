@@ -41,6 +41,7 @@ from typing import Any
 import pytest
 
 from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.http.query_http import Reply
 from gregoreo.query.application import pages, row_strips
 from gregoreo.query.application.fragments import PAGE_ROWS
 from tests.board_tools import tree
@@ -108,7 +109,7 @@ def many(data: Path, opened: int, closed: int) -> Board:
     return build(data, script)
 
 
-def get(board: Board, target: str):
+def get(board: Board, target: str) -> Reply:
     """The answer to `target` as a browser asks it: without its fragment,
     which never leaves the browser."""
     with open_live_shard(board.data, None) as live:

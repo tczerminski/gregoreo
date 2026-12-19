@@ -92,7 +92,7 @@ def y_ticks(svg: Node) -> list[Node]:
     return [t for t in svg.tagged("text") if "tick" in t.classes() and "data-tick-y" in t.attrs]
 
 
-def assert_y_ticks_in_the_gutter(svg: Node, said) -> None:
+def assert_y_ticks_in_the_gutter(svg: Node, said: object) -> None:
     """Every y tick inside the picture (across, and from top to bottom: a
     tick off the y range drew past it) and the gutter, at the contract's
     scales and those the pages show the picture at."""
@@ -112,7 +112,7 @@ def form(text: str) -> str:
     return text[-1] if text[-1:] in PREFIXES else ""
 
 
-def assert_y_ticks_say_their_values(svg: Node, said) -> list[Decimal]:
+def assert_y_ticks_say_their_values(svg: Node, said: object) -> list[Decimal]:
     """Each tick's text is its value, exactly, and every tick of the axis is
     written in one form: all whole, or all with one SI prefix (0 is 0 in
     any: `-1k 0 1k`)."""
@@ -126,7 +126,7 @@ def assert_y_ticks_say_their_values(svg: Node, said) -> list[Decimal]:
     return values
 
 
-def assert_two_round_ticks(values: list[Decimal], said) -> None:
+def assert_two_round_ticks(values: list[Decimal], said: object) -> None:
     from tests.test_status_board import is_round_step
 
     assert len(values) >= 2, (said, values)
@@ -137,7 +137,7 @@ def assert_two_round_ticks(values: list[Decimal], said) -> None:
     assert is_round_step(step), (said, step)
 
 
-def _chart(values: list[float], width: int, height: int, threshold: float | None = None):
+def _chart(values: list[float], width: int, height: int, threshold: float | None = None) -> Node:
     points: list[Point] = [(i * 10, v) for i, v in enumerate(values)]
     window = _window(0, max(len(values), 1) * 10, points)
     thresholds = [] if threshold is None else [(0, window["end"], threshold, "threshold")]
@@ -224,7 +224,7 @@ def _ranges(draw) -> list[float]:
 @example([0.8984375, 0.9])
 @example([-0.0025, -0.0015])
 @example([123456.7, 123456.71])
-def test_every_ranges_y_ticks_stay_in_the_gutter_and_say_their_values(values) -> None:
+def test_every_ranges_y_ticks_stay_in_the_gutter_and_say_their_values(values: list[float]) -> None:
     assert all(math.isfinite(v) for v in values), values
     for width, height in LAYOUTS:
         svg = _chart(values, width, height)
@@ -310,5 +310,5 @@ def test_one_axis_writes_its_ticks_in_one_form(name: str) -> None:
         ("1µ", "0.000001"),
     ],
 )
-def test_the_oracle_reads_a_ticks_text(text, value) -> None:
+def test_the_oracle_reads_a_ticks_text(text: str, value: str) -> None:
     assert tick_value(text) == Decimal(value)

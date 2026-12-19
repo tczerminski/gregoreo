@@ -28,6 +28,7 @@ import functools
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from os import PathLike
 from pathlib import Path
 from typing import override
 
@@ -37,7 +38,7 @@ from gregoreo.facts.domain import Recorded, SegmentCompacted
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import (
     TenantLog,
     base_of,
@@ -85,7 +86,7 @@ def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
     return [({"__name__": "cpu", "host": h}, t, t / 3 + i) for i, h in enumerate(_SERIES)]
 
 
-def _log(m) -> TenantLog:
+def _log(m: Medium) -> TenantLog:
     return TenantLog(m, segment_size=_SEGMENT_SIZE, new_log_id=lambda: _LOG_ID)
 
 
@@ -206,7 +207,9 @@ class State:
         return self.done, self.at
 
 
-def _run(m, state: State, observe: Callable[[TenantLog, object], None] | None = None) -> None:
+def _run(
+    m: Medium, state: State, observe: Callable[[TenantLog, object], None] | None = None
+) -> None:
     """Three rolls, then the scenario's steps, on either medium."""
     state.reset()
     log = _log(m)
@@ -256,7 +259,7 @@ def _recover(m) -> TenantLog:
 
 
 def _verify(
-    open_medium: Callable[[], object], files: Callable[[], object], state: State
+    open_medium: Callable[[], Medium], files: Callable[[], object], state: State
 ) -> int | None:
     """The rule (module docstring) on the medium `open_medium` gives, opened twice;
     `files()` is every byte the medium holds. The lowest checkpoint the log reads
@@ -315,7 +318,7 @@ def _verify(
 class _opened:
     """A medium as a context: DiskMedium releases its directory; MemoryMedium has nothing to."""
 
-    def __init__(self, m) -> None:
+    def __init__(self, m: Medium) -> None:
         self.m = m
 
     def __enter__(self):
@@ -405,7 +408,7 @@ def _rolls_calls(tmp_path: Path) -> int:
 # --- MemoryMedium: a failure at every write and delete ---------------------------
 
 
-def _memory_check(state: State):
+def _memory_check(state: State) -> Callable[[MemoryMedium], None]:
     def check(m: MemoryMedium) -> None:
         _verify(lambda: m, lambda: _files(m), state)
 
@@ -422,7 +425,7 @@ def test_compaction_sweep_memory(name: str) -> None:
 # --- CachingOps: a power cut at every system call ---------------------------------
 
 
-def _on_disk(state: State):
+def _on_disk(state: State) -> Callable[[CachingOps], None]:
     def scenario(ops: CachingOps) -> None:
         # Before the medium's own calls: a cut at its first one must not
         # find the previous run's progress.
@@ -517,14 +520,14 @@ class ForgetsColFsync(CachingOps):
         self._col_fds: set[int] = set()
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path: str | PathLike[str], flags: int, mode: int = 0o644) -> int:
         fd = super().open(path, flags, mode)
         if _is_col(os.fspath(path)):
             self._col_fds.add(fd)
         return fd
 
     @override
-    def fsync(self, fd):
+    def fsync(self, fd: int) -> None:
         if fd not in self._col_fds:
             return super().fsync(fd)
         if self._call("fsync"):  # counted and cut as a real one, durable nothing
@@ -540,13 +543,13 @@ class ForgetsColCreateSync(CachingOps):
     _created = False
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path: str | PathLike[str], flags: int, mode: int = 0o644) -> int:
         fd = super().open(path, flags, mode)
         self._created = bool(flags & os.O_CREAT) and _is_col(os.fspath(path))
         return fd
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | PathLike[str]) -> None:
         if self._created:
             self._created = False
             return

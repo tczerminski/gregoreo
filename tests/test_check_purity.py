@@ -297,7 +297,7 @@ def test_a_relative_import_resolves_against_its_package() -> None:
     assert refusals("from ..... import x", "gregoreo.facts.domain.checks.fake") != []
 
 
-def _fake_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files) -> None:
+def _fake_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]) -> None:
     """A gregoreo tree in tmp_path holding `files` ({relative path: source}), scanned instead."""
     for relative, source in files.items():
         path = tmp_path / relative

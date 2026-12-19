@@ -15,6 +15,8 @@ import errno
 import os
 import shutil
 from collections import Counter
+from collections.abc import Callable
+from os import PathLike
 from pathlib import Path
 from typing import Any, Literal, override
 
@@ -112,7 +114,7 @@ def _samples(history: list[Op]) -> list[Sample]:
     ]
 
 
-def _scenario(journal: Journal):
+def _scenario(journal: Journal) -> Callable[[CachingOps], None]:
     def scenario(ops: CachingOps) -> None:
         journal.reset()
         clock = Clock(1)
@@ -141,7 +143,7 @@ class _Unsynced(FileOps):
         pass
 
 
-def _recovered(root) -> tuple[dict[Labels, tuple[int, float]], list[Sample]]:
+def _recovered(root: str | PathLike[str]) -> tuple[dict[Labels, tuple[int, float]], list[Sample]]:
     """What a new process reads: the newest sample of every series, and every
     sample record the log still holds, in LSN order."""
     # On the real files the crash left, through the real calls, but without
@@ -269,13 +271,13 @@ class ForgetsCreateSync(CachingOps):
     _created = False
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path: str | PathLike[str], flags: int, mode: int = 0o644) -> int:
         fd = super().open(path, flags, mode)
         self._created = bool(flags & os.O_EXCL)
         return fd
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | PathLike[str]) -> None:
         if self._created:
             self._created = False
             return
@@ -288,7 +290,7 @@ class ForgetsMkdirSync(CachingOps):
     _skip = 0
 
     @override
-    def mkdir(self, path) -> None:
+    def mkdir(self, path: str | PathLike[str]) -> None:
         super().mkdir(path)
         self._skip = 2
 
@@ -307,12 +309,12 @@ class ForgetsUnlinkSync(CachingOps):
     _unlinked = False
 
     @override
-    def unlink(self, path) -> None:
+    def unlink(self, path: str | PathLike[str]) -> None:
         super().unlink(path)
         self._unlinked = True
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | PathLike[str]) -> None:
         if self._unlinked:
             self._unlinked = False
             return
@@ -323,7 +325,7 @@ class ForgetsFsync(CachingOps):
     """A mutant WriteAheadLog: an append returns without its bytes being durable."""
 
     @override
-    def fsync(self, fd):
+    def fsync(self, fd: int) -> None:
         if self._call("fsync"):
             raise self._fail("fsync")
 
@@ -433,7 +435,9 @@ def _through_writer(journal: Journal, ops: CachingOps, fatal: list[bool]) -> Log
     [("write", False), ("write", True), ("fsync", False), ("fsync", True)],
     ids=["enospc", "short-write", "fsync-eio", "fsync-eio-after-sync"],
 )
-def test_a_log_failure_fail_stops_the_writer_and_recovers(tmp_path: Path, call, partly) -> None:
+def test_a_log_failure_fail_stops_the_writer_and_recovers(
+    tmp_path: Path, call: str, partly: bool
+) -> None:
     # Fail-stop is the Writer's, not the store's (writer.py): the store
     # raises and would take the next batch, e.g. after a refused write,
     # where nothing is wrong with the file, or after a failed sync of the
@@ -539,25 +543,25 @@ class _Traced(CachingOps):
         self.on[len(self.calls)] = os.path.relpath(os.fspath(path), self.root)
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path, flags: int, mode: int = 0o644) -> int:
         fd = super().open(path, flags, mode)
         self._fd_paths[fd] = os.fspath(path)
         self._note(path)
         return fd
 
     @override
-    def write(self, fd, data):
+    def write(self, fd: int, data: bytes) -> int:
         wrote = super().write(fd, data)
         self._note(self._fd_paths[fd])
         return wrote
 
     @override
-    def unlink(self, path) -> None:
+    def unlink(self, path: str | PathLike[str]) -> None:
         super().unlink(path)
         self._note(path)
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | PathLike[str]) -> None:
         super().sync_directory(path)
         self._note(path)
 
@@ -642,7 +646,7 @@ def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[Journal, Path]:
     return journal, root
 
 
-def _copy(root, to):
+def _copy(root: Path, to: Path) -> Path:
     shutil.copytree(root, to)
     return to
 
@@ -771,7 +775,9 @@ def _deciding_store(m: DiskMedium, checks: list[Any] | None = None) -> TimeSerie
         raise
 
 
-def _deciding_scenario(journal: list[int], upto: int = len(_DECIDING_OPS)):
+def _deciding_scenario(
+    journal: list[int], upto: int = len(_DECIDING_OPS)
+) -> Callable[[CachingOps], None]:
     """The ops up to `upto`; `journal` counts those that returned."""
     from tests.stores import compact_inline
 
@@ -1015,7 +1021,7 @@ _SWEEP_VALUES = [0.95, 0.6, 0.7, 0.2, 0.97, 0.1, 0.1, 0.8, 0.95, 0.3]
 _SWEEP_SEGMENT_SIZE = 600
 
 
-def _sweep_history(root, ops: FileOps) -> None:
+def _sweep_history(root: Path, ops: FileOps) -> None:
     """Two runs of the store (a restart between), each appending _SWEEP_VALUES
     one by one and dropping b once, the notifier up. Raises what the store
     raises, and makes no call after it: fail-stop is the Writer's, which
@@ -1107,7 +1113,7 @@ def test_a_failed_sync_anywhere_in_a_deciding_history_raises_and_recovers(tmp_pa
 # --- the model itself: CachingOps keeps only what a power cut keeps -------------
 
 
-def _tree(root) -> dict[str, bytes | None]:
+def _tree(root: Path) -> dict[str, bytes | None]:
     found: dict[str, bytes | None] = {}
     for parent, dirs, files in os.walk(root):
         for d in dirs:

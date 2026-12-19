@@ -164,7 +164,9 @@ def test_a_million_points_decimate_to_four_per_column_keeping_min_and_max() -> N
     st.integers(1, 40),
     st.integers(1, 1_000),
 )
-def test_decimation_keeps_extremes_order_and_at_most_four_per_column(values, columns, step) -> None:
+def test_decimation_keeps_extremes_order_and_at_most_four_per_column(
+    values: list[float], columns: int, step: int
+) -> None:
     points = [(i * step, v) for i, v in enumerate(values)]
     kept = decimate(points, columns)
     assert len(kept) <= 4 * columns
@@ -304,7 +306,7 @@ def test_every_hatched_state_has_its_pattern() -> None:
 
 @settings(deadline=None)
 @given(st.text(min_size=1))
-def test_any_text_in_a_chart_stays_text(text) -> None:
+def test_any_text_in_a_chart_stays_text(text: str) -> None:
     """Labels, a note and titles of any text: the chart's structure is the same
     as with plain text, and the text comes back whole, decoded."""
     hostile = chart_svg(

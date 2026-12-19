@@ -59,7 +59,10 @@ from gregoreo.facts.infrastructure.tenant_log import (
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store, open_tenant_store
+from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.delivery import Notifier
+from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
@@ -745,7 +748,7 @@ def _value(host: int, t: int) -> float:
 _HOT_DEBOUNCES: tuple[Debounce, Debounce] = (Duration(_SCRAPE * 2), Duration(_SCRAPE))
 
 
-def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES):
+def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES) -> Check:
     debounce, resolve_debounce = debounces
     return Check(
         "hot",
@@ -757,7 +760,7 @@ def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES):
     )
 
 
-def _flap():
+def _flap() -> Check:
     # The check added mid-run: it warms up from the hot tail, with every
     # older segment compacted.
     return Check("flap", CPU, 115.0, debounce=Samples(2), independent_by=["host"])
@@ -855,7 +858,7 @@ class TimeLapse:
         if oracle is not None:
             self._against_full_read(subject, *oracle)
         twin = open_keeping_store(
-            self.media[1], self._config(), self.notifiers[1], self.clock, subject._log.log_id
+            self.media[1], self._config(), self.notifiers[1], self.clock, subject.log_id
         )
         self.stores = [subject, twin]
         # A start never rolls, even when the facts after the last roll filled
@@ -866,11 +869,11 @@ class TimeLapse:
         self._noted()
         assert last is None or max(self.seen) == last
 
-    def _against_full_read(self, subject, medium: MemoryMedium, notifier) -> None:
+    def _against_full_read(
+        self, subject: TimeSeriesStore, medium: MemoryMedium, notifier: Notifier
+    ) -> None:
         """The local start `subject` answers as a full-read start of the same log."""
-        full = open_full_read_store(
-            medium, self._config(), notifier, self.clock, subject._log.log_id
-        )
+        full = open_full_read_store(medium, self._config(), notifier, self.clock, subject.log_id)
         try:
             # What _observed compares across a restart, and the last hourly
             # window (checkpoint), which falls anywhere within what
@@ -1010,7 +1013,7 @@ class TimeLapse:
 
     # What is observable --------------------------------------------------------------
 
-    def _observed(self, store) -> tuple[Any, ...]:
+    def _observed(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         window = (self.clock() - self.ttl // 2, self.clock() - self.ttl // 4)
         return (
             [snap._plain(n) for n in store.pending],
@@ -1020,13 +1023,16 @@ class TimeLapse:
             # (live equals restart, ADR 0029). Before it, a sample past the TTL in an idle tenant
             # and one in a segment a disk limit deleted were filtered here.
             store.latest({}),
-            [(s.start, s.end, s.newest_timestamp, s.compacted) for s in store._log.segments()],
+            [
+                (s.start, s.end, s.newest_timestamp, s.compacted)
+                for s in tenant_log(store).segments()
+            ],
             self._scanned(store, *window),
             self._plain(store.read_series({}, *window)),
         )
 
     @staticmethod
-    def _plain(rows) -> list[tuple[Any, ...]]:
+    def _plain(rows: list[tuple[SeriesId, Labels, Sample]]) -> list[tuple[Any, ...]]:
         # Comparable with ==: the values here are never NaN (_value).
         return [(sid, labels, s.timestamp, s.value) for sid, labels, s in rows]
 
@@ -1037,7 +1043,7 @@ class TimeLapse:
         between the twins whole (checkpoint)."""
         return sorted((_key(labels.pairs), t, v) for _, labels, t, v in rows)
 
-    def _scanned(self, store, a: int, b: int) -> list[tuple[Any, ...]]:
+    def _scanned(self, store: TimeSeriesStore, a: int, b: int) -> list[tuple[Any, ...]]:
         """The same window read by scanning the log's events (`read`): what
         `read_series` is held to beside the model, through the log's other
         read path (a `.col` expanded whole, not read through its index).
@@ -1224,7 +1230,7 @@ class TimeLapse:
         self.held_checked += 1
 
 
-def _answered(result) -> tuple[Any, ...]:
+def _answered(result: BatchResult) -> tuple[Any, ...]:
     """A batch's answer, comparable across stores: what was refused (as what), the
     duplicates, and how many were written."""
     return (

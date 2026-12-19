@@ -65,6 +65,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import STATE_CODE
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.events import RetentionForced
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_codec import (
     CHUNK,
@@ -367,7 +368,7 @@ def _uncrashed() -> list[Any]:
         return list(s.audit())
 
 
-def _config_in_force(m: MemoryMedium):
+def _config_in_force(m: MemoryMedium) -> Callable[[], list[Check]]:
     """The checks the log's last ConfigApplied names, so a restart writes none."""
     log = TenantLog(m, 200)
     try:
@@ -739,7 +740,24 @@ def _append_audit(m: MemoryMedium, *payloads: bytes, rtype: int = RecordType.AUD
         f.append(rtype, payload)
 
 
-def _last_entry(m: MemoryMedium):
+def _last_entry(
+    m: MemoryMedium,
+) -> (
+    TransitionEntry
+    | PhaseEntry
+    | CheckRemovedEntry
+    | ConfigEntry
+    | OperatorDropEntry
+    | TTLDropEntry
+    | RetentionEntry
+    | SegmentCompactedEntry
+    | DeliveredEntry
+    | HALeaderEntry
+    | HAConfigEntry
+    | CheckQuarantinedEntry
+    | DeliveryFailingEntry
+    | DeliveryRestoredEntry
+):
     """The last entry of the audit's last write."""
     return decode_write(_audit_records(m)[-1][2][1:])[-1]
 
@@ -784,7 +802,7 @@ def test_a_second_fact_at_one_lsn_is_refused() -> None:
     snap._refuses(m, "out of order", checks=[_hot()])
 
 
-def _forced():
+def _forced() -> RetentionForced:
     from gregoreo.facts.domain import RetentionForced
 
     return RetentionForced(0, 1, "max_disk_bytes", 0)
@@ -1121,7 +1139,7 @@ def _patched(at: int, value: int) -> bytes:
         (99, b"x", "unknown audit kind"),
     ],
 )
-def test_a_damaged_entry_body_is_corruption(kind, body, match) -> None:
+def test_a_damaged_entry_body_is_corruption(kind, body, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
@@ -1201,7 +1219,7 @@ def test_ha_facts_are_audited_and_read_on_their_own(event, entry) -> None:
         (AuditKind.HA_CONFIG_APPLIED, struct.pack("<qB", 0, 0) + b"x", "trailing bytes"),
     ],
 )
-def test_a_damaged_ha_entry_is_corruption(kind, body, match) -> None:
+def test_a_damaged_ha_entry_is_corruption(kind, body, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
@@ -1346,7 +1364,7 @@ def test_a_quarantine_audit_entry_keeps_its_cause_nan_bit_for_bit() -> None:
         (AuditKind.DELIVERY_RESTORED, b"\x00" * 9, "trailing bytes in delivery restored"),
     ],
 )
-def test_a_damaged_problem_entry_is_corruption(kind, body, match) -> None:
+def test_a_damaged_problem_entry_is_corruption(kind, body, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
@@ -1712,7 +1730,7 @@ OK_PHASE, PENDING_PHASE, FIRING_PHASE = (
 )
 
 
-def _sampled_phase(lsn: int, frm, to, value: float):
+def _sampled_phase(lsn: int, frm: SeriesPhase, to: SeriesPhase, value: float) -> PhaseEntry:
     """A sample's edge of series WEB of cpu@v1 at `lsn`, time `lsn * 10`; the
     window the table asks for: opened, or no wait (that sample alone)."""
     from gregoreo.facts.domain.audit import PhaseEntry

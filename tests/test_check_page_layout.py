@@ -18,6 +18,7 @@ here: 60 series that fired and resolved, then 7 that fire and stay open.
 import json
 import threading
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -149,7 +150,7 @@ def test_the_harness_refuses_a_page_without_main(tmp_path_factory: pytest.TempPa
     assert "no <main> on" in done.stderr and "/api/shard" in done.stderr, done.stderr
 
 
-def _long_episodes(data) -> None:
+def _long_episodes(data: Path) -> None:
     """3 series, each firing and resolving 17 times: 3 series rows, 50
     episode rows of two lines (a page of them, and one more on the next)."""
     script = []
@@ -160,7 +161,7 @@ def _long_episodes(data) -> None:
     build(data, sorted(script, key=lambda step: step[1]))
 
 
-def _long_series(data) -> None:
+def _long_series(data: Path) -> None:
     """60 quiet series and one that fires: 60 series rows, one episode."""
     script = [(f"q{i:03}", 1_000 * (i + 1), 0.1) for i in range(60)]
     build(data, [*script, ("q000", 100_000, 0.95)])
@@ -187,7 +188,7 @@ def test_a_check_pages_sections_stack_one_gap_apart_however_long_its_lists(
     assert not found, "\n".join(map(str, found))
 
 
-def _all_resolved(data) -> None:
+def _all_resolved(data: Path) -> None:
     """One series that fires and resolves: no open alert, no problem."""
     build(data, [("r", 1_000, 0.95), ("r", 3_000, 0.1)])
 

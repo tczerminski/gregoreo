@@ -14,7 +14,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
@@ -482,7 +482,7 @@ class StubRuntime:
     def host(self) -> str:
         return "localhost"
 
-    def start(self, image, exposed, files, command=None):
+    def start(self, image, exposed, files, command=None) -> StubRuntime:
         self.started.append((image, exposed, command))
         return self
 
@@ -502,7 +502,7 @@ class FakeTime:
     def __init__(self) -> None:
         self.now = 0.0
 
-    def clock(self):
+    def clock(self) -> float:
         return self.now
 
     def sleep(self, seconds) -> None:
@@ -510,10 +510,10 @@ class FakeTime:
 
 
 @pytest.fixture
-def stub():
-    made = []
+def stub() -> Iterator[Callable[..., StubVictoriaMetrics]]:
+    made: list[StubVictoriaMetrics] = []
 
-    def make(**kwargs):
+    def make(**kwargs: Any) -> StubVictoriaMetrics:
         made.append(StubVictoriaMetrics(**kwargs))
         return made[-1]
 
@@ -522,14 +522,16 @@ def stub():
         s.close()
 
 
-def run_vm(corpus, stub, **kwargs):
+def run_vm(corpus, stub, **kwargs) -> tuple[VmRow, StubRuntime]:
     runtime = StubRuntime(stub)
     time_ = FakeTime()
     row = measure_vm(corpus, runtime=runtime, clock=time_.clock, sleep=time_.sleep, **kwargs)
     return row, runtime
 
 
-def test_measure_vm_sends_everything_flushes_then_merges_then_reads(stub) -> None:
+def test_measure_vm_sends_everything_flushes_then_merges_then_reads(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     s = stub(sizes=[100, 300, 300])
     corpus = synthetic(3, 20)
     row, runtime = run_vm(corpus, s)
@@ -537,12 +539,13 @@ def test_measure_vm_sends_everything_flushes_then_merges_then_reads(stub) -> Non
     # Read back after the size was read: every sample, bit for bit; the
     # synthetic series end in a stale marker, which the export writes as null.
     back = row.read_back
+    assert back is not None
     assert (back.compared, back.values_differ, back.missing, back.extra) == (60, 0, 0, 0)
     assert back.nan_payloads_unchecked == 3 and back.seconds >= 0
     assert runtime.removed
     image, exposed, command = runtime.started[0]
     assert image == VICTORIA_METRICS_IMAGE and exposed == 8428
-    assert "-retentionPeriod=100y" in command
+    assert command is not None and "-retentionPeriod=100y" in command
     assert s.headers["X-Prometheus-Remote-Write-Version"] == "0.1.0"
     # Every write, then the flush, then the merge, with scrapes between.
     names = [c for c in s.calls if c != "/metrics"]
@@ -561,19 +564,25 @@ def test_measure_vm_sends_everything_flushes_then_merges_then_reads(stub) -> Non
     assert s.calls.index("/internal/force_flush") < s.calls.index("/internal/force_merge")
 
 
-def test_measure_vm_reports_fewer_rows_than_sent_and_does_not_fail(stub) -> None:
+def test_measure_vm_reports_fewer_rows_than_sent_and_does_not_fail(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     row, _ = run_vm(synthetic(3, 20), stub(drop=3))
     assert (row.samples_sent, row.rows) == (60, 57)
     assert row.b_per_sample == row.storage_bytes / 60
 
 
-def test_measure_vm_waits_until_the_size_stops_changing(stub) -> None:
+def test_measure_vm_waits_until_the_size_stops_changing(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     s = stub(sizes=[100, 200, 300, 400, 500])
     row, _ = run_vm(synthetic(2, 5), s)
     assert row.storage_bytes == 500
 
 
-def test_measure_vm_takes_the_size_after_a_merge_that_kept_it_flat(stub) -> None:
+def test_measure_vm_takes_the_size_after_a_merge_that_kept_it_flat(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     # force_merge returns at once and the merge writes to a temporary part:
     # the size stays at 300 for 15 s (30 polls) while a merge is active, then
     # drops to 100 when it ends. A wait on a flat size alone returns 300.
@@ -582,7 +591,9 @@ def test_measure_vm_takes_the_size_after_a_merge_that_kept_it_flat(stub) -> None
     assert row.storage_bytes == 100
 
 
-def test_measure_vm_with_nothing_to_merge_takes_the_size_after_the_grace(stub) -> None:
+def test_measure_vm_with_nothing_to_merge_takes_the_size_after_the_grace(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     # No merge ever shows (the counter does not rise, none runs): after the
     # grace the size is taken as final.
     s = stub(sizes=[300], merges=False)
@@ -590,7 +601,7 @@ def test_measure_vm_with_nothing_to_merge_takes_the_size_after_the_grace(stub) -
     assert row.storage_bytes == 300
 
 
-def test_measure_vm_records_the_merge_it_saw(stub) -> None:
+def test_measure_vm_records_the_merge_it_saw(stub: Callable[..., StubVictoriaMetrics]) -> None:
     # Evidence that the size is a merged one: the counter before and after
     # force_merge, which condition ended the wait, and the parts left.
     row, _ = run_vm(synthetic(2, 5), stub())
@@ -598,27 +609,35 @@ def test_measure_vm_records_the_merge_it_saw(stub) -> None:
     assert row.parts == {"indexdb/file": 1, "storage/small": 1}
 
 
-def test_measure_vm_records_a_wait_that_ended_on_the_grace_with_no_merge(stub) -> None:
+def test_measure_vm_records_a_wait_that_ended_on_the_grace_with_no_merge(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     row, _ = run_vm(synthetic(2, 5), stub(merges=False))
     assert (row.merges_before, row.merges_after) == (0, 0)
     assert row.merge_wait_ended == "grace with none"
     assert row.parts == {"indexdb/file": 1, "storage/small": 3}
 
 
-def test_measure_vm_times_out_with_the_last_metrics_attached(stub) -> None:
+def test_measure_vm_times_out_with_the_last_metrics_attached(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     # A size that never settles (it grows on every scrape).
     s = stub(sizes=list(range(1, 1000)))
     with pytest.raises(TimeoutError, match=r"vm_data_size_bytes\{type=\"storage/small\"\} \d+"):
         run_vm(synthetic(2, 5), s)
 
 
-def test_measure_vm_times_out_when_a_merge_never_ends(stub) -> None:
+def test_measure_vm_times_out_when_a_merge_never_ends(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     s = stub(sizes=[300], actives=[1])
     with pytest.raises(TimeoutError, match=r"(?s)the merge did not settle.*vm_active_merges"):
         run_vm(synthetic(2, 5), s)
 
 
-def test_measure_vm_refuses_an_empty_corpus_before_starting_a_container(stub) -> None:
+def test_measure_vm_refuses_an_empty_corpus_before_starting_a_container(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     s = stub()
     runtime = StubRuntime(s)
     with pytest.raises(ValueError, match="no samples"):
@@ -626,7 +645,9 @@ def test_measure_vm_refuses_an_empty_corpus_before_starting_a_container(stub) ->
     assert runtime.started == []
 
 
-def test_measure_vm_carries_the_last_metrics_when_a_scrape_fails_in_a_wait(stub) -> None:
+def test_measure_vm_carries_the_last_metrics_when_a_scrape_fails_in_a_wait(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     # The first scrapes work (the flush wait), later ones answer 500.
     s = stub(fail_scrape_after=2)
     with pytest.raises(OSError, match=r"500.*last /metrics:\nvm_rows") as error:
@@ -634,7 +655,9 @@ def test_measure_vm_carries_the_last_metrics_when_a_scrape_fails_in_a_wait(stub)
     assert not isinstance(error.value, TimeoutError)
 
 
-def test_measure_vm_says_so_when_a_write_fails_before_any_metrics_were_read(stub) -> None:
+def test_measure_vm_says_so_when_a_write_fails_before_any_metrics_were_read(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     s = stub(fail_write=True)
     runtime = StubRuntime(s)
     time_ = FakeTime()
@@ -643,7 +666,9 @@ def test_measure_vm_says_so_when_a_write_fails_before_any_metrics_were_read(stub
     assert runtime.removed
 
 
-def test_measure_vm_removes_its_container_when_a_write_is_refused(stub) -> None:
+def test_measure_vm_removes_its_container_when_a_write_is_refused(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     s = stub()
     runtime = StubRuntime(s)
     time_ = FakeTime()
@@ -653,11 +678,14 @@ def test_measure_vm_removes_its_container_when_a_write_is_refused(stub) -> None:
     assert runtime.removed
 
 
-def test_measure_vm_reports_values_the_export_gives_back_rounded(stub) -> None:
+def test_measure_vm_reports_values_the_export_gives_back_rounded(
+    stub: Callable[..., StubVictoriaMetrics],
+) -> None:
     s = stub(exported=lambda v: v if math.isnan(v) or v == int(v) else float(f"{v:.1f}"))
     corpus = synthetic(3, 20)  # gauges of quarters: 0.25 and 0.75 come back changed
     row, _ = run_vm(corpus, s)
     back = row.read_back
+    assert back is not None
     assert back.compared == 60 and back.values_differ > 0
     assert set(back.by_metric) <= {"m00", "m02"}  # the gauges; the counter is integral
     assert sum(back.by_metric.values()) == back.values_differ
@@ -668,11 +696,11 @@ def test_measure_vm_reports_values_the_export_gives_back_rounded(stub) -> None:
     ]
 
 
-def corpus_of(*series):
+def corpus_of(*series) -> Corpus:
     return Corpus({}, tuple(sorted(series, key=lambda s: s.labels)))
 
 
-def lines(*objects):
+def lines(*objects) -> Generator[bytes]:
     return iter(json.dumps(o).encode() + b"\n" for o in objects)
 
 
@@ -856,7 +884,7 @@ def test_read_back_counts_a_timestamp_the_export_repeats() -> None:
 
 
 @pytest.mark.parametrize("raw", ["1.5", True, [1]])
-def test_read_back_refuses_a_value_that_is_not_a_number(raw) -> None:
+def test_read_back_refuses_a_value_that_is_not_a_number(raw: bool | list[int] | str) -> None:
     a = CorpusSeries(labels("a", job="node"), (1,), (bits_of(1.5),))
     with pytest.raises(ValueError, match="not a number"):
         read_back(
@@ -870,14 +898,14 @@ def test_read_back_refuses_a_value_that_is_not_a_number(raw) -> None:
 NAN = 0x7FF8000000000000  # a plain quiet NaN, not Prometheus' stale marker
 
 
-def written(tmp_path: Path, corpus):
+def written(tmp_path: Path, corpus: Corpus) -> Path:
     path = tmp_path / "c.jsonl.zst"
     write_corpus(path, corpus)
     return path
 
 
 @pytest.fixture
-def stubbed(monkeypatch: pytest.MonkeyPatch):
+def stubbed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """`compare` with both measurements replaced; `seen` records what each was given."""
     seen: dict[str, list[Any]] = {"gregoreo": [], "vm": []}
 
@@ -895,7 +923,7 @@ def stubbed(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_compare_gives_both_sides_one_hour_floored_now_and_records_it(
-    tmp_path: Path, stubbed
+    tmp_path: Path, stubbed: dict[str, list[Any]]
 ) -> None:
     path = written(tmp_path, synthetic(3, 10))
     result = compare(path, (26, 64), work=tmp_path / "w")
@@ -910,19 +938,25 @@ def test_compare_gives_both_sides_one_hour_floored_now_and_records_it(
     assert result["now"] == datetime.fromtimestamp(now_ms / 1000, UTC).isoformat()
 
 
-def test_compare_gives_each_target_its_own_work_directory(tmp_path: Path, stubbed) -> None:
+def test_compare_gives_each_target_its_own_work_directory(
+    tmp_path: Path, stubbed: dict[str, list[Any]]
+) -> None:
     compare(written(tmp_path, synthetic(3, 10)), (26, 64), work=tmp_path / "w")
     works = [w for _, w, _ in stubbed["gregoreo"]]
     assert len(set(works)) == 2 and all(w.parent == tmp_path / "w" for w in works)
 
 
-def test_compare_without_a_work_directory_makes_a_temporary_one(tmp_path: Path, stubbed) -> None:
+def test_compare_without_a_work_directory_makes_a_temporary_one(
+    tmp_path: Path, stubbed: dict[str, list[Any]]
+) -> None:
     compare(written(tmp_path, synthetic(3, 10)), (26,))
     ((_, work, _),) = stubbed["gregoreo"]
     assert not work.exists()  # removed again: the caller kept no handle on it
 
 
-def test_compare_describes_the_corpus_and_both_sides(tmp_path: Path, stubbed) -> None:
+def test_compare_describes_the_corpus_and_both_sides(
+    tmp_path: Path, stubbed: dict[str, list[Any]]
+) -> None:
     corpus = synthetic(3, 10)
     result = compare(written(tmp_path, corpus), (26, 64), work=tmp_path / "w")
     assert result["corpus"]["file"] == "c.jsonl.zst"
@@ -942,7 +976,9 @@ def test_compare_describes_the_corpus_and_both_sides(tmp_path: Path, stubbed) ->
     json.dumps(result)  # the CLI writes it as JSON
 
 
-def test_compare_counts_nans_apart_from_stale_markers(tmp_path: Path, stubbed) -> None:
+def test_compare_counts_nans_apart_from_stale_markers(
+    tmp_path: Path, stubbed: dict[str, list[Any]]
+) -> None:
     base = synthetic(1, 4)
     series = base.series[0]
     bits = (series.bits[0], NAN, series.bits[2], STALE)
@@ -951,13 +987,15 @@ def test_compare_counts_nans_apart_from_stale_markers(tmp_path: Path, stubbed) -
     assert (result["corpus"]["nans"], result["corpus"]["stale_markers"]) == (1, 1)
 
 
-def test_compare_refuses_a_target_below_one_before_measuring(tmp_path: Path, stubbed) -> None:
+def test_compare_refuses_a_target_below_one_before_measuring(
+    tmp_path: Path, stubbed: dict[str, list[Any]]
+) -> None:
     with pytest.raises(ValueError, match="at least 1"):
         compare(written(tmp_path, synthetic(3, 10)), (26, 0), work=tmp_path / "w")
     assert stubbed == {"gregoreo": [], "vm": []}
 
 
-def result_for_render(**corpus_changes):
+def result_for_render(**corpus_changes: object) -> dict[str, Any]:
     corpus = {
         "file": "node-15s.jsonl.zst",
         "digest": "ab" * 32,
@@ -1094,7 +1132,7 @@ def test_render_of_a_corpus_with_no_vm_rows_difference_says_all_rows_stored() ->
 
 
 def test_the_cli_writes_corpus_md_and_json_in_a_timestamped_directory(
-    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, stubbed: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import bench.__main__ as cli
     import bench.corpus_compare as cc
@@ -1113,7 +1151,7 @@ def test_the_cli_writes_corpus_md_and_json_in_a_timestamped_directory(
 
 
 def test_the_cli_sweeps_the_default_targets_when_none_is_given(
-    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, stubbed: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import bench.__main__ as cli
     import bench.corpus_compare as cc
@@ -1126,7 +1164,7 @@ def test_the_cli_sweeps_the_default_targets_when_none_is_given(
     assert [t for t, _, _ in stubbed["gregoreo"]] == [26, 64, 512, 4096]
 
 
-def at(monkeypatch: pytest.MonkeyPatch, iso) -> None:
+def at(monkeypatch: pytest.MonkeyPatch, iso: str) -> None:
     moment = datetime.fromisoformat(iso).timestamp()
     monkeypatch.setattr(time, "time", lambda: moment)
 
@@ -1141,13 +1179,15 @@ def at(monkeypatch: pytest.MonkeyPatch, iso) -> None:
         ("2026-12-31T23:59:59.999+00:00", "2026-12-31T23:00:00+00:00"),
     ],
 )
-def test_the_hour_floor_at_its_boundaries(monkeypatch: pytest.MonkeyPatch, iso, floor) -> None:
+def test_the_hour_floor_at_its_boundaries(
+    monkeypatch: pytest.MonkeyPatch, iso: str, floor: str
+) -> None:
     at(monkeypatch, iso)
     assert _wall_clock_hour_ms() == int(datetime.fromisoformat(floor).timestamp() * 1000)
 
 
 def test_compare_records_where_the_window_really_ends_near_a_month_start(
-    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, stubbed: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     at(monkeypatch, "2026-12-01T05:30:00+00:00")  # floor 05:00; a 16 h corpus would cross
     result = compare(written(tmp_path, synthetic(3, 4000)), (26,), work=tmp_path / "w")
@@ -1157,7 +1197,7 @@ def test_compare_records_where_the_window_really_ends_near_a_month_start(
 
 
 def test_compare_ends_a_minute_before_now_away_from_a_month_start(
-    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, stubbed: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     at(monkeypatch, "2026-12-12T21:30:00+00:00")
     result = compare(written(tmp_path, synthetic(3, 10)), (26,), work=tmp_path / "w")
@@ -1301,7 +1341,9 @@ def test_load_refuses_bad_inputs_with_the_exception_types_the_cli_catches(tmp_pa
         load(written(tmp_path, long), (26,))
 
 
-def run_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], *argv):
+def run_cli(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], *argv
+) -> tuple[str | int | None, str]:
     import bench.__main__ as cli
 
     monkeypatch.setattr(sys, "argv", ["bench", "corpus", "compare", *map(str, argv)])
@@ -1311,7 +1353,10 @@ def run_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 
 
 def test_the_cli_refuses_a_target_below_one_in_one_line(
-    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    stubbed: dict[str, list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     path = written(tmp_path, synthetic(3, 10))
     code, err = run_cli(monkeypatch, capsys, path, "--target", 0)
@@ -1320,7 +1365,10 @@ def test_the_cli_refuses_a_target_below_one_in_one_line(
 
 
 def test_the_cli_refuses_a_missing_file_in_one_line(
-    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    stubbed: dict[str, list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     code, err = run_cli(monkeypatch, capsys, tmp_path / "nope.jsonl.zst")
     assert code == 2 and "nope.jsonl.zst" in err and "No such file" in err
@@ -1328,7 +1376,10 @@ def test_the_cli_refuses_a_missing_file_in_one_line(
 
 
 def test_the_cli_refuses_a_garbage_file_in_one_line(
-    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    stubbed: dict[str, list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     garbage = tmp_path / "garbage.jsonl.zst"
     garbage.write_bytes(b"this is not zstd")

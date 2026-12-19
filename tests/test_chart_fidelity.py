@@ -32,7 +32,9 @@ LAYOUTS = ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT))
 SERIES = {"__name__": "temp", "host": "a"}
 
 
-def window(points, start, end, note=None, series=None):
+def window(
+    points, start: int, end: int, note: str | None = None, series: dict[str, str] | None = None
+):
     return {
         "series": SERIES if series is None else series,
         "start": start,
@@ -43,7 +45,7 @@ def window(points, start, end, note=None, series=None):
     }
 
 
-def drawn(svg: str):
+def drawn(svg: str) -> tuple[dict[int, float], dict[int, float]]:
     """The chart's vertices by time (their y) and its markers by time (their y)."""
     [chart] = [n for n in tree(svg).walk() if n.tag == "svg"][:1]
     vertices: dict[int, float] = {}
@@ -114,7 +116,7 @@ def structure(svg: str) -> list[tuple[str, tuple[str, ...]]]:
 )
 @example('"><x y="', "decision")
 @example("</svg><script>x</script>", "note")
-def test_hostile_text_in_any_argument_parses_as_the_same_elements(text, where) -> None:
+def test_hostile_text_in_any_argument_parses_as_the_same_elements(text, where: str) -> None:
     """Hostile text in one argument, against plain text of the same length
     there (so nothing is laid out differently): the same elements, with the
     same attribute names."""

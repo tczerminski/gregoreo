@@ -359,7 +359,7 @@ def test_the_control_for_the_damaged_drop_records_is_valid() -> None:
         (_drop_payload()[: 9 + 2 + 2], "truncated"),  # cut inside the count
     ],
 )
-def test_a_damaged_series_dropped_record_is_corruption(payload, match) -> None:
+def test_a_damaged_series_dropped_record_is_corruption(payload, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_series_dropped(payload)
     with pytest.raises(WALCorrupted):
@@ -449,7 +449,7 @@ def test_the_control_for_the_damaged_leader_changes_is_valid() -> None:
         (_change(leader=b"a"), "leader change not as we write them"),
     ],
 )
-def test_a_damaged_leader_change_is_corruption(payload, match) -> None:
+def test_a_damaged_leader_change_is_corruption(payload, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.EVENTS, payload))
     with pytest.raises(WALCorrupted):
@@ -511,7 +511,7 @@ def test_the_control_for_the_damaged_ha_configs_is_valid() -> None:
         (_ha_config(timeout=0), "HA config not as we write them: .*failover_timeout"),
     ],
 )
-def test_a_damaged_ha_config_record_is_corruption(payload, match) -> None:
+def test_a_damaged_ha_config_record_is_corruption(payload, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_ha_config_applied(payload)
     with pytest.raises(WALCorrupted):
@@ -609,7 +609,7 @@ class _NumberName(type):
 class _SlyName(type):
     @override
     @property
-    def __name__(cls):  # type: ignore[override]
+    def __name__(cls) -> _Sly:  # type: ignore[override]
         return _Sly("Sly\udcffError")
 
 
@@ -816,7 +816,7 @@ def test_delivery_failing_and_restored_are_laid_out_as_documented() -> None:
         (DeliveryFailing("c", "v", HUGE, 0, ERROR, 0), "exceeds a record"),
     ],
 )
-def test_a_problem_fact_that_cannot_be_written_is_refused(event, match) -> None:
+def test_a_problem_fact_that_cannot_be_written_is_refused(event, match: str) -> None:
     # ValueError before anything is written, as for every other fact.
     with pytest.raises(ValueError, match=match):
         pack_fact(event)
@@ -936,7 +936,7 @@ _TYPE_TOO_LONG = _str(b"E" * 129) + _str(b"m")
         (RecordType.DELIVERY_RESTORED, b"\x00" * 9, "trailing bytes in delivery restored"),
     ],
 )
-def test_a_damaged_problem_fact_is_corruption(rtype, payload, match) -> None:
+def test_a_damaged_problem_fact_is_corruption(rtype, payload, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, rtype, payload))
     with pytest.raises(WALCorrupted):
@@ -992,6 +992,6 @@ _COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST, 1))
         (struct.pack("<QQQ", 0, 5, 0) + _DIGEST, "0 bytes"),
     ],
 )
-def test_a_damaged_segment_compacted_record_is_corruption(payload, match) -> None:
+def test_a_damaged_segment_compacted_record_is_corruption(payload, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.SEGMENT_COMPACTED, payload))

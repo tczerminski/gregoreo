@@ -294,7 +294,7 @@ def gap(above: Node, below: Node, screen: int) -> float:
 # The pages.
 
 
-def _pages(board) -> dict[str, str]:  # noqa: F811
+def _pages(board: Board) -> dict[str, str]:  # noqa: F811
     return {
         "board": board.status_html,
         **{f"check {name}": html for name, (_, html) in board.checks.items()},

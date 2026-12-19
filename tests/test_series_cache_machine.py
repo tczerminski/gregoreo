@@ -81,7 +81,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         poll_in_retention=st.booleans(),
         mid=st.integers(350, 2_000),
     )
-    def start(self, disk_limit, poll_in_retention, mid) -> None:
+    def start(self, disk_limit: int | None, poll_in_retention: bool, mid: int) -> None:
         self.retention = Retention(ttl_ms=TTL, max_disk_bytes=disk_limit)
         self.poll_in_retention = poll_in_retention
         self.root = Path(tempfile.mkdtemp(prefix="series-cache-"))
@@ -135,7 +135,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         step=st.integers(1, 400),
         scrapes=st.integers(1, 6),
     )
-    def write(self, hosts, step, scrapes) -> None:
+    def write(self, hosts, step: int, scrapes: int) -> None:
         store = self._open()
         for _ in range(scrapes):
             self.clock.now += step
@@ -146,7 +146,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(steps=st.integers(5, 30), host=st.sampled_from(HOSTS))
-    def sleep(self, steps, host) -> None:
+    def sleep(self, steps: int, host) -> None:
         # Many scrapes while the live cache doesn't poll: the segment it
         # followed may be gone by the next poll, which folds again.
         store = self._open()
@@ -165,7 +165,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(all_of_them=st.booleans())
-    def compact(self, all_of_them) -> None:
+    def compact(self, all_of_them: bool) -> None:
         store = self._open()
         while compact_inline(store) is not None and all_of_them:
             pass
@@ -186,7 +186,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
 
     @precondition(lambda self: self.store is not None)
     @rule(garbage=st.binary(min_size=1, max_size=20), catalog=st.booleans())
-    def crash_with_a_torn_tail(self, garbage, catalog) -> None:
+    def crash_with_a_torn_tail(self, garbage: bytes, catalog: bool) -> None:
         # The writer stops mid-append: bytes of a record that never completed.
         # The next rule that writes restarts it, and its start cuts them.
         assert self.store is not None  # the precondition
@@ -202,7 +202,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             tail.write(b"\x00" + garbage)
 
     @rule(start=st.integers(-100, 40_000), width=st.integers(-3_000, 6_000), at=st.integers(0, 3))
-    def window(self, start, width, at) -> None:
+    def window(self, start: int, width: int, at: int) -> None:
         # Around now too, where the hot tail is.
         if at == 0:
             start = self.clock.now - width

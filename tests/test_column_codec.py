@@ -65,7 +65,7 @@ def test_a_value_too_large_for_the_common_exponent_is_kept_raw() -> None:
 
 
 @given(st.lists(_INT64, max_size=50))
-def test_timestamps_round_trip(timestamps) -> None:
+def test_timestamps_round_trip(timestamps: list[int]) -> None:
     assert decode_timestamps(encode_timestamps(timestamps), len(timestamps)) == timestamps
 
 

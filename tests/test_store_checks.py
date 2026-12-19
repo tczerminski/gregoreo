@@ -17,6 +17,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhase,
     SeriesState,
 )
+from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
@@ -260,7 +261,7 @@ class SeenCheck(Check):
         self.seen: list[int] = []
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         if isinstance(entry.event, SampleAppended):
             self.seen.append(entry.lsn)
         super().apply(entry)

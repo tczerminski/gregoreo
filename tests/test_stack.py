@@ -1,4 +1,5 @@
 import subprocess
+from collections.abc import Iterator, Sequence
 from email.message import Message
 from pathlib import Path
 from typing import Any, override
@@ -170,7 +171,7 @@ class _TreeTimes:
 class _TreeProc:
     """A psutil.Process stand-in: its CPU times, RSS and live descendants."""
 
-    def __init__(self, times, rss, children=()) -> None:
+    def __init__(self, times: _TreeTimes, rss: int, children: Sequence[_TreeProc] = ()) -> None:
         self.times, self.rss, self._children = times, rss, list(children)
 
     def cpu_times(self):
@@ -310,7 +311,7 @@ class _Meter:
 
 
 @pytest.fixture
-def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Recorder]:
     """Both runners wired to a _Recorder: no binaries, no processes, 10 ms scrapes."""
     import bench.stack as stack
 
@@ -350,7 +351,7 @@ def _decoded(request: tuple[str, Message, bytes]) -> http_ingest.Samples:
     return samples
 
 
-def test_stack_drives_both_through_api_v1_write(recorder, tmp_path: Path) -> None:
+def test_stack_drives_both_through_api_v1_write(recorder: _Recorder, tmp_path: Path) -> None:
     import bench.stack as stack
 
     workload = Workload.generate("mixed", 2500, 30, 7)  # more than one request's worth
@@ -388,7 +389,7 @@ def test_stack_drives_both_through_api_v1_write(recorder, tmp_path: Path) -> Non
     assert "--ha" not in node_args
 
 
-def test_ha_run_sends_two_replicas(recorder, tmp_path: Path) -> None:
+def test_ha_run_sends_two_replicas(recorder: _Recorder, tmp_path: Path) -> None:
     import bench.stack as stack
 
     workload = Workload.generate("mixed", 100, 30, 7)
@@ -416,7 +417,7 @@ def test_ha_run_sends_two_replicas(recorder, tmp_path: Path) -> None:
     assert "--ha" in node_args
 
 
-def test_text_protocol_still_available(recorder, tmp_path: Path) -> None:
+def test_text_protocol_still_available(recorder: _Recorder, tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 50, 30, 7)
     _run_both(tmp_path, workload, ticks=2, protocol="text")
 
@@ -428,7 +429,7 @@ def test_text_protocol_still_available(recorder, tmp_path: Path) -> None:
         assert lines[0].startswith('bench_value{instance="i0",job="j00",metric="m0",series="0"} ')
 
 
-def test_text_protocol_carries_the_replica_label_too(recorder, tmp_path: Path) -> None:
+def test_text_protocol_carries_the_replica_label_too(recorder: _Recorder, tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 5, 30, 7)
     _run_both(tmp_path, workload, ticks=1, protocol="text", ha=True)
 
@@ -438,7 +439,7 @@ def test_text_protocol_carries_the_replica_label_too(recorder, tmp_path: Path) -
     assert all(b.count('gregoreo_cluster="bench"') == 5 for b in bodies)
 
 
-def test_small_segments_and_ttl_reach_gregoreo_only(recorder, tmp_path: Path) -> None:
+def test_small_segments_and_ttl_reach_gregoreo_only(recorder: _Recorder, tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 5, 30, 7)
     _run_both(tmp_path, workload, ticks=1, segment_size=65536, ttl_ms=60_000)
 

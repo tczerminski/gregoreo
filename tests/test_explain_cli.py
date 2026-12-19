@@ -461,7 +461,7 @@ HOST_A = Labels.of({"host": "a"})
         ("host=žółw", {"host": "žółw"}),
     ],
 )
-def test_a_label_set_names_its_group(text, labels) -> None:
+def test_a_label_set_names_its_group(text: str, labels) -> None:
     expected = Labels.of(labels)
     assert parse_group(text) == (group_key(expected), expected)
 
@@ -484,7 +484,7 @@ def test_a_label_set_names_its_group(text, labels) -> None:
         ('host="a"}', "'host=\"a\"}' is not a label set"),
     ],
 )
-def test_a_malformed_label_set_is_refused_saying_why(text, reason) -> None:
+def test_a_malformed_label_set_is_refused_saying_why(text: str, reason: str) -> None:
     with pytest.raises(ValueError) as refused:
         parse_group(text)
     assert reason in str(refused.value)

@@ -875,7 +875,7 @@ def test_ratio() -> None:
     ("built_at", "read_at", "series"), [(16 << 10, None, 5_000), (None, 16 << 10, 20_000)]
 )
 def test_col_record_target_is_part_of_the_format(
-    monkeypatch: pytest.MonkeyPatch, built_at, read_at, series
+    monkeypatch: pytest.MonkeyPatch, built_at, read_at, series: int
 ) -> None:
     # COL_RECORD_TARGET is not a tuning knob: a stream is one zstd frame cut
     # every COL_RECORD_TARGET bytes, and `expand` holds a file to that one cut
@@ -1058,7 +1058,7 @@ def test_skim_says_what_expand_says(steps) -> None:
 
 @settings(deadline=None, max_examples=40)
 @given(_STEPS, st.integers(1, 3))
-def test_skim_says_what_expand_says_with_many_blocks_per_series(steps, block) -> None:
+def test_skim_says_what_expand_says_with_many_blocks_per_series(steps, block: int) -> None:
     # Blocks of 1 to 3 samples: every busy series in several blocks, so the
     # index names a series more than once (the FRAME's codes count each once).
     with pytest.MonkeyPatch.context() as patch:
@@ -1104,7 +1104,7 @@ def test_skim_decodes_no_block(monkeypatch: pytest.MonkeyPatch) -> None:
         ("version", "version 2"),
     ],
 )
-def test_skim_refuses_what_it_reads(how, says) -> None:
+def test_skim_refuses_what_it_reads(how: str, says: str) -> None:
     # The checks that need no block: the file's integrity (its records in
     # place, its physical hash), its layout, the index's order, RECORDS and
     # FRAME put back together at the segment's LSNs.
@@ -1448,7 +1448,7 @@ def _steps_with_decisions(draw) -> list[Any]:
 
 @settings(deadline=None, max_examples=examples(60))
 @given(_steps_with_decisions())
-def test_a_segment_with_decisions_expands_and_skims_as_its_records_say(steps) -> None:
+def test_a_segment_with_decisions_expands_and_skims_as_its_records_say(steps: list[Any]) -> None:
     records = _closed_segment(steps)
     col = _compacted(records)
     assert list(expand(col)) == records

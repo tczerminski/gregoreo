@@ -39,8 +39,10 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
@@ -71,12 +73,12 @@ class BuggyCheck(Check):
         self.seen = 0
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         self.seen += 1
         super().apply(entry)
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if sample.value == POISON:
             raise ZeroDivisionError("bug in buggy")
         return super().evaluate(current, sample)
@@ -225,7 +227,7 @@ def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(
             return super().evaluate(current, sample)
 
         @override
-        def drain(self):
+        def drain(self) -> list[AlertTransition]:
             if self.broken:
                 raise RuntimeError("drain broken as well")
             return super().drain()
@@ -450,7 +452,7 @@ class FailsOnConfig(Check):
         super().__init__("fails_on_config", CPU, threshold=0.9)
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         if isinstance(entry.event, ConfigApplied):
             raise RuntimeError("bug on a config")
         super().apply(entry)
@@ -532,12 +534,12 @@ class Flaky(Check):
         self.applied: list[int] = []
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         self.applied.append(entry.lsn)
         super().apply(entry)
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if Flaky.bad:
             raise MemoryError("out of memory")
         return super().evaluate(current, sample)
@@ -1269,7 +1271,7 @@ class Eager05(Check):
         super().__init__("hot", CPU, 0.9)
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if sample.value == 0.5:
             sample = dataclasses.replace(sample, value=1.0)
         return super().evaluate(current, sample)
@@ -1327,11 +1329,11 @@ class LiveAndRecovered(RuleBasedStateMachine):
         return [({**CPU, "host": f"h{i}"}, self.t, v) for i, v in enumerate(values)]
 
     @rule(values=_VALUES)
-    def append(self, values) -> None:
+    def append(self, values: list[float]) -> None:
         self.store.append_batch(self._batch(values))
 
     @rule(values=_VALUES)
-    def raise_in_apply(self, values) -> None:
+    def raise_in_apply(self, values: list[float]) -> None:
         with _bad_environment():
             self.store.append_batch(self._batch(values))
 
@@ -1348,7 +1350,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.store.deliver()
 
     @rule(host=st.integers(0, 1))
-    def drop(self, host) -> None:
+    def drop(self, host: int) -> None:
         last = self.store._durable_lsn
         self.store.drop_series({"host": f"h{host}"}, "gone")
         self.dropped_next.add(last)
@@ -1362,7 +1364,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.drop(0)
 
     @rule(config=st.integers(0, len(_MACHINE_CONFIGS) - 1))
-    def restart(self, config) -> None:
+    def restart(self, config: int) -> None:
         self.store.close()
         self.config = config
         self.medium = self.medium.crash()
@@ -1376,7 +1378,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
                     event("restart: a mismatch at a sample its series' drop follows")
 
     @rule(values=_VALUES, n=st.integers(1, 6), torn=st.booleans())
-    def crash_during_a_batch(self, values, n, torn) -> None:
+    def crash_during_a_batch(self, values: list[float], n: int, torn: bool) -> None:
         self.medium.fail_after(n, torn=torn)
         with contextlib.suppress(SimulatedCrash):
             self.store.append_batch(self._batch(values))

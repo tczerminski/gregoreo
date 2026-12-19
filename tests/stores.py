@@ -6,7 +6,7 @@ test's directory.
 """
 
 import os
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Sequence
 from typing import TypeIs, override
 
 from gregoreo.facts.domain import (
@@ -37,7 +37,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import _open
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.store import Quarantine
+from gregoreo.ingest.application.store import EventLog, Quarantine
 
 
 def open_disk_store(
@@ -164,7 +164,7 @@ def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:
         log.close()
 
 
-def events_from(log, lsn: int = 0) -> Generator[Recorded[DomainEvent]]:
+def events_from(log: EventLog, lsn: int = 0) -> Generator[Recorded[DomainEvent]]:
     """Every retained event at or after `lsn`, as the log replays its whole
     retained history (`replay(0)`): the catalog's definitions and drops of
     deleted segments, then every segment's events."""
@@ -273,7 +273,7 @@ class KeepingLog(TenantLog):
         self._col_sizes[start] = 0
 
     @override
-    def write_compaction(self, records) -> None:
+    def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
         c = self._open_compaction()
         if c.end is not None or any(t == RecordType.COL_END for t, _ in records[:-1]):
             raise ValueError(f"records after the end of segment {c.start}'s .col")

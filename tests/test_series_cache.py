@@ -79,7 +79,7 @@ def _same(cache: SeriesCache, data: Path, queries) -> None:
         assert _cached(cache, *query) == _oracle(data, *query), query
 
 
-def _follower(data: Path, ops: FileOps | None = None):
+def _follower(data: Path, ops: FileOps | None = None) -> tuple[DiskMedium, LogFollower]:
     medium = DiskMedium(data, base_of, ops=ops, read_only=True)
     return medium, LogFollower(medium)
 
@@ -91,7 +91,7 @@ def test_a_fresh_cache_answers_as_a_fresh_read(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         _fill(store, clock, range(0, 900, 10))
-        assert len(store._log.segments()) > 4
+        assert len(tenant_log(store).segments()) > 4
     with open_series_cache(data) as cache:
         _same(cache, data, [(A, 0, 1_000), (B, 100, 300), (A, 880, 900), (C, 0, 10)])
         assert _cached(cache, A, 0, 1_000)["points"][0] == (0, 0.0)
@@ -106,8 +106,8 @@ def test_the_cache_follows_rolls_compaction_and_retention(data: Path) -> None:
             cache.poll()
             now = clock.now
             _same(cache, data, [(A, 0, now + 1), (B, now - 500, now - 100), (A, now - 50, now)])
-        assert store._log.segments()[0].start > 0  # retention deleted some
-        assert any(s.compacted for s in store._log.segments())
+        assert tenant_log(store).segments()[0].start > 0  # retention deleted some
+        assert any(s.compacted for s in tenant_log(store).segments())
 
 
 def test_a_window_beyond_retention_says_so(data: Path) -> None:
@@ -138,7 +138,8 @@ def test_a_dropped_series_below_the_hot_tail_resolves_from_the_catalog(data: Pat
         first = store.append(A, 10, 1.0)
         store.drop_series({"host": "a"}, "gone")
         _fill(store, clock, range(100, 900, 10), hosts="b")
-        assert store._log.hot_tail_start() > first
+        assert first is not None
+        assert tenant_log(store).hot_tail_start() > first
     with open_series_cache(data) as cache:
         _same(cache, data, [(A, 0, 100, first), (A, 0, 100)])
         assert _cached(cache, A, 0, 100, first)["points"] == [(10, 1.0)]
@@ -196,8 +197,8 @@ def test_h_retained_out_then_catalog_compacted(data: Path) -> None:
 
         def until_roll() -> None:
             nonlocal t
-            active = store._log.segments()[-1].start
-            while store._log.segments()[-1].start == active:
+            active = tenant_log(store).segments()[-1].start
+            while tenant_log(store).segments()[-1].start == active:
                 _fill(store, clock, [t], hosts="b")
                 t += 10
                 cache.poll()
@@ -255,13 +256,13 @@ def test_series_cache_ignores_decisions(data: Path) -> None:
                 # After the batch: C's ID, above A's and B's, is then defined
                 # after theirs, as IDs only grow.
                 _fill(store, clock, [t])
-                list(store._log.append_encoded([TenantLog.encode(decided(t))]))
+                list(tenant_log(store).append_encoded([TenantLog.encode(decided(t))]))
                 written.append((t, t / 10))
             cache.poll()
             now = clock.now + 1
             _same(cache, data, [(C, 0, now), (A, 0, now), (C, now - 150, now - 20)])
             compact_inline(store)
-        assert any(s.compacted for s in store._log.segments())
+        assert any(s.compacted for s in tenant_log(store).segments())
         cache.poll()
         _same(cache, data, [(C, 0, 1_000), (A, 0, 1_000), (C, 120, 470)])
         assert _cached(cache, C, 0, 1_000)["points"] == written
@@ -292,7 +293,7 @@ def test_a_torn_tail_is_left_and_read_once_the_restart_cuts_it(data: Path) -> No
     clock = Clock()
     store = _ingest(data, clock, retention=False)
     _fill(store, clock, range(0, 300, 10))
-    active = data / store._log.segments()[-1].name
+    active = data / tenant_log(store).segments()[-1].name
     store.close()
     with open(active, "ab") as tail:
         tail.write(b"\x01\x02\x03")
@@ -325,7 +326,7 @@ def test_the_cache_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path
     with _ingest(data, clock) as store:
         _fill(store, clock, range(0, 3_000, 10))
         assert compact_inline(store) is not None
-        with open(data / store._log.segments()[-1].name, "ab") as tail:
+        with open(data / tenant_log(store).segments()[-1].name, "ab") as tail:
             tail.write(b"\x01\x02\x03")  # a torn tail, which a start would cut
         with pytest.raises(DirectoryLocked):
             DiskMedium(data, base_of)
@@ -352,7 +353,7 @@ class _Counting(FileOps):
         self.preads = 0
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
         self.preads += 1
         return super().pread(fd, n, offset)
 
@@ -492,7 +493,7 @@ def test_the_bytes_counted_are_the_bytes_held(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False, segment_size=200_000) as store:
         _fill(store, clock, range(0, 60_000, 10), hosts="abcdefgh")
-        assert len(store._log.segments()) >= 5
+        assert len(tenant_log(store).segments()) >= 5
     tracemalloc.start()
     try:
         before = tracemalloc.get_traced_memory()[0]
@@ -522,7 +523,7 @@ def _chart_preads(data: Path, history: int) -> tuple[int, tuple[int, int, int]]:
         _fill(store, clock, range(0, history, 10))
         while compact_inline(store) is not None:
             pass
-        compacted = sum(s.compacted for s in store._log.segments())
+        compacted = sum(s.compacted for s in tenant_log(store).segments())
     ops = _Counting()
     medium, follower = _follower(data, ops)
     with medium:

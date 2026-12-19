@@ -18,7 +18,7 @@ CPU = {"__name__": "cpu"}
 DAY_MS = 24 * 3600 * 1000
 
 
-def write(directory, relative, content) -> None:
+def write(directory: Path, relative: str, content: object) -> None:
     path = directory / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content if isinstance(content, str) else json.dumps(content))
@@ -97,7 +97,7 @@ def test_tenant_file_sets_the_future_margin(tmp_path: Path) -> None:
     ("text", "ms"),
     [("5ms", 5), ("2s", 2000), ("3m", 180_000), ("1h", 3_600_000), ("15d", 15 * DAY_MS)],
 )
-def test_durations_have_a_unit(tmp_path: Path, text, ms) -> None:
+def test_durations_have_a_unit(tmp_path: Path, text: str, ms: int) -> None:
     write(tmp_path, "tenant.json", {"retention": text})
     assert load_config(tmp_path).retention.ttl_ms == ms
 
@@ -171,7 +171,7 @@ def test_each_ha_key_has_its_own_default(tmp_path: Path) -> None:
         ([], r"tenant.json: 'ha' must be an object"),
     ],
 )
-def test_a_bad_ha_section_is_rejected(tmp_path: Path, ha, match) -> None:
+def test_a_bad_ha_section_is_rejected(tmp_path: Path, ha, match: str) -> None:
     write(tmp_path, "tenant.json", {"ha": ha})
     with pytest.raises(ValueError, match=match):
         load_config(tmp_path)
@@ -264,9 +264,10 @@ def test_transitions_and_deliveries_carry_the_version() -> None:
     assert [d.version for e in delivered for d in e.deliveries] == [check.version]
 
 
-def loaded(tmp_path: Path, **extra):
+def loaded(tmp_path: Path, **extra: object) -> Check:
     write(tmp_path, "checks/cpu.json", GOOD | extra)
     (check,) = load_config(tmp_path).checks
+    assert isinstance(check, Check)
     return check
 
 
@@ -279,7 +280,7 @@ def test_debounce_integer_is_a_count(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("text", "ms"), [("30s", 30_000), ("500ms", 500), ("5m", 300_000), ("1h", 3_600_000)]
 )
-def test_debounce_string_is_a_duration(tmp_path: Path, text, ms) -> None:
+def test_debounce_string_is_a_duration(tmp_path: Path, text: str, ms: int) -> None:
     check = loaded(tmp_path, debounce=text, resolve_debounce=text)
     assert check.debounce == Duration(ms) and check.resolve_debounce == Duration(ms)
 
@@ -338,7 +339,7 @@ def test_false_and_zero_point_zero_are_wrong_types_not_zero(
 @pytest.mark.parametrize(
     ("old", "new"), [("for_duration", "debounce"), ("resolve_for", "resolve_debounce")]
 )
-def test_old_keys_are_refused_with_their_replacement(tmp_path: Path, old, new) -> None:
+def test_old_keys_are_refused_with_their_replacement(tmp_path: Path, old: str, new: str) -> None:
     rejected(tmp_path, GOOD | {old: 30}, match=rf"cpu\.json.*{old}.*{new}")
     # The old keys held milliseconds: renamed by hand, 30000 would be samples.
     rejected(

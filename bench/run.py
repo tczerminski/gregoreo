@@ -5,7 +5,6 @@ import json
 import os
 import platform
 import subprocess
-import sys
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -150,11 +149,7 @@ def _git(*args: str) -> str:
 
 
 def cpu_model() -> str:
-    try:
-        if sys.platform == "darwin":
-            return subprocess.run(
-                ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True
-            ).stdout.strip()
+    try:  # Linux only (ADR 0052): /proc names the model
         with open("/proc/cpuinfo") as f:
             for line in f:
                 if line.startswith("model name"):

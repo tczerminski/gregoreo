@@ -51,7 +51,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from heapq import merge
@@ -1087,7 +1087,7 @@ def compare_corpus(
     }
 
 
-def _render_read_back(back: dict[str, Any] | None) -> list[str]:
+def _render_read_back(back: Mapping[str, Any] | None) -> list[str]:
     """The read-back section: what VictoriaMetrics gave back, against the corpus."""
     lines = ["## Read back from VictoriaMetrics", ""]
     if back is None:
@@ -1154,7 +1154,7 @@ def _render_read_back(back: dict[str, Any] | None) -> list[str]:
     return lines
 
 
-def _render_merge(vm: dict[str, Any]) -> str:
+def _render_merge(vm: Mapping[str, Any]) -> str:
     """One line: the evidence that VictoriaMetrics' size was read after a merge."""
     if "merge_wait_ended" not in vm:
         return "- VictoriaMetrics' merge: not recorded (a report from before it was)."
@@ -1166,7 +1166,7 @@ def _render_merge(vm: dict[str, Any]) -> str:
     )
 
 
-def render(result: dict[str, Any]) -> str:
+def render(result: Mapping[str, Any]) -> str:
     """The Markdown report: what was measured, the table, and what it does not say."""
     c, vm = result["corpus"], result["victoria_metrics"]
     interval = f"{c['interval_s']} s" if c["interval_s"] is not None else "unknown"
@@ -1252,7 +1252,7 @@ def render(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def write_report(result: dict[str, Any], results: Path | None = None) -> Path:
+def write_report(result: Mapping[str, Any], results: Path | None = None) -> Path:
     """Write CORPUS.md and corpus.json under `results/<UTC timestamp>/`; return that directory.
 
     Two runs can finish in the same second (the nightly test writes one

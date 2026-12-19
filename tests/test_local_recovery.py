@@ -17,7 +17,7 @@ import contextlib
 import dataclasses
 import functools
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
@@ -30,12 +30,13 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, 
 
 from gregoreo.facts.domain import Labels, Sample, SeriesDefined
 from gregoreo.facts.domain.checks import Check, Duration
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
-from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import MemoryMedium, MemoryRecordFile, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
@@ -96,7 +97,7 @@ def _store(
         raise
 
 
-def _resend(store: TimeSeriesStore, labels: dict[str, Any], t: int, value: float) -> str:
+def _resend(store: TimeSeriesStore, labels: Mapping[str, Any], t: int, value: float) -> str:
     """What the store would answer a resend, decided as append_batch decides it but
     not written: "new", "duplicate", or why it is refused."""
     try:
@@ -127,7 +128,7 @@ class Built:
     def log(self) -> TenantLog:
         return tenant_log(self.store)
 
-    def write(self, labels: dict[str, Any] = CPU) -> None:
+    def write(self, labels: Mapping[str, Any] = CPU) -> None:
         t = self.clock.now
         self.store.append_batch([({**labels, "host": h}, t, self.value) for h in "ab"])
         self.clock.now += 1
@@ -213,7 +214,7 @@ class _Spying(MemoryMedium):
         self.records: Counter[str] = Counter()
 
     @override
-    def open(self, name: str, base: int = 0):
+    def open(self, name: str, base: int = 0) -> MemoryRecordFile:
         file = super().open(name, base)
         for method in ("read", "recover"):
             real = getattr(file, method)
@@ -782,7 +783,7 @@ class Poisoned(Check):
         self.poison = poison
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if sample.value == self.poison:
             raise ZeroDivisionError("a bug in the check")
         return super().evaluate(current, sample)
@@ -853,9 +854,9 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         value=st.sampled_from(VALUES),
         resend=st.data(),
     )
-    def write(self, hosts, value, resend) -> None:
+    def write(self, hosts: list[str], value: float, resend: st.DataObject) -> None:
         extra = None
-        if self.history and resend.draw(st.booleans()):
+        if self.history and bool(resend.draw(st.booleans())):
             extra = resend.draw(st.sampled_from(self.history))
         self._append(hosts, value, extra)
 
@@ -871,7 +872,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         self.clock.now += 1
 
     @rule(value=st.sampled_from(VALUES))
-    def roll(self, value) -> None:
+    def roll(self, value: float) -> None:
         active = self.store._log.segments()[-1].start
         for _ in range(50):
             if self.store._log.segments()[-1].start != active:
@@ -880,7 +881,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
     @precondition(lambda self: self.job is None)
     @rule(inline=st.booleans(), slices=st.integers(1, 3))
-    def compact(self, inline, slices) -> None:
+    def compact(self, inline: bool, slices: int) -> None:
         start = self.store.compactable()
         if start is None:
             return
@@ -897,7 +898,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
     @precondition(lambda self: self.job is not None)
     @rule(commit=st.booleans())
-    def finish(self, commit) -> None:
+    def finish(self, commit: bool) -> None:
         assert self.job is not None  # the precondition
         start, records, written, physical = self.job
         self.job = None
@@ -909,25 +910,25 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
             self.store.compaction_abort(start)
 
     @rule(ms=st.sampled_from([TTL // 2, TTL, 2 * TTL]))
-    def advance_clock(self, ms) -> None:
+    def advance_clock(self, ms: int) -> None:
         self.clock.now += ms
 
     @rule(on=st.booleans())
-    def forced(self, on) -> None:
+    def forced(self, on: bool) -> None:
         self.limit = self.store._log.size() - 1 if on else None
         self._reopen()
 
     @rule(host=st.sampled_from(HOSTS))
-    def drop(self, host) -> None:
+    def drop(self, host: str) -> None:
         self.store.drop_series({"host": host}, "")
 
     @rule(checks=st.integers(0, len(CHECK_SETS) - 1))
-    def config(self, checks) -> None:
+    def config(self, checks: int) -> None:
         self.checks = checks
         self._reopen()
 
     @rule(poison=st.sampled_from(VALUES))
-    def quarantine(self, poison) -> None:
+    def quarantine(self, poison: float) -> None:
         self.poison = poison
         self._reopen()
 
@@ -936,7 +937,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         self._reopen()
 
     @rule(index=st.integers(0, 10**6))
-    def pick(self, index) -> None:
+    def pick(self, index: int) -> None:
         self.picked = index
 
     def _answers(self, store: TimeSeriesStore) -> tuple[Any, ...]:

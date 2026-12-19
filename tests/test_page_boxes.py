@@ -62,7 +62,8 @@ import shutil
 import signal
 import subprocess
 import threading
-from datetime import UTC, datetime
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timezone, tzinfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, override
@@ -72,6 +73,7 @@ import pytest
 
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply, respond
+from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import alert_href
 from tests.board_store import LONG, D, E, Pager, board_config, board_store, minute, patient, slow
 from tests.board_tools import tree
@@ -138,7 +140,7 @@ ZONES = (
 )
 
 
-def serve(live) -> HTTPServer:
+def serve(live: LiveShard) -> HTTPServer:
     """`respond`'s answers over HTTP on a free port; the live stream (which
     the pages open) is answered 204, so the browser lets it go."""
 
@@ -177,7 +179,7 @@ LONG_FIRING = 0.9876543210987654
 than 14em."""
 
 
-def vary(data: Path, written: dict[str, Any]) -> None:
+def vary(data: Path, written: Mapping[str, Any]) -> None:
     """The board, with rows whose texts differ in width: 400 days after its
     story host e reports once more (still OK), so every series that changed
     long ago is `400d 0h data` old and every open episode `firing 400d 0h
@@ -206,7 +208,7 @@ def vary(data: Path, written: dict[str, Any]) -> None:
 
 
 def hovered(
-    html: str, evidence: dict[str, Any], written: dict[str, list[tuple[int, float]]]
+    html: str, evidence: Mapping[str, Any], written: dict[str, list[tuple[int, float]]]
 ) -> list[int]:
     """The data times the readout is probed at on an alert page: its chart's
     first and last vertex (the left and right edges), its highest sample
@@ -225,7 +227,7 @@ def hovered(
     return sorted({times[0], times[-1], highest, *decided})
 
 
-def decisions(evidence: dict[str, Any]) -> dict[int, dict[str, Any]]:
+def decisions(evidence: Mapping[str, Any]) -> dict[int, dict[str, Any]]:
     """Each decision's transition fact, by the data time of its sample."""
     return {
         sample["timestamp"]: fact
@@ -336,7 +338,7 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def laid_out(run: dict[str, Any]) -> list[dict[str, Any]]:
+def laid_out(run: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Every page's measures at every width in every view."""
     measured: list[dict[str, Any]] = run["measured"]
     return measured
@@ -553,7 +555,7 @@ def test_an_open_alerts_name_is_at_least_ten_em_wide_where_columns_are(
 KIRITIMATI = ZoneInfo("Pacific/Kiritimati")
 
 
-def zone_of(view: str, switched_to: str | None = None):
+def zone_of(view: str, switched_to: str | None = None) -> timezone | ZoneInfo:
     """The zone a view shows its moments in (after a press of the toggle's
     `switched_to` button, when given)."""
     kept = next(z for z in ZONES if z["name"] == view)["kept"]
@@ -561,7 +563,7 @@ def zone_of(view: str, switched_to: str | None = None):
     return UTC if chosen == "utc" else KIRITIMATI
 
 
-def moment(t: int, zone, start: int, end: int) -> str:
+def moment(t: int, zone: tzinfo | None, start: int, end: int) -> str:
     """A moment as the page says it in `zone`: `HH:MM:SS <label> data`, its
     day first where the chart's window spans more than one day there."""
     at = datetime.fromtimestamp(t / 1000, zone)
@@ -578,7 +580,7 @@ def moment(t: int, zone, start: int, end: int) -> str:
     return f"{day}{at:%H:%M:%S} {label} data"
 
 
-def readouts(run: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+def readouts(run: Mapping[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """Each probed chart: (its page's measure, the chart's probe)."""
     found = [(m, chart) for m in run["measured"] for chart in m.get("readout", [])]
     assert found, "no chart probed"
@@ -603,7 +605,7 @@ def expected_words(run, m, chart, t, zone) -> list[str]:
     return words
 
 
-def said(label: dict[str, Any] | None, word: str) -> bool:
+def said(label: Mapping[str, Any] | None, word: str) -> bool:
     """`word` stands whole in the label: in its text, its lines (`tspan`s)
     read apart (a line's end is a word's end), read on (a long selector
     wrapped across lines) or read on across a space (a moment wrapped
@@ -618,7 +620,7 @@ def said(label: dict[str, Any] | None, word: str) -> bool:
     return any(pattern.search(text) for text in texts)
 
 
-def test_a_point_pointed_at_shows_a_dot_on_it_in_its_series_colour(run: dict[str, Any]) -> None:
+def test_a_point_pointed_at_shows_a_dot_on_it_in_its_series_colour(run: Mapping[str, Any]) -> None:
     found: list[tuple[object, ...]] = []
     seen = 0
     for m, chart in readouts(run):
@@ -641,7 +643,7 @@ def test_a_point_pointed_at_shows_a_dot_on_it_in_its_series_colour(run: dict[str
 
 
 def test_its_label_says_the_series_the_value_and_the_moment_in_the_zone_chosen(
-    run: dict[str, Any],
+    run: Mapping[str, Any],
 ) -> None:
     found: list[tuple[object, ...]] = []
     seen = 0
@@ -658,7 +660,7 @@ def test_its_label_says_the_series_the_value_and_the_moment_in_the_zone_chosen(
     assert seen
 
 
-def test_a_decisions_point_also_says_its_transition_lsn_and_cause(run: dict[str, Any]) -> None:
+def test_a_decisions_point_also_says_its_transition_lsn_and_cause(run: Mapping[str, Any]) -> None:
     found: list[tuple[object, ...]] = []
     seen = 0
     for m, chart in readouts(run):
@@ -675,7 +677,7 @@ def test_a_decisions_point_also_says_its_transition_lsn_and_cause(run: dict[str,
     assert seen, "no decision's point probed"
 
 
-def test_the_label_stays_inside_the_plot_and_off_its_dot(run: dict[str, Any]) -> None:
+def test_the_label_stays_inside_the_plot_and_off_its_dot(run: Mapping[str, Any]) -> None:
     """At every width, a point at the right edge (the last), at the top (the
     highest) and everywhere else probed: the label is within the chart's
     box, flipped left or below where it must be, and never on its dot."""
@@ -708,7 +710,7 @@ def test_the_label_stays_inside_the_plot_and_off_its_dot(run: dict[str, Any]) ->
     assert seen
 
 
-def test_the_keyboard_moves_the_dot_and_the_label(run: dict[str, Any]) -> None:
+def test_the_keyboard_moves_the_dot_and_the_label(run: Mapping[str, Any]) -> None:
     """End shows the newest point, ArrowLeft the one before it."""
     found: list[tuple[object, ...]] = []
     for m, chart in readouts(run):
@@ -720,7 +722,7 @@ def test_the_keyboard_moves_the_dot_and_the_label(run: dict[str, Any]) -> None:
     assert not found, "\n".join(map(str, found[:40]))
 
 
-def test_switching_the_zone_rewrites_the_label_shown(run: dict[str, Any]) -> None:
+def test_switching_the_zone_rewrites_the_label_shown(run: Mapping[str, Any]) -> None:
     """With a point shown, pressing the zone toggle's other button rewrites
     its label in the zone now chosen, without a reload."""
     found: list[tuple[object, ...]] = []
@@ -738,7 +740,7 @@ def test_switching_the_zone_rewrites_the_label_shown(run: dict[str, Any]) -> Non
     assert seen
 
 
-def test_the_corner_readout_is_gone_and_leaving_hides_the_point(run: dict[str, Any]) -> None:
+def test_the_corner_readout_is_gone_and_leaving_hides_the_point(run: Mapping[str, Any]) -> None:
     found: list[tuple[object, ...]] = []
     for m, chart in readouts(run):
         where = (m["path"], m["zone"], m["width"])
@@ -764,7 +766,7 @@ def _within(inner: list[float], outer: list[float]) -> bool:
 
 
 def test_the_label_lies_on_a_backing_inside_the_plot_over_no_other_text(
-    run: dict[str, Any],
+    run: Mapping[str, Any],
 ) -> None:
     """On a phone the label was written over the y axis' `0.9`, the
     threshold's `> 0.9` and a decision's `RESOLVED`, each glyph haloed, the
@@ -799,7 +801,7 @@ def test_the_label_lies_on_a_backing_inside_the_plot_over_no_other_text(
     assert seen
 
 
-def test_a_point_with_no_decision_says_no_decision(run: dict[str, Any]) -> None:
+def test_a_point_with_no_decision_says_no_decision(run: Mapping[str, Any]) -> None:
     """Only a decision's point says a transition: every other point's label
     is its series and its value with its moment, nothing after (a label
     that said the chart's first decision at every point stated a decision
@@ -839,7 +841,7 @@ def _days(chart, zone) -> int:
 DAY = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 
 
-def test_a_window_within_one_day_says_no_day(run: dict[str, Any]) -> None:
+def test_a_window_within_one_day_says_no_day(run: Mapping[str, Any]) -> None:
     """The day is said only where the chart's window spans more than one day
     in the zone chosen; within one day a label says the time alone (a label
     that always said the day passed every other test: `HH:MM:SS` reads on
@@ -869,7 +871,7 @@ def test_a_window_within_one_day_says_no_day(run: dict[str, Any]) -> None:
     assert within and across, (within, across)
 
 
-def test_the_label_wraps_between_words_never_inside_one(run: dict[str, Any]) -> None:
+def test_the_label_wraps_between_words_never_inside_one(run: Mapping[str, Any]) -> None:
     """A line of the label ends at a space or at ` · `: on a phone the value
     and the moment with its day (the long label's `0.30000000000000004`
     on nanny's 400 days) took more than a line, and cutting every n
@@ -898,7 +900,7 @@ def test_the_label_wraps_between_words_never_inside_one(run: dict[str, Any]) -> 
     assert wrapped, "no value and moment took two lines: this tests no wrap"
 
 
-def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run: dict[str, Any]) -> None:
+def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run: Mapping[str, Any]) -> None:
     """Pointing at FIRED or RESOLVED turned its red or green dot the line's
     blue: the readout's dot was painted over the decision's marker. On a
     decision's point, hovered or picked by keyboard, what is painted on top
@@ -929,13 +931,13 @@ def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run: dict[str
     assert decided and plain and picked, (decided, plain, picked)
 
 
-def _key(text: dict[str, Any]) -> tuple[Any, ...]:
+def _key(text: Mapping[str, Any]) -> tuple[Any, ...]:
     """A text by its words and where it is drawn (the page is not laid out
     again while a point is shown)."""
     return (text["text"], *(round(c) for c in text["rect"]))
 
 
-def test_a_text_the_label_hid_shows_again_at_the_next_point(run: dict[str, Any]) -> None:
+def test_a_text_the_label_hid_shows_again_at_the_next_point(run: Mapping[str, Any]) -> None:
     """The label's backing hides what lies under it (`RESOLVED`, `> 0.9`)
     while it shows; at the next point, its label elsewhere, those texts
     show again. Every text shown at rest is shown at each point but those
@@ -965,7 +967,9 @@ def test_a_text_the_label_hid_shows_again_at_the_next_point(run: dict[str, Any])
     assert again, "no text hidden at one point and shown at a later one"
 
 
-def test_the_backing_hides_what_lies_under_it_yet_shows_it_is_a_layer(run: dict[str, Any]) -> None:
+def test_the_backing_hides_what_lies_under_it_yet_shows_it_is_a_layer(
+    run: Mapping[str, Any],
+) -> None:
     """Opaque enough that a text under it does not read through (at 0 the
     backing hid nothing a reader sees), and not wholly (a hint of the chart
     under the label): 0.8 <= fill-opacity < 1."""
@@ -997,7 +1001,9 @@ def _places(box: list[float], dot: tuple[float, float], plot: list[float]) -> li
     return out
 
 
-def _cost(texts: list[Any], points: list[tuple[float, float]]):
+def _cost(
+    texts: list[Any], points: list[tuple[float, float]]
+) -> Callable[[list[float]], tuple[int, int]]:
     """A place's cost: the texts it covers, then the line's points it does."""
 
     def cost(box: list[float]) -> tuple[int, int]:
@@ -1009,7 +1015,7 @@ def _cost(texts: list[Any], points: list[tuple[float, float]]):
 
 
 def test_the_label_takes_a_side_clear_of_texts_and_of_the_line_where_one_is(
-    run: dict[str, Any],
+    run: Mapping[str, Any],
 ) -> None:
     """Of the places beside its dot, the label takes one that covers no
     text where there is one (hiding a word is the last resort, not a free
@@ -1051,7 +1057,7 @@ time with its zone."""
 
 
 def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(
-    run: dict[str, Any],
+    run: Mapping[str, Any],
 ) -> None:
     """On a phone `… · LSN` / `485` and `03:12:51` / `UTC+01:00 data` read as
     two things: an LSN with its number and a time with its zone are never
@@ -1086,7 +1092,9 @@ def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(
 # again, and every way the label goes away.
 
 
-def test_a_tap_shows_the_tapped_point_and_a_later_tap_still_shows_one(run: dict[str, Any]) -> None:
+def test_a_tap_shows_the_tapped_point_and_a_later_tap_still_shows_one(
+    run: Mapping[str, Any],
+) -> None:
     """On a phone the finger is the pointer. A tap shows the point under it
     (not the newest), and a later tap on another point shows that one: a
     touch pointer leaves the chart as the finger lifts, and the label it
@@ -1107,7 +1115,7 @@ def test_a_tap_shows_the_tapped_point_and_a_later_tap_still_shows_one(run: dict[
     assert seen, "no chart tried with a finger"
 
 
-def test_a_drag_along_the_line_shows_the_point_under_the_finger(run: dict[str, Any]) -> None:
+def test_a_drag_along_the_line_shows_the_point_under_the_finger(run: Mapping[str, Any]) -> None:
     """A finger dragged along the line reads it as a mouse does: while it
     moves and once it lifts, the point under it shows, not a page pan
     that drops the readout."""
@@ -1129,7 +1137,7 @@ def test_a_drag_along_the_line_shows_the_point_under_the_finger(run: dict[str, A
     assert seen, "no chart dragged"
 
 
-def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run: dict[str, Any]) -> None:
+def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run: Mapping[str, Any]) -> None:
     """ArrowRight at the last point keeps it, and no key the chart takes
     throws: a throw in a listener leaves the label as it was, so only the
     page's errors show it. Home, End and the arrows are prevented, so they
@@ -1145,7 +1153,7 @@ def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run: dict[str, 
     assert not found, "\n".join(map(str, found[:40]))
 
 
-def test_focus_again_shows_the_point_last_picked(run: dict[str, Any]) -> None:
+def test_focus_again_shows_the_point_last_picked(run: Mapping[str, Any]) -> None:
     """Picked by keyboard (End, ArrowLeft), then blur and focus: the same
     point shows, not the newest (the keyboard test reads `refocused`)."""
     found: list[tuple[object, ...]] = []
@@ -1158,7 +1166,7 @@ def test_focus_again_shows_the_point_last_picked(run: dict[str, Any]) -> None:
     assert not found, "\n".join(map(str, found[:40]))
 
 
-def test_every_way_out_shows_again_what_the_label_hid(run: dict[str, Any]) -> None:
+def test_every_way_out_shows_again_what_the_label_hid(run: Mapping[str, Any]) -> None:
     """From a point whose label hides a text: after the pointer leaves,
     after a blur and after Escape, no text is still hidden by the label."""
     found: list[tuple[object, ...]] = []
@@ -1192,7 +1200,7 @@ def zone_label(ms: int, zone) -> str:
     return f"UTC{sign}{abs(minutes) // 60:02}:{abs(minutes) % 60:02}"
 
 
-def test_every_time_of_day_shown_carries_the_zone_chosen(run: dict[str, Any]) -> None:
+def test_every_time_of_day_shown_carries_the_zone_chosen(run: Mapping[str, Any]) -> None:
     """A time of day with no zone is read in whatever zone the reader
     assumes. Every `HH:MM:SS` a page shows, in the SVG too, is followed by
     the chosen zone's label; only the time axis' ticks are not, as the axis
@@ -1218,7 +1226,7 @@ def test_every_time_of_day_shown_carries_the_zone_chosen(run: dict[str, Any]) ->
     assert seen
 
 
-def test_a_moment_off_the_day_of_the_pages_facts_says_its_day(run: dict[str, Any]) -> None:
+def test_a_moment_off_the_day_of_the_pages_facts_says_its_day(run: Mapping[str, Any]) -> None:
     """`10:49:00 UTC data` beside a page whose newest fact is 400 days
     later reads as the same day. A moment whose day, in the chosen zone,
     is not the day of the page's "as of" fact says its day
@@ -1281,7 +1289,7 @@ def test_every_check_pages_lists_have_a_pager_that_fits(laid_out: list[dict[str,
     assert seen
 
 
-def test_a_scroll_that_starts_on_the_chart_leaves_no_label(run: dict[str, Any]) -> None:
+def test_a_scroll_that_starts_on_the_chart_leaves_no_label(run: Mapping[str, Any]) -> None:
     """A finger that lands on the chart and moves up the screen scrolls the
     page (the browser cancels the pointer): no label is left on screen,
     where nothing a finger does would take it away."""
@@ -1301,7 +1309,7 @@ def test_a_scroll_that_starts_on_the_chart_leaves_no_label(run: dict[str, Any]) 
     assert seen
 
 
-def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run: dict[str, Any]) -> None:
+def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run: Mapping[str, Any]) -> None:
     """Said again in the reader's zone (`UTC+14:00` is the widest label) and
     with its day where it has one, at the plot's right edge (a series that
     stops just before the chart's end) and its left: inside the plot."""
@@ -1319,7 +1327,7 @@ def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run: dict[str, 
     assert seen and any("/slow/" in p for p in paths), sorted(paths)
 
 
-def test_the_last_sample_label_says_its_day_off_the_pages_day(run: dict[str, Any]) -> None:
+def test_the_last_sample_label_says_its_day_off_the_pages_day(run: Mapping[str, Any]) -> None:
     """The m1 rule, no exemption: a last sample on another day than the
     page's "as of" fact (the board's newest sample) says its day."""
     newest = max(at for samples in run["written"].values() for at, _ in samples)
@@ -1344,7 +1352,7 @@ SHORT_NAME = 40
 
 
 def test_an_open_alert_with_a_short_name_is_two_lines_at_most_on_a_wide_screen(
-    run: dict[str, Any],
+    run: Mapping[str, Any],
 ) -> None:
     """From 1440 px the status page has room: an open alert's row, its since
     included, takes at most two lines (it took five, its dated since
@@ -1384,7 +1392,7 @@ def test_a_shape_painted_with_a_hatch_finds_it_on_its_page(laid_out: list[dict[s
     assert seen, "no shape painted with a reference"
 
 
-def test_a_dated_last_sample_reads_on_two_lines_its_day_above(run: dict[str, Any]) -> None:
+def test_a_dated_last_sample_reads_on_two_lines_its_day_above(run: Mapping[str, Any]) -> None:
     """A last sample off the page's day says its day on a line of its own,
     above its time: two lines that do not overlap (one line at one height,
     46 characters, ran past a phone's plot; two at one height overprint)."""
@@ -1403,7 +1411,7 @@ def test_a_dated_last_sample_reads_on_two_lines_its_day_above(run: dict[str, Any
 
 
 def test_an_open_alerts_since_keeps_each_part_on_one_line_on_a_wide_screen(
-    run: dict[str, Any],
+    run: Mapping[str, Any],
 ) -> None:
     """From 1440 px the open alerts span the page: a short-named alert's
     since cell says its moment and how long it has fired, each on one line
@@ -1425,7 +1433,7 @@ def test_an_open_alerts_since_keeps_each_part_on_one_line_on_a_wide_screen(
     assert seen, "no open alert with a short name"
 
 
-def test_an_open_alerts_value_is_one_line_on_a_wide_screen(run: dict[str, Any]) -> None:
+def test_an_open_alerts_value_is_one_line_on_a_wide_screen(run: Mapping[str, Any]) -> None:
     """From 1440 px the open alerts span the page: a short-named alert's
     value takes its one-line width, a long one included (host d's
     `0.9876543210987654 > 0.9`, wider than 14em, which a cap of 14em broke
@@ -1480,7 +1488,7 @@ def hex_colour(computed: str) -> str:
 
 
 def stacking_found(
-    m: dict[str, Any], column: list[str] | None = None, headed: bool = False
+    m: Mapping[str, Any], column: list[str] | None = None, headed: bool = False
 ) -> list[Any]:
     """What breaks a page's stacking in one measure `m` of the harness: an
     empty list when it holds.

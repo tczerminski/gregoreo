@@ -12,7 +12,7 @@ import pytest
 from gregoreo.facts.domain import ConfigApplied, Delivered, DeliveryFailing, SampleAppended, TooOld
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
 from gregoreo.ingest.adapters.remote_write.status import render_status
@@ -37,7 +37,7 @@ def _config(*checks, ttl_ms: int = 10**12, segment_size: int = 64 << 20) -> Conf
     return Config(Retention(ttl_ms), segment_size, tuple(checks))
 
 
-def _segments(medium) -> list[int]:
+def _segments(medium: DiskMedium | MemoryMedium) -> list[int]:
     return [base_of(n) for n in medium.names() if n.startswith("wal/")]
 
 
@@ -137,7 +137,7 @@ def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_pat
         assert [p.kind for p in store.status_view().problems] == ["delivery_failing"]
 
 
-def _run(medium, config: Config, batches) -> None:
+def _run(medium: Medium, config: Config, batches: range) -> None:
     clock = Clock(1_000)
     with open_tenant_store(medium, config, Refusing(), clock) as store:
         for t in batches:

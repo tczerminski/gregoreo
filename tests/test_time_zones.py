@@ -319,7 +319,7 @@ def test_the_toggle_hidden_by_the_server_stays_hidden_by_the_stylesheet(board: B
 # The axis.
 
 
-def _alert_charts(board) -> list[tuple[Node, list[int], tuple[Any, ...]]]:  # noqa: F811
+def _alert_charts(board: Board) -> list[tuple[Node, list[int], tuple[Any, ...]]]:  # noqa: F811
     out = []
     for i, alert in enumerate(board.alerts):
         for svg in charts(tree(alert["html"])):
@@ -420,5 +420,5 @@ def test_a_generated_episodes_ticks_stand_clear_in_any_zone(episode, offset) -> 
     ("offset", "label"),
     [(None, "UTC"), (60, "UTC+01:00"), (-210, "UTC-03:30"), (0, "UTC+00:00"), (345, "UTC+05:45")],
 )
-def test_the_oracles_zone_label(offset, label) -> None:
+def test_the_oracles_zone_label(offset: int | None, label: str) -> None:
     assert zone_label(offset) == label

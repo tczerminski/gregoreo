@@ -22,6 +22,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhase,
     SeriesPhaseChanged,
 )
+from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.ingest.application import TimeSeriesStore
 from tests.stores import disk_events, holds, open_disk_store
@@ -62,7 +63,7 @@ class CountingCheck(Check):
         self.samples = 0
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         if isinstance(entry.event, SampleAppended):
             self.samples += 1
         super().apply(entry)
@@ -177,7 +178,7 @@ class CountingDrains(Check):
         self.drains = 0
 
     @override
-    def drain(self):
+    def drain(self) -> list[AlertTransition]:
         self.drains += 1
         return super().drain()
 

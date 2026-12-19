@@ -8,6 +8,7 @@ it to "no other exception", as for the WAL decoders (docs/adr/0024).
 import contextlib
 import hashlib
 import json
+from collections.abc import Collection
 from compression import zstd
 from pathlib import Path
 
@@ -164,7 +165,7 @@ def _frame(*lines, newline: bool = True) -> bytes:
     return zstd.compress((text + ("\n" if newline else "")).encode())
 
 
-def _series(**changes):
+def _series(**changes) -> dict[str, Collection[object]]:
     return {**_UP, **changes}
 
 
@@ -251,7 +252,9 @@ def test_the_writer_refuses_what_the_reader_refuses(tmp_path: Path) -> None:
     bad_series = [
         CorpusSeries((("b", "1"), ("a", "1")), (1,), (0,)),  # unsorted labels
         CorpusSeries((("a", "1"), ("a", "2")), (1,), (0,)),  # repeated name
-        CorpusSeries((("a", 1),), (1,), (0,)),  # not a string
+        # Wrong types on purpose (here and the float below): the writer is
+        # what refuses what its annotations rule out but a caller can pass.
+        CorpusSeries((("a", 1),), (1,), (0,)),  # type: ignore[arg-type]  # not a string
         CorpusSeries((("a", "\ud800"),), (1,), (0,)),  # lone surrogate
         CorpusSeries((("a", "b"),), (1, 2), (0,)),  # lengths
         CorpusSeries((("a", "b"),), (), ()),  # empty
@@ -259,7 +262,7 @@ def test_the_writer_refuses_what_the_reader_refuses(tmp_path: Path) -> None:
         CorpusSeries((("a", "b"),), (1 << 63,), (0,)),  # int64
         CorpusSeries((("a", "b"),), (1,), (1 << 64,)),  # u64
         CorpusSeries((("a", "b"),), (1,), (-1,)),
-        CorpusSeries((("a", "b"),), (1,), (1.0,)),  # a float is not bits
+        CorpusSeries((("a", "b"),), (1,), (1.0,)),  # type: ignore[arg-type]  # a float is not bits
     ]
     for bad in bad_series:
         with pytest.raises(CorpusError):
@@ -284,7 +287,9 @@ def test_the_writer_refuses_what_the_reader_refuses(tmp_path: Path) -> None:
         ({"x": 10**5000}, "JSON"),  # beyond json's int digit limit
     ],
 )
-def test_the_writer_refuses_a_meta_the_reader_would_refuse(tmp_path: Path, meta, message) -> None:
+def test_the_writer_refuses_a_meta_the_reader_would_refuse(
+    tmp_path: Path, meta, message: str
+) -> None:
     with pytest.raises(CorpusError, match=message):
         write_corpus(tmp_path / "c", Corpus(meta, ()))
     assert not (tmp_path / "c").exists()
@@ -345,7 +350,7 @@ def test_any_corpus_round_trips(tmp_path_factory: pytest.TempPathFactory, corpus
 
 @given(st.binary(max_size=4096), st.booleans())
 def test_the_reader_refuses_garbage_with_corpus_error_only(
-    tmp_path_factory: pytest.TempPathFactory, data, as_zstd
+    tmp_path_factory: pytest.TempPathFactory, data: bytes, as_zstd: bool
 ) -> None:
     path = tmp_path_factory.mktemp("garbage") / "c"
     path.write_bytes(zstd.compress(data) if as_zstd else data)
@@ -355,7 +360,7 @@ def test_the_reader_refuses_garbage_with_corpus_error_only(
 
 @given(_corpora(), st.data())
 def test_a_damaged_valid_corpus_is_a_corpus_or_corpus_error(
-    tmp_path_factory: pytest.TempPathFactory, corpus, data
+    tmp_path_factory: pytest.TempPathFactory, corpus, data: st.DataObject
 ) -> None:
     # Bytes near valid are the likely inputs; garbage rarely gets past the
     # first line. Damage the plain text (flip, cut, insert) and re-frame it.
@@ -377,7 +382,7 @@ def test_a_damaged_valid_corpus_is_a_corpus_or_corpus_error(
 
 @given(_corpora(), st.data())
 def test_a_corrupted_frame_is_a_corpus_or_corpus_error(
-    tmp_path_factory: pytest.TempPathFactory, corpus, data
+    tmp_path_factory: pytest.TempPathFactory, corpus, data: st.DataObject
 ) -> None:
     # The disk-corruption case: bytes of the compressed frame itself change,
     # which reaches the zstd error paths the plain-text damage cannot.

@@ -7,6 +7,7 @@ by hand.
 import json
 import threading
 from pathlib import Path
+from threading import Thread
 from typing import override
 
 import pytest
@@ -218,11 +219,16 @@ def test_the_renderers_are_the_live_shards_to_choose(tmp_path: Path) -> None:
 # Following: one event per burst, never more often than the coalescing window.
 
 
-def follow_in_thread(live, after=None, **options):
-    events: list[Event | None] = []
-    thread = threading.Thread(
-        target=live.follow, args=(after, events.append), kwargs=options, daemon=True
-    )
+def follow_in_thread(live, after=None, **options) -> tuple[list[Event], Thread]:
+    """The follower's events as they come, in a thread; keepalives (None) left
+    out, which every caller's 60 s keepalive keeps from coming anyway."""
+    events: list[Event] = []
+
+    def send(event: Event | None) -> None:
+        if event is not None:
+            events.append(event)
+
+    thread = threading.Thread(target=live.follow, args=(after, send), kwargs=options, daemon=True)
     thread.start()
     return events, thread
 
@@ -359,7 +365,7 @@ class Watched(threading.Event):
         self.entered = threading.Event()
 
     @override
-    def wait(self, timeout=None):
+    def wait(self, timeout=None) -> bool:
         self.entered.set()
         return super().wait(timeout)
 
@@ -373,7 +379,7 @@ class Gated(Watched):
         self.release = threading.Event()
 
     @override
-    def wait(self, timeout=None):
+    def wait(self, timeout=None) -> bool:
         self.entered.set()
         self.release.wait()
         return self.is_set()

@@ -26,6 +26,7 @@ Expected values come from the board's own samples and labels
 """
 
 import re
+from collections.abc import Mapping
 from decimal import Decimal
 from html.parser import HTMLParser
 from typing import Any, override
@@ -58,7 +59,7 @@ class _Shown(HTMLParser):
         self._code -= tag in ("script", "style")
 
     @override
-    def handle_data(self, data) -> None:
+    def handle_data(self, data: str) -> None:
         if not self._code and data.strip():
             self.texts.append(data)
 
@@ -91,7 +92,7 @@ def test_a_decisions_marker_says_its_moment_as_a_moment(board: Board) -> None:  
     assert str(fired) not in " ".join(epoch_ms_said(alert["html"]))
 
 
-def selector(labels: dict[str, Any]) -> str:
+def selector(labels: Mapping[str, Any]) -> str:
     """A series' selector as the page writes one: `temp{host="e"}`."""
     rest = ",".join(f'{k}="{v}"' for k, v in labels.items())
     return f"temp{{{rest}}}"

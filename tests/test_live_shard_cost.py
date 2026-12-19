@@ -6,6 +6,7 @@ milliseconds), and readers on many threads while the poller folds.
 import threading
 import time
 from contextlib import contextmanager
+from os import PathLike
 from pathlib import Path
 from typing import Any, override
 
@@ -34,17 +35,17 @@ class Counting(FileOps):
         self.calls[name] = self.calls.get(name, 0) + 1
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
         self._count("pread")
         return super().pread(fd, n, offset)
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path: str | PathLike[str], flags: int, mode: int = 0o644) -> int:
         self._count("open")
         return super().open(path, flags, mode)
 
     @override
-    def listdir(self, path):
+    def listdir(self, path) -> list[str]:
         self._count("listdir")
         return super().listdir(path)
 

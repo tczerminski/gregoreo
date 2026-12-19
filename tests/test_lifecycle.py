@@ -318,7 +318,7 @@ class DelivererMachine(RuleBasedStateMachine):
         fail_after=st.one_of(st.none(), st.integers(0, 2)),
         first=st.lists(notifications(), max_size=4),
     )
-    def start(self, held, fail_after, first) -> None:
+    def start(self, held: tuple[int, int] | None, fail_after: int | None, first) -> None:
         # Writes land at offsets 0, 10, 20, ...; the sink may already hold one of them.
         held = None if held is None else (held[0] * 10, held[1])
         self.start_after = self.after = held
@@ -355,7 +355,7 @@ class DelivererMachine(RuleBasedStateMachine):
 
     @precondition(lambda self: self.fail_after is None)
     @rule(n=st.integers(0, 2))
-    def sink_fails(self, n) -> None:
+    def sink_fails(self, n: int) -> None:
         self.sink.fail_after = self.fail_after = n
 
     @precondition(lambda self: not self.source_raises)
@@ -469,7 +469,7 @@ class JournalMachine(RuleBasedStateMachine):
         start=st.sampled_from(["missing", "empty", "whole", "torn"]),
         cut=st.integers(1, len(TORN_FROM) - 1),
     )
-    def begin(self, start, cut) -> None:
+    def begin(self, start: str, cut: int) -> None:
         self.path = self.directory / "journal"
         initial = {
             "missing": None,
@@ -494,7 +494,7 @@ class JournalMachine(RuleBasedStateMachine):
         event(f"journal: {self.tail.name} -{happened.name}-> {to.name}")
         self.tail = to
 
-    def _notify(self, entry, fails: str | None) -> None:
+    def _notify(self, entry: TransitionEntry | CheckRemovedEntry, fails: str | None) -> None:
         position = (self.offset, 0)
         self.offset += 10
         if self.tail is J.UNSYNCED:

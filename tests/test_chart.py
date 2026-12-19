@@ -394,7 +394,7 @@ def test_a_refusal_of_a_group_names_no_series() -> None:
     ],
 )
 def test_beyond_retention_is_a_window_starting_where_samples_were_deleted(
-    lost, start, beyond
+    lost: int | None, start: int, beyond: bool
 ) -> None:
     answer = _window(Scripted([_found(lost=lost)]), start=start, end=start + 10)
     assert answer["beyond_retention"] is beyond

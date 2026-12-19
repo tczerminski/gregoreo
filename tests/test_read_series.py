@@ -338,7 +338,7 @@ def test_a_block_record_that_is_not_where_the_index_says_is_corruption(where: st
         list(compacted.select([entry], lambda at: iter(records), {0}, 0, 100))
 
 
-def _col_reader(col):
+def _col_reader(col: list[tuple[int, int, bytes]]):
     """`read(at)` over a `.col`'s records as a medium's file reads them: from the
     record at `at` on (a medium refuses a start inside a record; this one yields
     the next record, as MemoryRecordFile does until it is read to the end)."""

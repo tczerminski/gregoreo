@@ -60,7 +60,7 @@ class Recorder:
         self.sent: list[Any] = []
         self.down = False
 
-    def notify(self, notification):
+    def notify(self, notification) -> list[Receipt]:
         if self.down:
             raise RuntimeError("notifier is down")
         self.sent.append(notification)
@@ -88,7 +88,7 @@ def heard(notifications) -> list[tuple[Any, ...]]:
     ]
 
 
-def run(rows: dict[str, str], check=None) -> list[Any]:
+def run(rows: dict[str, str], check: Check | None = None) -> list[Any]:
     notifier = Recorder()
     with open_memory_store(MemoryMedium(), [check or cpu_high()], notifier) as store:
         for batch in scrape(rows):
@@ -323,7 +323,7 @@ def test_duplicate_after_crash_has_the_same_key() -> None:
 
     class CrashAfterSending(Recorder):
         @override
-        def notify(self, notification):
+        def notify(self, notification) -> list[Receipt]:
             receipts = super().notify(notification)
             m.fail_after(1)  # the next write, the round's Delivered, never lands
             return receipts
@@ -433,7 +433,7 @@ def test_restored_check_decides_like_the_original_at_alert_level() -> None:
 # --- config ------------------------------------------------------------------------
 
 
-def _check_file(tmp_path: Path, **extra):
+def _check_file(tmp_path: Path, **extra) -> Path:
     path = tmp_path / "checks" / "cpu.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(

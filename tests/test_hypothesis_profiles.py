@@ -37,7 +37,7 @@ def test_the_deep_profile_runs_at_least_300_examples_without_a_deadline() -> Non
         ({ENV: "ci"}, "ci"),
     ],
 )
-def test_the_environment_selects_the_profile(environ, profile) -> None:
+def test_the_environment_selects_the_profile(environ, profile: str | None) -> None:
     assert profile_for(environ) == profile
 
 

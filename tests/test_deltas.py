@@ -8,7 +8,22 @@ import re
 import pytest
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
-from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.audit import (
+    CheckQuarantinedEntry,
+    CheckRemovedEntry,
+    ConfigEntry,
+    DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
+    HAConfigEntry,
+    HALeaderEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    RetentionEntry,
+    SegmentCompactedEntry,
+    TransitionEntry,
+    TTLDropEntry,
+)
 from gregoreo.facts.domain.checks import Check
 from gregoreo.query.application import fragments
 from gregoreo.query.application.evidence import shard, timeline
@@ -36,7 +51,7 @@ FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30)
 DEFINITIONS = {"cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
 
 
-def patched(*entries, last: int = 1):
+def patched(*entries, last: int = 1) -> tuple[str, str, str]:
     """The page before the last `last` writes, patched by their delta, and a
     fresh render after them: equal when the delta re-sent what changed."""
     before = fold(*entries[: len(entries) - last])
@@ -54,7 +69,27 @@ def _group(pattern: str, html: str) -> str:
     return found[1]
 
 
-def rows_after(view, entries, kept: int):
+def rows_after(
+    view, entries, kept: int
+) -> list[
+    tuple[
+        tuple[int, int],
+        TransitionEntry
+        | PhaseEntry
+        | CheckRemovedEntry
+        | ConfigEntry
+        | OperatorDropEntry
+        | TTLDropEntry
+        | RetentionEntry
+        | SegmentCompactedEntry
+        | DeliveredEntry
+        | HALeaderEntry
+        | HAConfigEntry
+        | CheckQuarantinedEntry
+        | DeliveryFailingEntry
+        | DeliveryRestoredEntry,
+    ]
+]:
     """The rows of every entry past the first `kept`, as the poller hands them."""
     seen: dict[int, int] = {}
     out = []
@@ -119,7 +154,9 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
         ),
     ],
 )
-def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(entries, sections) -> None:
+def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(
+    entries, sections: set[str]
+) -> None:
     # A config and its removal share an LSN: one write, sent as one delta.
     last = 2 if entries[-2].lsn == entries[-1].lsn else 1
     page, fresh, delta = patched(*entries, last=last)

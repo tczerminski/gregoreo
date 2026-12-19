@@ -23,6 +23,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, override
@@ -127,12 +128,12 @@ class _Gated:
 
 
 @pytest.fixture
-def submitted(monkeypatch: pytest.MonkeyPatch):
+def submitted(monkeypatch: pytest.MonkeyPatch) -> threading.Semaphore:
     """A semaphore released once per request the server has queued for the writer."""
     queued = threading.Semaphore(0)
     original = Writer.submit
 
-    def counting(self, samples):
+    def counting(self: Writer, samples: Sequence[tuple[Any, int, float]]) -> Future[BatchResult]:
         future = original(self, samples)
         queued.release()
         return future
@@ -289,7 +290,7 @@ class MergedEqualsSequential(RuleBasedStateMachine):
         self.t = 0
 
     @rule(group=st.lists(_REQUEST, min_size=1, max_size=4))
-    def send(self, group) -> None:
+    def send(self, group: list[list[tuple[int, int, float, str]]]) -> None:
         self.t += 2
         requests = [
             [(_labels(h, sender), self.t + dt, value) for h, dt, value, sender in request]
@@ -545,7 +546,7 @@ def test_many_concurrent_clients_each_answered_once(
         assert written[c, req] < durable, f"client {c} request {req} answered before its sync"
 
 
-def test_full_queue_is_503(submitted) -> None:
+def test_full_queue_is_503(submitted: threading.Semaphore) -> None:
     store = open_memory_store(MemoryMedium())
     gated = _Gated(store)
     with _serving(gated, max_queue=1) as (url, _, _):
@@ -634,7 +635,7 @@ def _load(request: int, samples: int) -> str:
     return "".join(f'load{{req="{request}"}} {t} {t}\n' for t in range(1, samples + 1))
 
 
-def test_log_failure_answers_503_to_all_waiting_and_exits(submitted) -> None:
+def test_log_failure_answers_503_to_all_waiting_and_exits(submitted: threading.Semaphore) -> None:
     """Fail-stop. A merged batch of four requests, 4,000 samples, needs a few
     64 KiB records. The second write fails: some of the batch is durable, and
     the store's memory is half applied. Every waiting request gets 503, the
@@ -698,7 +699,7 @@ def test_after_a_log_failure_nothing_more_is_taken() -> None:
     writer.stop()
 
 
-def test_a_vanished_client_does_not_stop_the_writer(submitted) -> None:
+def test_a_vanished_client_does_not_stop_the_writer(submitted: threading.Semaphore) -> None:
     """A client that disconnects while its request waits for the writer. The
     batch is still written, and failing to send that reply neither stops the
     writer nor fails anyone else's request."""
@@ -974,7 +975,7 @@ def test_no_store_call_off_the_writer_thread() -> None:
         (HAConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
     ],
 )
-def test_cached_label_sets_are_not_changed_by_writing(ha, line) -> None:
+def test_cached_label_sets_are_not_changed_by_writing(ha, line: str) -> None:
     """The text parser's cache is shared by every HTTP thread, and its label dicts
     go to the store as they are: nothing on the way may change them, or the
     next request with that label set would get other labels."""

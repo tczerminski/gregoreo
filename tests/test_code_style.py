@@ -55,6 +55,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -128,7 +129,9 @@ def _refs(sources: tuple[tuple[str, str], ...]) -> dict[str, list[dict[str, Any]
         return found
 
 
-def _scan(path: str, tree: ast.Module, refs: list[dict[str, Any]], found: dict[str, Any]) -> None:
+def _scan(
+    path: str, tree: ast.Module, refs: list[dict[str, Any]], found: Mapping[str, Any]
+) -> None:
     """Add one module's candidates, references, unresolved attributes,
     methods and function names to `found`."""
     functions = (ast.FunctionDef, ast.AsyncFunctionDef)

@@ -16,7 +16,7 @@ import functools
 import os
 import pathlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,12 +29,16 @@ from hypothesis import strategies as st
 from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined, SeriesId
 from gregoreo.facts.domain.audit import Audited
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.events import DomainEvent, Recorded
+from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
+from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium, MemoryRecordFile
 from gregoreo.facts.infrastructure.tenant_log import (
+    CatalogDrop,
     CatalogHeader,
     LogNotCreated,
     TenantLog,
@@ -529,7 +533,7 @@ class _Spying(FileOps):
         self.calls: list[tuple[str, int]] = []
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path, flags: int, mode: int = 0o644) -> int:
         self.calls.append(("open", flags))
         return super().open(path, flags, mode)
 
@@ -552,7 +556,7 @@ class _Spying(FileOps):
     mkdir = _note("mkdir")
 
 
-def _disk_log(root) -> SimpleNamespace:
+def _disk_log(root: Path) -> SimpleNamespace:
     """The history on disk, closed; the starts of its segments."""
     clock = Clock()
     store = open_disk_store(
@@ -629,7 +633,7 @@ def test_verify_runs_beside_ingest(tmp_path: Path) -> None:
 
 
 @pytest.fixture
-def beside_ingest(monkeypatch: pytest.MonkeyPatch):
+def beside_ingest(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """verify's full reads on disk, with `ingest`'s work done at a chosen moment of
     each pass: `act(moment)` is called with "opened" once a full read has opened
     every file and read none of their records, and with "read" once it has read
@@ -645,13 +649,15 @@ def beside_ingest(monkeypatch: pytest.MonkeyPatch):
             state.passes += full_read
 
         @override
-        def _replay(self, catalog):
+        def _replay(
+            self, catalog: dict[int, SeriesDefined | CatalogDrop]
+        ) -> Iterator[Recorded[DomainEvent]]:
             if self._interleaved:
                 state.act("opened")
             yield from super()._replay(catalog)
 
         @override
-        def _check_files(self, leftovers) -> None:
+        def _check_files(self, leftovers: set[int]) -> None:
             if self._interleaved:
                 state.act("read")
             super()._check_files(leftovers)
@@ -689,7 +695,7 @@ def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
 @pytest.mark.parametrize("moment", ["opened", "read"])
 @pytest.mark.parametrize("work", ["retention", "compaction"])
 def test_verify_on_disk_accepts_a_segment_ingest_deletes_after_it_was_opened(
-    tmp_path: Path, beside_ingest, moment: str, work: str
+    tmp_path: Path, beside_ingest: SimpleNamespace, moment: str, work: str
 ) -> None:
     # A full read opens every file before it reads any, and holds them open:
     # a segment `ingest` deletes (retention) or retires (a compaction commit)
@@ -725,7 +731,9 @@ def test_verify_on_disk_accepts_a_segment_ingest_deletes_after_it_was_opened(
         store.close()
 
 
-def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path: Path, beside_ingest) -> None:
+def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(
+    tmp_path: Path, beside_ingest: SimpleNamespace
+) -> None:
     # The operator's `rm` of a middle segment, after verify read it: no fact
     # says it went, a local read of the directory as it is now refuses it,
     # and so does verify, at once.
@@ -748,7 +756,7 @@ def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path: Path, besid
 
 @pytest.mark.parametrize("rolled", [False, True], ids=["busy", "just rolled"])
 def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(
-    tmp_path: Path, beside_ingest, rolled: bool
+    tmp_path: Path, beside_ingest: SimpleNamespace, rolled: bool
 ) -> None:
     # The active segment, removed after the pass read it: no fact deletes an
     # active segment (retention deletes the oldest closed one), and the log
@@ -779,7 +787,9 @@ def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(
     assert beside_ingest.passes == 1
 
 
-def test_verify_on_disk_reads_a_col_committed_under_it(tmp_path: Path, beside_ingest) -> None:
+def test_verify_on_disk_reads_a_col_committed_under_it(
+    tmp_path: Path, beside_ingest: SimpleNamespace
+) -> None:
     # A compaction commits while the pass reads, its fact read by the pass:
     # the `.col` is read then, late, not taken on the fact's word. Damaged
     # (a flipped byte, the same size), it is refused, by this pass and by
@@ -839,36 +849,37 @@ class _Shared(MemoryMedium):
         self.read: set[str] = set()
 
     @override
-    def names(self):
+    def names(self) -> list[str]:
         self._on_names(self)
         return super().names()
 
     @override
-    def open(self, name, base: int = 0):
+    def open(self, name: str, base: int = 0) -> _Watched:
         self._on_open(name, self)
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return _Watched(super().open(name, base), name, self.read)
 
     @override
-    def size(self, name):
+    def size(self, name: str) -> int:
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return super().size(name)
 
 
-class _Watched:
+class _Watched(MemoryRecordFile):
     """A file that notes in `read` that it was read (recovered)."""
 
-    def __init__(self, file, name: str, read: set[str]) -> None:
-        self._file, self._name, self._read = file, name, read
+    def __init__(self, file: MemoryRecordFile, name: str, read: set[str]) -> None:
+        super().__init__(file._medium, file._file)
+        self._name, self._read = name, read
 
-    def recover(self, **kwargs):
+    @override
+    def recover(
+        self, *, strict: bool = False, cut: bool = True
+    ) -> Generator[tuple[int, int, bytes]]:
         self._read.add(self._name)
-        return self._file.recover(**kwargs)
-
-    def __getattr__(self, attr):
-        return getattr(self._file, attr)
+        return super().recover(strict=strict, cut=cut)
 
 
 @pytest.fixture
@@ -909,7 +920,7 @@ class _Once:
         self.when, self.then = when, then
         self.fired: list[str] = []
 
-    def __call__(self, name, medium) -> None:
+    def __call__(self, name: str, medium) -> None:
         if not self.fired and self.when(name, medium):
             self.fired.append(name)
             self.then()
@@ -1216,7 +1227,7 @@ class _Still(Check):
     """hot's definition, so its identity; its evaluate never moves a series."""
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         return current
 
 

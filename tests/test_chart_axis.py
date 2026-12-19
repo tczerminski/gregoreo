@@ -32,6 +32,7 @@ The expected values are written by hand, from the stores' own data times.
 """
 
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -105,7 +106,7 @@ def plot_x(t: int, start: int, end: int, width: float) -> float:
     return GUTTER + (t - start) * (width - GUTTER - MARGIN) / (end - start)
 
 
-def assert_the_axis_ticks(svg: Node, events: list[int], said) -> None:
+def assert_the_axis_ticks(svg: Node, events: list[int], said: object) -> None:
     """`svg`'s x axis: a tick per event, its start and its end, each time in
     one tick, each label its time and the date where the day changes, each
     tooltip its times whole; no date in any other text."""
@@ -142,7 +143,7 @@ def assert_the_axis_ticks(svg: Node, events: list[int], said) -> None:
             assert not DATE.search(text.text()), (said, text.text())
 
 
-def _events(evidence: dict[str, Any]) -> list[int]:
+def _events(evidence: Mapping[str, Any]) -> list[int]:
     """An episode's events on its chart: each decision with a finite input,
     a dot (query/application/pages.py)."""
     return [
@@ -212,7 +213,7 @@ THREE_SECONDS = 1_734_000_003_000
 
 
 @pytest.fixture(scope="module")
-def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     """The alert page of an episode that fired 3 s after its chart starts, as
     `query` serves it (the demo's cpu_high fired 2.5 s after its start):
     `hot` (0.9) on host a, below the threshold at 10:40:00 (the chart's
@@ -243,7 +244,7 @@ def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]
 
 
 def test_a_decision_3_s_after_the_start_is_labelled_at_its_dot(
-    three_seconds_in: dict[str, Any],
+    three_seconds_in: Mapping[str, Any],
 ) -> None:
     """FIRED at 10:40:03, 3 s after the start: the label says 10:40:03,
     dated (the first label), at FIRED's x: 229 of 800 units on the wide
@@ -277,7 +278,7 @@ SECOND = 1_000
 
 
 @pytest.fixture(scope="module")
-def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     """The alert page of an episode that fired at 00:00:20 and resolved at
     00:03:40, 200 s later (data time), as `query` serves it: `hot` (0.9) on
     host a, a sample below the threshold at 23:57:20 the day before (the
@@ -309,7 +310,7 @@ def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     return alert
 
 
-def test_a_tick_where_the_day_changes_says_its_date(over_midnight: dict[str, Any]) -> None:
+def test_a_tick_where_the_day_changes_says_its_date(over_midnight: Mapping[str, Any]) -> None:
     """At every width, the tick rules: a tick's label says its date where its
     day is not the one before it's. On the wide chart the ticks are by
     hand: the start (2024-12-12), the opening (2024-12-13: the day
@@ -396,7 +397,7 @@ def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip(
 @settings(deadline=None, max_examples=examples(60))
 @given(_episodes(), st.sampled_from([0, MIDNIGHT - 500]))
 def test_a_generated_episodes_axis_ticks_each_event_and_no_label_overprints_another(
-    episode, offset
+    episode, offset: int
 ) -> None:
     markers, open_end, last = episode
     markers = [(t + offset, v, s, title) for t, v, s, title in markers]

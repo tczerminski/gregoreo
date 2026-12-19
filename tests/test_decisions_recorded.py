@@ -16,6 +16,7 @@ import os
 import random
 import shutil
 import struct
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, TypeIs, override
@@ -61,6 +62,7 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.events import DomainEvent
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import RecordType
@@ -275,7 +277,7 @@ class CountingEvaluate(Check):
         self.calls = 0
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         self.calls += 1
         return super().evaluate(current, sample)
 
@@ -429,7 +431,7 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
 
 class _RaisingBatch(CheckBatch):
     @override
-    def decide(self, series_id, sample):
+    def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         if sample.value == 66.0:
             raise ZeroDivisionError("only when deciding")
         return super().decide(series_id, sample)
@@ -439,7 +441,7 @@ class RaisesWhenDeciding(Check):
     """Decides through a batch that raises on 66.0; `apply` never raises."""
 
     @override
-    def batch(self):
+    def batch(self) -> CheckBatch:
         return _RaisingBatch(self)
 
 
@@ -501,7 +503,14 @@ class BuggyOn66(Check):
     """A deterministic bug: deciding 66.0 raises, in decide and in apply alike."""
 
     @override
-    def _decide(self, series_id, group, before, firing, sample):
+    def _decide(
+        self,
+        series_id: SeriesId,
+        group: Labels,
+        before: SeriesState.Variant,
+        firing: int,
+        sample: Sample,
+    ) -> tuple[SeriesState.Variant, int, list[Decision]]:
         if sample.value == 66.0:
             raise ZeroDivisionError("bug")
         return super()._decide(series_id, group, before, firing, sample)
@@ -674,7 +683,7 @@ class ApplyRaisesOn77(Check):
     """apply raises on 77.0; its tentative decide does not (it fires)."""
 
     @override
-    def apply(self, entry):
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 77.0:
             raise ZeroDivisionError("bug in apply")
         super().apply(entry)
@@ -695,7 +704,7 @@ def test_a_check_quarantined_at_a_sample_leaves_that_sample_s_decisions_inert() 
 
 class _Forgets(CheckBatch):
     @override
-    def decide(self, series_id, sample):
+    def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         super().decide(series_id, sample)
         return []  # the tentative side forgets what it decided
 
@@ -705,7 +714,7 @@ class Forgetful(Check):
     record and replay disagree at every deciding sample."""
 
     @override
-    def batch(self):
+    def batch(self) -> CheckBatch:
         return _Forgets(self)
 
 
@@ -810,7 +819,7 @@ class _SpyCheck(Check):
         self.seen: list[int] = []
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         if isinstance(entry.event, SeriesPhaseChanged | AlertChanged):
             self.seen.append(entry.lsn)
         super().apply(entry)
@@ -818,7 +827,7 @@ class _SpyCheck(Check):
 
 class _RaisesOn77(Check):
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 77.0:
             raise ZeroDivisionError("77")
         super().apply(entry)
@@ -1280,7 +1289,7 @@ class SeenByCheck(Check):
         self.decisions: list[Recorded] = []
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         if _is_decision(entry):
             self.decisions.append(entry)
         super().apply(entry)
@@ -1448,7 +1457,9 @@ def _series_runs(draw):
     return runs
 
 
-def _interleave(runs: dict[str, Any], order: list[str]) -> list[tuple[dict[str, str], int, float]]:
+def _interleave(
+    runs: Mapping[str, Any], order: list[str]
+) -> list[tuple[dict[str, str], int, float]]:
     """The runs as one batch, taking the next sample of the host `order` names."""
     cursors = dict.fromkeys(runs, 0)
     batch = []

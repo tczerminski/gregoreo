@@ -31,7 +31,9 @@ from gregoreo.facts.domain import (
     SampleAppended,
 )
 from gregoreo.facts.domain.checks import Check, Notification
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, serve
@@ -186,7 +188,7 @@ def test_the_answer_says_quarantined_never_frozen() -> None:
         (2, 2, "the check is blind; 2 open alerts quarantined", "2 notifications pending"),
     ],
 )
-def test_impact_counts_in_english(held, pending, quarantine, delivery) -> None:
+def test_impact_counts_in_english(held: int, pending: int, quarantine: str, delivery: str) -> None:
     view = _view([_quarantine(), _failing()], {"high_latency@3f9a1c": held}, pending, 7)
     _, body = _rendered(view)
     assert [p["impact"] for p in body["problems"]] == [quarantine, f"{delivery}, oldest from LSN 7"]
@@ -203,7 +205,7 @@ def test_problems_keep_the_view_s_order() -> None:
     ("value", "shown"),
     [(math.nan, "NaN"), (math.inf, "+Inf"), (-math.inf, "-Inf"), (-0.5, -0.5), (3.0, 3.0)],
 )
-def test_a_value_that_is_no_json_number_is_prometheus_s_string(value, shown) -> None:
+def test_a_value_that_is_no_json_number_is_prometheus_s_string(value, shown: float | str) -> None:
     def refuse(name):
         raise ValueError(f"not JSON: {name}")
 
@@ -257,7 +259,7 @@ def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at: int) -> N
         ({"__name__": "m", "v": 'a"b\\c\nd'}, 'm{v="a\\"b\\\\c\\nd"}'),
     ],
 )
-def test_series_text_is_prometheus_s_form(labels, text) -> None:
+def test_series_text_is_prometheus_s_form(labels, text: str) -> None:
     assert series_text(Labels.of(labels)) == text
 
 
@@ -271,7 +273,7 @@ class BuggyCheck(Check):
         super().__init__(name, {"job": "api"}, threshold=0.9, independent_by=["instance"])
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if sample.value == POISON:
             raise ZeroDivisionError("float division by zero")
         return super().evaluate(current, sample)

@@ -83,7 +83,7 @@ from gregoreo.query.application.facts import (
     labels_object,
 )
 from gregoreo.query.application.live_shard import delta_text
-from gregoreo.query.domain.episodes import ClosedBy, Position, group_key
+from gregoreo.query.domain.episodes import ClosedBy, Episode, Position, group_key
 from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
@@ -131,7 +131,7 @@ def only_episode(explorer: Explorer, name: str = "hot"):
     return episode
 
 
-def explain(explorer: Explorer, episode) -> EvidenceAnswer:
+def explain(explorer: Explorer, episode: Episode) -> EvidenceAnswer:
     found = evidence(
         explorer.view, episode.check, episode.group_key, episode.opening_lsn, explorer.definition
     )
@@ -377,7 +377,9 @@ def _held(view: ShardView) -> list[tuple[AuditEntry, Position]]:
         max_size=5,
     )
 )
-def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(batches) -> None:
+def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(
+    batches: list[list[float]],
+) -> None:
     """Random batches of one series under several checks: a batch's audit
     write holds its samples' lifecycle edges and transitions, interleaved,
     and its deliveries follow in writes of their own. Every entry the view

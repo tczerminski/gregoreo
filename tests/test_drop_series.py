@@ -5,6 +5,7 @@ restart, and an alert it held open is closed by the drop, which says so.
 """
 
 import contextlib
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import (
+    DomainEvent,
     DropReason,
     Labels,
     Recorded,
@@ -555,7 +557,7 @@ def test_catalog_drop_entries_round_trip_and_refuse_what_we_never_write() -> Non
 
 
 @given(st.integers(0, 2**64 - 1), st.sets(st.integers(0, 2**64 - 1), min_size=1, max_size=20))
-def test_any_valid_catalog_drop_round_trips(lsn, ids) -> None:
+def test_any_valid_catalog_drop_round_trips(lsn: int, ids: set[int]) -> None:
     series = tuple(SeriesId(i) for i in sorted(ids))
     payload = encode_catalog_drops(lsn, series)
     assert decode_catalog_drops(RecordType.CATALOG_DROPS, payload) == (lsn, series)
@@ -574,7 +576,7 @@ def _dropped_a() -> MemoryMedium:
     return m.crash()
 
 
-def _written(m: MemoryMedium, events) -> MemoryMedium:
+def _written(m: MemoryMedium, events: Sequence[DomainEvent]) -> MemoryMedium:
     """`m` with `events` written as one record, past every check a store makes."""
     log = _log_only(m)
     list(log.append_encoded([log.encode(events)]))

@@ -25,24 +25,25 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, override
+from typing import Any, TypedDict, override
 
 import pytest
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, VENDORED
-from gregoreo.query.application.chart import ChartAnswer
-from gregoreo.query.application.evidence import EvidenceAnswer
+from gregoreo.query.application.chart import ChartAnswer, SeriesAnswer
+from gregoreo.query.application.evidence import CheckAnswer, EvidenceAnswer
 from gregoreo.query.application.fragments import delta_fragments
-from gregoreo.query.application.live_shard import Reader
+from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
 from tests.audit_entries import DOWN, WEB, config, firing, quarantined, resolved
 from tests.board_store import (
@@ -104,7 +105,17 @@ MIN_TEXT = 11
 class Board:
     """The board's pages as `query` serves them, and the answers they show."""
 
-    def __init__(self, data: Path, written, live) -> None:
+    class Alert(TypedDict):
+        """An alert's page and the answers it was drawn from."""
+
+        evidence: EvidenceAnswer
+        chart: SeriesAnswer
+        html: str
+        check: str
+
+    def __init__(
+        self, data: Path, written: dict[str, list[tuple[int, float]]], live: LiveShard
+    ) -> None:
         self.written = written
         self.status: StatusView | None = None
         """ingest's own status view as its store closed (`/status`'s numbers)."""
@@ -113,16 +124,19 @@ class Board:
         self.status_html = _get(live, "/")
         self.by_path = {"/": self.status_html}
         """Every page served, by its path: where a link lands."""
-        self.checks = {}
+        self.checks: dict[str, tuple[CheckAnswer, str]] = {}
         for name in self.shard["checks"]["live"] + self.shard["checks"]["quarantined"]:
             answer = live.check(name)
+            assert answer is not None, name  # the shard lists it
             self.checks[name] = (answer, _get(live, check_href(name)))
             self.by_path[check_href(name)] = self.checks[name][1]
-        self.alerts = []
+        self.alerts: list[Board.Alert] = []
         for name, (answer, _) in self.checks.items():
             for episode in answer["episodes"]:
                 lsn = episode["opened"]["lsn"]
-                evidence, chart = live.alert_chart(name, episode["group_key"], lsn)
+                drawn = live.alert_chart(name, episode["group_key"], lsn)
+                assert drawn is not None, (name, lsn)  # the check's own episode
+                evidence, chart = drawn
                 href = alert_href(name, episode["group_key"], lsn)
                 html = _get(live, href)
                 self.by_path[href] = html
@@ -144,7 +158,7 @@ class Board:
             a["html"] for a in self.alerts
         ]
 
-    def alert(self, check: str, host: str, *, open_: bool | None = None) -> dict[str, Any]:
+    def alert(self, check: str, host: str, *, open_: bool | None = None) -> Board.Alert:
         found = [
             a
             for a in self.alerts
@@ -155,7 +169,7 @@ class Board:
         return found[0]
 
 
-def _get(live, path: str) -> str:
+def _get(live: LiveShard, path: str) -> str:
     reply = answered(live, "GET", path)
     assert reply.status == 200, (path, reply.status)
     return reply.body.decode()
@@ -186,7 +200,7 @@ def under_quarantine(alert_evidence: EvidenceAnswer) -> bool:
     return held is not None and held["until"] is None
 
 
-def evidence_of(board: Board, alert: dict[str, Any]) -> EvidenceAnswer:
+def evidence_of(board: Board, alert: Mapping[str, Any]) -> EvidenceAnswer:
     """The open alert's evidence, as its alert page was built from."""
     for a in board.alerts:
         e = a["evidence"]
@@ -204,7 +218,9 @@ def check_state(board: Board, name: str) -> tuple[str, int]:
     """A check's state as the view has it, and its open alerts: quarantined
     while quarantined, dead when no config runs it, else firing with any
     open, else ok."""
-    section = next(s for s, names in board.shard["checks"].items() if name in names)
+    sections = board.shard["checks"]
+    by_section = {s: sections[s] for s in ("live", "quarantined", "dead")}
+    section = next(s for s, names in by_section.items() if name in names)
     count = sum(1 for a in board.shard["open_alerts"] if a["check"] == name)
     if section == "quarantined":
         return "quarantined", count
@@ -311,7 +327,9 @@ def _selector_matches(selector: str, node: Node) -> bool:
     return _steps_match(steps, node)
 
 
-def _cascaded(node: Node, names: tuple[str, ...], rules, tokens) -> str | None:
+def _cascaded(
+    node: Node, names: tuple[str, ...], rules: list[tuple[str, str]], tokens
+) -> str | None:
     """The colour `node`'s own rules give one of `names` (by specificity, then
     order), a `var(--x)` resolved from `:root`; None when no rule sets it."""
     best = None
@@ -534,7 +552,7 @@ class _Calls(Receipts):
         """The check of each notification told, in order: ingest's side."""
 
     @override
-    def notify(self, notification):
+    def notify(self, notification) -> tuple[Receipt, ...]:
         self.calls += 1
         if self.calls not in self.ok:
             raise NotifierUnavailable("pager down")
@@ -542,7 +560,7 @@ class _Calls(Receipts):
         return super().notify(notification)
 
 
-def _wall():
+def _wall() -> Callable[[], int]:
     clock = iter(range(1_765_000_000_000, 1_765_000_000_000 + 100_000, 1_000))
     return lambda: next(clock)
 
@@ -947,6 +965,7 @@ def test_the_chart_is_fitted_to_the_episode_with_a_bounded_lead_in(board: Board)
         if closed is not None and closed["clock"] != "data":
             continue
         until = board.newest if closed is None else closed["at"]
+        assert until is not None  # a data clock's closing has its data time
         lasted = until - opened
         lead = max(lasted // 2, opened - last_ok_before(samples, opened, threshold), 1_000)
         svgs = charts(tree(alert["html"]))
@@ -957,8 +976,8 @@ def test_the_chart_is_fitted_to_the_episode_with_a_bounded_lead_in(board: Board)
             if closed is None:
                 assert end == board.newest + 1
             else:
-                assert 0 < end - closed["at"] <= max(lasted // 2, 1_000) + 1, (
-                    end - closed["at"],
+                assert 0 < end - until <= max(lasted // 2, 1_000) + 1, (
+                    end - until,
                     lasted,
                 )
 
@@ -1148,7 +1167,7 @@ KIND_WORDS = {
 """What an event icon's title calls its fact: the words the legend gave it."""
 
 
-def assert_marks_name_their_facts(strip: Node, e: dict[str, Any], what) -> int:
+def assert_marks_name_their_facts(strip: Node, e: Mapping[str, Any], what) -> int:
     """Each event mark of `strip` describes itself (`described`): its title
     names its fact, by its kind's word (KIND_WORDS) and its `LSN n`, and for
     a decision the state it moved to. One mark per fact the lane draws (each
@@ -1224,6 +1243,7 @@ def a_decision_its_delivery_and_a_quarantine(board: Board) -> tuple[EvidenceAnsw
     [quarantine] = board.alert("nanny", "b")["evidence"]["facts"][-1:]
     assert quarantine["kind"] == "check_quarantined" and quarantine["failure"] is not None
     t1 = decision["at"]
+    assert t1 is not None
     t2 = t1 + 30_000
     later = quarantine.copy()
     later["lsn"] = decision["lsn"] + 1
@@ -1287,8 +1307,9 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> No
     e = board.alert("hot", "a", open_=True)["evidence"]
     [decision] = [r for r in e["facts"] if r["kind"] == "transition"]
     t = decision["at"]
+    assert t is not None
     wall = {"clock": "wall", "at": 1_765_000_000_000}
-    rows = [
+    rows: list[Any] = [  # every kind, hand-made: only what the strip reads
         decision,
         {**decision, "lsn": decision["lsn"] + 1, "inputs": []},
         {**wall, "kind": "check_removed", "lsn": decision["lsn"] + 2, "identity": "hot@x"},
@@ -1369,20 +1390,20 @@ def test_the_alert_page_runs_only_the_chart_script_and_the_check_page_none(board
 # The marble diagram: the check's phase machine around each edge.
 
 
-def edges_of(evidence: dict[str, Any]) -> list[str]:
+def edges_of(evidence: Mapping[str, Any]) -> list[str]:
     """The FSM edges an episode's page draws a diagram of: its opening, and its
     resolving when a sample closed it."""
     closed = evidence["closed"]
     return ["open"] + ([] if closed is None or closed["clock"] != "data" else ["resolve"])
 
 
-def all_marble_diagrams(alert: dict[str, Any]) -> list[Node]:
+def all_marble_diagrams(alert: Mapping[str, Any]) -> list[Node]:
     """Every marble diagram of an alert page, a phone's layouts (`data-phone`)
     included."""
     return [n for n in tree(alert["html"]).tagged("svg") if "marbles" in n.classes()]
 
 
-def marble_diagrams(alert: dict[str, Any]) -> list[Node]:
+def marble_diagrams(alert: Mapping[str, Any]) -> list[Node]:
     """An alert page's wide marble diagrams, one per edge, in order (a phone's
     layout of each, `data-phone`, aside)."""
     found = [n for n in all_marble_diagrams(alert) if "data-phone" not in n.attrs]
@@ -1433,7 +1454,7 @@ def test_the_marble_rows_are_what_the_check_does(board: Board) -> None:
         e = alert["evidence"]
         marble_diagrams(alert)  # one per edge, in order
         diagrams = all_marble_diagrams(alert)
-        owed = set((e["blocked_by"] or {}).get("decisions", ()))
+        owed = set(e["blocked_by"]["decisions"]) if e["blocked_by"] else set()
         samples = board.written[e["group"]["host"]]
         spec = WRITTEN_SPECS[alert["check"]]
         for diagram in diagrams:
@@ -1470,6 +1491,7 @@ def test_each_marble_diagram_holds_its_edge_and_counts_what_it_elides(board: Boa
             columns = marble_columns(diagram)
             lsns = {c.attrs.get("data-lsn") for c in columns}
             fact = e["opened"] if edge == "open" else e["closed"]
+            assert fact is not None, edge
             assert str(fact["lsn"]) in lsns, (edge, lsns)
             shown_t = [int(c.attrs["data-t"]) for c in columns]
             # Between two neighbours shown: nothing, or one `…` marble counting it.
@@ -2005,7 +2027,7 @@ def test_a_row_says_sent_or_not_sent_with_one_mark(board: Board) -> None:
 # The marble diagram: the cap, the elision, the words of each debounce.
 
 
-def wide_diagram(board: Board, check: str, host: str, edge: str) -> tuple[dict[str, Any], Node]:
+def wide_diagram(board: Board, check: str, host: str, edge: str) -> tuple[Board.Alert, Node]:
     alert = board.alert(check, host)
     [diagram] = [d for d in marble_diagrams(alert) if d.attrs["data-edge"] == edge]
     return alert, diagram
@@ -2119,7 +2141,9 @@ def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board: Board) -> No
     identity = e["opened"]["identity"]
     entry = e["definitions"][identity]
     exact = entry.copy()
-    exact["definition"] = {**entry["definition"], "max_gap": gap}
+    definition = entry["definition"]
+    assert definition is not None
+    exact["definition"] = definition | {"max_gap": gap}
     evidence: EvidenceAnswer = e.copy()
     evidence["definitions"] = {**e["definitions"], identity: exact}
     known = decisions_of(board.checks["patient"][0], e["group_key"])
@@ -2189,7 +2213,9 @@ def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board:
     identity = e["opened"]["identity"]
     entry = e["definitions"][identity]
     longer = entry.copy()
-    longer["definition"] = {**entry["definition"], "max_gap": 75_000}
+    definition = entry["definition"]
+    assert definition is not None
+    longer["definition"] = definition | {"max_gap": 75_000}
     evidence: EvidenceAnswer = e.copy()
     evidence["definitions"] = {**e["definitions"], identity: longer}
     known = decisions_of(board.checks["slow"][0], e["group_key"])
@@ -2244,7 +2270,7 @@ def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board: Board) 
     alert = board.alert("slow", "a", open_=False)
     e = alert["evidence"]
     opening = e["opened"]["inputs"][0]
-    chart = alert["chart"] | {"points": [[opening["timestamp"], opening["value"]]]}
+    chart = alert["chart"] | {"points": [(opening["timestamp"], opening["value"])]}
     page = tree(episode_page(e, chart, ASSETS))
     assert [n for n in page.tagged("svg") if "marbles" in n.classes()] == []
     assert page.by_id("marbles").having("data-empty")
@@ -2381,7 +2407,11 @@ def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board: Board) -> N
 
     answer, _ = board.checks["hot"]
     edges = [e["opened"]["at"] for e in answer["episodes"]]
-    edges += [e["closed"]["at"] for e in answer["episodes"] if e["closed"]]
+    edges += [
+        e["closed"]["at"]
+        for e in answer["episodes"]
+        if e["closed"] and e["closed"]["at"] is not None
+    ]
     newest = max(edges) + 7_200_000
     html = check_page(answer, newest=newest)
     assert html is not None
@@ -2393,7 +2423,11 @@ def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board: Board) -> N
         mine = [e for e in answer["episodes"] if e["group_key"] == key]
         last = max(
             [e["opened"]["at"] for e in mine]
-            + [e["closed"]["at"] for e in mine if e["closed"] and e["closed"]["clock"] == "data"]
+            + [
+                e["closed"]["at"]
+                for e in mine
+                if e["closed"] and e["closed"]["clock"] == "data" and e["closed"]["at"] is not None
+            ]
         )
         [age] = [t for t in row.tagged("time") if AGE.match(time_parts(t)[0])]
         assert age.attrs["datetime"] == f"PT{(newest - last) / 1000:g}S", (key, age.attrs)
@@ -2409,7 +2443,7 @@ def test_three_openings_in_eleven_minutes_are_not_flapping(board: Board) -> None
     three = [e for e in answer["episodes"] if e["group_key"] == key][:3]
     for minutes, said in ((11, ""), (9, "×3 / 10 min")):
         last = three[0]["opened"]["at"]
-        spread = [
+        spread: list[Any] = [
             {**e, "opened": {**e["opened"], "at": last - k * minutes * 30_000}}
             for k, e in enumerate(three)
         ]
@@ -2663,7 +2697,7 @@ def span(root: Node, name: str) -> tuple[Node, int] | None:
     return node, round(float(match[1]) * 1000)
 
 
-def firing_of(board: Board, e: dict[str, Any]) -> int:
+def firing_of(board: Board, e: Mapping[str, Any]) -> int:
     """The reference FIRING, from the fixture's timestamps: opened to closed,
     or to the newest sample written."""
     closed = e["closed"]
@@ -2672,12 +2706,12 @@ def firing_of(board: Board, e: dict[str, Any]) -> int:
     return end - opened
 
 
-def data_clocked(e: dict[str, Any]) -> bool:
+def data_clocked(e: Mapping[str, Any]) -> bool:
     closed = e["closed"]
     return e["opened"]["clock"] == "data" and (closed is None or closed["clock"] == "data")
 
 
-def status_card(alert: dict[str, Any]) -> Node:
+def status_card(alert: Mapping[str, Any]) -> Node:
     card: Node = one(tree(alert["html"]).having("data-card", "status"), "status cards")
     return card
 
@@ -2908,7 +2942,7 @@ def test_each_not_sent_says_its_cross_once(board: Board) -> None:
 # The alert page's cards: its state now, and each fact's evidence line.
 
 
-def expected_badges(e: dict[str, Any]) -> list[str]:
+def expected_badges(e: Mapping[str, Any]) -> list[str]:
     """The episode's state now, as its title chip says it (by the evidence):
     firing, or closed. A quarantine holding it is its check's state, said
     beside the check's name, not here."""
@@ -2981,7 +3015,7 @@ EVIDENCE_LINE = "evidence"
 """The class of a card's last line: the LSN of the fact the card states."""
 
 
-def evidence_lsns(e: dict[str, Any]) -> dict[str, int | None]:
+def evidence_lsns(e: Mapping[str, Any]) -> dict[str, int | None]:
     """The fact each card states, by its LSN (None: it states none). Why: the
     deciding sample's decision, the opening. Status: the
     closing, once closed (while open, the state now is no fact yet). Who

@@ -33,6 +33,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import DecidingSample
 from gregoreo.facts.domain.ha import HAConfig, HALeaders, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest.application.admission import Admitted
 from gregoreo.ingest.domain.registry import SeriesRegistry
 
 CPU = {"__name__": "cpu"}
@@ -68,7 +69,13 @@ def _leaders(config: HAConfig | None = HA, *changes: HALeaderChanged) -> HALeade
     return leaders
 
 
-def _admit(samples, registry=None, leaders=None, oldest=None, newest=None):
+def _admit(
+    samples: list[tuple[dict[str, str], int, float]],
+    registry: SeriesRegistry | None = None,
+    leaders: HALeaders | None = None,
+    oldest: int | None = None,
+    newest=None,
+) -> Admitted:
     from gregoreo.ingest.application.admission import admit
 
     registry = SeriesRegistry() if registry is None else registry

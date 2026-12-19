@@ -627,7 +627,7 @@ def test_facts_domain_imports_no_infrastructure(tmp_path: Path) -> None:
     ],
 )
 def test_an_application_imports_no_infrastructure_and_no_facade(
-    tmp_path: Path, source, target
+    tmp_path: Path, source: str, target: str
 ) -> None:
     assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == [
         _import("gregoreo.ingest.application.a", target, 5)
@@ -650,7 +650,7 @@ def test_an_application_imports_no_infrastructure_and_no_facade(
     ],
 )
 def test_an_application_imports_no_module_beside_its_layers(
-    tmp_path: Path, module, source, target
+    tmp_path: Path, module: str, source: str, target: str
 ) -> None:
     # A helper directly under P/ (a composition root among them) is no layer.
     files = {
@@ -712,7 +712,7 @@ DELIVER = {
     ],
 )
 def test_deliver_s_core_imports_no_adapter_and_no_infrastructure(
-    tmp_path: Path, layer, target, rules
+    tmp_path: Path, layer: str, target: str, rules: tuple[int, int] | tuple[int]
 ) -> None:
     # deliver's hexagon: its domain and application import neither the
     # journal adapter nor an infrastructure; only deliver/compose.py wires them.
@@ -835,7 +835,9 @@ def test_a_writable_log_outside_ingest_is_refused(tmp_path: Path) -> None:
         ("gregoreo/query/x.py", '"""Opens DiskMedium(path, base_of) read-only."""\n'),
     ],
 )
-def test_a_reader_ingest_and_the_launcher_are_accepted(tmp_path: Path, module, source) -> None:
+def test_a_reader_ingest_and_the_launcher_are_accepted(
+    tmp_path: Path, module: str, source: str
+) -> None:
     assert _lines(tmp_path, {module: source}) == []
 
 

@@ -34,6 +34,7 @@ import random
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -387,7 +388,7 @@ def a_delta():
     return before, oob_sections(fragments), changed
 
 
-def json_html(node: dict[str, Any]) -> str:
+def json_html(node: Mapping[str, Any]) -> str:
     """A harness node back as HTML, for tests/board_tools.py's `tree`."""
     if "text" in node:
         return html.escape(node["text"], quote=False)
@@ -488,7 +489,7 @@ def _open_page(board) -> str:  # noqa: F811
     return html
 
 
-def _group(board) -> Labels:  # noqa: F811
+def _group(board: Board) -> Labels:  # noqa: F811
     """The open hot episode's group, as labels a decision carries."""
     e = _open_alert(board)["evidence"]
     labels = Labels.of(e["group"])

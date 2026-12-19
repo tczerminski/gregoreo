@@ -133,7 +133,7 @@ class WriteFailure:
         self.armed = False
         self.written = b""
 
-    def open(self, *args, **kwargs):
+    def open(self, *args, **kwargs) -> _HalfWriting:
         return _HalfWriting(builtins.open(*args, **kwargs), self)
 
 
@@ -151,7 +151,7 @@ class _HalfWriting:
         self._file.flush()
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str):
         return getattr(self._file, name)
 
 

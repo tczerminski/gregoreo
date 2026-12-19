@@ -63,7 +63,7 @@ def test_a_delivery_the_episode_timeline_does_not_list_is_evidenced_on_the_strip
     assert strip and elsewhere, (strip, elsewhere)
 
 
-def _status_says_no_duration(page: Node, what) -> None:
+def _status_says_no_duration(page: Node, what: str) -> None:
     status = _card(page, "status")
     assert status.having("data-span") == [], what
     assert "lasted" not in status.text(), (what, status.text())

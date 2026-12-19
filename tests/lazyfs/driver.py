@@ -82,8 +82,11 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
+
+from gregoreo.facts.infrastructure.wal import WriteAheadLog
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))  # run as a script: `tests` must import as a package
@@ -383,7 +386,7 @@ class LazyFS:
         os.close(self._done)
 
 
-def _until(condition, what: str) -> None:
+def _until(condition: Callable[[], bool], what: str) -> None:
     deadline = time.monotonic() + DEADLINE_S
     while not condition():
         assert time.monotonic() < deadline, f"timed out waiting for {what}"
@@ -526,7 +529,7 @@ def run(seed: int, cuts: int) -> int:
 SEGMENT = "wal/00000000000000000000.seg"
 
 
-def _log(data: Path, ops: FileOps):
+def _log(data: Path, ops: FileOps) -> tuple[DiskMedium, WriteAheadLog]:
     """The one segment of `data`, opened (created if new) and not yet recovered."""
     medium = DiskMedium(data, base_of, ops=ops)
     return medium, medium.open(SEGMENT, 0)

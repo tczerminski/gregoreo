@@ -204,7 +204,7 @@ def test_a_recover_that_leaves_the_torn_tail_syncs_nothing(
 
 @pytest.mark.parametrize(("strict", "expected"), [(False, 1), (True, 0)])
 def test_reopening_a_segment_syncs_it_once_unless_it_is_closed(
-    ledger: list[tuple[str, str]], data: Path, strict, expected
+    ledger: list[tuple[str, str]], data: Path, strict: bool, expected: int
 ) -> None:
     with DiskMedium(data, base_of) as medium:
         wal = _recovered(medium.open(FIRST, 0))

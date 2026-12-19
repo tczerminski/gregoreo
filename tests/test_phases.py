@@ -134,7 +134,7 @@ class SkipsToResolving(Check):
         super().__init__("skips", {"__name__": "cpu"}, threshold=0.5)
 
     @override
-    def _step(self, current, sample):
+    def _step(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if current.phase is P.OK and sample.value > self.threshold:
             return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)
         return super()._step(current, sample)

@@ -37,7 +37,7 @@ from gregoreo.query.application.evidence import (
     shard,
     timeline,
 )
-from gregoreo.query.application.live_shard import delta_text
+from gregoreo.query.application.live_shard import LiveShard, delta_text
 from tests.explain_store import WALL, NanBuggy, Switch, hot, nanny, tenant
 from tests.page_tools import EVERY_KIND, answered, every_kind
 from tests.stores import open_disk_store
@@ -278,7 +278,7 @@ def _walk(seen: Seen, name: str, value: Mapping[str, Any], *, episode: bool) -> 
                 _walk(seen, part, item, episode=False)
 
 
-def _get(live, path: str) -> dict[str, Any]:
+def _get(live: LiveShard, path: str) -> dict[str, Any]:
     reply = answered(live, "GET", path)
     assert reply.status == 200, (path, reply.status)
     answer: dict[str, Any] = json.loads(reply.body)
@@ -315,7 +315,7 @@ def _story(data: Path) -> None:
         store.append(D, 1_000, 0.95)
 
 
-def _answers(seen: Seen, live, evidences: list[EvidenceAnswer]) -> None:
+def _answers(seen: Seen, live: LiveShard, evidences: list[EvidenceAnswer]) -> None:
     """Every route's answer for the shard `live` follows, walked; each
     episode's evidence kept in `evidences` for its chart."""
     for _ in range(10_000):

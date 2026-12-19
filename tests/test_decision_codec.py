@@ -28,7 +28,15 @@ from hypothesis import event, find, given, settings
 from hypothesis import strategies as st
 from hypothesis.errors import NoSuchExample
 
-from gregoreo.facts.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.facts.domain import (
+    DomainEvent,
+    Labels,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+)
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertChanged,
@@ -119,14 +127,21 @@ def alert_entry(
     )
 
 
-def _fired(series: int = 7, check: str = "cpu_high", version=VERSION, window=None):
+def _fired(
+    series: int = 7, check: str = "cpu_high", version: str = VERSION, window: Window | None = None
+) -> SeriesPhaseChanged:
     window = Window(980, 3) if window is None else window
     return SeriesPhaseChanged(check, version, SeriesId(series), PENDING, FIRING, window)
 
 
 def _alert(
-    series: int = 7, check: str = "cpu_high", version=VERSION, group=None, frm=None, to=None
-):
+    series: int = 7,
+    check: str = "cpu_high",
+    version: str = VERSION,
+    group: Labels | None = None,
+    frm: Alert.State | None = None,
+    to: Alert.State | None = None,
+) -> AlertChanged:
     return AlertChanged(
         check,
         version,
@@ -137,7 +152,7 @@ def _alert(
     )
 
 
-def _sample(series: int = 7, t: int = 1000, value: float = 1.0):
+def _sample(series: int = 7, t: int = 1000, value: float = 1.0) -> SampleAppended:
     return SampleAppended(SeriesId(series), Sample(t, value))
 
 
@@ -177,7 +192,7 @@ def test_entry_bytes_by_hand() -> None:
     assert len(phase) == 45 + n
     assert len(alert) == 33 + n + g
 
-    unit = [_sample(), _fired(), _alert()]
+    unit: list[DomainEvent] = [_sample(), _fired(), _alert()]
     encoded = encode_events(unit)
     assert encoded.data == sample_entry() + phase + alert
     assert encoded.offsets == (0, 25, 78)
@@ -202,7 +217,7 @@ def test_an_empty_group_and_an_opened_window_by_hand() -> None:
     )
     # Two checks move the one series, "c" then "d", ascending: "c" waits to
     # resolve, "d" resolves at once and closes its group's alert.
-    unit = [
+    unit: list[DomainEvent] = [
         SeriesDefined(SeriesId(9), Labels.of({"__name__": "cpu"})),
         _sample(9, 2000, 0.0),
         entered,
@@ -253,7 +268,7 @@ def test_the_codec_alone_writes_and_reads_an_entry_without_its_type() -> None:
         pytest.param(_fired(window=Window(1, 2**32)), 25, None, id="count past u32"),
     ],
 )
-def test_what_the_codec_cannot_write_is_refused(event_, back, match) -> None:
+def test_what_the_codec_cannot_write_is_refused(event_, back: int, match: str | None) -> None:
     from gregoreo.facts.infrastructure import decision_codec
 
     with pytest.raises(ValueError, match=match):
@@ -320,7 +335,7 @@ def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string() -> None:
     v = VERSION.encode()
     first, second = phase_entry(check=b"a-b"), phase_entry(back=SAMPLE_SIZE + 48, check=b"a")
     assert len(first) == 45 + 3
-    unit = [_sample(), _fired(check="a-b"), _fired(check="a")]
+    unit: list[DomainEvent] = [_sample(), _fired(check="a-b"), _fired(check="a")]
     assert encode_events(unit).data == sample_entry() + first + second
     assert [r.event for r in _decoded(sample_entry() + first + second)] == unit
     with pytest.raises(ValueError):
@@ -337,8 +352,8 @@ def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string() -> None:
 def test_identities_ascend_per_sample_not_per_record() -> None:
     # Two units in one record (as pack_events joins them): the second
     # sample's decisions start the order again.
-    first = [_sample(7, 1000), _fired(7, check="b")]
-    second = [_sample(8, 1001), _fired(8, check="a")]
+    first: list[DomainEvent] = [_sample(7, 1000), _fired(7, check="b")]
+    second: list[DomainEvent] = [_sample(8, 1001), _fired(8, check="a")]
     payload = encode_events(first).data + encode_events(second).data
     assert payload == (
         sample_entry(7, 1000)
@@ -439,7 +454,7 @@ def test_a_drawn_version_is_always_encodable_text() -> None:
 
 @settings(max_examples=examples(200), deadline=None)
 @given(units())
-def test_round_trip(record_units) -> None:
+def test_round_trip(record_units: list[list[Any]]) -> None:
     encoded = [encode_events(unit) for unit in record_units]
     payload = b"".join(e.data for e in encoded)
     recorded = _decoded(payload)
@@ -657,7 +672,7 @@ def test_decode_entry_reads_one_alone() -> None:
     from gregoreo.facts.infrastructure.event_log import decode_entry
 
     definition = SeriesDefined(SeriesId(7), Labels.of({"__name__": "cpu"}))
-    unit = [definition, _sample(), _fired(), _alert()]
+    unit: list[DomainEvent] = [definition, _sample(), _fired(), _alert()]
     encoded = encode_events(unit)
     assert encoded.data == definition_entry() + sample_entry() + phase_entry() + alert_entry()
     at = BASE + DEFINITION_SIZE  # the sample's LSN

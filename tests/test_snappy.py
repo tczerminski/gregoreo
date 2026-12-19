@@ -32,7 +32,7 @@ def _literal(data: bytes) -> bytes:
 
 @settings(deadline=None)
 @given(st.binary(max_size=200_000))
-def test_round_trips_against_cramjam(raw) -> None:
+def test_round_trips_against_cramjam(raw: bytes) -> None:
     assert decompress(bytes(cramjam.snappy.compress_raw(raw)), limit=len(raw)) == raw
 
 

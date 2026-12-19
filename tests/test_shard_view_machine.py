@@ -39,6 +39,7 @@ import shutil
 import sys
 import tempfile
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, override
 
@@ -114,7 +115,7 @@ class FailingReads(FileOps):
         self.fired = False
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
         if self.after == 0:
             self.after = None
             self.fail = 1
@@ -145,13 +146,13 @@ def _name(identity: str) -> str:
     return identity.rpartition("@")[0]
 
 
-def _without_impact(row: dict[str, Any]) -> dict[str, Any]:
+def _without_impact(row: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in row.items() if k not in ("impact", "remedy")}
 
 
 class ShardMachine(RuleBasedStateMachine):
     @initialize(chunk=st.sampled_from([1, 2, 1000]), config=st.sampled_from(CONFIG_DRAWS))
-    def start(self, chunk, config) -> None:
+    def start(self, chunk: int, config) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="shard-machine-"))
         self.data = self.root / "data"
         self.t = 0
@@ -267,7 +268,7 @@ class ShardMachine(RuleBasedStateMachine):
 
     @precondition(lambda self: any(check.name == "nanny" for check in self.checks))
     @rule(host=st.sampled_from(HOSTS), before=st.sampled_from([0.1, 0.95]))
-    def nanny_raises(self, host, before) -> None:
+    def nanny_raises(self, host, before: float) -> None:
         # The rare path the frozen alerts hang on, made common: a value (an
         # alert that may be open), then the NaN that quarantines its check.
         self._batch([({**TEMP, "host": host}, before)])
@@ -301,7 +302,7 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(up=st.booleans())
-    def notifier_up_or_down(self, up) -> None:
+    def notifier_up_or_down(self, up: bool) -> None:
         self.notifier.up = up
         self.store.deliver()
         self._follow()
@@ -338,7 +339,7 @@ class ShardMachine(RuleBasedStateMachine):
         | st.integers(min_value=0, max_value=PREADS_PASSED),
         doubt_first=st.booleans(),
     )
-    def a_read_fails_after(self, host, passed, doubt_first) -> None:
+    def a_read_fails_after(self, host, passed, doubt_first: bool) -> None:
         """New writes, then one tick whose audit read fails after `passed` preads
         that succeed: past one or more whole writes, or at the place it
         stopped before. Either way a doubt, however many polls fail in a row:

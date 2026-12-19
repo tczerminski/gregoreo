@@ -10,6 +10,8 @@ the standard library (this): the child starts as fast as it can.
 import os
 import time
 
+from gregoreo.facts.infrastructure.compacted import Built
+
 
 def sleeps(path: str, log_id: bytes, start: int) -> None:
     """A build that hangs: writes its pid to `path`, then sleeps for an hour.
@@ -27,7 +29,7 @@ def sleeps(path: str, log_id: bytes, start: int) -> None:
 DIES_ONCE = "GREGOREO_TEST_DIES_ONCE"
 
 
-def dies_once(path: str, log_id: bytes, start: int):
+def dies_once(path: str, log_id: bytes, start: int) -> Built:
     """A build whose process dies on its first try (os._exit, as the OOM killer
     or a segfault would end it) and builds normally after that."""
     try:

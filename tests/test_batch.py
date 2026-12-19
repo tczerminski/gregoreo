@@ -1,5 +1,6 @@
 import os
 import struct
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -37,13 +38,13 @@ def path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def syncs(monkeypatch: pytest.MonkeyPatch):
-    calls = []
+def syncs(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
     original = wal_module.sync
 
     # The segment's syncs only: the catalog syncs its own records, of the
     # definitions a batch brings (TenantLog), after the segment's.
-    def counting(fd) -> None:
+    def counting(fd: int) -> None:
         if fd_path(fd).endswith(".seg"):
             calls.append(fd)
         original(fd)
@@ -58,7 +59,7 @@ def _samples(store: TimeSeriesStore, labels: dict[str, str]) -> list[Sample]:
     return series.samples
 
 
-def records(path) -> list[tuple[int, int]]:
+def records(path: Path) -> list[tuple[int, int]]:
     """(lsn, record type) of every record in the log's one segment."""
     wal = WriteAheadLog(path / segment_name(0))
     try:
@@ -67,11 +68,11 @@ def records(path) -> list[tuple[int, int]]:
         wal.close()
 
 
-def events(path) -> list[Any]:
+def events(path: Path) -> list[Any]:
     return disk_events(path)
 
 
-def test_a_batch_is_one_record_and_one_sync(path: Path, syncs) -> None:
+def test_a_batch_is_one_record_and_one_sync(path: Path, syncs: list[int]) -> None:
     with open_disk_store(path) as store:
         syncs.clear()
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
@@ -82,7 +83,7 @@ def test_a_batch_is_one_record_and_one_sync(path: Path, syncs) -> None:
 
 @pytest.mark.parametrize("checks", [0, 2], ids=["no decisions", "decisions"])
 def test_a_batch_with_decisions_is_one_record_and_one_sync(
-    tmp_path: Path, syncs, checks: int
+    tmp_path: Path, syncs: list[int], checks: int
 ) -> None:
     # Decisions share their samples' record (docs/adr/0049): a batch whose
     # every sample decides costs the sync a batch that decides nothing costs.
@@ -168,7 +169,9 @@ def test_an_empty_or_fully_rejected_batch_writes_nothing(path: Path) -> None:
         assert log_bytes(path) == size
 
 
-def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path: Path, syncs) -> None:
+def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(
+    path: Path, syncs: list[int]
+) -> None:
     many = [({"__name__": "cpu", "i": str(i)}, 1, 0.5) for i in range(4000)]
     with open_disk_store(path) as store:
         syncs.clear()
@@ -277,7 +280,7 @@ STALE_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
 OTHER_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000001))[0]
 
 
-def _medium_store(projections=()) -> tuple[MemoryMedium, TimeSeriesStore]:
+def _medium_store(projections: Sequence[Check] = ()) -> tuple[MemoryMedium, TimeSeriesStore]:
     medium = MemoryMedium()
     return medium, open_memory_store(medium, projections)
 

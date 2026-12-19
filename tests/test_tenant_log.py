@@ -3,6 +3,7 @@
 import hashlib
 import struct
 import tracemalloc
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from typing import NamedTuple, override
 
@@ -22,9 +23,11 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import Alert, Check
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import CompactionFailed
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import (
+    Encoded,
     RecordType,
     decode_record,
     decode_segment_header,
@@ -154,7 +157,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
 
     class Spy(TenantLog):
         @override
-        def append_encoded(self, batch):
+        def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
             calls.append("events")
             return super().append_encoded(batch)
 
@@ -164,7 +167,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
             return super().append(event)
 
         @override
-        def roll(self, snapshot):
+        def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
             calls.append("roll")
             return super().roll(snapshot)
 

@@ -174,7 +174,7 @@ def _fixed_tracks(value: str) -> int:
     return count
 
 
-def _three_pages(board) -> dict[str, str]:  # noqa: F811
+def _three_pages(board: Board) -> dict[str, str]:  # noqa: F811
     return {
         "board": board.status_html,
         "check": board.checks["hot"][1],
@@ -592,7 +592,7 @@ FIRST_CRUMB = "status"
 """The first crumb's visible text, exactly: lowercase, the path in one case."""
 
 
-def _heading_crumb(page: Node, items: list[Node], what) -> Node:
+def _heading_crumb(page: Node, items: list[Node], what: str) -> Node:
     """The last crumb: the current page (`aria-current="page"` on it), no
     link, holding the page's one h1; every other crumb is not current."""
     *above, last = items
@@ -670,7 +670,7 @@ def test_a_grouped_checks_alert_page_is_headed_status_the_check_the_group_then_t
 
 
 @pytest.fixture(scope="module")
-def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, Any]]:
+def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[Board.Alert]:
     """The alert pages of `solo`, a check that groups nothing (no
     `independent_by`), as `query` serves them: an episode it resolved and
     one still open. The board's checks all group by host."""

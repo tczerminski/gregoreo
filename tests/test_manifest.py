@@ -547,7 +547,7 @@ class Manifests(RuleBasedStateMachine):
             _agrees(self.store._log, self.m)
 
     @rule(n=st.integers(1, 4))
-    def write(self, n) -> None:
+    def write(self, n: int) -> None:
         self._write(n)
 
     @rule()

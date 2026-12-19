@@ -69,11 +69,11 @@ SEED = 20261212
 WAIT_S = 30.0  # for a `.col` to appear: only ever reached when the test fails
 
 
-def _cols(data) -> list[str]:
+def _cols(data: Path) -> list[str]:
     return [name for name in os.listdir(data / "wal") if name.endswith(".col")]
 
 
-def decisions_whole(kill: int, data, out: dict[str, Any]) -> None:
+def decisions_whole(kill: int, data: Path, out: dict[str, Any]) -> None:
     """Every sample with its decisions, and no check quarantined (docs/adr/0049).
 
     The check fires on every host at its first sample above its threshold
@@ -111,7 +111,7 @@ def decisions_whole(kill: int, data, out: dict[str, Any]) -> None:
     out["decided"] = out.get("decided", 0) + len(found)
 
 
-def _until_a_new_col(data, process, before: set[str]) -> None:
+def _until_a_new_col(data: Path, process: IngestProcess, before: set[str]) -> None:
     deadline = time.monotonic() + WAIT_S
     while not set(_cols(data)) - before:
         assert time.monotonic() < deadline, f"no .col in {WAIT_S} s: {''.join(process.lines)}"

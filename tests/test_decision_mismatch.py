@@ -47,7 +47,9 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.checks.batch import CheckBatch
+from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
@@ -120,7 +122,7 @@ class Numb77(Check):
     """hot's definition; 77.0 never moves it."""
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if sample.value == 77.0:
             return current
         return super().evaluate(current, sample)
@@ -130,7 +132,7 @@ class Eager33(Check):
     """hot's definition; 33.0 counts as above."""
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if sample.value == 33.0:
             sample = Sample(sample.timestamp, 99.0)
         return super().evaluate(current, sample)
@@ -140,7 +142,7 @@ class Early(Check):
     """hot's definition; every sample seen 1 ms early, so a window opens at t - 1."""
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         return super().evaluate(current, Sample(sample.timestamp - 1, sample.value))
 
 
@@ -283,8 +285,8 @@ def test_a_mismatch_in_a_batch_quarantines_once_at_its_sample() -> None:
 
 class _Lies(CheckBatch):
     @override
-    def decide(self, series_id, sample):
-        def lie(d):
+    def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
+        def lie(d: Decision) -> Decision:
             if not isinstance(d, SeriesPhaseChanged):
                 return d
             assert d.window is not None, d
@@ -298,7 +300,7 @@ class Liar(Check):
     whose live record and live apply differ, its record holding entries."""
 
     @override
-    def batch(self):
+    def batch(self) -> CheckBatch:
         return _Lies(self)
 
 
@@ -589,7 +591,7 @@ def test_a_check_quarantined_at_a_sample_has_not_applied_the_next() -> None:
 
 class _ForgetsOn77(CheckBatch):
     @override
-    def decide(self, series_id, sample):
+    def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         made = super().decide(series_id, sample)
         return [] if sample.value == 77.0 else made
 
@@ -598,7 +600,7 @@ class Forgets77(Check):
     """Its tentative side forgets what it decides at 77.0, keeping its overlay."""
 
     @override
-    def batch(self):
+    def batch(self) -> CheckBatch:
         return _ForgetsOn77(self)
 
 

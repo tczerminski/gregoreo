@@ -153,7 +153,7 @@ def delivered(lsn: int, *deliveries: Delivery, up_to: int | None = None) -> Deli
 
 def quarantined(
     lsn: int, identity: str = "cpu@v1", failed_lsn: int | None = None, sampled: bool = True
-):
+) -> CheckQuarantinedEntry:
     """A quarantine; `sampled=False` for a check that raised on no sample (on a
     config's announcement), whose fact carries no failing sample."""
     failed = lsn - 1 if failed_lsn is None else failed_lsn

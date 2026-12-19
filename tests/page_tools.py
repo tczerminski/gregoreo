@@ -36,6 +36,7 @@ from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.series import SeriesId
 from gregoreo.query.adapters.http.query_http import Reply, respond
 from gregoreo.query.application.live_shard import LiveShard
+from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -82,7 +83,7 @@ class Structure(HTMLParser):
         self.tags.append(("/" + tag, ()))
 
     @override
-    def handle_data(self, data) -> None:
+    def handle_data(self, data: str) -> None:
         self.texts.append(data)
 
 
@@ -135,7 +136,7 @@ class Segments(HTMLParser):
                 self._in["x"] = values.get("x")
 
     @override
-    def handle_startendtag(self, tag, attrs) -> None:
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
 
     @override
@@ -276,7 +277,7 @@ an open episode, a failing and restored delivery. A kind added to the union
 fails tests/test_evidence.py until it is here, with a row, or excluded."""
 
 
-def every_kind():
+def every_kind() -> ShardView:
     """A fold of EVERY_KIND."""
     return fold(*EVERY_KIND)
 

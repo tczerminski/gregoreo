@@ -39,7 +39,7 @@ class Log:
     def __init__(self) -> None:
         self._lsn = 0
 
-    def _entry(self, event) -> Recorded:
+    def _entry(self, event: SeriesDefined | SampleAppended | SeriesDropped) -> Recorded:
         entry = Recorded(self._lsn, event)
         self._lsn += 100
         return entry
@@ -80,7 +80,7 @@ def state_of(
     return SeriesState.Resolving(Window(since, count), last_seen)
 
 
-def outward(state) -> Watched:
+def outward(state: SeriesState.Variant) -> Watched:
     """A series as these tests watch it: PENDING while it waits out its
     debounce, else whether it fires (a RESOLVING series still does)."""
     if state.phase is SeriesPhase.PENDING:
@@ -319,7 +319,7 @@ def test_threshold_automaton_edge(
 def test_threshold_resolving_is_still_firing_from_outside() -> None:
     window = Window(0, 1)
     assert SeriesState.Resolving(window, 0).firing
-    states = [
+    states: list[SeriesState.Variant] = [
         SeriesState.OK(),
         SeriesState.Pending(window, 0),
         SeriesState.Firing(0),
@@ -472,7 +472,7 @@ def _drop(lsn: int, at: int, *ids: int) -> Recorded:
     )
 
 
-def _firing(check, log: Log, ids_and_labels: list[tuple[int, dict[str, str]]]) -> None:
+def _firing(check: Check, log: Log, ids_and_labels: list[tuple[int, dict[str, str]]]) -> None:
     """Define each series and feed it a sample above the threshold (no debounce)."""
     for series_id, labels in ids_and_labels:
         check.apply(log.define(series_id, **labels))
@@ -638,7 +638,7 @@ def test_definition_names_the_debounce_form() -> None:
 ABOVE, BELOW = 1.0, 0.1
 
 
-def _one_series(check) -> Log:
+def _one_series(check: Check) -> Log:
     log = Log()
     feed(check, log.define(1, __name__="cpu"))
     return log
@@ -704,7 +704,9 @@ def test_count_is_per_series() -> None:
     for ts in (1, 2, 3):
         for series in (1, 2):
             feed(check, log.sample(series, ts, ABOVE))
-            seen.append((ts, series, outward(check.state(SeriesId(series)))))
+            state = check.state(SeriesId(series))
+            assert state is not None
+            seen.append((ts, series, outward(state)))
     assert seen == [
         (1, 1, PENDING),
         (1, 2, PENDING),

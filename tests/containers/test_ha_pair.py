@@ -92,7 +92,9 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
 
 
 def test_ha_pair_of_prometheus_gives_one_stream(
-    gregoreo_server, metrics_target, prometheus
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
 ) -> None:
     gregoreo = gregoreo_server(ha=HA_RESTART)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
@@ -131,7 +133,9 @@ def test_ha_pair_of_prometheus_gives_one_stream(
 
 
 def test_ha_failover_when_the_leader_container_stops(
-    gregoreo_server, metrics_target, prometheus
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
 ) -> None:
     gregoreo = gregoreo_server(ha=HA)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
@@ -160,7 +164,9 @@ def test_ha_failover_when_the_leader_container_stops(
 
 
 def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
-    gregoreo_server, metrics_target, prometheus
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
 ) -> None:
     # The whole story once: an election, a check firing on the leader's
     # samples, a failover, and the check resolving on the new leader's. The
@@ -210,7 +216,9 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
 
 
 def test_ha_misconfigured_replica_without_cluster_is_rejected_loudly(
-    gregoreo_server, metrics_target, prometheus
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
 ) -> None:
     # Only `__replica__`, no cluster label: refused (400, ADR 0034), so
     # Prometheus counts every sample failed and gregoreo stores none of them.

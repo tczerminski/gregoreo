@@ -12,12 +12,14 @@ same, poll by poll.
 """
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from gregoreo.deliver.adapters.audit.followed_audit import FollowedAudit
+from gregoreo.deliver.application.ports import AuditSource
 from gregoreo.facts.domain.audit import TransitionEntry
 from gregoreo.facts.domain.checks.base import Alert
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
@@ -65,8 +67,8 @@ def _reference(medium: MemoryMedium) -> tuple[list[list[Any]], int | None]:
 
 
 @pytest.fixture(params=["fake", "real"])
-def source_of(request: pytest.FixtureRequest):
-    def make(medium: MemoryMedium):
+def source_of(request: pytest.FixtureRequest) -> Callable[[MemoryMedium], AuditSource]:
+    def make(medium: MemoryMedium) -> AuditSource:
         if request.param == "real":
             return FollowedAudit(AuditFollower(medium))
         polls, problem_after = _reference(medium)
@@ -91,7 +93,9 @@ def _damage_second_transition(medium: MemoryMedium) -> int:
     return damaged
 
 
-def test_polls_yield_the_same_entries_and_positions(tmp_path: Path, source_of) -> None:
+def test_polls_yield_the_same_entries_and_positions(
+    tmp_path: Path, source_of: Callable[[MemoryMedium], AuditSource]
+) -> None:
     medium, lsns = _written(tmp_path)
     expected, problem_after = _reference(medium)
     assert problem_after is None
@@ -112,7 +116,9 @@ def test_polls_yield_the_same_entries_and_positions(tmp_path: Path, source_of) -
     ]
 
 
-def test_a_second_poll_with_nothing_new_is_empty(tmp_path: Path, source_of) -> None:
+def test_a_second_poll_with_nothing_new_is_empty(
+    tmp_path: Path, source_of: Callable[[MemoryMedium], AuditSource]
+) -> None:
     medium, _ = _written(tmp_path)
     source = source_of(medium)
     assert source.poll() != []
@@ -121,7 +127,9 @@ def test_a_second_poll_with_nothing_new_is_empty(tmp_path: Path, source_of) -> N
     assert source.problem is None
 
 
-def test_damage_is_a_problem_after_what_came_before_it(tmp_path: Path, source_of) -> None:
+def test_damage_is_a_problem_after_what_came_before_it(
+    tmp_path: Path, source_of: Callable[[MemoryMedium], AuditSource]
+) -> None:
     medium, lsns = _written(tmp_path)
     damaged = _damage_second_transition(medium)
     source = source_of(medium)

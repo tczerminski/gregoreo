@@ -251,7 +251,7 @@ def test_a_system_call_failing_while_the_store_opens_exits_70(
     config: Path,
     data: Path,
     error,
-    line,
+    line: str,
 ) -> None:
     """A log failure, as under a batch: fail-stop's code, one line, never "None"."""
     monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(error))

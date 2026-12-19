@@ -46,6 +46,7 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesState,
 )
+from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
@@ -155,8 +156,13 @@ class FullReplay(TenantLog):
         # hot tail alone, from its snapshot, which this log hides.
         super().__init__(*args, **kwargs, full_read=True)
 
+    # Wider than TenantLog's: no snapshot is what the store's port allows
+    # (EventLog.recover: "None if the log keeps none"), and what makes the
+    # store replay everything; a real TenantLog always has one.
     @override
-    def recover(self):
+    def recover(  # type: ignore[override]
+        self,
+    ) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
         _, events = super().recover()
         return None, events
 
@@ -588,7 +594,7 @@ class Buggy(Check):
     """Raises on the value 13: quarantined there, on every replay too."""
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if sample.value == 13.0:
             raise RuntimeError("bug")
         return super().evaluate(current, sample)
@@ -1389,7 +1395,7 @@ class Fragile(Check):
         super().__init__("fragile", CPU, 50.0)
 
     @override
-    def evaluate(self, current, sample):
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if Fragile.bad:
             raise MemoryError("out of memory")
         return super().evaluate(current, sample)
@@ -1601,7 +1607,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # Hosts h0-h2 are in batches; h3 never is, so a drop of it is a no-op,
     # which must write nothing on either path.
     @rule(number=st.integers(0, 3), note=st.sampled_from(["", "decommissioned"]))
-    def drop(self, number: int, note) -> None:
+    def drop(self, number: int, note: str) -> None:
         for store in self.stores:
             store.drop_series({"host": f"h{number}"}, note)
 
@@ -1613,7 +1619,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         late=st.integers(0, 1),
         value=st.sampled_from([10.0, 99.0]),
     )
-    def pair(self, cluster, replica, late, value) -> None:
+    def pair(self, cluster: str, replica: str, late: int, value: float) -> None:
         self.t += 1
         batch = [self._pair_sample(cluster, replica, late, value)]
         for store in self.stores:
@@ -1632,7 +1638,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # raises in apply on both stores at the same LSN, and is quarantined
     # with a fact. Only that fact keeps it out after a restart.
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=2, max_size=3))
-    def raise_in_apply(self, values) -> None:
+    def raise_in_apply(self, values: list[float]) -> None:
         Fragile.bad = True
         try:
             self.append(values)
@@ -1710,7 +1716,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # this. (A commit of a `.col` cut short is the unit tests'.)
     @precondition(lambda self: self.job is not None)
     @rule(honest=st.sampled_from([True, True, False]))
-    def compaction_commit(self, honest) -> None:
+    def compaction_commit(self, honest: bool) -> None:
         started = self.job
         assert started is not None  # the precondition
         if not started.whole:
@@ -1742,7 +1748,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             store.deliver()
 
     @rule(config=st.integers(0, len(CONFIGS) - 1), ha=st.integers(0, len(HA_CONFIGS) - 1))
-    def restart(self, config, ha: int = 0) -> None:
+    def restart(self, config: int, ha: int = 0) -> None:
         # The live answer is what a restart at the same moment answers
         # (live equals restart, ADR 0029): the clock (self.t) doesn't move across it. Exact, on
         # each store; the retention machine inherits it, where retention
@@ -1761,7 +1767,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         n=st.integers(1, 12),
         torn=st.booleans(),
     )
-    def crash_during_a_batch(self, values, n, torn) -> None:
+    def crash_during_a_batch(self, values: list[float], n: int, torn: bool) -> None:
         batch = self._batch(values)
         for m, store in zip(self.media, self.stores, strict=True):
             m.fail_after(n, torn=torn)

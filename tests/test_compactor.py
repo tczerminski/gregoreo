@@ -21,6 +21,7 @@ it, and conditions are polled with a deadline only reached on failure
 (docs/gotchas.md, "A sleep is a lower bound, never a margin").
 """
 
+import functools
 import itertools
 import logging
 import multiprocessing
@@ -48,7 +49,9 @@ from gregoreo.facts.infrastructure.compacted import Built, build_from_path
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
+from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.compactor import (
     RETRY_AFTER_S,
     SLICE_BYTES,
@@ -60,7 +63,7 @@ from gregoreo.ingest.infrastructure.compactor import (
 from gregoreo.ingest.infrastructure.writer import Writer
 from tests import builds
 from tests.ingest_process import ROOT, write
-from tests.stores import compact_inline, open_disk_store, read_segment
+from tests.stores import compact_inline, open_disk_store, read_segment, tenant_log
 from tests.test_compaction_store import (
     _HOT_DEBOUNCES,
     _SEGMENT_SIZE,
@@ -116,7 +119,7 @@ def _data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def _disk(tmp_path: Path, **kwargs):
+def _disk(tmp_path: Path, **kwargs) -> TimeSeriesStore:
     return open_disk_store(_data(tmp_path), segment_size=_SEGMENT_SIZE, **kwargs)
 
 
@@ -178,14 +181,14 @@ def _roll(writer: Writer, store, first: int = 1) -> int:
     return t
 
 
-def _until(condition, what: str) -> None:
+def _until(condition: Callable[[], object], what: str) -> None:
     deadline = time.monotonic() + WAIT
     while not condition():
         assert time.monotonic() < deadline, f"timed out waiting for {what}"
         time.sleep(0.01)
 
 
-def _pump_until(writer: Writer, condition, what: str) -> None:
+def _pump_until(writer: Writer, condition: Callable[[], object], what: str) -> None:
     """Pump what reaches the writer's queue (from a timer or a pool's thread)
     until `condition` holds."""
     deadline = time.monotonic() + WAIT
@@ -199,7 +202,9 @@ def _pump_until(writer: Writer, condition, what: str) -> None:
             time.sleep(0.01)
 
 
-def _gated(gate: threading.Event, entered: threading.Event | None = None):
+def _gated(
+    gate: threading.Event, entered: threading.Event | None = None
+) -> Callable[[str, bytes, int], Built]:
     def build(path: str, log_id: bytes, start: int) -> Built:
         if entered is not None:
             entered.set()
@@ -234,7 +239,8 @@ def test_build_from_path_builds_what_compacted_build_builds(tmp_path: Path) -> N
     for t in range(1, 4):
         store.append_batch(_batch(t))
     start = store.compactable()
-    expected = compacted.build(store.log_id, start, read_segment(store._log._medium, start))
+    assert start is not None
+    expected = compacted.build(store.log_id, start, read_segment(tenant_log(store)._medium, start))
     path = str(_data(tmp_path) / segment_name(start))
     before = (os.stat(path).st_mtime_ns, Path(path).read_bytes())
     assert build_from_path(path, store.log_id, start) == expected
@@ -249,6 +255,7 @@ def test_build_from_path_refuses_a_segment_that_is_not_whole(tmp_path: Path) -> 
     for t in range(1, 4):
         store.append_batch(_batch(t))
     start = store.compactable()
+    assert start is not None
     store.close()
     path = _data(tmp_path) / segment_name(start)
     whole = path.read_bytes()
@@ -265,6 +272,7 @@ def test_build_from_path_refuses_bytes_after_the_last_record(tmp_path: Path) -> 
     for t in range(1, 4):
         store.append_batch(_batch(t))
     start = store.compactable()
+    assert start is not None
     store.close()
     path = _data(tmp_path) / segment_name(start)
     path.write_bytes(path.read_bytes() + b"\x00" * (HEADER_SIZE - 1))
@@ -277,6 +285,7 @@ def test_build_from_path_of_another_log_is_refused(tmp_path: Path) -> None:
     for t in range(1, 4):
         store.append_batch(_batch(t))
     start = store.compactable()
+    assert start is not None
     store.close()
     with pytest.raises(ValueError, match="another log"):
         build_from_path(str(_data(tmp_path) / segment_name(start)), b"\xff" * 16, start)
@@ -767,7 +776,7 @@ def test_a_late_timeout_after_the_build_answered_is_ignored(tmp_path: Path) -> N
 # --- slices -------------------------------------------------------------------------
 
 
-def test_slices_interleave_with_batches(tmp_path: Path) -> None:
+def test_slices_interleave_with_batches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # slice_bytes=1: one record per slice (a slice holds at least one). A
     # batch arrives before every pump: between any two slices of the `.col`
     # a batch is written, so the writer never writes a `.col` as one block
@@ -784,7 +793,8 @@ def test_slices_interleave_with_batches(tmp_path: Path) -> None:
         order.append(len(records))
         return compaction_write(start, records)
 
-    store.append_batch, store.compaction_write = batch, write_slice
+    monkeypatch.setattr(store, "append_batch", batch)
+    monkeypatch.setattr(store, "compaction_write", write_slice)
     writer, compactor = _wired(store, _on_disk(tmp_path), slice_bytes=1)
     t = _roll(writer, store)
     assert writer.pump_once()  # the build's answer: begin, and the first slice queued
@@ -807,7 +817,7 @@ def test_slices_interleave_with_batches(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("slice_bytes", [1, 2 * (HEADER_SIZE + 64), SLICE_BYTES])
 def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
-    tmp_path: Path, slice_bytes: int
+    tmp_path: Path, slice_bytes: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = _disk(tmp_path)
     slices = []
@@ -817,7 +827,7 @@ def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
         slices.append([HEADER_SIZE + len(p) for _, p in records])
         return write_slice(start, records)
 
-    store.compaction_write = spy
+    monkeypatch.setattr(store, "compaction_write", spy)
     writer, compactor = _wired(store, _on_disk(tmp_path), slice_bytes=slice_bytes)
     _roll(writer, store)
     _pump(writer)
@@ -835,7 +845,7 @@ def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
 # --- cancellation by retention ------------------------------------------------------
 
 
-def _memory_build(medium: MemoryMedium):
+def _memory_build(medium: MemoryMedium) -> Callable[[str, bytes, int], Built]:
     """A build that reads the segment from a memory medium (not picklable: inline)."""
 
     def build(name: str, log_id: bytes, start: int) -> Built:
@@ -1187,7 +1197,7 @@ def test_a_worker_dies_with_its_parent(tmp_path: Path) -> None:
         return False
 
     for pid in children:
-        _until(lambda pid=pid: gone(pid), f"orphaned child {pid} to exit")
+        _until(functools.partial(gone, pid), f"orphaned child {pid} to exit")
 
 
 # --- the time-lapse, through the writer ----------------------------------------------------
@@ -1204,7 +1214,7 @@ class _ThroughWriter:
     compacts inline, so the twin's facts land at the same place.
     """
 
-    def __init__(self, store, medium: MemoryMedium) -> None:
+    def __init__(self, store: TimeSeriesStore, medium: MemoryMedium) -> None:
         self._store = store
         compactor: list[Compactor] = []
         self.writer = Writer(store, after_batch=lambda: compactor[0].maybe_start())
@@ -1222,10 +1232,10 @@ class _ThroughWriter:
         compactor.append(self.compactor)
         self.writer.post(self.compactor.maybe_start)  # as serve does at start
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str):
         return getattr(self._store, name)
 
-    def append_batch(self, samples):
+    def append_batch(self, samples) -> BatchResult:
         future = self.writer.submit(samples)
         while not future.done():
             assert self.writer.pump_once()

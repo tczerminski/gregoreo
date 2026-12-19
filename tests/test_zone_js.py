@@ -204,7 +204,7 @@ def bare_page(board, inner: str) -> Node:  # noqa: F811
     return tree(f"<body><header>{toggle}</header><main>{inner}</main></body>")
 
 
-def _sample_pages(board) -> list[tuple[str, Node]]:  # noqa: F811
+def _sample_pages(board: Board) -> list[tuple[str, Node]]:  # noqa: F811
     name, (_, check_html) = next(iter(board.checks.items()))
     return [
         ("status", tree(board.status_html)),

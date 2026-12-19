@@ -40,6 +40,7 @@ import shlex
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -104,7 +105,7 @@ def _strip_comment(line: str) -> str:
     return line.rstrip()
 
 
-def _scalar(text: str):
+def _scalar(text: str) -> Any:
     text = text.strip()
     if text.startswith("[") and text.endswith("]"):
         return [_scalar(item) for item in text[1:-1].split(",") if item.strip()]
@@ -132,7 +133,7 @@ def _next(lines, i):
     return i
 
 
-def _block(lines, i, indent):
+def _block(lines: list[tuple[int, str, str]], i: int, indent: int):
     i = _next(lines, i)
     if i >= len(lines) or lines[i][0] < indent:
         return None, i
@@ -305,7 +306,7 @@ def _pytest_arguments(command: str) -> list[list[str]]:
     return found
 
 
-def _jobs(workflow: dict[str, Any]) -> dict[str, list[list[str]]]:
+def _jobs(workflow: Mapping[str, Any]) -> dict[str, list[list[str]]]:
     """Each job of `workflow`, with the arguments of each pytest it runs."""
     assert "PYTEST_ADDOPTS" not in (workflow.get("env") or {}), "PYTEST_ADDOPTS is not modelled"
     jobs = {}

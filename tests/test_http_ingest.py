@@ -5,7 +5,9 @@ import threading
 import tracemalloc
 import urllib.error
 import urllib.request
+from collections.abc import Iterator, Mapping
 from email.message import Message
+from http.server import HTTPServer
 from pathlib import Path
 
 import cramjam
@@ -15,7 +17,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import Labels, SeriesDefined
-from gregoreo.facts.domain.checks import Alert, Check, Notification
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Notification
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import segment_name
@@ -35,6 +37,7 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     to_samples,
 )
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
+from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.writer import Writer
 from tests.rw_reference import encode_write_request
 from tests.stores import open_disk_store
@@ -85,16 +88,24 @@ class _Recorder:
         self.decisions.append(notification)
         return ()
 
+    def told(self) -> list[tuple[Alert.State, str]]:
+        """Each notification's new state and host: every one a transition."""
+        told = []
+        for t in self.decisions:
+            assert isinstance(t, AlertTransition), t
+            told.append((t.to_state, dict(t.labels.pairs)["host"]))
+        return told
+
 
 @pytest.fixture
-def server(tmp_path: Path):
+def server(tmp_path: Path) -> Iterator[tuple[str, TimeSeriesStore, _Recorder]]:
     recorder = _Recorder()
     check = Check("hot", {"job": "api"}, threshold=0.9)
     store = open_disk_store(tmp_path / "data", [check], recorder)
     started = threading.Event()
-    box = {}
+    box: dict[str, HTTPServer] = {}
 
-    def ready(s) -> None:
+    def ready(s: HTTPServer) -> None:
         box["server"] = s
         started.set()
 
@@ -121,16 +132,18 @@ def _post(url, body):
             return e.code, e.read().decode()
 
 
-def test_one_request_is_one_batch_and_checks_run_before_the_response(server) -> None:
+def test_one_request_is_one_batch_and_checks_run_before_the_response(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     url, store, recorder = server
     status, _ = _post(url, 'temp{job="api",host="a"} 0.5 1000\ntemp{job="api",host="b"} 0.95 1000')
     assert status == 204
-    assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.decisions] == [
-        (Alert.State.FIRING, "b")
-    ]
+    assert recorder.told() == [(Alert.State.FIRING, "b")]
 
 
-def test_rejected_samples_are_reported_and_the_rest_written(server) -> None:
+def test_rejected_samples_are_reported_and_the_rest_written(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     url, store, recorder = server
     _post(url, 'temp{job="api"} 0.5 2000')
     status, body = _post(url, 'temp{job="api"} 0.95 1000\ntemp{job="db"} 0.5 1000\nbroken')
@@ -139,7 +152,7 @@ def test_rejected_samples_are_reported_and_the_rest_written(server) -> None:
     assert store.latest({"job": "db"})  # the valid sample was written
 
 
-def test_health_and_unknown_paths(server) -> None:
+def test_health_and_unknown_paths(server: tuple[str, TimeSeriesStore, _Recorder]) -> None:
     url, _, _ = server
     with urllib.request.urlopen(url + "/health") as r:
         assert r.read() == b"OK"
@@ -173,7 +186,9 @@ def test_label_sets_past_the_cache_limit_are_parsed_each_time() -> None:
     assert first[0][0] == second[0][0] and first[0][0] is not second[0][0]
 
 
-def test_posting_to_another_path_is_not_found(server) -> None:
+def test_posting_to_another_path_is_not_found(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     url, store, _ = server
     req = urllib.request.Request(url + "/api/v1/other", data=b"m 1", method="POST")
     with pytest.raises(urllib.error.HTTPError) as e:
@@ -210,16 +225,16 @@ def _rw(url, body, *, content_type=PROTOBUF, encoding: str | None = "snappy", qu
             return e.code, e.read().decode()
 
 
-def _series(labels, *samples, histograms: int = 0):
+def _series(labels: Mapping[str, str], *samples, histograms: int = 0) -> TimeSeries:
     return TimeSeries(tuple(labels.items()), tuple(samples), histograms)
 
 
-def _wal_bytes(tmp_path: Path):
+def _wal_bytes(tmp_path: Path) -> int:
     """Everything on disk: a request that wrote nothing leaves it unchanged."""
     return sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
 
 
-def _stored(store, matcher):
+def _stored(store, matcher: dict[str, str]):
     """(labels, timestamp, value) of the newest sample of each matching series, in label order."""
     rows = [(dict(labels.pairs), s.timestamp, s.value) for _, labels, s in store.latest(matcher)]
     return sorted(rows, key=lambda row: sorted(row[0].items()))
@@ -233,7 +248,9 @@ def _stored(store, matcher):
         f'{PROTOBUF};proto="prometheus.WriteRequest"',
     ],
 )
-def test_remote_write_is_written_and_answered_204(server, content_type: str) -> None:
+def test_remote_write_is_written_and_answered_204(
+    server: tuple[str, TimeSeriesStore, _Recorder], content_type: str
+) -> None:
     url, store, recorder = server
     body = encode_write_request(
         [
@@ -243,16 +260,16 @@ def test_remote_write_is_written_and_answered_204(server, content_type: str) -> 
     )
     assert _rw(url, body, content_type=content_type) == (204, "")
     # Checks ran before the answer, as for the text endpoint (ADR 0015).
-    assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.decisions] == [
-        (Alert.State.FIRING, "b")
-    ]
+    assert recorder.told() == [(Alert.State.FIRING, "b")]
     assert _stored(store, {"__name__": "temp"}) == [
         ({"__name__": "temp", "job": "api", "host": "a"}, 1000, 0.5),
         ({"__name__": "temp", "job": "api", "host": "b"}, 1000, 0.95),
     ]
 
 
-def test_missing_content_type_is_remote_write_1_0(server) -> None:
+def test_missing_content_type_is_remote_write_1_0(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     url, store, _ = server
     # As Prometheus' own receiver does: no Content-Type means 1.0, not text/plain.
     # http.client, because urllib adds a form Content-Type to any POST with data.
@@ -266,7 +283,7 @@ def test_missing_content_type_is_remote_write_1_0(server) -> None:
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
-def test_v2_proto_is_415(server, tmp_path: Path) -> None:
+def test_v2_proto_is_415(server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     body = encode_write_request([_series({"__name__": "m"}, (1, 1.0))])
@@ -276,7 +293,9 @@ def test_v2_proto_is_415(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_another_content_type_is_415(server, tmp_path: Path) -> None:
+def test_another_content_type_is_415(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     body = encode_write_request([_series({"__name__": "m"}, (1, 1.0))])
@@ -286,7 +305,9 @@ def test_another_content_type_is_415(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_missing_snappy_encoding_is_400(server, tmp_path: Path) -> None:
+def test_missing_snappy_encoding_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     body = encode_write_request([_series({"__name__": "m"}, (1, 1.0))], snappy=False)
@@ -296,7 +317,7 @@ def test_missing_snappy_encoding_is_400(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_bad_snappy_is_400(server, tmp_path: Path) -> None:
+def test_bad_snappy_is_400(server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     status, text = _rw(url, b"\x05\x00a")  # declares 5 bytes, holds 1
@@ -305,7 +326,9 @@ def test_bad_snappy_is_400(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_bad_protobuf_is_400(server, tmp_path: Path) -> None:
+def test_bad_protobuf_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     body = bytes(cramjam.snappy.compress_raw(b"\x0a\x05ab"))  # a series of 5 bytes, 2 sent
@@ -315,7 +338,9 @@ def test_bad_protobuf_is_400(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_body_over_limit_is_413(server, tmp_path: Path) -> None:
+def test_body_over_limit_is_413(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     # Only the header claims the size: the server must refuse on it, before
@@ -335,7 +360,9 @@ def test_body_over_limit_is_413(server, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("length", ["many", "-1"])
-def test_a_content_length_that_is_not_a_size_is_400(server, length: str) -> None:
+def test_a_content_length_that_is_not_a_size_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], length: str
+) -> None:
     url, _, _ = server
     host, port = url.removeprefix("http://").split(":")
     conn = http.client.HTTPConnection(host, int(port), timeout=5)
@@ -364,7 +391,9 @@ def _raw_post(url, path, headers, body: bytes = b""):
 
 
 @pytest.mark.parametrize("path", [PATH, WRITE_PATH])
-def test_a_missing_content_length_is_400(server, tmp_path: Path, path: str) -> None:
+def test_a_missing_content_length_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path, path: str
+) -> None:
     # Without it the body's end is unknown (a chunked body, or one that runs
     # to the close): reading none and answering 204 would be a 2xx for data
     # that was never written.
@@ -377,14 +406,18 @@ def test_a_missing_content_length_is_400(server, tmp_path: Path, path: str) -> N
 
 
 @pytest.mark.parametrize("length", ["many", "-1"])
-def test_a_text_content_length_that_is_not_a_size_is_400(server, length: str) -> None:
+def test_a_text_content_length_that_is_not_a_size_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], length: str
+) -> None:
     url, _, _ = server
     status, text = _raw_post(url, PATH, {"Content-Length": length})
     assert status == 400
     assert f"Content-Length {length!r} is not a size" in text
 
 
-def test_a_text_body_over_limit_is_413_unread(server, tmp_path: Path) -> None:
+def test_a_text_body_over_limit_is_413_unread(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     # The same limit as remote write, on the header: the writer's queue bounds
     # memory only if each request in it is bounded (writer.MAX_QUEUE).
     url, _, _ = server
@@ -395,14 +428,18 @@ def test_a_text_body_over_limit_is_413_unread(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_an_empty_text_body_is_204_and_writes_nothing(server, tmp_path: Path) -> None:
+def test_an_empty_text_body_is_204_and_writes_nothing(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     assert _raw_post(url, PATH, {"Content-Length": "0"}) == (204, "")
     assert _wal_bytes(tmp_path) == before
 
 
-def test_an_empty_content_type_is_remote_write_1_0(server) -> None:
+def test_an_empty_content_type_is_remote_write_1_0(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     # An empty value says no more than an absent header (ADR 0033), so it is
     # read the same way, as 1.0; email's parser would report it as text/plain.
     url, store, _ = server
@@ -412,7 +449,9 @@ def test_an_empty_content_type_is_remote_write_1_0(server) -> None:
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
-def test_an_unparsable_content_type_is_named_as_sent(server) -> None:
+def test_an_unparsable_content_type_is_named_as_sent(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     # email's parser reads a value without a "/" as text/plain; the answer
     # names what the sender sent, not that guess.
     url, _, _ = server
@@ -424,7 +463,9 @@ def test_an_unparsable_content_type_is_named_as_sent(server) -> None:
     )
 
 
-def test_declared_length_over_limit_is_413(server, tmp_path: Path) -> None:
+def test_declared_length_over_limit_is_413(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     declared = MAX_DECOMPRESSED + 1
@@ -439,7 +480,9 @@ def test_declared_length_over_limit_is_413(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_rejected_samples_are_400_and_the_rest_written(server) -> None:
+def test_rejected_samples_are_400_and_the_rest_written(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     url, store, _ = server
     api = {"__name__": "temp", "job": "api"}
     assert _rw(url, encode_write_request([_series(api, (2000, 0.5))]))[0] == 204
@@ -458,7 +501,9 @@ def test_rejected_samples_are_400_and_the_rest_written(server) -> None:
     ]
 
 
-def test_native_histograms_are_rejected_and_counted(server) -> None:
+def test_native_histograms_are_rejected_and_counted(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     url, store, _ = server
     body = encode_write_request(
         [
@@ -472,7 +517,7 @@ def test_native_histograms_are_rejected_and_counted(server) -> None:
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
-def _varint(value):
+def _varint(value: int) -> bytes:
     out = bytearray()
     while value >= 0x80:
         out.append(value & 0x7F | 0x80)
@@ -486,7 +531,7 @@ def _ld(number, payload):
     return _varint(number << 3 | 2) + _varint(len(payload)) + payload
 
 
-def test_exemplars_and_metadata_are_ignored(server) -> None:
+def test_exemplars_and_metadata_are_ignored(server: tuple[str, TimeSeriesStore, _Recorder]) -> None:
     url, store, _ = server
     label = _ld(1, b"__name__") + _ld(2, b"up")
     sample = b"\x09" + struct.pack("<d", 1.0) + b"\x10" + _varint(1000)
@@ -497,7 +542,9 @@ def test_exemplars_and_metadata_are_ignored(server) -> None:
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
-def test_a_resent_request_is_204(server, tmp_path: Path) -> None:
+def test_a_resent_request_is_204(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, store, recorder = server
     body = encode_write_request(
         [_series({"__name__": "temp", "job": "api"}, (1000, 0.5), (2000, 0.95), (3000, 0.97))]
@@ -512,7 +559,7 @@ def test_a_resent_request_is_204(server, tmp_path: Path) -> None:
     assert recorder.decisions == decisions
 
 
-def test_empty_label_values_are_absent(server) -> None:
+def test_empty_label_values_are_absent(server: tuple[str, TimeSeriesStore, _Recorder]) -> None:
     url, store, _ = server
     # Prometheus' data model: a label with an empty value is no label at all,
     # so m{a="1",b=""} and m{a="1"} are one series.
@@ -522,7 +569,9 @@ def test_empty_label_values_are_absent(server) -> None:
     assert _stored(store, {}) == [({"__name__": "m", "a": "1"}, 2000, 2.0)]
 
 
-def test_duplicate_label_name_rejects_only_that_series(server) -> None:
+def test_duplicate_label_name_rejects_only_that_series(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     url, store, _ = server
     twice = TimeSeries((("__name__", "m"), ("a", "1"), ("a", "2")), ((1000, 1.0),), 0)
     body = encode_write_request([twice, _series({"__name__": "up"}, (1000, 1.0))])
@@ -536,7 +585,8 @@ def test_duplicate_label_name_rejects_only_that_series(server) -> None:
     "labels", [(("job", "api"),), (("__name__", ""), ("job", "api"))], ids=["absent", "empty"]
 )
 def test_a_series_without_a_name_rejects_only_that_series(
-    server, labels: tuple[tuple[str, str]] | tuple[tuple[str, str], tuple[str, str]]
+    server: tuple[str, TimeSeriesStore, _Recorder],
+    labels: tuple[tuple[str, str]] | tuple[tuple[str, str], tuple[str, str]],
 ) -> None:
     url, store, _ = server
     nameless = TimeSeries(labels, ((1000, 1.0),), 0)
@@ -547,14 +597,18 @@ def test_a_series_without_a_name_rejects_only_that_series(
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
-def test_empty_request_writes_nothing(server, tmp_path: Path) -> None:
+def test_empty_request_writes_nothing(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, recorder = server
     before = _wal_bytes(tmp_path)
     assert _rw(url, encode_write_request([])) == (204, "")
     assert _wal_bytes(tmp_path) == before and recorder.decisions == []
 
 
-def test_vmagent_protocol_probe_gets_version_1(server, tmp_path: Path) -> None:
+def test_vmagent_protocol_probe_gets_version_1(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     """vmagent up to v1.115 asks which protocol to use, and gregoreo says "1".
 
     Source: VictoriaMetrics, app/vmagent/remotewrite/client.go, calling
@@ -571,7 +625,9 @@ def test_vmagent_protocol_probe_gets_version_1(server, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("query", ["?get_vm_proto_version=1", "?get_vm_proto_version=1&x=2"])
-def test_a_write_that_carries_the_probe_parameter_is_a_write(server, query: str) -> None:
+def test_a_write_that_carries_the_probe_parameter_is_a_write(
+    server: tuple[str, TimeSeriesStore, _Recorder], query: str
+) -> None:
     """Only an empty body is the probe: a body is decoded and written (or
     refused) as any write, never answered 200 "1" with its samples dropped."""
     url, store, _ = server
@@ -580,7 +636,9 @@ def test_a_write_that_carries_the_probe_parameter_is_a_write(server, query: str)
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
-def test_a_bad_body_that_carries_the_probe_parameter_is_refused(server, tmp_path: Path) -> None:
+def test_a_bad_body_that_carries_the_probe_parameter_is_refused(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     status, text = _rw(url, b"\x05\x00a", query="?get_vm_proto_version=1")
@@ -589,7 +647,9 @@ def test_a_bad_body_that_carries_the_probe_parameter_is_refused(server, tmp_path
     assert _wal_bytes(tmp_path) == before
 
 
-def test_vmagent_protocol_probe_with_a_refusable_request_is_refused(server) -> None:
+def test_vmagent_protocol_probe_with_a_refusable_request_is_refused(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     # The probe is read like any request first: Content-Length is checked.
     url, _, _ = server
     host, port = url.removeprefix("http://").split(":")
@@ -601,7 +661,9 @@ def test_vmagent_protocol_probe_with_a_refusable_request_is_refused(server) -> N
     conn.close()
 
 
-def test_vmagent_zstd_is_written_and_answered_204(server) -> None:
+def test_vmagent_zstd_is_written_and_answered_204(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     """vmagent from v1.116 sends zstd first, and gregoreo takes it.
 
     Source: VictoriaMetrics, app/vmagent/remotewrite/client.go (checked at
@@ -621,23 +683,25 @@ def test_vmagent_zstd_is_written_and_answered_204(server) -> None:
         snappy=False,
     )
     assert _rw(url, _zstd(body), encoding="zstd") == (204, "")
-    assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.decisions] == [
-        (Alert.State.FIRING, "b")
-    ]
+    assert recorder.told() == [(Alert.State.FIRING, "b")]
     assert _stored(store, {"__name__": "temp"}) == [
         ({"__name__": "temp", "job": "api", "host": "a"}, 1000, 0.5),
         ({"__name__": "temp", "job": "api", "host": "b"}, 1000, 0.95),
     ]
 
 
-def test_zstd_encoding_is_case_and_space_insensitive(server) -> None:
+def test_zstd_encoding_is_case_and_space_insensitive(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     url, store, _ = server
     body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
     assert _rw(url, _zstd(body), encoding=" ZSTD ") == (204, "")
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
-def test_another_encoding_is_415(server, tmp_path: Path) -> None:
+def test_another_encoding_is_415(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     status, text = _rw(url, b"\x1f\x8b gzip", encoding="gzip")
@@ -686,7 +750,7 @@ def test_zstd_matches_snappy_for_the_same_request(tmp_path: Path) -> None:
     assert via_snappy and via_snappy == via_zstd
 
 
-def _zstd(raw, **options):
+def _zstd(raw, **options) -> bytes:
     return zstandard.ZstdCompressor(**options).compress(raw)
 
 
@@ -696,7 +760,9 @@ def _frame_header(*, size):
     return b"\x28\xb5\x2f\xfd\xc0\x00" + struct.pack("<Q", size)
 
 
-def test_zstd_bomb_with_declared_size_is_413_before_decoding(server, tmp_path: Path) -> None:
+def test_zstd_bomb_with_declared_size_is_413_before_decoding(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     body = _frame_header(size=MAX_DECOMPRESSED + 1)  # 14 bytes asking for 64 MiB + 1
@@ -712,7 +778,9 @@ def test_zstd_bomb_with_declared_size_is_413_before_decoding(server, tmp_path: P
     assert _wal_bytes(tmp_path) == before
 
 
-def test_zstd_bomb_without_declared_size_is_413(server, tmp_path: Path) -> None:
+def test_zstd_bomb_without_declared_size_is_413(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     # A streamed frame: the compressor did not know the size, so the header
@@ -736,7 +804,9 @@ def test_zstd_bomb_without_declared_size_is_413(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_zstd_frame_at_the_limit_without_declared_size_is_written(server) -> None:
+def test_zstd_frame_at_the_limit_without_declared_size_is_written(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     # The boundary: exactly MAX_DECOMPRESSED bytes is within the limit. The
     # request is one sample padded with an unknown field (skipped, as any
     # unknown field is) to exactly the limit, so what it wrote is checked,
@@ -756,7 +826,9 @@ def test_zstd_frame_at_the_limit_without_declared_size_is_written(server) -> Non
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
-def test_a_body_of_only_a_skippable_zstd_frame_is_an_empty_request(server, tmp_path: Path) -> None:
+def test_a_body_of_only_a_skippable_zstd_frame_is_an_empty_request(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     # A skippable frame holds no content, so it decodes to no bytes: an empty
     # WriteRequest, as an empty snappy block is. 204, and nothing written.
     url, _, recorder = server
@@ -766,7 +838,9 @@ def test_a_body_of_only_a_skippable_zstd_frame_is_an_empty_request(server, tmp_p
     assert _wal_bytes(tmp_path) == before and recorder.decisions == []
 
 
-def test_a_zstd_frame_with_a_window_over_the_limit_is_400(server, tmp_path: Path) -> None:
+def test_a_zstd_frame_with_a_window_over_the_limit_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     # A window larger than the content may ever be (MAX_DECOMPRESSED) is not
     # allocated: libzstd refuses the frame before it decodes a block.
     url, _, _ = server
@@ -780,7 +854,9 @@ def test_a_zstd_frame_with_a_window_over_the_limit_is_400(server, tmp_path: Path
     assert _wal_bytes(tmp_path) == before
 
 
-def test_a_zstd_body_that_is_not_a_frame_is_400(server, tmp_path: Path) -> None:
+def test_a_zstd_body_that_is_not_a_frame_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     for body in (b"", b"not zstd at all", _zstd(b"hello")[:5]):
@@ -790,7 +866,9 @@ def test_a_zstd_body_that_is_not_a_frame_is_400(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_damaged_zstd_frame_is_400(server, tmp_path: Path) -> None:
+def test_damaged_zstd_frame_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     request = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
@@ -802,7 +880,9 @@ def test_damaged_zstd_frame_is_400(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_truncated_zstd_frame_is_400(server, tmp_path: Path) -> None:
+def test_truncated_zstd_frame_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     frame = _zstd(bytes(range(256)) * 40, write_checksum=True)
@@ -821,7 +901,9 @@ def _dictionary_frame():
     return dictionary, zstandard.ZstdCompressor(dict_data=dictionary).compress(b"hello world" * 10)
 
 
-def test_zstd_with_a_dictionary_is_400(server, tmp_path: Path) -> None:
+def test_zstd_with_a_dictionary_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     dictionary, frame = _dictionary_frame()
@@ -831,7 +913,9 @@ def test_zstd_with_a_dictionary_is_400(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_zstd_trailing_bytes_is_400(server, tmp_path: Path) -> None:
+def test_zstd_trailing_bytes_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     request = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
@@ -841,7 +925,9 @@ def test_zstd_trailing_bytes_is_400(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_a_second_zstd_frame_is_400(server, tmp_path: Path) -> None:
+def test_a_second_zstd_frame_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
+) -> None:
     # Two valid frames are not one request: they would be a protobuf message
     # split in two, which no sender sends, and the decoder of one frame does
     # not read the second. The same refusal as trailing bytes, on purpose.
@@ -855,7 +941,9 @@ def test_a_second_zstd_frame_is_400(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def test_zstd_content_that_is_not_protobuf_is_400(server) -> None:
+def test_zstd_content_that_is_not_protobuf_is_400(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+) -> None:
     url, _, _ = server
     status, text = _rw(url, _zstd(b"\x0a\x05ab"), encoding="zstd")
     assert status == 400
@@ -873,7 +961,13 @@ def test_zstd_content_that_is_not_protobuf_is_400(server) -> None:
     ],
     ids=["with-an-empty-value", "without"],
 )
-def test_both_paths_give_one_series_for_an_empty_value(server, tmp_path: Path, text, pairs) -> None:
+def test_both_paths_give_one_series_for_an_empty_value(
+    server: tuple[str, TimeSeriesStore, _Recorder],
+    tmp_path: Path,
+    text: str,
+    pairs: tuple[tuple[str, str], tuple[str, str], tuple[str, str]]
+    | tuple[tuple[str, str], tuple[str, str]],
+) -> None:
     # The same series sent both ways is one series: m{a="1",b=""} is m{a="1"}
     # on the text endpoint too, as it always was on remote write.
     url, store, _ = server
@@ -891,7 +985,9 @@ def test_both_paths_give_one_series_for_an_empty_value(server, tmp_path: Path, t
     [('m{a="1",a="2"} 1', "a"), ('m{__name__="n"} 1', "__name__")],
     ids=["label", "metric-name-in-braces-too"],
 )
-def test_a_text_line_with_a_name_twice_is_refused(server, tmp_path: Path, line, name) -> None:
+def test_a_text_line_with_a_name_twice_is_refused(
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path, line: str, name: str
+) -> None:
     # Before, the text parser built a dict as it went and the last value won
     # in silence: a series the sender never had. Now it is a line error.
     samples, errors = TextParser().parse(line, now_ms=0)
@@ -970,7 +1066,7 @@ _PAIRS = st.lists(
 
 
 @given(_PAIRS)
-def test_normalize_labels_is_the_old_remote_write_rule(pairs) -> None:
+def test_normalize_labels_is_the_old_remote_write_rule(pairs: list[tuple[str, str]]) -> None:
     # Differential against the rule as to_samples held it: pulling it out
     # into one function changed nothing for remote write.
     expected = _rule_before_adr_0037(pairs)

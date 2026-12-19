@@ -27,6 +27,8 @@ import pytest
 from gregoreo.facts.domain import CheckQuarantined, DeliveryFailing, SampleAppended
 from gregoreo.facts.domain.audit import AuditEntry, CheckQuarantinedEntry
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
 from gregoreo.query.application import fragments
@@ -46,7 +48,7 @@ FACT_ID = re.compile(r"f-(\d+)-(\d+)")
 
 
 @pytest.fixture(scope="module")
-def changed(tmp_path_factory: pytest.TempPathFactory):
+def changed(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
     """hot fires on host a, then its config changes (a new threshold): the
     change's record holds two facts, the new version applied and the old
     one removed. Every page of the board: status, the check, the alert."""
@@ -88,14 +90,14 @@ def _lsn_titled(title: str) -> int:
     return int(found[1])
 
 
-def test_every_id_on_every_page_is_unique(changed) -> None:
+def test_every_id_on_every_page_is_unique(changed: dict[str, str]) -> None:
     for path, html in changed.items():
         ids = [n.attrs["id"] for n in tree(html).walk() if "id" in n.attrs]
         twice = sorted({i for i in ids if ids.count(i) > 1})
         assert not twice, (path, twice)
 
 
-def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed) -> None:
+def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed: dict[str, str]) -> None:
     """On every page, every fact row's id is `f-<lsn>-<index>`, the LSN its
     title says, the indices of one LSN's rows distinct; on the check page
     the change's two facts, at one LSN, are indices 0 and 1. An alert
@@ -168,7 +170,7 @@ class HalfBuggy(Check):
         super().__init__("nanny", TEMP, 0.9, independent_by=["host"])
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         event = entry.event
         if isinstance(event, SampleAppended) and event.sample.value == 0.5:
             raise ZeroDivisionError("bug in nanny")
@@ -259,7 +261,7 @@ class Once(Receipts):
         self.calls = 0
 
     @override
-    def notify(self, notification):
+    def notify(self, notification) -> tuple[Receipt, ...]:
         self.calls += 1
         if self.calls > 1:
             raise NotifierUnavailable("the pager went down")

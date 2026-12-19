@@ -35,6 +35,7 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesPhase,
 )
+from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 
 P = SeriesPhase
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
@@ -55,7 +56,7 @@ class Log:
     def __init__(self) -> None:
         self._lsn = 0
 
-    def entry(self, event) -> Recorded:
+    def entry(self, event: SeriesDropped | SeriesDefined | SampleAppended) -> Recorded:
         self._lsn += 100
         return Recorded(self._lsn, event)
 
@@ -70,7 +71,14 @@ def _check(**params) -> Check:
     return Check("cpu_high", CPU, threshold=0.9, **params)
 
 
-def _phase(check, series_id, before, after, window, cause=Cause.SAMPLE):
+def _phase(
+    check: Check,
+    series_id: int,
+    before: SeriesPhase,
+    after: SeriesPhase,
+    window: tuple[int, int] | None,
+    cause: Cause = Cause.SAMPLE,
+):
     decisions, phases = _d()
     w = None if window is None else phases.Window(*window)
     return decisions.SeriesPhaseChanged(
@@ -85,7 +93,7 @@ def _alert(check, series_id, group, before, after):
     )
 
 
-def _run(check, samples):
+def _run(check: Check, samples) -> list[SeriesPhaseChanged | AlertChanged]:
     """Feeds one series' samples; returns what the last one decided."""
     log = Log()
     check.apply(log.define(1, host="a"))

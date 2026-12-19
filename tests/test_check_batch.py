@@ -23,10 +23,19 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.facts.domain import (
+    DomainEvent,
+    Labels,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+)
 from gregoreo.facts.domain.checks import (
     AlertChanged,
     Check,
+    Debounce,
     Duration,
     Samples,
     SeriesPhaseChanged,
@@ -47,7 +56,11 @@ def _labels(n: int, observed: bool = True) -> Labels:
     return Labels.of({"__name__": "cpu" if observed else "mem", "host": f"h{n}", "dc": "xy"[n % 2]})
 
 
-def _check(debounce=None, resolve_debounce=None, max_gap=None) -> Check:
+def _check(
+    debounce: Debounce | None = None,
+    resolve_debounce: Debounce | None = None,
+    max_gap: int | None = None,
+) -> Check:
     return Check(
         "cpu_high",
         {"__name__": "cpu"},
@@ -62,15 +75,15 @@ def _check(debounce=None, resolve_debounce=None, max_gap=None) -> Check:
 class Twins:
     """A check that only batches, and its twin that is fed every entry."""
 
-    def __init__(self, **params) -> None:
+    def __init__(self, **params: Any) -> None:
         self.check, self.twin = _check(**params), _check(**params)
         self.lsn = 0
 
-    def entry(self, event_) -> Recorded:
+    def entry(self, event_: DomainEvent) -> Recorded:
         self.lsn += 100
         return Recorded(self.lsn, event_)
 
-    def history(self, event_) -> None:
+    def history(self, event_: DomainEvent) -> None:
         """An entry both have applied: the past the batch starts from."""
         entry = self.entry(event_)
         self.check.apply(entry)
@@ -82,12 +95,12 @@ class Twins:
             check.decided()
             check.drain()
 
-    def twin_decides(self, event_) -> list[Any]:
+    def twin_decides(self, event_: DomainEvent) -> list[Any]:
         self.twin.apply(self.entry(event_))
         return self.twin.decided()
 
 
-def _seen(check) -> tuple[Any, ...]:
+def _seen(check: Check) -> tuple[Any, ...]:
     """Everything a batch must leave untouched. `decided()` and `drain()`
     are outboxes, emptied by reading; `_seen` is taken after `settle`, so
     they must still be empty."""
@@ -159,7 +172,7 @@ def _undo(draw) -> bool:
     return undone
 
 
-def _play(ops, clock, emit) -> None:
+def _play(ops, clock: dict[int, int], emit) -> None:
     """Turns ops into events: a definition, or a sample at its series' next
     time, and whether its unit is undone."""
     for op in ops:

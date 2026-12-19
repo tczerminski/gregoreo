@@ -12,6 +12,7 @@ import struct
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 import cramjam
@@ -39,7 +40,7 @@ def body(*series: tuple[tuple[tuple[str, str], ...], list[tuple[int, float]]]) -
     )
 
 
-def series(labels, samples) -> CorpusSeries:
+def series(labels: tuple[tuple[str, str], ...], samples: list[tuple[int, float]]) -> CorpusSeries:
     return CorpusSeries(labels, tuple(t for t, _ in samples), tuple(bits_of(v) for _, v in samples))
 
 
@@ -221,7 +222,7 @@ def test_the_recorder_answers_400_and_remembers_what_it_refused() -> None:
     ("text", "seconds"),
     [("90s", 90.0), ("3m", 180.0), ("17h", 61200.0), ("1.5h", 5400.0), ("0.5s", 0.5)],
 )
-def test_durations_take_s_m_and_h(text, seconds) -> None:
+def test_durations_take_s_m_and_h(text: str, seconds: float) -> None:
     assert parse_duration(text) == seconds
 
 
@@ -376,14 +377,14 @@ class FakeRuntime:
     def host(self) -> str:
         return "host.test"
 
-    def start(self, image, exposed, files):
+    def start(self, image, exposed, files) -> FakeContainer:
         return self.started["node-exporter" if "node-exporter" in image else "prometheus"]
 
 
 class FakeClock:
     """Time that only `sleep` moves: a 17 hour run takes no time."""
 
-    def __init__(self, on_sleep=None) -> None:
+    def __init__(self, on_sleep: Callable[[int], None] | None = None) -> None:
         self.now = 0.0
         self.sleeps: list[float] = []
         self.on_sleep = on_sleep

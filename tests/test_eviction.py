@@ -13,7 +13,7 @@ late).
 """
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Literal, override
 
 import pytest
@@ -31,7 +31,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks.base import MalformedState
-from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.medium import MemoryMedium, MemoryRecordFile
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
@@ -331,7 +331,7 @@ def _store(m: MemoryMedium, *, segment_size: int = 32, retention=None, clock=Non
         raise
 
 
-def _decision(store: TimeSeriesStore, labels: dict[str, Any], t: int, value: float) -> str:
+def _decision(store: TimeSeriesStore, labels: Mapping[str, Any], t: int, value: float) -> str:
     """What the store answers a resend: a duplicate, or why it is refused. A resend
     of a sample once written is never new, so nothing is written here."""
     result = store.append_batch([(labels, t, value)])
@@ -462,7 +462,7 @@ class _Counting(MemoryMedium):
         self.reads: dict[str, int] = {}
 
     @override
-    def open(self, name: str, base: int = 0):
+    def open(self, name: str, base: int = 0) -> MemoryRecordFile:
         file = super().open(name, base)
         for method in ("read", "recover"):
             real = getattr(file, method)

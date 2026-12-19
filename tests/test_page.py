@@ -8,6 +8,7 @@ import re
 import threading
 import urllib.parse
 from pathlib import Path
+from threading import Thread
 
 import pytest
 from hypothesis import example, given, settings
@@ -347,10 +348,10 @@ def test_every_stream_starts_with_the_reader_state(tmp_path: Path) -> None:
     [event] = events
     assert event.kind == "reader" and event.position == live.position
     assert json.loads(event.data) == live.shard()["reader"]
-    assert [e.kind for e in late] == ["reset", "reader"]  # its catch-up, then the state
+    assert [e and e.kind for e in late] == ["reset", "reader"]  # its catch-up, then the state
 
 
-def follow_events_after(live, after, **options):
+def follow_events_after(live, after, **options) -> tuple[list[Event | None], Thread]:
     events: list[Event | None] = []
     thread = threading.Thread(
         target=live.follow, args=(after, events.append), kwargs=options, daemon=True
@@ -553,7 +554,7 @@ def _change(live: LiveShard, after: tuple[int, int]) -> Event:
     return event
 
 
-def first_page(live) -> tuple[str, tuple[int, int]]:
+def first_page(live: LiveShard) -> tuple[str, tuple[int, int]]:
     """The status page as served, and the position its stream starts at."""
     page = answered(live, "GET", "/").body.decode()
     after = _found(r'sse-connect="/events\?after=([^"]*)"', page)

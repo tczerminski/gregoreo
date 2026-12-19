@@ -6,13 +6,30 @@ a second, read-only medium on the same directory: the pair `ingest` and
 """
 
 import os
+from os import PathLike
 from pathlib import Path
 from typing import override
 
 import pytest
 
 from gregoreo.facts.domain import DeliveryRestored
-from gregoreo.facts.domain.audit import Audited
+from gregoreo.facts.domain.audit import (
+    Audited,
+    CheckQuarantinedEntry,
+    CheckRemovedEntry,
+    ConfigEntry,
+    DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
+    HAConfigEntry,
+    HALeaderEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    RetentionEntry,
+    SegmentCompactedEntry,
+    TransitionEntry,
+    TTLDropEntry,
+)
 from gregoreo.facts.infrastructure.audit_codec import CHUNK, write_records
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog, encode_entry
@@ -28,7 +45,7 @@ def _facts(first: int, count: int = 1) -> list[Audited]:
     return [Audited(first + i, DeliveryRestored(first + i)) for i in range(count)]
 
 
-def _writer(path) -> tuple[DiskMedium, AuditLog]:
+def _writer(path: Path) -> tuple[DiskMedium, AuditLog]:
     medium = DiskMedium(path)
     audit = AuditLog(medium.open(AUDIT))
     audit.recover(LOG)
@@ -36,7 +53,7 @@ def _writer(path) -> tuple[DiskMedium, AuditLog]:
     return medium, audit
 
 
-def _reader(path) -> AuditFollower:
+def _reader(path: Path) -> AuditFollower:
     return AuditFollower(DiskMedium(path, read_only=True))
 
 
@@ -51,7 +68,24 @@ def _behind(follower: AuditFollower) -> bool:
     return follower.behind
 
 
-def _lsns(entries) -> list[int]:
+def _lsns(
+    entries: list[
+        TransitionEntry
+        | PhaseEntry
+        | CheckRemovedEntry
+        | ConfigEntry
+        | OperatorDropEntry
+        | TTLDropEntry
+        | RetentionEntry
+        | SegmentCompactedEntry
+        | DeliveredEntry
+        | HALeaderEntry
+        | HAConfigEntry
+        | CheckQuarantinedEntry
+        | DeliveryFailingEntry
+        | DeliveryRestoredEntry
+    ],
+) -> list[int]:
     return [e.lsn for e in entries]
 
 
@@ -137,7 +171,7 @@ def test_ingest_restart_cut_and_append_resumes_without_duplicates(tmp_path: Path
     medium.close()
 
 
-def _damage_record_at(path, lsn: int) -> None:
+def _damage_record_at(path: str, lsn: int) -> None:
     """Flip a payload byte of the record that starts at `lsn`."""
     with open(path, "r+b") as raw:
         raw.seek(lsn + HEADER_SIZE)
@@ -290,47 +324,47 @@ class _CountingOps(FileOps):
         self.calls[name] = self.calls.get(name, 0) + 1
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
         self._count("pread")
         return super().pread(fd, n, offset)
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path: str | PathLike[str], flags: int, mode: int = 0o644) -> int:
         self._count("open")
         return super().open(path, flags, mode)
 
     @override
-    def write(self, fd, data):
+    def write(self, fd: int, data: bytes) -> int:
         self._count("write")
         return super().write(fd, data)
 
     @override
-    def fsync(self, fd) -> None:
+    def fsync(self, fd: int) -> None:
         self._count("fsync")
         super().fsync(fd)
 
     @override
-    def truncate(self, fd, size) -> None:
+    def truncate(self, fd: int, size: int) -> None:
         self._count("truncate")
         super().truncate(fd, size)
 
     @override
-    def unlink(self, path) -> None:
+    def unlink(self, path: str | PathLike[str]) -> None:
         self._count("unlink")
         super().unlink(path)
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | PathLike[str]) -> None:
         self._count("sync_directory")
         super().sync_directory(path)
 
     @override
-    def mkdir(self, path) -> None:
+    def mkdir(self, path: str | PathLike[str]) -> None:
         self._count("mkdir")
         super().mkdir(path)
 
     @override
-    def lock(self, fd) -> None:
+    def lock(self, fd: int) -> None:
         self._count("lock")
         super().lock(fd)
 
@@ -437,7 +471,7 @@ class _FailingOps(_CountingOps):
         self.error = OSError(5, "Input/output error")
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
         if self.fail:
             self.fail -= 1
             raise self.error
@@ -453,7 +487,7 @@ class _NoOpen(_CountingOps):
         self.fail = 0
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path: str | PathLike[str], flags: int, mode: int = 0o644) -> int:
         if self.fail and str(path).endswith(AUDIT):
             self.fail -= 1
             raise self.error
@@ -531,7 +565,7 @@ class _FailingFrom(FileOps):
         self.at: int | None = None
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
         if self.at is not None and offset >= self.at:
             raise OSError(5, "Input/output error")
         return super().pread(fd, n, offset)

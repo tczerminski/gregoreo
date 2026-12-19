@@ -41,7 +41,7 @@ from gregoreo.facts.domain.series import (
     TooOld,
 )
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -192,7 +192,7 @@ SCENARIOS: dict[str, Scenario] = {
 # --- the models, the run and the rule ------------------------------------------------
 
 
-def _full_read(m) -> TenantLog:
+def _full_read(m: MemoryMedium) -> TenantLog:
     return TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID, full_read=True)
 
 
@@ -282,7 +282,7 @@ def _open(scenario: Scenario, m, clock: Clock, log=None, store=None) -> TimeSeri
         raise
 
 
-def _run(m, state: State, observe: Callable[[TimeSeriesStore], None] | None = None) -> None:
+def _run(m: Medium, state: State, observe: Callable[[TimeSeriesStore], None] | None = None) -> None:
     state.reset()
     store = _open(state.scenario, m, state.clock)
 
@@ -349,7 +349,7 @@ def _models(name: str) -> Models:
     return models
 
 
-def _restarted(open_medium: Callable[[], object], state: State, restart: str) -> Answers:
+def _restarted(open_medium: Callable[[], Medium], state: State, restart: str) -> Answers:
     """What a restart of the medium answers, its log checked against its files."""
     with _opened(open_medium()) as m:
         # A plain store, whatever the scenario ran: a store whose rolls
@@ -364,10 +364,10 @@ def _restarted(open_medium: Callable[[], object], state: State, restart: str) ->
 
 
 def _verify(
-    open_medium: Callable[[], object],
+    open_medium: Callable[[], Medium],
     state: State,
     restart: str,
-    twin: Callable[[], Callable[[], object]] | None = None,
+    twin: Callable[[], Callable[[], Medium]] | None = None,
 ) -> None:
     """`twin` copies the crashed medium, before the restart repairs it, and gives
     what opens the copy: the local start's oracle reads the same state in full."""
@@ -406,7 +406,7 @@ def _sweep_cases() -> list[Any]:
 # --- MemoryMedium: a failure at every write and delete ---------------------------------
 
 
-def _memory_check(state: State, restart: str):
+def _memory_check(state: State, restart: str) -> Callable[[MemoryMedium], None]:
     def check(m: MemoryMedium) -> None:
         def twin() -> Callable[[], MemoryMedium]:
             copy = copied(m)
@@ -428,7 +428,7 @@ def test_manifest_sweep_memory(name, restart) -> None:
 # --- CachingOps: a power cut at every system call ----------------------------------
 
 
-def _on_disk(state: State):
+def _on_disk(state: State) -> Callable[[CachingOps], None]:
     def scenario(ops: CachingOps) -> None:
         state.reset()
         with DiskMedium(ops.root, base_of, ops=ops) as m:

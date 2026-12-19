@@ -11,6 +11,7 @@ from typing import override
 from gregoreo.facts.domain import Labels, SampleAppended
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 
@@ -70,7 +71,7 @@ class NanBuggy(Check):
         super().__init__("nanny", TEMP, 0.9, independent_by=["host"])
 
     @override
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         event = entry.event
         if isinstance(event, SampleAppended) and math.isnan(event.sample.value):
             raise ZeroDivisionError("bug in nanny")

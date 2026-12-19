@@ -10,6 +10,7 @@ only in how many flaps they hold.
 """
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +62,7 @@ class _Flapping:
     """A store fed alternating samples, one write per call, and what each
     write grew the WAL and the audit by."""
 
-    def __init__(self, checks) -> None:
+    def __init__(self, checks: list[Check]) -> None:
         self.medium = MemoryMedium()
         self.store = _store(self.medium, Clock(1_000), checks)
         self.t = 0
@@ -153,7 +154,7 @@ def _segments(directory: Path) -> list[int]:
     return sorted(int(p.name.removesuffix(".seg")) for p in (directory / "wal").glob("*.seg"))
 
 
-def _per_flap_is_two_edges(figures: dict[str, Any]) -> None:
+def _per_flap_is_two_edges(figures: Mapping[str, Any]) -> None:
     # Both rounded to 3 places from the same total: at most a unit apart.
     assert figures["per_flap"] == pytest.approx(2 * figures["per_edge"], abs=0.0011)
 

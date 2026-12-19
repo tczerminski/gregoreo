@@ -123,7 +123,7 @@ def _extent(text: Node, scale: float) -> tuple[float, float]:
     return x - shift, x - shift + width
 
 
-def assert_each_dot_carries_its_word(svg: Node, words: list[str], said) -> None:
+def assert_each_dot_carries_its_word(svg: Node, words: list[str], said: object) -> None:
     """The chart's decision dots carry `words`, in order, one each, each at its
     dot and inside the picture at every scale it is shown at."""
     markers = _markers(svg)
@@ -230,7 +230,7 @@ def test_a_strips_segments_keep_the_state_words(board: Board) -> None:  # noqa: 
     assert {"firing", "ok"} <= seen, seen
 
 
-def _edge_chart(width: int, height: int, markers) -> Node:
+def _edge_chart(width: int, height: int, markers: list[tuple[int, float, str, str]]) -> Node:
     window = _window(0, 1000, [(t, 0.95 if 300 <= t < 990 else 0.5) for t in range(0, 1000, 10)])
     return tree(chart_svg(window, width, height, markers=markers, shade=(300, 990))).tagged("svg")[
         0
@@ -294,7 +294,7 @@ def text_boxes(svg: Node, scale: float) -> list[tuple[str, float, float, float, 
     return boxes
 
 
-def assert_no_text_overprints_another(svg: Node, said) -> None:
+def assert_no_text_overprints_another(svg: Node, said: object) -> None:
     """No two texts of `svg` intersect, and none runs past the picture, at
     each width it is shown at."""
     width = view_box(svg)[2]
@@ -315,7 +315,7 @@ def assert_no_text_overprints_another(svg: Node, said) -> None:
                 assert apart, (said, scale, f"{a!r} over {b!r}")
 
 
-def assert_drawn_words_sit_at_their_dots(svg: Node, said) -> None:
+def assert_drawn_words_sit_at_their_dots(svg: Node, said: object) -> None:
     """A decision dot carries at most one word, a `text.label`, at its dot."""
     for marker in _markers(svg):
         texts = marker.tagged("text")
@@ -364,7 +364,7 @@ edge, lay on `> 0.9` at every width; the flap's words overlapped pairwise on
 the phone."""
 
 
-def _probe_chart(width: int, height: int, markers) -> Node:
+def _probe_chart(width: int, height: int, markers: list[tuple[int, float, str, str]]) -> Node:
     window = _window(T, T + 12001, PROBE_POINTS)
     html = chart_svg(
         window,
@@ -400,10 +400,11 @@ JUST_UNDER = 0.9 - 1e-6
 value crossed back, and its dot sits on the threshold's line."""
 
 
-def _just_resolved(width: int, height: int, markers) -> Node:
+def _just_resolved(width: int, height: int, markers: list[tuple[int, float, str, str]]) -> Node:
     """`markers`' chart, its series ending at the last of them, on the window's
     last sample, under a threshold of THRESHOLD over the whole window."""
-    points = [(t, 0.95) for t, *_ in PROBE_POINTS[:-1]] + [(markers[-1][0], markers[-1][1])]
+    points: list[Point] = [(t, 0.95) for t, *_ in PROBE_POINTS[:-1]]
+    points.append((markers[-1][0], markers[-1][1]))
     window = _window(T, T + 12001, points)
     html = chart_svg(
         window,
@@ -659,7 +660,9 @@ def _episodes(draw) -> tuple[list[Any], bool, int]:
 
 @settings(deadline=None, max_examples=examples(60))
 @given(_episodes())
-def test_no_text_of_a_generated_episodes_chart_overprints_another(episode) -> None:
+def test_no_text_of_a_generated_episodes_chart_overprints_another(
+    episode: tuple[list[Any], bool, int],
+) -> None:
     markers, open_end, last = episode
     event("open, quiet before the end" if open_end and last < 999 else "closed or not quiet")
     event(f"{len(markers)} decisions")
