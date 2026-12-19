@@ -276,7 +276,7 @@ def _edge_margins(node: Node, side: str, screen: int) -> list[float]:
 
 def gap(above: Node, below: Node, screen: int) -> float:
     """The vertical gap between two consecutive sibling blocks, CSS px."""
-    parent = above.parent
+    parent = above.up()
     siblings = _elements(parent)
     assert below.parent is parent, (above.tag, below.tag)
     assert siblings.index(below) == siblings.index(above) + 1, (above.tag, below.tag)
@@ -325,6 +325,7 @@ def _logo_box(logo: Node, screen: int) -> tuple[float, float]:
     if height is None and "height" not in declared_auto:
         height = float(logo.attrs["height"])
     if width is None:
+        assert height is not None, "a logo auto in both directions"
         width = height * float(logo.attrs["width"]) / float(logo.attrs["height"])
     if height is None:
         height = width * float(logo.attrs["height"]) / float(logo.attrs["width"])
@@ -479,7 +480,7 @@ def _layers(page: Node) -> tuple[Node, Node, Node, Node]:
     assert h1.inside(lambda n: n is nav), "the h1 is not on the path"
     cards = one([n for n in main.walk() if "cards" in n.classes()], ".cards")
     assert _elements(main)[:2] == [nav, cards], [n.tag for n in _elements(main)[:2]]
-    body = _elements(header.parent)
+    body = _elements(header.up())
     assert body.index(main) == body.index(header) + 1, [n.tag for n in body]
     order = list(page.walk())
     assert order.index(cards) < order.index(page.by_id("chart"))

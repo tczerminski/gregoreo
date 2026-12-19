@@ -349,7 +349,7 @@ def test_groups_and_cards_flow_into_as_many_columns_as_fit(board: Board) -> None
     assert {"columns", "cards"} <= classes, classes
     for kind, node in found:
         rules = _picking(node)
-        what = (kind, node.attrs.get("class"), node.parent.attrs.get("id"))
+        what = (kind, node.attrs.get("class"), node.up().attrs.get("id"))
         assert any("grid" in _values(body, "display") for _, _, body in rules), what
         templates = [v for _, _, body in rules for v in _values(body, "grid-template-columns")]
         intrinsic = [_intrinsic_min(v) for v in templates]
@@ -478,9 +478,9 @@ def test_a_wide_chart_and_its_strip_get_wider_not_taller(board: Board) -> None: 
         heights = [svg.attrs.get("height")] + [
             v for _, _, body in _picking(svg) for v in _values(body, "height")
         ]
-        heights = [h for h in heights if h is not None]
-        assert heights, (what, "no height")
-        for height in heights:
+        stated = [h for h in heights if h is not None]
+        assert stated, (what, "no height")
+        for height in stated:
             assert not re.search(r"%|vw|auto|cq", height), (what, height)
             for number, unit in re.findall(r"(\d+(?:\.\d+)?)(px|vh)?", height):
                 limit = MAX_HEIGHT if unit in ("", "px") else 50
@@ -544,7 +544,7 @@ def test_the_header_and_the_page_share_one_left_edge_at_every_width(board: Board
         page = tree(html)
         header = one(page.tagged("header"), "header")
         main = main_of(page)
-        assert header.parent is main.parent, (kind, header.parent.tag, main.parent.tag)
+        assert header.parent is main.parent, (kind, header.up().tag, main.up().tag)
         assert _edge(header) == _edge(main), (kind, sorted(_edge(header)), sorted(_edge(main)))
 
 
@@ -769,7 +769,7 @@ px on a phone, `clamp(24px, 2.5vw, 48px)` from 720 px), capped at 2400 px.
 
 
 def _previous(node: Node) -> Node | None:
-    siblings = [c for c in node.parent.children if isinstance(c, Node)]
+    siblings = [c for c in node.up().children if isinstance(c, Node)]
     at = siblings.index(node)
     return siblings[at - 1] if at else None
 
@@ -868,7 +868,7 @@ def test_the_path_wraps_between_crumbs_never_inside_one(board: Board) -> None:  
     for html in board.pages():
         page = tree(html)
         items = _crumbs(page, "a page")
-        ol = items[0].parent
+        ol = items[0].up()
         for screen in ROOM:
             assert _cascaded(ol, "display", screen) == "flex", screen
             assert _cascaded(ol, "flex-wrap", screen) == "wrap", screen
@@ -916,7 +916,7 @@ def test_the_paths_size_is_fluid_smaller_on_a_phone_and_22_px_from_1440(board: B
     for html in board.pages():
         page = tree(html)
         items = _crumbs(page, "a page")
-        ol = items[0].parent
+        ol = items[0].up()
         [h1] = page.tagged("h1")
         sizes = {screen: font_px(h1, screen) for screen in ROOM}
         for screen in ROOM:
@@ -1200,12 +1200,19 @@ def _alert_pages(board, tmp_path: Path) -> list[tuple[dict[str, Any], str]]:  # 
     """Each alert page of the board, and one whose version changed inside
     the episode (hot at 0.9 opens it, hot at 0.8 takes over), with its
     evidence."""
+    from gregoreo.query.application.chart import ChartAnswer
     from gregoreo.query.application.pages import episode_page
     from tests.test_status_board import two_versions
 
     two = two_versions(tmp_path)
-    chart = {"series": None, "start": 0, "end": 400_000, "note": None}
-    chart |= {"points": [[1_000, 0.95], [2_000, 0.5]], "beyond_retention": False}
+    chart: ChartAnswer = {
+        "series": None,
+        "start": 0,
+        "end": 400_000,
+        "points": [(1_000, 0.95), (2_000, 0.5)],
+        "beyond_retention": False,
+        "note": None,
+    }
     return [(a["evidence"], a["html"]) for a in board.alerts] + [(two, episode_page(two, chart))]
 
 

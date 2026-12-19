@@ -187,7 +187,7 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
     then sized by `cells` alone, as wide as the list's for a list of one)."""
     template = _cascaded(row, "grid-template-columns", screen)
     if template == "subgrid":  # the row takes its list's columns
-        template = _cascaded(row.parent, "grid-template-columns", screen)
+        template = _cascaded(row.up(), "grid-template-columns", screen)
     assert template is not None, row.attrs
     tracks = []
     for token in _tokens(template):
@@ -252,7 +252,8 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
 def _placed(cells: list[Node], tracks: int, screen: int) -> list[tuple[Node, int | None]]:
     """Each cell and the track it lands in, auto-placed in order; None for a
     cell that spans the row (`grid-column: 1 / -1`)."""
-    out, at = [], 0
+    out: list[tuple[Node, int | None]] = []
+    at = 0
     for cell in cells:
         if (_cascaded(cell, "grid-column", screen) or "auto").replace(" ", "") == "1/-1":
             out.append((cell, None))
@@ -316,6 +317,7 @@ def _tracks_that_fit(group: Node, screen: int) -> int:
     """How many tracks `repeat(auto-fit, minmax(<min>, 1fr))` makes room for in
     the screen's content, before empty ones collapse."""
     template = _cascaded(group, "grid-template-columns", screen)
+    assert template is not None, group.attrs
     least = _intrinsic_min(template)
     assert least is not None, (group.attrs, template)
     gap = _gap(group, screen)

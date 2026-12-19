@@ -12,6 +12,7 @@ parse (this), after which a rule reads like the sentence it pins.
 
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any, override
@@ -43,7 +44,7 @@ class Node:
     children: list[Any] = field(default_factory=list)
     parent: Node | None = field(default=None, repr=False)
 
-    def walk(self):
+    def walk(self) -> Iterator[Node]:
         """This element and every element under it, in document order."""
         yield self
         for child in self.children:
@@ -61,10 +62,15 @@ class Node:
     def tagged(self, tag: str) -> list[Node]:
         return self.all(lambda n: n.tag == tag)
 
+    def up(self) -> Node:
+        """The parent of an element that has one: every element but the root."""
+        assert self.parent is not None, f"<{self.tag}> is the root"
+        return self.parent
+
     def classes(self) -> set[str]:
         return set(self.attrs.get("class", "").split())
 
-    def ancestors(self):
+    def ancestors(self) -> Iterator[Node]:
         node = self.parent
         while node is not None:
             yield node
@@ -112,7 +118,7 @@ class _Builder(HTMLParser):
 
     @override
     def handle_endtag(self, tag) -> None:
-        node = self.at
+        node: Node | None = self.at
         while node is not None and node.tag != tag:
             node = node.parent
         assert node is not None, f"</{tag}> closes nothing"
@@ -373,7 +379,7 @@ def font_sizes(svg: Node) -> list[float]:
     units: its own `font-size`, else the nearest ancestor's within the SVG."""
     sizes = []
     for text in svg.tagged("text"):
-        node = text
+        node: Node | None = text
         size = None
         while node is not None and size is None:
             size = node.attrs.get("font-size")
@@ -432,7 +438,7 @@ def css_blocks(css: str) -> list[tuple[list[str], str]]:
     return out
 
 
-def one(found: list[Any], what: str):
+def one[T](found: list[T], what: str) -> T:
     """The one element of `found`; a failure naming `what` otherwise."""
     assert len(found) == 1, f"{len(found)} of {what}, not one"
     return found[0]
