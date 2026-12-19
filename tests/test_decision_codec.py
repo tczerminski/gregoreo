@@ -394,7 +394,7 @@ def decisions_of(draw, series: SeriesId) -> list[Any]:
         draw(st.sets(st.tuples(_TEXT, _VERSION_TEXT), max_size=3)),
         key=lambda i: f"{i[0]}@{i[1]}",
     )
-    out = []
+    out: list[SeriesPhaseChanged | AlertChanged] = []
     for check, version in identities:
         frm, to, opens = draw(st.sampled_from(LEGAL))
         since = draw(st.sampled_from([0, 1, 2**63, 2**64 - 1]) | st.integers(0, 2**64 - 1))
@@ -415,7 +415,7 @@ def units(draw) -> list[list[Any]]:
     out = []
     for _ in range(draw(st.integers(1, 4))):
         series = SeriesId(draw(st.integers(1, 3)))
-        unit = []
+        unit: list[SeriesDefined | SampleAppended | SeriesPhaseChanged | AlertChanged] = []
         if draw(st.booleans()):
             unit.append(SeriesDefined(series, Labels.of({"__name__": "cpu"})))
         t = draw(st.integers(0, 2**64 - 1))

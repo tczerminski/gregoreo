@@ -42,7 +42,7 @@ SCRIPT = ROOT / "gregoreo" / "query" / "adapters" / "http" / "static" / "chart.j
 RUNNER = ROOT / "tests" / "js" / "wrapped_runner.js"
 
 
-def run(cases: list[dict[str, Any]]) -> list[dict]:
+def run(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
     done = subprocess.run(
         ["node", str(RUNNER)],
         input=json.dumps({"script": str(SCRIPT), "cases": cases}),
@@ -52,7 +52,8 @@ def run(cases: list[dict[str, Any]]) -> list[dict]:
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    ran: list[dict[str, Any]] = json.loads(done.stdout)
+    return ran
 
 
 PARTS = [

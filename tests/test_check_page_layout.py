@@ -95,7 +95,7 @@ a test board reaches."""
 def _measured(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, Any]]:
     done = _harness(tmp_path_factory, ["/checks/hot"])
     assert done.returncode == 0, done.stderr
-    measured = json.loads(done.stdout)
+    measured: list[dict[str, Any]] = json.loads(done.stdout)
     assert len(measured) == len(WIDE)
     return measured
 
@@ -103,7 +103,7 @@ def _measured(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, Any]]:
 def test_a_long_check_pages_lists_use_a_wide_screen(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
-    found = []
+    found: list[tuple[object, ...]] = []  # (width, what) or (width, section, what)
     for m in _measured(tmp_path_factory):
         left, _, right, _ = m["main"]
         width = right - left

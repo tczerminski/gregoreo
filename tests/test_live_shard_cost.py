@@ -72,7 +72,9 @@ def history(data: Path, episodes: int) -> int:
         for i in range(episodes):
             store.append(A, 1_000 * (2 * i + 1), 0.95)
             store.append(A, 1_000 * (2 * i + 2), 0.1)
-        return store.append(A, 1_000 * (2 * episodes + 1), 0.97)
+        opened = store.append(A, 1_000 * (2 * episodes + 1), 0.97)
+    assert opened is not None
+    return opened
 
 
 @pytest.mark.parametrize("episodes", [2, 40])
@@ -91,7 +93,7 @@ def test_a_request_reads_no_file_however_long_the_history(tmp_path: Path, episod
         assert (audit, series) == ({}, {})
 
 
-def _idle_tick_calls(data: Path) -> tuple[dict[str, Any], dict]:
+def _idle_tick_calls(data: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     with counted(data) as (live, audit, series):
         live.tick()
         return dict(audit), dict(series)

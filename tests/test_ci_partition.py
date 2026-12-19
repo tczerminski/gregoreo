@@ -232,7 +232,7 @@ def _workflows() -> dict[str, dict[str, Any]]:
     return {path.name: _parse(path.read_text()) for path in sorted(WORKFLOWS.glob("*.yml"))}
 
 
-def _glob(pattern: str) -> re.Pattern:
+def _glob(pattern: str) -> re.Pattern[str]:
     """A GitHub Actions path filter: `**` crosses `/`, `*` and `?` do not."""
     out, i = "", 0
     while i < len(pattern):
@@ -372,7 +372,7 @@ def _all_container_tests() -> frozenset[str]:
 
 def _runs(event: str, changed: str | None = None) -> Counter[Any]:
     """How many jobs run each container test in a run caused by `event`."""
-    counts = Counter()
+    counts: Counter[Any] = Counter()
     for workflow in _workflows().values():
         if _triggered(workflow["on"], event, changed):
             for commands in _jobs(workflow).values():
