@@ -16,11 +16,12 @@ import os
 import shutil
 from collections import Counter
 from pathlib import Path
-from typing import Any, override
+from typing import Any, Literal, override
 
 import pytest
 
 from gregoreo.facts.domain import Labels, SampleAppended, SeriesDefined, SeriesDropped
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, catalog_name
 from gregoreo.ingest import _open
@@ -500,7 +501,8 @@ def test_a_writer_refuses_every_batch_after_a_log_failure(tmp_path: Path) -> Non
         writer.pump_once()
         with pytest.raises(LogFailed) as failed:
             first.result()
-        assert failed.value.__cause__.errno == errno.ENOSPC
+        cause = failed.value.__cause__
+        assert isinstance(cause, OSError) and cause.errno == errno.ENOSPC
         assert fatal == [True]
         with pytest.raises(LogFailed):
             writer.submit(_batch(2))
@@ -617,7 +619,7 @@ _POINTS = {
 }
 
 
-def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[Journal, object]:
+def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[Journal, Path]:
     """Phase 1: the scenario cut at call n; its journal (the batch in flight
     resolved by what the cut left) and the directory."""
     journal = Journal()
@@ -724,7 +726,14 @@ def test_the_restart_sweep_catches_a_restart_that_forgets_its_fsyncs(tmp_path: P
 # two samples.
 
 _DECIDING_SIZE = 600
-_DECIDING_OPS: list[tuple[str, list[Any]]] = [
+# One step of the scenario: a batch of samples, an operator's drop by a
+# matcher, or a compaction.
+type _DecidingOp = (
+    tuple[Literal["batch"], list[tuple[dict[str, str], int, float]]]
+    | tuple[Literal["drop"], dict[str, str]]
+    | tuple[Literal["compact"], None]
+)
+_DECIDING_OPS: list[_DecidingOp] = [
     ("batch", [(A, 1, 10.0), (B, 1, 10.0)]),
     ("batch", [(A, 2, 99.0), (B, 2, 99.0)]),  # hot PENDING twice; forgetful mismatches at a2
     ("batch", [(A, 3, 99.0), (B, 3, 10.0)]),  # hot fires a, cancels b: the notifier is down
@@ -732,7 +741,7 @@ _DECIDING_OPS: list[tuple[str, list[Any]]] = [
     ("batch", [(A, 4, 10.0), (B, 4, 99.0)]),  # b PENDING
     ("drop", {"host": "b"}),  # a PENDING series
     ("batch", [(A, 5, 10.0), (B, 5, 99.0)]),
-    ("compact", []),
+    ("compact", None),
     ("batch", [(A, 6, 99.0), (B, 6, 10.0)]),
 ]
 
@@ -770,13 +779,14 @@ def _deciding_scenario(journal: list[int], upto: int = len(_DECIDING_OPS)):
         journal.clear()
         with DiskMedium(ops.root, base_of, ops=ops) as m, _deciding_store(m) as s:
             journal.append(0)  # the store opened
-            for kind, batch in _DECIDING_OPS[:upto]:
-                if kind == "batch":
-                    assert not s.append_batch(batch).rejected
-                elif kind == "drop":
-                    assert s.drop_series(batch, "gone")
-                else:
-                    assert compact_inline(s) is not None
+            for op in _DECIDING_OPS[:upto]:
+                match op:
+                    case ("batch", samples):
+                        assert not s.append_batch(samples).rejected
+                    case ("drop", matcher):
+                        assert s.drop_series(matcher, "gone")
+                    case ("compact", _):
+                        assert compact_inline(s) is not None
                 journal.append(len(journal))
 
     return scenario
@@ -791,7 +801,10 @@ def _deciding_state(root) -> tuple[Any, ...]:
         checks = _deciding_checks()
         with _deciding_store(m, checks) as s:
             events = [(r.lsn, r.event, r.cause) for r in events_from(s._log)]
-            quarantined = [(q.projection.name, q.lsn, q.error) for q in s.quarantined]
+            quarantined = []
+            for q in s.quarantined:
+                assert isinstance(q.projection, Check)  # only checks are configured
+                quarantined.append((q.projection.name, q.lsn, q.error))
             return (
                 events,
                 [c.snapshot() for c in checks if c.name not in {n for n, _, _ in quarantined}],
@@ -1036,7 +1049,7 @@ def _sweep_history(root, ops: FileOps) -> None:
                 m.close()
 
 
-def _sweep_decisions(root) -> tuple[Counter[Any], Counter, int]:
+def _sweep_decisions(root) -> tuple[Counter[Any], Counter[Any], int]:
     """After recovery by a new store: the WAL's recorded decisions and the
     audit's, each counted by the LSN of the sample that caused them, and the
     number of segments."""
@@ -1209,6 +1222,12 @@ def test_a_crashed_model_refuses_every_call(tmp_path: Path) -> None:
     ops.close(fd)  # closing a dead process's handle changes nothing
 
 
+def _pending(ops: CachingOps) -> bool:
+    """Whether a failure waits, read anew: a call may have used it up, which
+    the type checker, narrowing by the assert before the call, can't see."""
+    return ops.failure_pending
+
+
 def test_fail_after_counts_every_call_and_fires_once(tmp_path: Path) -> None:
     ops = CachingOps(tmp_path / "d")
     with pytest.raises(ValueError):
@@ -1220,7 +1239,7 @@ def test_fail_after_counts_every_call_and_fires_once(tmp_path: Path) -> None:
     with pytest.raises(OSError) as failed:
         ops.listdir(root)
     assert failed.value.errno == errno.EIO
-    assert not ops.failure_pending
+    assert not _pending(ops)  # read anew: the failed call cleared it
     assert ops.listdir(root) == []  # the process lives on
     assert ops.calls == ["listdir"] * 3
 
