@@ -94,7 +94,8 @@ first and the journal after it, so a refused data directory leaves no
 journal behind; then it polls every 200 ms until SIGTERM or SIGINT. The
 exit code follows the `Deliverer`'s final state: 0 once STOPPED; once
 FAILED, 65 for damage in the audit and 70 for a journal that failed. An
-unusable `--data` or journal path is 2, before the first poll. The table:
+unusable `--data` or journal path is 2, before the first poll; a disk
+error (EIO) opening `--data` is 70, as for `query`. The table:
 [docs/features.md](../../docs/features.md#handing-notifications-on-deliver).
 
 Its tests run in the gates (AGENTS.md, "Gates"):

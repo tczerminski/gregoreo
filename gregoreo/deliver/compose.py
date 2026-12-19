@@ -14,20 +14,21 @@ way to start the process.
 
 Exit codes, one line on stderr for each but 0:
 - 0 after SIGTERM or SIGINT.
-- 2 for unusable arguments: a `--data` that can't be opened read-only, or a
-  journal that can't be opened (its directory missing, a directory, no
+- 2 for unusable arguments: a `--data` that is missing, not a directory or
+  not ours to read, or a journal that can't be opened (its directory missing, a directory, no
   permission), as `query` refuses its `--data`.
 - 65 when audit.log can't be followed (damage): restarting can't repair it.
 - 70 when the journal fails while running (a write or a sync): fail-stop,
-  and the restart resumes from the journal.
+  and the restart resumes from the journal; also for any other OSError
+  opening `--data` (EIO), as for `query`.
 """
 
+import errno
 import signal
 import sys
 import threading
 from collections.abc import Callable
 from contextlib import ExitStack
-from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,14 @@ EXIT_USAGE = 2
 EXIT_CORRUPTED = 65  # sysexits.h EX_DATAERR, as `ingest` and `explain` exit on damage
 EXIT_SOFTWARE = 70  # as `ingest`'s fail-stop: a supervisor restarts it
 POLL_SECONDS = 0.2  # the 200 ms `query` follows the audit at
+# What an OSError opening `--data` says about it, as `query` reads it: the
+# twin of `gregoreo/__main__.py`'s `_USAGE` (nothing imports the launcher,
+# tests/test_architecture.py rule 2; a shared module is due when a third
+# process needs the set). These mean the path can't work as given: 2, which
+# the operator must fix. Any other (EIO) is a failing disk: 70, so a
+# supervisor restarts rather than reading it as an operator's error, and
+# the same EIO one poll later is 70 too.
+USAGE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.EROFS})
 
 
 def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> int:
@@ -69,7 +78,8 @@ def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> i
         try:
             medium = opened.enter_context(DiskMedium(data, base_of, read_only=True))
         except OSError as error:
-            return refused(f"data directory {data}: {reason(error)}", EXIT_USAGE)
+            code = EXIT_USAGE if error.errno in USAGE else EXIT_SOFTWARE
+            return refused(f"data directory {data}: {reason(error)}", code)
         try:
             sink = Journal(journal)
         except OSError as error:
@@ -92,12 +102,7 @@ def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> i
         # The code follows the `Deliverer`'s final state: STOPPED is 0, and
         # FAILED is 65 or 70 by what failed it, damage in the audit (no restart
         # repairs it) or the journal (a restart resumes from it).
-        #
-        # One poll, then one more each time 200 ms pass with no stop asked:
-        # `wait` returns True at once once the stop is asked, which ends the
-        # `iter`. So a stop asked before the first poll still lets that poll
-        # run, and a stop asked mid-wait ends the wait at once.
-        for _ in chain([None], iter(lambda: stopping.wait(POLL_SECONDS), True)):
+        while True:
             try:
                 deliverer.poll()
             except AuditDamaged as error:
@@ -107,5 +112,11 @@ def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> i
                 )
             except OSError as error:
                 return refused(f"journal {journal}: {reason(error)}", EXIT_SOFTWARE)
+            # A stop asked before or during a poll ends the run once that poll
+            # is done, with no wait; one asked mid-wait ends the wait at once,
+            # and the next poll is the last.
+            if stopping.is_set():
+                break
+            stopping.wait(POLL_SECONDS)
         deliverer.stop()
         return 0
