@@ -107,6 +107,16 @@ def memory_events(medium: MemoryMedium) -> list[Recorded[DomainEvent]]:
     return _events(medium.crash())
 
 
+def spy[**P, R](real: Callable[P, R], note: Callable[P, object]) -> Callable[P, R]:
+    """`real`, telling `note` of each call first (with the same arguments)."""
+
+    def spied(*args: P.args, **kwargs: P.kwargs) -> R:
+        note(*args, **kwargs)
+        return real(*args, **kwargs)
+
+    return spied
+
+
 def whole_records(m: MemoryMedium, name: str) -> list[tuple[int, int, bytes]]:
     """A memory file's records, (lsn, type, payload), asserting none is torn."""
     entries = m._files[name].entries

@@ -49,10 +49,10 @@ from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 
 
-class AnyLabels(dict[str, Any]):
+class AnyLabels(dict[SeriesId, Labels]):
     """Labels for every series, as a registry that knows them all would give."""
 
-    def __missing__(self, series_id):
+    def __missing__(self, series_id: SeriesId) -> Labels:
         return Labels.of({"__name__": "cpu", "id": str(series_id)})
 
 
@@ -176,9 +176,10 @@ def test_malformed_check_state_is_refused(decode, data) -> None:
 
 
 def _events(rng: random.Random, series=(1, 2, 3), count: int = 120):
-    entries, lsn = [], 0
+    entries: list[Recorded] = []
+    lsn = 0
     for s in series:
-        entries.append(Recorded(lsn, SeriesDefined(SeriesId(s), AnyLabels()[s])))
+        entries.append(Recorded(lsn, SeriesDefined(SeriesId(s), AnyLabels()[SeriesId(s)])))
         lsn += 100
     ts = dict.fromkeys(series, 0)
     for _ in range(count):
@@ -230,7 +231,7 @@ def test_restore_replaces_series_and_leaves_the_outbox() -> None:
     assert pending
 
     other = Check("hot", {"__name__": "cpu"}, 5.0)
-    other.apply(Recorded(0, SeriesDefined(SeriesId(9), AnyLabels()[9])))
+    other.apply(Recorded(0, SeriesDefined(SeriesId(9), AnyLabels()[SeriesId(9)])))
     snapshot = other.snapshot()
     check.restore(snapshot, AnyLabels())
     assert list(check.states()) == [9]  # the old series are gone
@@ -239,7 +240,7 @@ def test_restore_replaces_series_and_leaves_the_outbox() -> None:
 
 def test_restore_refuses_a_series_without_labels_and_changes_nothing() -> None:
     check = Check("hot", {"__name__": "cpu"}, 5.0)
-    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[1])))
+    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[SeriesId(1)])))
     data = check.snapshot()
     target = Check("hot", {"__name__": "cpu"}, 5.0)
     with pytest.raises(MalformedState):
@@ -250,7 +251,7 @@ def test_restore_refuses_a_series_without_labels_and_changes_nothing() -> None:
 @pytest.mark.parametrize("cut", [0, 3, 5, 14])
 def test_truncated_check_snapshot_is_refused(cut) -> None:
     check = Check("hot", {"__name__": "cpu"}, 5.0)
-    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[1])))
+    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[SeriesId(1)])))
     with pytest.raises(MalformedState):
         Check("hot", {"__name__": "cpu"}, 5.0).restore(check.snapshot()[:cut], AnyLabels())
 
@@ -258,7 +259,7 @@ def test_truncated_check_snapshot_is_refused(cut) -> None:
 def test_check_snapshot_with_trailing_bytes_or_unsorted_series_is_refused() -> None:
     check = Check("hot", {"__name__": "cpu"}, 5.0)
     for s in (1, 2):
-        check.apply(Recorded(0, SeriesDefined(SeriesId(s), AnyLabels()[s])))
+        check.apply(Recorded(0, SeriesDefined(SeriesId(s), AnyLabels()[SeriesId(s)])))
     data = check.snapshot()
     target = Check("hot", {"__name__": "cpu"}, 5.0)
     with pytest.raises(MalformedState):
@@ -278,7 +279,9 @@ def _group(sid: int) -> Labels:
     return Labels.of({"id": str(sid)})
 
 
-def _transition(check, version, sid, lsn, to, labels=None, value: float = 1.5, cause=Cause.SAMPLE):
+def _transition(
+    check, version, sid, lsn, to, labels=None, value: float | None = 1.5, cause=Cause.SAMPLE
+):
     return AlertTransition(
         check,
         version,
@@ -288,7 +291,7 @@ def _transition(check, version, sid, lsn, to, labels=None, value: float = 1.5, c
         lsn,
         lsn * 2,
         SeriesId(sid),
-        labels or AnyLabels()[sid],
+        labels or AnyLabels()[SeriesId(sid)],
         value,
         cause,
     )
@@ -353,7 +356,7 @@ def _snapshot(**kw) -> Snapshot:
     alerts = OpenAlerts()
     alerts.record(_transition("a", "v1", 1, 100, FIRING))
     alerts.close("gone@v0", 50)
-    fields = dict(
+    fields: dict[str, Any] = dict(
         lsn=4096,
         checks={"a@v1": b"\x01\x02", "b@v1": b""},
         pending=(
@@ -592,6 +595,7 @@ def _alert(
 def test_a_crafted_pending_alert_is_valid() -> None:
     # The control for the pending cases below.
     [decided] = snapshot_codec.decode(_stream(_body(pending=_pending(_alert())))).pending
+    assert isinstance(decided, AlertTransition)
     assert (decided.to_state, decided.value) == (FIRING, 1.0)
 
 
@@ -732,7 +736,8 @@ def test_a_pending_alert_round_trips_with_each_cause() -> None:
         snapshot = _snapshot(pending=(pending,))
         decoded = snapshot_codec.decode(snapshot_codec.encode(snapshot))
         assert decoded == snapshot
-        assert decoded.pending[0].cause is pending.cause
+        [owed] = decoded.pending
+        assert isinstance(owed, AlertTransition) and owed.cause is pending.cause
 
 
 def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused() -> None:
@@ -749,15 +754,19 @@ def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused() -> No
 _AT_1000 = struct.pack("<qq", 1000, -1)
 
 
-def _problem(lsn: int, event, rtype=None, payload=None) -> bytes:
+def _problem(
+    lsn: int,
+    event: CheckQuarantined | DeliveryFailing,
+    rtype: int | None = None,
+    payload: bytes | None = None,
+) -> bytes:
     """One open problem: LSN|RTYPE|LENGTH, then its fact's payload as its record holds it."""
     if payload is None:
-        encode = (
-            encode_check_quarantined
+        payload = (
+            encode_check_quarantined(event)
             if isinstance(event, CheckQuarantined)
-            else encode_delivery_failing
+            else encode_delivery_failing(event)
         )
-        payload = encode(event)
     if rtype is None:
         rtype = (
             RecordType.CHECK_QUARANTINED
@@ -849,10 +858,11 @@ _COL = ManifestEntry(1000, 4096, _OTHER_HASH, True, _HASH, 1_700_000_000_000, 77
 
 
 def _nan(bits: int) -> float:
-    return struct.unpack("<d", bits.to_bytes(8, "little"))[0]
+    value: float = struct.unpack("<d", bits.to_bytes(8, "little"))[0]
+    return value
 
 
-def _bits(snapshot: Snapshot) -> dict[str, Any]:
+def _bits(snapshot: Snapshot) -> dict[SeriesId, tuple[int, bytes, int]]:
     """The newest samples with each value as its 8 bytes: NaN != NaN, its bits are equal."""
     return {
         series_id: (sample.timestamp, struct.pack("<d", sample.value), lsn)

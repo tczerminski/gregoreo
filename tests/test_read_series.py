@@ -19,21 +19,30 @@ written.
 import dataclasses
 import math
 import struct
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import Labels, Sample
+from gregoreo.facts.domain import Labels, Sample, SampleAppended
 from gregoreo.facts.infrastructure import compacted
+from gregoreo.facts.infrastructure.column_codec import encode_block
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, compacted_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from tests.stores import KeepingLog, compact_inline, events_from
+from tests.stores import (
+    KeepingLog,
+    compact_inline,
+    events_from,
+    holds,
+    spy,
+    tenant_log,
+    whole_records,
+)
 from tests.test_compacted import _seal, _stream_records
 from tests.test_quarantine import _copy
 from tests.test_retention import Clock
@@ -64,7 +73,8 @@ def _compact_all(*stores) -> int:
 def _bits(value: float) -> int:
     # Bit for bit: NaN != NaN, and a NaN's payload (a Prometheus staleness
     # marker) must come back as it went in.
-    return struct.unpack("<Q", struct.pack("<d", value))[0]
+    bits: int = struct.unpack("<Q", struct.pack("<d", value))[0]
+    return bits
 
 
 def _plain(rows) -> list[tuple[Any, ...]]:
@@ -123,7 +133,7 @@ def test_order_is_segments_oldest_first_then_series_then_log_order() -> None:
         events = [
             r.event
             for r in events_from(store._log, segment.start)
-            if r.lsn < segment.end and hasattr(r.event, "sample")
+            if r.lsn < segment.end and holds(r, SampleAppended)
         ]
         for sid in (1, 2):
             expected += [
@@ -142,7 +152,7 @@ def test_start_is_inclusive_and_end_exclusive() -> None:
     m = MemoryMedium()
     store = _filled(m)
     _compact_all(store)
-    log = store._log
+    log = tenant_log(store)
     # Samples at 10, 20, ...: a range from a sample's time takes it, one up
     # to a sample's time leaves it out; in a `.col` (the oldest segments)
     # and in a `.seg` (the hot tail) alike.
@@ -158,12 +168,13 @@ def test_an_empty_range_or_no_series_reads_nothing(monkeypatch: pytest.MonkeyPat
     m = MemoryMedium()
     store = _filled(m)
     _compact_all(store)
-    decoded = []
+    decoded: list[tuple[Any, ...]] = []
     real = compacted.read_block
-    monkeypatch.setattr(compacted, "read_block", lambda *a: decoded.append(a) or real(*a))
-    log = store._log
-    scans, real_logical = [], log._logical
-    monkeypatch.setattr(log, "_logical", lambda start: scans.append(start) or real_logical(start))
+    monkeypatch.setattr(compacted, "read_block", spy(real, lambda *a: decoded.append(a)))
+    log = tenant_log(store)
+    scans: list[int] = []
+    real_logical = log._logical
+    monkeypatch.setattr(log, "_logical", spy(real_logical, scans.append))
     # start_ts >= end_ts: empty, even where a block spans the point (a block
     # of 20..60 has min < 40 and max >= 40, so an overlap test alone would
     # decode it), and without scanning a `.seg` for nothing.
@@ -180,10 +191,10 @@ def test_a_range_outside_every_segment_decodes_no_block(monkeypatch: pytest.Monk
     m = MemoryMedium()
     store = _filled(m)
     assert _compact_all(store) >= 2
-    decoded = []
+    decoded: list[tuple[Any, ...]] = []
     real = compacted.read_block
-    monkeypatch.setattr(compacted, "read_block", lambda *a: decoded.append(a) or real(*a))
-    log = store._log
+    monkeypatch.setattr(compacted, "read_block", spy(real, lambda *a: decoded.append(a)))
+    log = tenant_log(store)
     assert list(log.read_series({1, 2, 3}, 0, 10)) == []  # before the first sample
     assert list(log.read_series({1, 2, 3}, 201, 10**6)) == []  # after the last
     assert decoded == []
@@ -202,22 +213,22 @@ def test_a_segment_whose_samples_are_all_older_than_the_range_is_not_read(
     # roll) neither.
     m = MemoryMedium()
     store = _filled(m)
-    log = store._log
+    log = tenant_log(store)
     t = 200
     while log.segments()[-1].newest_timestamp is not None:  # until a batch rolls
         t += 10
         store.append_batch([(_labels(h), t, t / 10 + i) for i, h in enumerate("ab")])
     _compact_all(store)
-    tails, scans = [], []
+    tails: list[int] = []
+    scans: list[int] = []
     real_tail, real_logical = compacted.read_tail, log._logical
-    monkeypatch.setattr(
-        compacted, "read_tail", lambda r, end: tails.append(end) or real_tail(r, end)
-    )
-    monkeypatch.setattr(log, "_logical", lambda start: scans.append(start) or real_logical(start))
+    monkeypatch.setattr(compacted, "read_tail", spy(real_tail, lambda read, end: tails.append(end)))
+    monkeypatch.setattr(log, "_logical", spy(real_logical, scans.append))
     segments = log.segments()
     newest_col = [s for s in segments if s.compacted][-1].newest_timestamp
     *_, newest_seg, active = segments
     assert not newest_seg.compacted and active.newest_timestamp is None
+    assert newest_col is not None and newest_seg.newest_timestamp is not None
     assert list(log.read_series({1, 2, 3}, newest_seg.newest_timestamp + 1, 10**6)) == []
     assert (tails, scans) == ([], [])
     # From the newest `.col`'s newest sample on: that `.col` is read, the
@@ -246,9 +257,9 @@ def test_a_range_within_one_block_decodes_that_block_only(monkeypatch: pytest.Mo
     index = compacted.read_index(store._log._files[first.start].read())
     assert len(index.blocks) >= 3
     second, third = index.blocks[1], index.blocks[2]
-    decoded = []
+    decoded: list[tuple[Any, ...]] = []
     real = compacted.read_block
-    monkeypatch.setattr(compacted, "read_block", lambda *a: decoded.append(a) or real(*a))
+    monkeypatch.setattr(compacted, "read_block", spy(real, lambda *a: decoded.append(a)))
     times = [t for _, t, _ in store._log.read_series({1}, second.min_ts, second.max_ts + 1)]
     assert times == list(range(second.min_ts, second.max_ts + 1))
     assert len(decoded) == 1
@@ -264,7 +275,7 @@ def test_a_col_whose_index_lies_about_a_block_is_corruption() -> None:
     # ones it skips without decoding them), but every block it decodes must
     # be the one the index describes: another series, count or time range
     # is a `.col` that is not what its builder wrote.
-    block = compacted.encode_block([10, 20], [1.0, 2.0])
+    block = encode_block([10, 20], [1.0, 2.0])
     payload = struct.pack("<QI", 0, len(block)) + block
     good = compacted.BlockEntry(0, 0, 0, len(payload), 2, 10, 20, 1.0, 2.0)
 
@@ -283,7 +294,7 @@ def test_select_reads_a_record_once_for_the_blocks_it_holds_in_a_row() -> None:
     # the medium, not four. And an empty range reads nothing, where a block
     # spans its point (select's own guard: it is a function of its own,
     # fuzzed apart from the log's read).
-    blocks = [compacted.encode_block([10 * i, 10 * i + 5], [float(i), 0.5]) for i in range(4)]
+    blocks = [encode_block([10 * i, 10 * i + 5], [float(i), 0.5]) for i in range(4)]
     heads = [struct.pack("<QI", i, len(b)) + b for i, b in enumerate(blocks)]
     first, second = b"".join(heads[:3]), heads[3]
     records = {0: (0, RecordType.COL_BLOCK, first), 900: (900, RecordType.COL_BLOCK, second)}
@@ -315,7 +326,7 @@ def test_select_reads_a_record_once_for_the_blocks_it_holds_in_a_row() -> None:
     ["not a record start", "another type", "nothing there"],
 )
 def test_a_block_record_that_is_not_where_the_index_says_is_corruption(where) -> None:
-    block = compacted.encode_block([10], [1.0])
+    block = encode_block([10], [1.0])
     payload = struct.pack("<QI", 0, len(block)) + block
     entry = compacted.BlockEntry(0, 64, 0, len(payload), 1, 10, 10, 1.0, 1.0)
     records = {
@@ -339,7 +350,7 @@ def _real_col() -> list[tuple[int, int, bytes]]:
     store = _filled(m)
     _compact_all(store)
     start = store._log.segments()[0].start
-    col = list(store._log._files[start].read())
+    col = list(tenant_log(store)._files[start].read())
     store.close()
     return col
 
@@ -354,7 +365,11 @@ def test_the_tail_index_is_the_whole_files_index() -> None:
     "damage",
     ["short", "no end", "end not at the end", "index elsewhere", "index count", "not index"],
 )
-def test_a_damaged_tail_is_corruption(damage) -> None:
+def test_a_damaged_tail_is_corruption(
+    damage: Literal[
+        "short", "no end", "end not at the end", "index elsewhere", "index count", "not index"
+    ],
+) -> None:
     col = _real_col()
     end = col[-1][0] + HEADER_SIZE + len(col[-1][2])
     *body, (at, rtype, payload) = col
@@ -386,7 +401,7 @@ def _reindexed(col, entries):
 
 @pytest.mark.parametrize("lie", ["duplicate", "reordered", "overlapping"])
 def test_an_index_out_of_order_is_corruption_before_any_block_is_read(
-    lie, monkeypatch: pytest.MonkeyPatch
+    lie: Literal["duplicate", "reordered", "overlapping"], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Every block a duplicate or reordered entry names is the one it
     # describes, so `select`'s per-block check passes them: a duplicate would
@@ -405,9 +420,9 @@ def test_an_index_out_of_order_is_corruption_before_any_block_is_read(
         case "overlapping":  # a series' second block starting inside its first
             entries.insert(1, dataclasses.replace(entries[0], min_ts=entries[0].max_ts))
     forged = _reindexed(col, entries)
-    decoded = []
+    decoded: list[tuple[Any, ...]] = []
     real = compacted.read_block
-    monkeypatch.setattr(compacted, "read_block", lambda *a: decoded.append(a) or real(*a))
+    monkeypatch.setattr(compacted, "read_block", spy(real, lambda *a: decoded.append(a)))
     end = forged[-1][0] + HEADER_SIZE + len(forged[-1][2])
     with pytest.raises(WALCorrupted, match="out of order"):
         compacted.read_tail(_col_reader(forged), end)
@@ -423,8 +438,9 @@ def test_a_damaged_col_block_on_the_medium_is_corruption() -> None:
     _compact_all(store)
     name = compacted_name(store._log.segments()[0].start)
     entries = m._files[name].entries
-    i = next(i for i, e in enumerate(entries) if e[1] == RecordType.COL_BLOCK)
-    offset, rtype, payload = entries[i]
+    whole = whole_records(m, name)
+    i = next(i for i, e in enumerate(whole) if e[1] == RecordType.COL_BLOCK)
+    offset, rtype, payload = whole[i]
     entries[i] = (offset, rtype, payload[:-1])
     with pytest.raises(WALCorrupted):
         list(store._log.read_series({1, 2, 3}, 0, 1000))
@@ -506,7 +522,7 @@ _FLOATS = st.one_of(
 def _scripts(draw):
     """Steps: ('scrape', hosts, values), ('drop', host), ('compact',), each after
     a drawn pause in ms."""
-    steps = []
+    steps: list[tuple[Any, ...]] = []
     for _ in range(draw(st.integers(1, 40))):
         pause = draw(st.integers(1, 400))
         kind = draw(st.sampled_from(["scrape"] * 6 + ["drop", "compact"]))
