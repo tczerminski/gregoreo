@@ -129,7 +129,7 @@ class AuditScanner:
                     return fact is None
                 case (
                     TransitionEntry(drop=drop) | PhaseEntry(drop=drop)
-                ):  # pragma: no branch (every decision)
+                ):  # pragma: no branch (the three decision kinds are every decision)
                     # A drop's decision: its entry carries the drop (`drop`).
                     if isinstance(fact, OperatorDropEntry):
                         return (

@@ -88,17 +88,17 @@ class SeriesState:
         match state:
             case SeriesState.Pending(window) | SeriesState.Resolving(window):
                 return window
-            case SeriesState.OK() | SeriesState.Firing():  # pragma: no branch (all four variants)
+            case (
+                SeriesState.OK() | SeriesState.Firing()
+            ):  # pragma: no branch (the four variants are every state)
                 return None
 
-    # Why an explicit codec, not pickle: options were (a) pickle, which ties
-    # the stored bytes to the class layout (rename a field and old snapshots
-    # decode into something else or not at all), runs code on load, and is
-    # useless to the Rust rewrite; (b) JSON, which costs 3-4x the bytes for
-    # 100k+ series; (c) this: a struct layout and explicit enum codes, the
-    # way the log's records are. `decode` is as strict as the log's
-    # decoders: anything but exactly what `encode` writes is MalformedState,
-    # so a decoded state re-encodes to the same bytes.
+    # Why an explicit codec, not pickle: options were (a) pickle, which ties the stored bytes to the
+    # class layout (rename a field and old snapshots decode into something else or not at all), runs
+    # code on load, and is useless to the Rust rewrite; (b) JSON, which costs 3-4x the bytes for
+    # 100k+ series; (c) this: a struct layout and explicit enum codes, the way the log's records
+    # are. `decode` is as strict as the log's decoders: anything but exactly what `encode` writes is
+    # MalformedState, so a decoded state re-encodes to the same bytes.
     @staticmethod
     def encode(state: SeriesState.Variant) -> bytes:
         window, last_seen = SeriesState.window_of(state), state.last_seen
