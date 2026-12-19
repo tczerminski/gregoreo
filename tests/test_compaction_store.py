@@ -18,6 +18,7 @@ hour against a plain list of samples.
 import copy
 import functools
 import random
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -34,6 +35,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
+from gregoreo.facts.domain.audit import OperatorDropEntry, SegmentCompactedEntry, TTLDropEntry
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertChanged,
@@ -46,14 +48,15 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure import compacted
-from gregoreo.facts.infrastructure.audit_log import (
-    AUDIT,
-    OperatorDropEntry,
-    SegmentCompactedEntry,
-    TTLDropEntry,
-)
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.compacted import Skimmed
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import (
+    SegmentInfo,
+    TenantLog,
+    compacted_name,
+    segment_name,
+)
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store, open_tenant_store
 from gregoreo.ingest.application.config import Config, Retention
@@ -69,6 +72,9 @@ from tests.stores import (
     open_full_read_store,
     open_keeping_store,
     read_segment,
+    spy,
+    tenant_log,
+    whole_records,
 )
 from tests.test_retention import Clock, Recorder
 from tests.test_snapshots import _files
@@ -469,10 +475,11 @@ def test_a_forced_deletion_skims_the_deleted_col_once_and_expands_none(
     m = MemoryMedium()
     store, batch, oldest = _limited(m)
     assert store._log.segments()[1].compacted  # the next one is a `.col` too
-    expanded, skimmed = [], []
+    expanded: list[int] = []
+    skimmed: list[int] = []
     real_expand, real_skim = compacted.expand, compacted.skim
-    monkeypatch.setattr(compacted, "expand", lambda r: expanded.append(1) or real_expand(r))
-    monkeypatch.setattr(compacted, "skim", lambda r: skimmed.append(1) or real_skim(r))
+    monkeypatch.setattr(compacted, "expand", spy(real_expand, lambda col: expanded.append(1)))
+    monkeypatch.setattr(compacted, "skim", spy(real_skim, lambda col: skimmed.append(1)))
     store.append_batch(batch)
     assert (len(skimmed), len(expanded)) == (1, 0)
     # Exactly the oldest went (read after counting: a whole read expands all).
@@ -488,7 +495,8 @@ def test_a_corrupt_next_segment_does_not_fail_the_deletion_of_the_oldest() -> No
     store, batch, oldest = _limited(m)
     after = store._log.segments()[1].start
     entries = m._files[compacted_name(after)].entries
-    entries[1] = (entries[1][0], entries[1][1], b"\xff" * len(entries[1][2]))
+    lsn, rtype, payload = whole_records(m, compacted_name(after))[1]
+    entries[1] = (lsn, rtype, b"\xff" * len(payload))
     store.append_batch(batch)  # no WALCorrupted: the damaged one isn't read
     assert store._log.segments()[0].start == after
     assert compacted_name(oldest) not in m.names()
@@ -511,7 +519,8 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     m = MemoryMedium()
     store, batch, oldest = _limited(m)
     entries = m._files[compacted_name(oldest)].entries
-    entries[1] = (entries[1][0], entries[1][1], b"\xff" * len(entries[1][2]))
+    lsn, rtype, payload = whole_records(m, compacted_name(oldest))[1]
+    entries[1] = (lsn, rtype, b"\xff" * len(payload))
     with pytest.raises(WALCorrupted):
         store.append_batch(batch)
     assert compacted_name(oldest) in m.names()
@@ -681,11 +690,16 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
         assert compact_inline(store) is not None
     after = [r for r in store._log.replay(0) if not isinstance(r.event, SegmentCompacted)]
     assert after == before
-    skimmed = []
+    skimmed: list[Skimmed] = []
     real_skim = compacted.skim
     clock.now = 100  # with the TTL of 10: every sample before is past it
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(compacted, "skim", lambda r: skimmed.append(real_skim(r)) or skimmed[-1])
+
+        def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
+            skimmed.append(real_skim(col))
+            return skimmed[-1]
+
+        patch.setattr(compacted, "skim", skim)
         store.append_batch(_batch(100))
     assert store._log.segments()[0].start > holding
     assert compacted_name(holding) not in m.names()
@@ -801,11 +815,11 @@ class TimeLapse:
         # The same seed: both fail on the same calls, as long as both are
         # called alike, which the equal pending lists below check.
         self.notifiers = [snap.Notifier(seed, rate=0.02), snap.Notifier(seed, rate=0.02)]
-        self.checks = [functools.partial(_hot, debounces)]
+        self.checks: list[Callable[[], Check]] = [functools.partial(_hot, debounces)]
         self.model: dict[tuple[Any, ...], list[tuple[int, float]]] = {}
         # Every segment the subject ever had, by start, as last seen: what
         # retention may have deleted since.
-        self.seen: dict[int, object] = {}
+        self.seen: dict[int, SegmentInfo] = {}
         # Wall time minus the TTL at the last roll: the cutoff retention used.
         self.cutoff: int | None = None
         self.sizes: list[tuple[int, int]] = []  # (time, the subject log's size)
@@ -921,7 +935,7 @@ class TimeLapse:
         return results
 
     def _noted(self) -> None:
-        subject, twin = (s._log.segments() for s in self.stores)
+        subject, twin = (tenant_log(s).segments() for s in self.stores)
         # Same rolls: the same boundaries and newest times, whatever the form.
         assert [(s.start, s.end, s.newest_timestamp) for s in subject] == [
             (s.start, s.end, s.newest_timestamp) for s in twin
@@ -1099,14 +1113,14 @@ class TimeLapse:
         assert subject.status_view() == twin.status_view()
         # The forms: the active and the newest closed segment are `.seg`,
         # every older one a `.col`, and no compaction is left open.
-        segments = subject._log.segments()
+        segments = tenant_log(subject).segments()
         hot = min(2, len(segments))
         assert [s.compacted for s in segments] == [True] * (len(segments) - hot) + [False] * hot
         assert subject._compacting is None and twin._compacting is None
         wal = [n for n in self.media[0].names() if n.startswith("wal/")]
         assert wal == [s.name for s in segments]  # no `.col` beside a `.seg`, none stray
         assert not [s for s in twin._log.segments() if s.compacted]
-        assert set(twin._log._facts) == {s.start for s in segments if s.compacted}
+        assert set(tenant_log(twin)._facts) == {s.start for s in segments if s.compacted}
         if self.retention.max_disk_bytes is not None:
             # What makes a disk limit force the same deletions on both. Only
             # then: after a restart the twin builds each compacted segment
@@ -1119,7 +1133,11 @@ class TimeLapse:
         for start, segment in self.seen.items():
             if start < first:
                 newest = segment.newest_timestamp
-                assert start in self.forced.starts or newest is None or newest < self.cutoff
+                assert (
+                    start in self.forced.starts
+                    or newest is None
+                    or (self.cutoff is not None and newest < self.cutoff)
+                )
         if len(segments) > 2 and self.cutoff is not None:
             newest = segments[0].newest_timestamp
             if self.retention.max_disk_bytes is None:
@@ -1175,14 +1193,14 @@ class TimeLapse:
         a = self.rng.randrange(self._kept_from(), now + 1)
         b = a + self.rng.randrange(1, 2 * _HOUR)
         self.window = (a, b)
-        expected = self._modelled(a, b)
+        modelled = self._modelled(a, b)
         read = [self._plain(store.read_series({}, a, b)) for store in self.stores]
         # The read API's own answer, order and IDs included, is the twin's:
         # `.col` segments read through their index as `.seg` ones by a scan.
         assert read[0] == read[1]
-        assert self._as_model(read[0]) == expected
+        assert self._as_model(read[0]) == modelled
         for store in self.stores:
-            assert self._scanned(store, a, b) == expected
+            assert self._scanned(store, a, b) == modelled
         self.sizes.append((now, subject._log.size()))
 
     def _held_bounded(self, subject) -> None:

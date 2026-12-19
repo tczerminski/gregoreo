@@ -6,7 +6,7 @@ test's directory.
 """
 
 import os
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable
 from typing import Any, TypeIs, override
 
 from gregoreo.facts.domain import (
@@ -163,7 +163,7 @@ def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:
         log.close()
 
 
-def events_from(log, lsn: int = 0) -> Iterator[Recorded[DomainEvent]]:
+def events_from(log, lsn: int = 0) -> Generator[Recorded[DomainEvent]]:
     """Every retained event at or after `lsn`, as the log replays its whole
     retained history (`replay(0)`): the catalog's definitions and drops of
     deleted segments, then every segment's events."""
