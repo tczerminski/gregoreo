@@ -33,7 +33,7 @@ version, and G the group's labels (4 for the empty group).
   lets the record decoder check that the pair agrees, and an entry read
   alone says which series it moved. The sample's time is not repeated.
 - **Explicit codes** for phases and alert states (phases.PHASE_CODE,
-  kinds.STATE_CODE), never an enum's order.
+  base.STATE_CODE), never an enum's order.
 
 The decoders refuse anything the encoder never writes, so a decoded record
 encodes back to the same bytes (one encoding per fact). Two levels:
@@ -54,7 +54,7 @@ from collections.abc import Mapping
 from typing import NoReturn
 
 from gregoreo.facts.domain import SampleAppended, SeriesId
-from gregoreo.facts.domain.checks import AlertChanged, Cause, CheckState, SeriesPhaseChanged
+from gregoreo.facts.domain.checks import Alert, AlertChanged, Cause, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, PhaseEdge, Window
@@ -79,8 +79,8 @@ _MAX_BACK = 0xFFFF
 # never closed), so it carries none. Public: the audit's scanner holds a
 # sample's alert transition to its phase entry by the same table.
 CROSSING = {
-    PhaseEdge.FIRED: (CheckState.OK, CheckState.FIRING),
-    PhaseEdge.RESOLVED: (CheckState.FIRING, CheckState.OK),
+    PhaseEdge.FIRED: (Alert.State.OK, Alert.State.FIRING),
+    PhaseEdge.RESOLVED: (Alert.State.FIRING, Alert.State.OK),
 }
 
 

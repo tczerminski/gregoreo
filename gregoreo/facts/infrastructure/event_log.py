@@ -27,7 +27,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import CheckState
+from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.ha import HAConfig
@@ -245,7 +245,7 @@ _FAILING_HEAD = struct.Struct("<qQB")
 _REASON_CODE = {DropReason.TTL: 0, DropReason.OPERATOR: 1}
 _CODE_REASON = {code: reason for reason, code in _REASON_CODE.items()}
 # One table of state codes for log records and snapshots, owned by the
-# domain next to CheckState (checks/base.py). Options were a copy here (two
+# domain next to Alert.State (checks/base.py). Options were a copy here (two
 # tables that must agree, nothing making them: edit one and snapshots and
 # log records silently disagree) or this. Explicit codes, not the enum's
 # order or values: renaming or reordering a state in code must not change
@@ -900,9 +900,9 @@ def _decode_delivered(payload: bytes) -> Delivered:
         state = _CODE_STATE[code]
         if kind not in (_ALERT, _CHECK_REMOVED):
             raise WALCorrupted(f"unknown delivery kind {kind}")
-        # What we write and nothing else: a closing is OK, an alert is OK or
-        # FIRING (a pending series opens no alert).
-        if state is CheckState.PENDING or (kind == _CHECK_REMOVED and state is not CheckState.OK):
+        # What we write and nothing else: a closing is OK. (An alert is OK or
+        # FIRING by its type; a stored 1, once pending, has no code above.)
+        if kind == _CHECK_REMOVED and state is not Alert.State.OK:
             raise WALCorrupted(f"delivery of kind {kind} in state {state.name}")
         group = None
         if kind == _ALERT:

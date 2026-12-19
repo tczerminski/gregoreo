@@ -5,18 +5,12 @@ import struct
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
-from gregoreo.facts.domain.checks.kinds import (
-    CAUSE_CODE,
-    CODE_CAUSE,
-    CODE_STATE,
-    STATE_CODE,
-    Cause,
-    CheckState,
-)
+from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE, Cause
 from gregoreo.facts.domain.events import Recorded, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.projection import Projection
@@ -29,8 +23,9 @@ if TYPE_CHECKING:
     from gregoreo.facts.domain.checks.check import SeriesState
 
 __all__ = [
-    # Defined in kinds.py and decisions.py, re-exported here: every module
-    # that imported them from base keeps working.
+    # CAUSE_CODE, CODE_CAUSE, Cause and AlertChanged are defined in kinds.py
+    # and decisions.py, re-exported here: every module that imported them
+    # from base keeps working.
     "CAUSE_CODE",
     "CODE_CAUSE",
     "CODE_STATE",
@@ -40,7 +35,6 @@ __all__ = [
     "AlertTransition",
     "Cause",
     "CheckRemoved",
-    "CheckState",
     "DecidingProjection",
     "MalformedState",
     "Notification",
@@ -118,8 +112,8 @@ class AlertTransition:
     check: str
     version: str
     group: Labels
-    from_state: CheckState
-    to_state: CheckState
+    from_state: Alert.State
+    to_state: Alert.State
     lsn: int
     timestamp: int
     series_id: SeriesId
@@ -130,11 +124,11 @@ class AlertTransition:
     def __post_init__(self) -> None:
         # Checked, not trusted: a decoder reading anything else is reading
         # bytes we didn't write (the snapshot codec turns this into WALCorrupted).
-        if {self.from_state, self.to_state} != {CheckState.OK, CheckState.FIRING}:
+        if {self.from_state, self.to_state} != {Alert.State.OK, Alert.State.FIRING}:
             raise ValueError("an alert goes from OK to FIRING or back")
         if (self.value is None) is (self.cause is Cause.SAMPLE):
             raise ValueError("a value is there exactly when a sample decided")
-        if self.cause is Cause.SERIES_DROPPED and self.to_state is not CheckState.OK:
+        if self.cause is Cause.SERIES_DROPPED and self.to_state is not Alert.State.OK:
             raise ValueError("a dropped series closes an alert, it can't open one")
 
 
@@ -149,10 +143,34 @@ class Alert:
     states are.
     """
 
+    class State(Enum):
+        """Where an alert stands: ok or firing, nothing else.
+
+        One three-valued type (ok, pending, firing) used to carry two
+        concepts: this one, which is never pending (docs/adr/0028: an alert
+        fires while a series of its group does, and a pending series opens
+        nothing), and a series' outward state, which was only ever compared
+        with firing. Split (docs/adr/0066): pending is a series' phase
+        (SeriesPhase), never an alert's state, so an alert can't be stored
+        or decided pending. Nested here because it is this class's state.
+        """
+
+        OK = "ok"
+        FIRING = "firing"
+
     group: Labels
-    state: CheckState
+    state: Alert.State
     series_id: SeriesId
     labels: Labels
+
+
+# Explicit codes, not the enum's order or values: renaming or reordering a
+# state in code must not change what a stored snapshot, WAL record or audit
+# entry means. The codes are those written before the split (ok 0, firing
+# 2); 1 was pending and has no state now, so each decoder refuses a stored
+# 1 through its unknown-code branch, as any code it does not know.
+STATE_CODE: Mapping[Alert.State, int] = {Alert.State.OK: 0, Alert.State.FIRING: 2}
+CODE_STATE: Mapping[int, Alert.State] = {code: state for state, code in STATE_CODE.items()}
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,7 +469,7 @@ class SeriesCheck[S: SeriesState](ABC):
                     # derived AlertTransition (the drop is the fact).
                     if closing := self.phase_change(series_id, state, None, None):
                         self._decided.append(closing)
-                    if state.state is CheckState.FIRING:
+                    if state.firing:
                         self._firing[group] -= 1
                         if self._firing[group] == 0:
                             self._outbox.append(
@@ -459,8 +477,8 @@ class SeriesCheck[S: SeriesState](ABC):
                                     self.name,
                                     self.version,
                                     group,
-                                    CheckState.FIRING,
-                                    CheckState.OK,
+                                    Alert.State.FIRING,
+                                    Alert.State.OK,
                                     entry.lsn,
                                     at,
                                     series_id,
@@ -501,7 +519,7 @@ class SeriesCheck[S: SeriesState](ABC):
         # canonical order, so a replay decides the same list.
         change = self.phase_change(series_id, before, after, sample)
         decisions: list[Decision] = [change] if change else []
-        was, now = before.state is CheckState.FIRING, after.state is CheckState.FIRING
+        was, now = before.firing, after.firing
         if was is now:
             return after, firing, decisions  # OK <-> PENDING, or still firing
         # Only the first series in and the last one out move the alert.
@@ -512,8 +530,8 @@ class SeriesCheck[S: SeriesState](ABC):
                     self.version,
                     group,
                     series_id,
-                    CheckState.FIRING if was else CheckState.OK,
-                    CheckState.FIRING if now else CheckState.OK,
+                    Alert.State.FIRING if was else Alert.State.OK,
+                    Alert.State.FIRING if now else Alert.State.OK,
                 )
             )
         return after, firing + (1 if now else -1), decisions
@@ -538,10 +556,10 @@ class SeriesCheck[S: SeriesState](ABC):
             group = self._groups[series_id]
             firing = self._firing[group] > 0
             # A firing alert is shown by a firing series, not by any of its group.
-            shows = not firing or self._states[series_id].state is CheckState.FIRING
+            shows = not firing or self._states[series_id].firing
             if group in shown or not shows:
                 continue
-            state = CheckState.FIRING if firing else CheckState.OK
+            state = Alert.State.FIRING if firing else Alert.State.OK
             shown[group] = Alert(group, state, series_id, self._labels[series_id])
         return [shown[group] for group in sorted(shown, key=lambda g: g.pairs)]
 
@@ -594,7 +612,7 @@ class SeriesCheck[S: SeriesState](ABC):
         self._groups = {sid: self.group(series_labels) for sid, series_labels in tracked.items()}
         self._firing = dict.fromkeys(self._groups.values(), 0)
         for sid, state in states.items():
-            if state.state is CheckState.FIRING:
+            if state.firing:
                 self._firing[self._groups[sid]] += 1
 
     def state(self, series_id: SeriesId) -> S | None:

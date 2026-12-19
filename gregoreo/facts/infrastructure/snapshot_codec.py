@@ -48,7 +48,6 @@ from gregoreo.facts.domain.checks.base import (
     STATE_CODE,
     AlertTransition,
     CheckRemoved,
-    CheckState,
     Notification,
 )
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
@@ -408,10 +407,9 @@ def _decode_body(r: _Reader) -> Snapshot:
     def decided():
         identity, group = r.string(), r.labels()
         at, code = r.unpack(_DECIDED)
-        state = _state(code)
-        if state is CheckState.PENDING:
-            raise WALCorrupted("a pending alert in a snapshot")  # alerts are OK or FIRING
-        return identity, group, at, state
+        # An alert is OK or FIRING by its type: a stored 1, once pending,
+        # has no code and is refused by _state as any unknown one.
+        return identity, group, at, _state(code)
 
     decided_entries = r.items(decided)
     _strictly_ascending([(i, g.pairs) for i, g, *_ in decided_entries], "open alerts")

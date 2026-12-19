@@ -150,7 +150,7 @@ def check_window(edge: PhaseEdge, before: SeriesPhase, window: Window | None) ->
         raise ValueError(f"{edge.name} opens a window with its first sample only")
 
 
-# Explicit codes, as for CheckState (checks/base.py): not the enum's order,
+# Explicit codes, as for Alert.State (checks/base.py): not the enum's order,
 # so renaming or reordering a member keeps the meaning of stored bytes. One
 # table for every format that writes a phase (the state codec today), so two
 # formats can never disagree on what a byte means.

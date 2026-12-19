@@ -28,7 +28,7 @@ from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.runner import Detection, _Recorder, _series, _store, run_poll, run_push
 from bench.workload import Workload
-from gregoreo.facts.domain.checks import CheckState
+from gregoreo.facts.domain.checks import Alert
 
 N, K, DURATION, SEED, INTERVAL = 300, 1, 30, 11, 5
 TOLERANCE_MS = 20.0
@@ -43,7 +43,7 @@ class _RealRun:
 
     def record(self, transitions, t: int, now: int, due: int, late: int) -> None:
         for tr in transitions:
-            if tr.check == REFERENCE_CHECK and tr.to_state is CheckState.FIRING:
+            if tr.check == REFERENCE_CHECK and tr.to_state is Alert.State.FIRING:
                 self.fired[(_series(tr), t)] = (now - due, late)
 
 

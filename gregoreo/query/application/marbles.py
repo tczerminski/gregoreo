@@ -60,7 +60,6 @@ import bisect
 import math
 from collections.abc import Mapping
 
-from gregoreo.facts.domain.checks.base import CheckState
 from gregoreo.facts.domain.checks.check import Check, SeriesPhase, SeriesState
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
 from gregoreo.facts.domain.series import Sample
@@ -185,7 +184,7 @@ def _value(raw: object) -> float:
 def _column(check: Check, before, state, t: int, raw: object) -> JSON:
     """One sample's column: the state after it and what it notified."""
     value = _value(raw)
-    was, now = before.state is CheckState.FIRING, state.state is CheckState.FIRING
+    was, now = before.firing, state.firing
     return {
         "t": t,
         "value": raw if isinstance(raw, str) else repr(value),

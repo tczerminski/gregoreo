@@ -72,7 +72,7 @@ from gregoreo.facts.domain.audit import (
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.facts.domain.checks.base import Cause, CheckState
+from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.delivery import Delivered, Delivery
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.labels import Labels
@@ -345,7 +345,7 @@ class ShardView:
         name, group = entry.check, entry.group
         check = self._check(name, f"{name}@{entry.version}")
         episode = self._open.get((name, group))
-        if entry.to_state is CheckState.FIRING:
+        if entry.to_state is Alert.State.FIRING:
             if episode is None:
                 episode = self._newest.get((name, group))
                 # A version change: the old identity's removal closed it at

@@ -24,7 +24,7 @@ import time
 
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
-from gregoreo.facts.domain.checks import Check, CheckState, Debounce, Duration
+from gregoreo.facts.domain.checks import Alert, Check, Debounce, Duration
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
@@ -44,7 +44,7 @@ class _Fired:
         self.fired: list[tuple[int, int, float]] = []  # (series, timestamp ms, wall time)
 
     def notify(self, notification) -> tuple[()]:
-        if notification.check == REFERENCE_CHECK and notification.to_state is CheckState.FIRING:
+        if notification.check == REFERENCE_CHECK and notification.to_state is Alert.State.FIRING:
             series = int(dict(notification.labels.pairs)["series"])
             self.fired.append((series, notification.timestamp, time.time()))
         return ()

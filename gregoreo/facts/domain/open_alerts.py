@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from gregoreo.facts.domain.checks.base import AlertTransition, CheckState
+from gregoreo.facts.domain.checks.base import Alert, AlertTransition
 from gregoreo.facts.domain.delivery import Delivery
 from gregoreo.facts.domain.labels import Labels
 
@@ -10,7 +10,7 @@ from gregoreo.facts.domain.labels import Labels
 @dataclass(frozen=True, slots=True)
 class _Decided:
     lsn: int
-    state: CheckState
+    state: Alert.State
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +23,7 @@ class OpenAlertsState:
     keeps an old, late decision from reopening something (see OpenAlerts).
     """
 
-    decided: tuple[tuple[str, Labels, int, CheckState], ...]
+    decided: tuple[tuple[str, Labels, int, Alert.State], ...]
     closed: tuple[tuple[str, int], ...]
 
 
@@ -105,19 +105,19 @@ class OpenAlerts:
         if known is None or decided.lsn >= known.lsn:
             groups[group] = decided
 
-    def state(self, identity: str, group: Labels) -> CheckState:
+    def state(self, identity: str, group: Labels) -> Alert.State:
         """The newest decided state; OK if nothing was ever decided."""
         known = self._decided.get(identity, {}).get(group)
-        return CheckState.OK if known is None else known.state
+        return Alert.State.OK if known is None else known.state
 
-    def open_for(self, identity: str) -> list[tuple[Labels, CheckState]]:
+    def open_for(self, identity: str) -> list[tuple[Labels, Alert.State]]:
         """Alerts (groups) of `identity` whose newest decided state is not OK, by group."""
         return [
             (group, d.state)
             for group, d in sorted(
                 self._decided.get(identity, {}).items(), key=lambda item: item[0].pairs
             )
-            if d.state is not CheckState.OK
+            if d.state is not Alert.State.OK
         ]
 
     def open_identities(self) -> set[str]:

@@ -49,8 +49,11 @@ identity announces (`DecidingProjection.alerts()`).
 → [ADR 0028](adr/0028-a-check-is-one-alert.md),
 [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
-**Alert state (`CheckState`; `ok`, `firing`).** The state an *alert* is
-in, as the pages show it: `ok` or `firing`, never `pending` (ADR 0028). An
+**Alert state (`Alert.State`; ok, firing).** The state an *alert* is
+in, as the pages show it: `ok` or `firing`, never `pending` (ADR 0028), by
+its type: pending is a *series phase*, and an alert state has no member
+for it. Stored as explicit codes, `ok` 0 and `firing` 2 (`STATE_CODE`); a
+stored 1 is refused as an unknown code. An
 open *episode* shows its alert's state; a closed one shows `closed`. One
 of the three axes a page's state word is on (with the *series phase* and
 the *check state*): filled in its colour, `ok` green and `firing` red.
@@ -1569,7 +1572,10 @@ hatched in their destination's hue (on its way to `firing`, to `ok`).
 Spelled lowercase everywhere a reader reads it; the marble notation's
 codes (`OK`, `PEND`, `FIRE`, `RESOLV`) are shown only in a diagram's
 legend, beside their words. The finite state of the check's eFSM; its
-moves are the *transition table*'s (`TRANSITIONS`).
+moves are the *transition table*'s (`TRANSITIONS`). Outward, as its
+alert sees it, a series only fires or does not: `SeriesState.firing` is
+true in `firing` and `resolving`, false in `ok` and `pending`; anything
+else about a series is asked of its phase.
 → `facts/domain/checks/check.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md),
 [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 

@@ -28,7 +28,7 @@ from bench.memlog import MemoryEventLog
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.workload import Anomaly, Workload
-from gregoreo.facts.domain.checks import AlertTransition, CheckState
+from gregoreo.facts.domain.checks import Alert, AlertTransition
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
@@ -224,9 +224,9 @@ def _key(t: AlertTransition) -> tuple[int, int, str, str]:
 def _note(
     result: RunResult, tr: AlertTransition, t: int, processing: int, queue: int | None
 ) -> None:
-    if tr.to_state is CheckState.FIRING:
+    if tr.to_state is Alert.State.FIRING:
         result.fired.append(Fired(_series(tr), t, processing, queue))
-    elif tr.to_state is CheckState.OK:
+    elif tr.to_state is Alert.State.OK:
         result.resolved.append((_series(tr), t))
 
 

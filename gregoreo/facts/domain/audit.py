@@ -18,7 +18,7 @@ delivers them: per check identity, its series' lifecycle edges
 import math
 from dataclasses import dataclass, field
 
-from gregoreo.facts.domain.checks.base import AlertTransition, Cause, CheckRemoved, CheckState
+from gregoreo.facts.domain.checks.base import Alert, AlertTransition, Cause, CheckRemoved
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window, check_window, edge_of
 from gregoreo.facts.domain.delivery import Delivered
 from gregoreo.facts.domain.events import (
@@ -121,8 +121,8 @@ class TransitionEntry:
     check: str
     version: str
     group: Labels
-    from_state: CheckState
-    to_state: CheckState
+    from_state: Alert.State
+    to_state: Alert.State
     timestamp: int
     cause: Cause
     sample: DecidingSample | None
@@ -131,13 +131,13 @@ class TransitionEntry:
     def __post_init__(self) -> None:
         # As AlertTransition checks itself: a decoder reading anything else
         # is reading bytes we didn't write.
-        if {self.from_state, self.to_state} != {CheckState.OK, CheckState.FIRING}:
+        if {self.from_state, self.to_state} != {Alert.State.OK, Alert.State.FIRING}:
             raise ValueError("an alert goes from OK to FIRING or back")
         if (self.sample is not None) is not (self.cause is Cause.SAMPLE):
             raise ValueError("a sample is there exactly when a sample decided")
         if (self.drop is not None) is not (self.cause is Cause.SERIES_DROPPED):
             raise ValueError("a drop is there exactly when a drop decided")
-        if self.drop is not None and self.to_state is not CheckState.OK:
+        if self.drop is not None and self.to_state is not Alert.State.OK:
             raise ValueError("a dropped series closes an alert, it can't open one")
         if self.sample is not None and math.isnan(self.sample.value):
             raise ValueError("a NaN sample decides nothing")

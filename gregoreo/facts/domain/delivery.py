@@ -13,7 +13,7 @@ today. The log has to record it when it happens.
 
 from dataclasses import dataclass
 
-from gregoreo.facts.domain.checks.base import CheckRemoved, CheckState, Notification
+from gregoreo.facts.domain.checks.base import Alert, CheckRemoved, Notification
 from gregoreo.facts.domain.labels import Labels
 
 
@@ -46,7 +46,7 @@ class Delivery:
     version: str  # which definition of the check decided (SeriesCheck.version)
     group: Labels | None
     lsn: int
-    state: CheckState
+    state: Alert.State
     recipient: str
     channel: str
     target: str
@@ -65,7 +65,7 @@ class Delivery:
             notification.version,
             None if removed else notification.group,
             notification.lsn,
-            CheckState.OK if removed else notification.to_state,
+            Alert.State.OK if removed else notification.to_state,
             receipt.recipient,
             receipt.channel,
             receipt.target,

@@ -22,8 +22,9 @@ log is `Recorded.lsn`, and the sample that caused it `Recorded.cause`.
 """
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from gregoreo.facts.domain.checks.kinds import Cause, CheckState
+from gregoreo.facts.domain.checks.kinds import Cause
 from gregoreo.facts.domain.checks.phases import (
     PhaseEdge,
     SeriesPhase,
@@ -33,6 +34,12 @@ from gregoreo.facts.domain.checks.phases import (
 )
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.series import SeriesId
+
+if TYPE_CHECKING:
+    # Only for AlertChanged's annotations, which Python 3.14 evaluates
+    # lazily: Alert.State lives in base.py, nested in Alert, and base.py
+    # imports this module, so a run-time import here is a cycle.
+    from gregoreo.facts.domain.checks.base import Alert
 
 __all__ = ["AlertChanged", "Decision", "SeriesPhaseChanged"]
 
@@ -89,11 +96,17 @@ class AlertChanged:
     version: str
     group: Labels
     series_id: SeriesId
-    from_state: CheckState
-    to_state: CheckState
+    from_state: Alert.State
+    to_state: Alert.State
 
     def __post_init__(self) -> None:
-        if {self.from_state, self.to_state} != {CheckState.OK, CheckState.FIRING}:
+        # Imported here, not at the top: base.py imports this module (see
+        # TYPE_CHECKING above). By the time a decision is built, base.py is
+        # loaded, so this is a lookup in sys.modules. Options were a copy of
+        # the two states here (two types for one concept) or this.
+        from gregoreo.facts.domain.checks.base import Alert
+
+        if {self.from_state, self.to_state} != {Alert.State.OK, Alert.State.FIRING}:
             raise ValueError("an alert goes from OK to FIRING or back")
 
 

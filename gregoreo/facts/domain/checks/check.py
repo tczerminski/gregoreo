@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 from gregoreo.facts.domain.checks.base import (
     Cause,
-    CheckState,
     MalformedState,
     SeriesCheck,
     finite_threshold,
@@ -33,13 +32,6 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 # a change that decides the same (a refactor, a comment) keeps it.
 EVALUATION_SEMANTICS = 1
 
-_PUBLIC = {
-    SeriesPhase.OK: CheckState.OK,
-    SeriesPhase.PENDING: CheckState.PENDING,
-    SeriesPhase.FIRING: CheckState.FIRING,
-    SeriesPhase.RESOLVING: CheckState.FIRING,
-}
-
 
 @dataclass(frozen=True, slots=True)
 class SeriesState:
@@ -64,8 +56,17 @@ class SeriesState:
     last_seen: int | None = None  # previous sample of the series, for the gap rule
 
     @property
-    def state(self) -> CheckState:
-        return _PUBLIC[self.phase]
+    def firing(self) -> bool:
+        """Whether the series fires, as its alert sees it: in FIRING, and in
+        RESOLVING, which is still firing until its window closes.
+
+        Asked of the phase, not stored: it is the phase's to say. A series
+        used to have a three-valued outward state (ok, pending, firing), but
+        nothing asked it anything but "firing?", so only that is kept;
+        PENDING is asked of the phase itself. A three-valued type comes back
+        only when a measured use needs one.
+        """
+        return self.phase in (SeriesPhase.FIRING, SeriesPhase.RESOLVING)
 
 
 # PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN. None is a flag byte

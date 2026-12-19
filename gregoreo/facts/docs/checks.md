@@ -68,7 +68,8 @@ after a longer silence starts the wait again at 1.
 Under the per-series state of the diagrams above, a `threshold` series is
 in one of four phases: `OK`, `PENDING` (above the threshold, waiting to
 fire), `FIRING`, and `RESOLVING` (at or below it, waiting to resolve; to
-everything outside the check it is still firing). The diagrams in this
+everything outside the check it is still firing: `SeriesState.firing`
+is true in `FIRING` and `RESOLVING`). The diagrams in this
 section are marble diagrams that a test runs: it feeds the `value:` row to
 a real `Check`, through the same entry point the store uses
 (`SeriesCheck.apply`), and compares what the diagram claims with what the
