@@ -1,6 +1,7 @@
 """A tenant's log: WAL segments and the series catalog over a medium (docs/adr/0025)."""
 
 import hashlib
+import inspect
 import struct
 import tracemalloc
 from collections.abc import Callable, Iterator, Sequence
@@ -1360,6 +1361,43 @@ def test_reading_the_audit_before_recovery_is_refused(read: str) -> None:
     log = TenantLog(m)
     with pytest.raises(RuntimeError, match="recover first"):
         getattr(log, read)()
+    assert snap._files(m) == before
+
+
+# Every read documented "Once recover was called", found from the docstrings:
+# a new such read without its refusal fails here, with no list to update.
+AFTER_RECOVER = "Once recover was called"
+
+
+def _after_recover() -> list[str]:
+    return sorted(
+        name
+        for name, member in vars(TenantLog).items()
+        if not name.startswith("_")
+        and callable(member)
+        and (inspect.getdoc(member) or "").startswith(AFTER_RECOVER)
+    )
+
+
+def test_the_reads_documented_after_recover_are_found() -> None:
+    assert {"catalog_entries", "first_snapshot", "replay_starts", "snapshot_of"} <= set(
+        _after_recover()
+    )
+
+
+@pytest.mark.parametrize("read", _after_recover())
+def test_every_read_documented_after_recover_refuses_before_it(read: str) -> None:
+    # Called on a log never recovered, over a medium that holds segments:
+    # RuntimeError, and the medium byte for byte as it was. An argument is
+    # a segment start, 0 (the first segment's), for each the read takes.
+    m = MemoryMedium()
+    _rolled(m)
+    before = snap._files(m)
+    log = TenantLog(m)
+    parameters = list(inspect.signature(getattr(log, read)).parameters.values())
+    assert all(p.annotation in {int, "int"} for p in parameters), parameters
+    with pytest.raises(RuntimeError, match="recover first"):
+        getattr(log, read)(*[0 for _ in parameters])
     assert snap._files(m) == before
 
 

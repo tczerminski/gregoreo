@@ -17,7 +17,6 @@ import os
 import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_args, override
 
@@ -1448,33 +1447,39 @@ def test_errors_read_as_a_traceback_line() -> None:
     assert error_text(quiet) == "KeyError"
 
 
-# --- refusals of a damaged view ------------------------------------------------------
+# --- what an episode and the view hold, read, never searched for ---------------
 
 
-def test_an_episode_that_does_not_open_with_its_transition_is_refused() -> None:
-    # ShardView opens each episode with the FIRING that made it; one whose
-    # first fact is anything else comes from a damaged audit, and is refused
-    # rather than summarised from a fact that did not open it.
-    [episode] = fold(config(7, "cpu@v1"), firing(8)).episodes("cpu")
-    damaged = replace(episode, facts=(config(7, "cpu@v1"), *episode.facts))
-    with pytest.raises(ValueError, match="an episode opens with its transition"):
-        episode_summary(damaged)
-
-
-def test_a_failing_problem_without_its_fact_on_the_timeline_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # ShardView puts a DeliveryFailing on the timeline at its problem's LSN;
-    # a view whose timeline has something else there is damaged, and what
-    # an alert is blocked by is refused rather than read off another fact.
+def test_an_episode_carries_the_transition_that_opened_it() -> None:
+    # Set when the episode is made, by the FIRING that makes it, and kept
+    # through a version change that continues it under another identity:
+    # the opening is the episode's own, not its first fact found again.
+    opening = firing(2)
     view = fold(
-        config(7, "cpu@v1"),
-        firing(8),
-        DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90)),
+        config(1, "cpu@v1"),
+        opening,
+        config(3, "cpu@v2"),
+        removed(3),
+        firing(3, version="v2", cause=Cause.CONFIG),
     )
     [episode] = view.episodes("cpu")
-    position = view.position
-    monkeypatch.setattr(view, "timeline", lambda before, limit: [episode.facts[0]])
-    with pytest.raises(ValueError, match="no delivery failing fact where its problem says"):
-        blocked_by(view, episode)
-    assert view.position == position
+    assert episode.opening == opening
+    assert episode.version == "v2"
+    assert episode_summary(episode)["opened"]["lsn"] == opening.lsn
+
+
+def test_blocked_by_reads_the_failing_fact_the_view_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The view holds the DeliveryFailing of its open delivery problem where
+    # it placed it; blocked_by reads it there, never looking it up again on
+    # the timeline, so no timeline can make it answer otherwise.
+    failing = DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90))
+    view = fold(config(7, "cpu@v1"), firing(8), failing)
+    [episode] = view.episodes("cpu")
+
+    def _no_lookup(before: int | None, limit: int) -> list[AuditEntry]:
+        raise AssertionError("blocked_by looked the failing fact up on the timeline")
+
+    monkeypatch.setattr(view, "timeline", _no_lookup)
+    assert blocked_by(view, episode) == {"derived": True, "fact": 9, "decisions": [8]}

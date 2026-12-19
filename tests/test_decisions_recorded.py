@@ -801,7 +801,7 @@ class _TwoState(Check):
 
 def test_an_alert_change_without_its_phase_change_is_refused_with_its_sample() -> None:
     # The record's rule: an alert change follows its series' phase change
-    # crossing FIRING. A check type with no phase machine breaks it, so the
+    # crossing FIRING. A check that decides no phase change breaks it, so the
     # encoder refuses the unit: the sample is rejected, nothing of it is
     # written, the check is not quarantined and its state is as before.
     m = MemoryMedium()

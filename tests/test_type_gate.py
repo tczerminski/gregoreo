@@ -1,10 +1,17 @@
 """The gates' exceptions (ADR 0068): every `# type: ignore[code]` and every
 `typing.cast` in gregoreo/, tests/ and bench/, and every `# pragma: no cover`
-and `# pragma: no branch` in gregoreo/, listed.
+and `# pragma: no branch` in gregoreo/, listed; and in gregoreo/ the other
+escape hatches: every explicit `Any`, every function returning a `TypeGuard`
+or a `TypeIs`, every `getattr` of a literal name and every `# noqa`.
 
 The gate runs mypy at its strictest; an ignore or a cast is a place it is
-told not to look. Each one needs a why-comment and an entry here, added by
-the test author with its reason, so none slips in unread.
+told not to look, an `Any` a value it checks nothing of, a `TypeGuard` a
+narrowing it takes on trust, a `getattr` of a name a read it cannot see.
+Each one needs a why-comment and an entry here, added by the test author
+with its reason, so none slips in unread.
+
+Every entry is pinned by its line's text, never its number: the pin names
+the code it exempts, and survives edits above it.
 """
 
 import ast
@@ -20,13 +27,17 @@ ROOT = Path(__file__).resolve().parent.parent
 _IGNORE = re.compile(r"#\s*type:\s*ignore(\[[^\]]*\])?")
 
 
+def _line(path: str, source: str, number: int) -> str:
+    return f"{path}: {source.splitlines()[number - 1].strip()}"
+
+
 def exceptions(sources: dict[str, str]) -> list[str]:
-    """`path:line ignore[codes]` and `path:line cast`, sorted."""
+    """`path: <the line, stripped>` for every ignore and every cast, sorted."""
     found = []
     for path, source in sources.items():
         for token in tokenize.generate_tokens(io.StringIO(source).readline):
-            if token.type == tokenize.COMMENT and (match := _IGNORE.match(token.string)):
-                found.append(f"{path}:{token.start[0]} ignore{match[1] or ''}")
+            if token.type == tokenize.COMMENT and _IGNORE.match(token.string):
+                found.append(f"{path}: {token.line.strip()}")
         tree = ast.parse(source, path)
         casts = {
             alias.asname or alias.name
@@ -45,7 +56,7 @@ def exceptions(sources: dict[str, str]) -> list[str]:
                 and isinstance(function.value, ast.Name)
                 and function.value.id == "typing"
             ):
-                found.append(f"{path}:{node.lineno} cast")
+                found.append(_line(path, source, node.lineno))
     return sorted(found)
 
 
@@ -85,34 +96,38 @@ def _sources() -> dict[str, str]:
 IGNORES = [
     # A value of the wrong type, passed on purpose: the run-time refusal of
     # what the annotations already rule out is what the test checks.
-    "tests/test_audit_log.py:150 ignore[arg-type]",  # an event with no encoder
-    "tests/test_composition.py:110 ignore[arg-type]",  # not a notification
-    "tests/test_composition.py:198 ignore[arg-type]",  # a notifier of None
-    "tests/test_corpus.py:256 ignore[arg-type]",  # a label value not a str
-    "tests/test_corpus.py:264 ignore[arg-type]",  # a float for a value's bits
-    "tests/test_corpus.py:294 ignore[arg-type]",  # meta not a dict of str
-    "tests/test_decisions.py:362 ignore[arg-type]",  # a series phase as an alert state
-    "tests/test_evidence.py:753 ignore[arg-type]",  # not a ClosedBy
-    "tests/test_identity.py:491 ignore[arg-type]",  # a series phase as an alert state
+    "tests/test_audit_log.py: encode_entry(Audited(0, Escalated()))  # type: ignore[arg-type]",
+    "tests/test_composition.py: Refusing().notify(Delivered(0))  # type: ignore[arg-type]",
+    "tests/test_composition.py: open_tenant_store(medium, _config(), None)  # type: ignore[arg-type]",
+    'tests/test_corpus.py: CorpusSeries((("a", 1),), (1,), (0,)),  # type: ignore[arg-type]  # not a string',
+    'tests/test_corpus.py: CorpusSeries((("a", "b"),), (1,), (1.0,)),  # type: ignore[arg-type]  # a float is not bits',
+    'tests/test_corpus.py: write_corpus(tmp_path / "c", Corpus(meta, ()))  # type: ignore[arg-type]',
+    "tests/test_decisions.py: _alert(_check(), 1, {}, before, after)  # type: ignore[arg-type]",
+    'tests/test_evidence.py: cause_of_closing("config")  # type: ignore[arg-type]  # not a ClosedBy: refused',
+    'tests/test_identity.py: _decided("a", "1", "x", frm, to, 1)  # type: ignore[arg-type]',
     # A write to a frozen or read-only value: refused at run time too.
-    "tests/test_decisions.py:373 ignore[misc]",
-    "tests/test_decisions.py:375 ignore[misc]",
-    "tests/test_event_log.py:557 ignore[misc]",
-    "tests/test_phases.py:170 ignore[misc]",
-    "tests/test_second_look.py:150 ignore[misc]",
-    "tests/test_status.py:344 ignore[index]",
+    "tests/test_decisions.py: change.to_phase = P.FIRING  # type: ignore[misc]",
+    "tests/test_decisions.py: alert.to_state = OK  # type: ignore[misc]",
+    'tests/test_event_log.py: error.message = "other"  # type: ignore[misc]  # frozen: refused at run time too',
+    "tests/test_phases.py: window.count = 2  # type: ignore[misc]  # frozen: refused at run time too",
+    "tests/test_second_look.py: after.look = F  # type: ignore[misc]  # frozen: refused at run time too",
+    "tests/test_status.py: view.quarantined_alerts[check.identity] = 0  # type: ignore[index]  # read-only at run time too",
     # Hostile values: a `__name__` or `__str__` that is no plain str, which
     # their own types rule out; the error value must survive each.
-    "tests/test_event_log.py:586 ignore[override]",
-    "tests/test_event_log.py:593 ignore[override]",
-    "tests/test_event_log.py:608 ignore[override]",
-    "tests/test_event_log.py:615 ignore[override]",
-    "tests/test_event_log.py:628 ignore[return-value]",
+    "tests/test_event_log.py: def __name__(cls) -> str:  # type: ignore[override]",
+    "tests/test_event_log.py: def __name__(cls) -> str:  # type: ignore[override]",
+    "tests/test_event_log.py: def __name__(cls) -> int:  # type: ignore[override]",
+    "tests/test_event_log.py: def __name__(cls) -> _Sly:  # type: ignore[override]",
+    "tests/test_event_log.py: return 42  # type: ignore[return-value]",
     # Stand-ins a type cannot describe.
-    "tests/containers/conftest.py:549 ignore[misc]",  # a subclass of a class made at run time
-    "tests/test_compactor.py:1312 ignore[call-overload]",  # a proxy in a store's place
-    "tests/test_stack.py:216 ignore[assignment]",  # psutil's Process, whose tuples can't be built
-    "tests/test_writer.py:899 ignore[return-value]",  # a duck BatchResult, which is frozen
+    # A subclass of a class made at run time.
+    "tests/containers/conftest.py: class Logged(Handler):  # type: ignore[misc]",
+    # A proxy in a store's place.
+    "tests/test_compactor.py: self.stores[0] = self.through  # type: ignore[call-overload]",
+    # psutil's Process, whose tuples can't be built.
+    "tests/test_stack.py: process: psutil.Process = tree  # type: ignore[assignment]",
+    # A duck BatchResult, which is frozen.
+    "tests/test_writer.py: return Broken(store.append_batch(samples))  # type: ignore[return-value]",
 ]
 
 
@@ -199,8 +214,207 @@ def test_an_ignore_and_a_cast_are_found_and_prose_is_not() -> None:
         "v = other.cast(int, y)\n"
     )
     assert exceptions({"m.py": source}) == [
-        "m.py:3 ignore[arg-type]",
-        "m.py:4 ignore",
-        "m.py:6 cast",
-        "m.py:7 cast",
+        "m.py: w = typing.cast(int, y)",
+        "m.py: x = 1  # type: ignore[arg-type]",
+        "m.py: y = 2  # type:ignore",
+        "m.py: z = as_(int, x)",
     ]
+
+
+# --- the other escape hatches, in gregoreo/ -----------------------------------
+
+
+def _product() -> dict[str, str]:
+    return {path: source for path, source in _sources().items() if path.startswith("gregoreo/")}
+
+
+def anys(sources: dict[str, str]) -> list[str]:
+    """`path: <the line, stripped>` for every line that names `typing.Any` in
+    code (its import and prose are not), once per line, sorted."""
+    found = set()
+    for path, source in sources.items():
+        tree = ast.parse(source, path)
+        names = {
+            alias.asname or alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == "typing"
+            for alias in node.names
+            if alias.name == "Any"
+        }
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Name) and node.id in names) or (
+                isinstance(node, ast.Attribute)
+                and node.attr == "Any"
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "typing"
+            ):
+                found.add((path, node.lineno, _line(path, source, node.lineno)))
+    return sorted(line for _, _, line in found)
+
+
+def narrowings(sources: dict[str, str]) -> list[str]:
+    """`path: <function> -> <its return annotation>` for every function that
+    returns a `TypeGuard[...]` or a `TypeIs[...]`, sorted.
+
+    By name and annotation, not line: a narrowing is a claim the checker
+    takes on trust, and what it claims is its signature."""
+    found = []
+    for path, source in sources.items():
+        for node in ast.walk(ast.parse(source, path)):
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            returns = node.returns
+            if isinstance(returns, ast.Subscript):
+                head = returns.value
+                name = (
+                    head.id
+                    if isinstance(head, ast.Name)
+                    else head.attr
+                    if isinstance(head, ast.Attribute)
+                    else ""
+                )
+                if name in {"TypeGuard", "TypeIs"}:
+                    found.append(f"{path}: {node.name} -> {ast.unparse(returns)}")
+    return sorted(found)
+
+
+def getattrs(sources: dict[str, str]) -> list[str]:
+    """`path: <the line, stripped>` for every `getattr(x, "literal", ...)`, sorted:
+    a read of a known name that the type checker cannot see."""
+    found = []
+    for path, source in sources.items():
+        for node in ast.walk(ast.parse(source, path)):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+            ):
+                found.append(_line(path, source, node.lineno))
+    return sorted(found)
+
+
+# A comment ruff reads as a suppression, and one that gives its reason in
+# parentheses after the codes.
+_NOQA = re.compile(r"#\s*noqa\b")
+_NOQA_REASON = re.compile(r"#\s*noqa: [A-Z0-9, ]+ \(.+\)")
+
+
+def noqas(sources: dict[str, str]) -> list[str]:
+    """`path: <the line, stripped>` for every `# noqa` comment, sorted."""
+    return sorted(
+        f"{path}: {token.line.strip()}"
+        for path, source in sources.items()
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+        if token.type == tokenize.COMMENT and _NOQA.match(token.string)
+    )
+
+
+# Every explicit `Any` left, each where no type can say more.
+ANYS = [
+    # signal.signal's handler type is typeshed's private `_HANDLER`: the
+    # frame argument is passed through, never read.
+    "gregoreo/__main__.py: on_signal: Callable[[int, Any], object] = signal.signal,",
+    "gregoreo/__main__.py: def ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:",
+    "gregoreo/deliver/compose.py: def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> int:",
+    # struct.unpack's own return type: the layout, not the checker, says
+    # what each field is.
+    "gregoreo/facts/infrastructure/audit_codec.py: def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple[Any, ...]:",
+    "gregoreo/facts/infrastructure/phase_entry_codec.py: def _unpack(layout: struct.Struct, pos: int) -> tuple[Any, ...]:",
+    "gregoreo/facts/infrastructure/snapshot_codec.py: def unpack(self, layout: struct.Struct) -> tuple[Any, ...]:",
+    # Keys of several kinds (IDs, names, tuples), only compared.
+    "gregoreo/facts/infrastructure/snapshot_codec.py: def _strictly_ascending(keys: Sequence[Any], what: str) -> None:",
+    # One undo log over three overlays of different key and value types.
+    "gregoreo/facts/domain/checks/batch.py: self._open: list[tuple[dict[Any, Any], object, object]] = []",
+    "gregoreo/facts/domain/checks/batch.py: self._last: list[tuple[dict[Any, Any], object, object]] | None = None",
+    "gregoreo/facts/domain/checks/batch.py: def _put(self, overlay: dict[Any, Any], key: object, value: object) -> None:",
+    # The audit table's one erasure: a dict can't tie a key's type to its
+    # value's parameter, so each row is checked where it is made (`_row`),
+    # and the table holds the checked encoders under this one alias.
+    "gregoreo/facts/infrastructure/audit_log.py: type _Encoder = Callable[[Audited, Any], AuditEntry]",
+]
+
+
+def test_no_any_is_left_in_gregoreo_unlisted() -> None:
+    found = anys(_product())
+    assert found == sorted(ANYS), f"{len(found)} lines with Any:\n" + "\n".join(found)
+
+
+# Every narrowing left: each has evidence of the type it claims (an
+# isinstance of the class it names), never only a test of something else.
+NARROWINGS = [
+    "gregoreo/facts/domain/events.py: holds -> TypeIs[Recorded[E]]",
+    "gregoreo/ingest/application/config.py: _is_int -> TypeIs[int]",
+    "gregoreo/ingest/application/deciding.py: is_decision -> TypeIs[Recorded[SeriesPhaseChanged] | Recorded[AlertChanged]]",
+]
+
+
+def test_no_type_guard_is_left_in_gregoreo_unlisted() -> None:
+    found = narrowings(_product())
+    assert found == NARROWINGS, "\n".join(found)
+
+
+# Every getattr of a literal name: a projection is any object with `apply`,
+# and these read what only some projections have (an Observer's
+# `observes`, a check's `identity` or `name`), where an isinstance against
+# a runtime-checkable Protocol would inspect every member on every call.
+GETATTRS = [
+    'gregoreo/ingest/application/deciding.py: getattr(q.projection, "identity", None) == identity',
+    'gregoreo/ingest/application/deciding.py: observes = getattr(projection, "observes", None)',
+    'gregoreo/ingest/application/deciding.py: return getattr(projection, "observes", None) is not None',
+    'gregoreo/ingest/application/store.py: name = getattr(projection, "name", type(projection).__name__)',
+    'gregoreo/ingest/application/store.py: name = getattr(projection, "name", type(projection).__name__)',
+]
+
+
+def test_no_getattr_of_a_known_name_is_left_in_gregoreo_unlisted() -> None:
+    found = getattrs(_product())
+    assert found == GETATTRS, "\n".join(found)
+
+
+# Every lint suppression, each with its reason.
+NOQAS = [
+    'gregoreo/deliver/adapters/journal/journal.py: self._file = open(path, "a+b")  # noqa: SIM115 (open until close, not a with)',
+    "gregoreo/ingest/adapters/remote_write/http_ingest.py: def do_GET(self) -> None:  # noqa: N802 (http.server's name)",
+    "gregoreo/ingest/adapters/remote_write/http_ingest.py: def do_POST(self) -> None:  # noqa: N802 (http.server's name)",
+    "gregoreo/ingest/adapters/remote_write/http_ingest.py: do_HEAD = do_GET  # noqa: N815 (http.server's name)",
+]
+
+
+def test_no_lint_is_switched_off_in_gregoreo_unlisted() -> None:
+    found = noqas(_product())
+    assert found == NOQAS, "\n".join(found)
+
+
+def test_every_noqa_gives_its_reason() -> None:
+    unexplained = [line for line in noqas(_product()) if not _NOQA_REASON.search(line)]
+    assert unexplained == [], "\n".join(unexplained)
+
+
+def test_the_census_finds_each_hatch_and_prose_is_not_one() -> None:
+    source = (
+        "import typing\n"
+        "from typing import Any as A, TypeGuard, TypeIs\n"
+        "x: A = 1\n"
+        "y: dict[A, typing.Any] = {}\n"
+        "# Any in prose, and getattr(x, 'name') too\n"
+        "def g(v: object) -> TypeGuard[int]: ...\n"
+        "def i(v: object) -> typing.TypeIs[str]: ...\n"
+        "def n(v: object) -> bool: ...\n"
+        "z = getattr(x, 'real', None)\n"
+        "w = getattr(x, name)\n"
+        "f = open('p')  # noqa: SIM115 (why)\n"
+        "s = '# noqa'\n"
+    )
+    module = {"m.py": source}
+    assert anys(module) == ["m.py: x: A = 1", "m.py: y: dict[A, typing.Any] = {}"]
+    assert narrowings(module) == [
+        "m.py: g -> TypeGuard[int]",
+        "m.py: i -> typing.TypeIs[str]",
+    ]
+    assert getattrs(module) == ["m.py: z = getattr(x, 'real', None)"]
+    assert noqas(module) == ["m.py: f = open('p')  # noqa: SIM115 (why)"]
+    assert _NOQA_REASON.search(noqas(module)[0])
+    assert not _NOQA_REASON.search("x  # noqa: N802")

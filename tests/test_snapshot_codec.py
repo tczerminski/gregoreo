@@ -1,6 +1,7 @@
 """Check state and snapshots as bytes (docs/adr/0026): explicit layouts, never pickle."""
 
 import dataclasses
+import itertools
 import random
 import struct
 import zlib
@@ -159,6 +160,38 @@ def test_state_decoder_refuses_a_phase_entered_by_no_sample(
     data = struct.pack("<BBQIBQ", code, has_since, 0, count, 0, 0)
     with pytest.raises(MalformedState):
         SeriesState.decode(data)
+
+
+# The state's bytes, enumerated: every phase code with each flag, the count,
+# the window's start and the last sample at 0 or 1, 128 byte strings in all.
+# Decoded are exactly the states' own bytes, by hand from the layout's rules:
+# OK with no window, with or without a last sample (3); FIRING with no
+# window and a last sample (2); PENDING and RESOLVING with a window of one
+# sample and a last sample (4 each). Fields: (code, has_since, has_last,
+# count, since, last_seen).
+STATE_BYTES = [
+    (0, 0, 0, 0, 0, 0),
+    (0, 0, 1, 0, 0, 0),
+    (0, 0, 1, 0, 0, 1),
+    (2, 0, 1, 0, 0, 0),
+    (2, 0, 1, 0, 0, 1),
+    *((code, 1, 1, 1, since, last) for code in (1, 3) for since in (0, 1) for last in (0, 1)),
+]
+
+
+def test_exactly_the_states_own_bytes_decode_and_each_re_encodes_the_same() -> None:
+    decoded = []
+    for fields in itertools.product(range(4), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)):
+        code, has_since, has_last, count, since, last_seen = fields
+        data = struct.pack("<BBQIBQ", code, has_since, since, count, has_last, last_seen)
+        try:
+            state = SeriesState.decode(data)
+        except MalformedState:
+            continue
+        assert SeriesState.encode(state) == data, fields
+        decoded.append(fields)
+    assert decoded == sorted(STATE_BYTES)
+    assert len(decoded) == 13
 
 
 @pytest.mark.parametrize(

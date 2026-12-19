@@ -1,3 +1,4 @@
+from abc import ABCMeta
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, override
@@ -20,6 +21,7 @@ from gregoreo.facts.domain.checks import (
     Alert,
     AlertChanged,
     Check,
+    DecidingProjection,
     SeriesPhase,
     SeriesPhaseChanged,
 )
@@ -358,6 +360,39 @@ def test_a_routed_check_computes_its_definition_once(tmp_path: Path) -> None:
     # the first hashes the same bytes again.
     _, routed, _ = _run(tmp_path / "data", 50)
     assert routed.definitions <= 1
+
+
+def test_a_sample_asks_no_protocol_whether_its_route_decides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Which projections of a route are checks is known by identity: the store
+    # holds its checks. An isinstance against a runtime-checkable Protocol
+    # (DecidingProjection has eight members) looks up every member on every
+    # call, so asking it per routed check per sample costs eight lookups each
+    # time: 104 a sample routed to 13 checks. Counted, not timed: past the
+    # series' definition, no sample asks any Protocol anything, in a batch
+    # of many samples or in batches of one, and no check computes its
+    # definition (its version) again.
+    checks = [IdentityCounting(f"cpu{i}", CPU_A) for i in range(13)]
+    meta = type(DecidingProjection)
+    asked: list[str] = []
+
+    def counting(cls: ABCMeta, instance: object) -> bool:
+        asked.append(cls.__name__)
+        return original(cls, instance)
+
+    original = meta.__instancecheck__
+    with open_disk_store(tmp_path / "data", projections=checks) as store:
+        store.append(CPU_A, timestamp=0, value=VALUES[0])
+        set_up = [c.definitions for c in checks]
+        monkeypatch.setattr(meta, "__instancecheck__", counting)
+        store.append_batch([(CPU_A, ts, value) for ts, value in enumerate(VALUES, start=1)])
+        for ts, value in enumerate(VALUES, start=1 + len(VALUES)):
+            store.append(CPU_A, timestamp=ts, value=value)
+        during = list(asked)
+        monkeypatch.undo()
+    assert during == []
+    assert [c.definitions for c in checks] == set_up
 
 
 @pytest.mark.parametrize("configured", [1, 50])

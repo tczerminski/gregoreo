@@ -1,0 +1,281 @@
+"""Every audit the scanner accepts folds, and every answer over the fold is made.
+
+Random audits, built write by write as ingest writes them (a sample's phase
+entry and transition, a config with its removals and a version change's
+announcements, a drop with its closings, quarantines, delivery rounds, an
+outage and its end, leader changes) with hostile shapes mixed in: a removal
+at a config's LSN that closes nothing, the same config written again with a
+removal of an identity no config lists, a version change of a firing alert,
+a second DeliveryFailing inside an outage, a Delivered of no deliveries.
+Each write first passes AuditScanner (one definition of a valid audit: a
+generator that writes an invalid one fails here, not silently), then is
+folded by a plain ShardView. After every write, every answer builder runs
+over the fold: the shard, each check, each episode's summary, evidence,
+blocked_by and quarantined_since, and every timeline page. None raises.
+
+This is the proof that what the fold builds is all the answers need: a
+refusal in an answer builder of a shape no accepted audit gives is dead
+code. `event()` counts the rare arms, so a run says it reached them.
+"""
+
+from dataclasses import dataclass, field
+
+from hypothesis import event, given, settings
+from hypothesis import strategies as st
+
+from gregoreo.facts.domain import (
+    DeliveryFailing,
+    DeliveryRestored,
+    Labels,
+    SeriesId,
+)
+from gregoreo.facts.domain.audit import (
+    AuditEntry,
+    CheckRemovedEntry,
+    DecidingSample,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    TransitionEntry,
+    TTLDropEntry,
+)
+from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
+from gregoreo.facts.infrastructure.audit_codec import write_records
+from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.query.application.evidence import (
+    blocked_by,
+    check,
+    episode_summary,
+    evidence,
+    quarantined_since,
+    shard,
+    timeline,
+)
+from gregoreo.query.domain.shard_view import ShardView
+from tests.audit_entries import (
+    DB,
+    DOWN,
+    WEB,
+    config,
+    delivered,
+    delivery,
+    firing,
+    leader,
+    phase,
+    quarantined,
+    resolved,
+)
+from tests.hypothesis_profiles import examples
+
+VERSIONS = {"cpu": ["v1", "v2"], "mem": ["m1"]}
+GROUPS = [WEB, DB]
+# Weighted by repetition: samples and configs most, so alerts fire before a
+# config changes their version, a drop closes them, or delivery fails.
+KINDS = [
+    "sample",
+    "sample",
+    "sample",
+    "sample",
+    "config",
+    "config",
+    "config_again",
+    "drop",
+    "ttl_drop",
+    "quarantine",
+    "failing",
+    "restored",
+    "delivered",
+    "leader",
+]
+
+
+def _no_definition(identity: str) -> None:
+    return None
+
+
+@dataclass
+class Audit:
+    """The audit as written so far, and what the writer knows of it."""
+
+    lsn: int = 0
+    live: dict[str, str] = field(default_factory=dict)  # check name -> version
+    firing: set[tuple[str, str, Labels]] = field(default_factory=set)
+    # Each decision a delivery or a failure may name: (check, version, group, LSN, to state).
+    decisions: list[tuple[str, str, Labels | None, int, Alert.State]] = field(default_factory=list)
+    outage: bool = False
+
+
+def _resolving_phase(lsn: int, check_name: str, version: str, group: Labels) -> PhaseEntry:
+    """A sample's FIRING -> OK of the series `group` names, with no wait."""
+    return PhaseEntry(
+        lsn,
+        check_name,
+        version,
+        group,
+        SeriesPhase.FIRING,
+        SeriesPhase.OK,
+        lsn * 10,
+        Window(lsn * 10, 1),
+        Cause.SAMPLE,
+        DecidingSample(group, 0.12),
+        None,
+    )
+
+
+def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
+    """The entries of one write of `kind` at the next LSN; [] when it can't be written."""
+    audit.lsn += 1
+    lsn = audit.lsn
+    match kind:
+        case "sample":
+            if not audit.live:
+                return []
+            name = data.draw(st.sampled_from(sorted(audit.live)))
+            version, group = audit.live[name], data.draw(st.sampled_from(GROUPS))
+            alert = (name, version, group)
+            audit.decisions.append((name, version, group, lsn, Alert.State.FIRING))
+            if alert in audit.firing:
+                audit.firing.discard(alert)
+                audit.decisions[-1] = (name, version, group, lsn, Alert.State.OK)
+                return [
+                    _resolving_phase(lsn, name, version, group),
+                    resolved(lsn, name, version, group),
+                ]
+            audit.firing.add(alert)
+            return [phase(lsn, name, version, group), firing(lsn, name, version, group)]
+        case "config":
+            chosen = {
+                name: drawn
+                for name, versions in VERSIONS.items()
+                if (drawn := data.draw(st.sampled_from([None, *versions, *versions]))) is not None
+            }
+            before, audit.live = audit.live, chosen
+            gone = sorted(f"{n}@{v}" for n, v in before.items() if chosen.get(n) != v)
+            entries: list[AuditEntry] = [config(lsn, *(f"{n}@{v}" for n, v in chosen.items()))]
+            announced: list[TransitionEntry] = []
+            for identity in gone:
+                name, _, version = identity.partition("@")
+                entries.append(CheckRemovedEntry(lsn, name, version))
+                audit.decisions.append((name, version, None, lsn, Alert.State.OK))
+                closed = sorted(
+                    (a for a in audit.firing if a[:2] == (name, version)),
+                    key=lambda a: a[2].pairs,
+                )
+                if not closed:
+                    event("a removal at a config's LSN that closes nothing")
+                for alert in closed:
+                    audit.firing.discard(alert)
+                    if (new := chosen.get(name)) is not None:
+                        # A version change of a firing alert: the new identity
+                        # announces FIRING at the config's LSN, continuing it.
+                        event("a version change of a firing alert")
+                        audit.firing.add((name, new, alert[2]))
+                        announced.append(firing(lsn, name, new, alert[2], cause=Cause.CONFIG))
+                        audit.decisions.append((name, new, alert[2], lsn, Alert.State.FIRING))
+            announced.sort(key=lambda e: (f"{e.check}@{e.version}", e.group.pairs))
+            return [*entries, *announced]
+        case "config_again":
+            # The same set again, closing an identity no config lists.
+            listed = {f"{n}@{v}" for n, v in audit.live.items()}
+            unlisted = sorted(
+                f"{n}@{v}" for n, vs in VERSIONS.items() for v in vs if f"{n}@{v}" not in listed
+            )
+            identity = data.draw(st.sampled_from(unlisted))
+            name, _, version = identity.partition("@")
+            event("a config written again with a removal of an identity no config lists")
+            audit.decisions.append((name, version, None, lsn, Alert.State.OK))
+            return [config(lsn, *sorted(listed)), CheckRemovedEntry(lsn, name, version)]
+        case "drop":
+            groups = data.draw(st.sets(st.sampled_from(GROUPS), min_size=1))
+            labels = tuple(sorted(groups, key=lambda g: g.pairs))
+            closings = sorted(
+                (a for a in audit.firing if a[2] in groups),
+                key=lambda a: (f"{a[0]}@{a[1]}", a[2].pairs),
+            )
+            entries = [OperatorDropEntry(lsn, 1_000 + lsn, "gone", labels)]
+            for name, version, group in closings:
+                audit.firing.discard((name, version, group))
+                audit.decisions.append((name, version, group, lsn, Alert.State.OK))
+                entries.append(resolved(lsn, name, version, group, cause=Cause.SERIES_DROPPED))
+            return entries
+        case "ttl_drop":
+            return [TTLDropEntry(lsn, 1_000 + lsn, 1, SeriesId(1), SeriesId(1))]
+        case "quarantine":
+            if not audit.live:
+                return []
+            name = data.draw(st.sampled_from(sorted(audit.live)))
+            failed = data.draw(st.integers(0, lsn - 1))
+            return [quarantined(lsn, f"{name}@{audit.live[name]}", failed_lsn=failed)]
+        case "failing":
+            if not audit.decisions:
+                return []
+            if audit.outage:
+                event("a second DeliveryFailing inside an outage")
+            name, version, named, at, _ = data.draw(st.sampled_from(audit.decisions))
+            audit.outage = True
+            fact = DeliveryFailing(name, version, named, at, DOWN, 90 + lsn)
+            return [DeliveryFailingEntry(lsn, fact)]
+        case "restored":
+            if not audit.outage:
+                return []
+            audit.outage = False
+            return [DeliveryRestoredEntry(lsn, DeliveryRestored(90 + lsn))]
+        case "delivered":
+            told = (
+                data.draw(st.lists(st.sampled_from(audit.decisions), max_size=3))
+                if audit.decisions
+                else []
+            )
+            if not told:
+                event("a Delivered of no deliveries")
+            return [
+                delivered(
+                    lsn,
+                    *(delivery(at, n, v, group=g, state=state) for n, v, g, at, state in told),
+                )
+            ]
+        case _:
+            return [leader(lsn)]
+
+
+def _answers(view: ShardView) -> None:
+    """Every answer builder over `view`."""
+    shard(view)
+    before = None
+    while True:
+        page = timeline(view, before, 5)
+        if (before := page["next"]) is None:
+            break
+    for name in view.checks():
+        assert check(view, name, _no_definition) is not None
+        for episode in view.episodes(name):
+            episode_summary(episode)
+            quarantined_since(episode)
+            if blocked_by(view, episode) is not None:
+                event("an episode blocked by an open delivery problem")
+            if episode.closed_by is not None:
+                event(f"an episode closed by {episode.closed_by}")
+            found = evidence(view, name, episode.group_key, episode.opening_lsn, _no_definition)
+            assert found is not None
+
+
+@settings(max_examples=examples(150), deadline=None)
+@given(data=st.data(), kinds=st.lists(st.sampled_from(KINDS), min_size=5, max_size=40))
+def test_every_accepted_audit_folds_into_answers_that_are_all_made(
+    data: st.DataObject, kinds: list[str]
+) -> None:
+    audit = Audit()
+    scanner = AuditScanner()
+    view = ShardView()
+    for offset, kind in enumerate(kinds):
+        entries = _write(audit, kind, data)
+        if not entries:
+            continue
+        for payload in write_records(entries):
+            scanner.feed(audit.lsn, RecordType.AUDIT, payload)
+        for entry in entries:
+            view.apply(entry, offset)
+        _answers(view)
