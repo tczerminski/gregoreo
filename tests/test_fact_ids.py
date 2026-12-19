@@ -25,12 +25,13 @@ from typing import Any, override
 import pytest
 
 from gregoreo.facts.domain import CheckQuarantined, DeliveryFailing, SampleAppended
-from gregoreo.facts.domain.audit import CheckQuarantinedEntry
+from gregoreo.facts.domain.audit import AuditEntry, CheckQuarantinedEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
 from gregoreo.query.application import fragments
 from gregoreo.query.application.fragments import delta_fragments, page_renderers
+from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
@@ -80,6 +81,13 @@ def fact_rows(html: str) -> list[Any]:
     ]
 
 
+def _lsn_titled(title: str) -> int:
+    """The LSN a fact row's title starts with (fact_rows keeps only those)."""
+    found = re.match(r"LSN (\d+)", title)
+    assert found is not None, title
+    return int(found[1])
+
+
 def test_every_id_on_every_page_is_unique(changed) -> None:
     for path, html in changed.items():
         ids = [n.attrs["id"] for n in tree(html).walk() if "id" in n.attrs]
@@ -100,10 +108,10 @@ def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed) -> None:
         by_lsn: dict[int, list[int]] = {}
         for row in fact_rows(html):
             if path.startswith("/alerts/") and "k-transition" in row.classes():
-                lsn = int(re.match(r"LSN (\d+)", row.attrs["title"])[1])
+                lsn = _lsn_titled(row.attrs["title"])
                 assert row.attrs.get("id") == f"d-{lsn}", (path, row.attrs.get("id"), lsn)
                 continue
-            lsn = int(re.match(r"LSN (\d+)", row.attrs["title"])[1])
+            lsn = _lsn_titled(row.attrs["title"])
             found = FACT_ID.fullmatch(row.attrs.get("id", ""))
             assert found and int(found[1]) == lsn, (path, row.attrs.get("id"), lsn)
             by_lsn.setdefault(lsn, []).append(int(found[2]))
@@ -122,7 +130,7 @@ def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch: pytest.Mo
     and the page patched by it is the fresh render. (The shard timeline
     lists one fact per LSN, so this pins the rule, not a collision.)"""
     monkeypatch.setattr(fragments, "PAGE_ROWS", 3)
-    entries = (config(1, "cpu@v1"), *(leader(lsn) for lsn in range(2, 7)))
+    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *(leader(lsn) for lsn in range(2, 7)))
     before = fold(*entries[:4])
     drawn = [
         n.attrs["id"]
@@ -330,7 +338,7 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    options = {"writes_per_poll": 1, "kept_deltas": 10_000, **page_renderers()}
+    options: LiveShard.Options = {"writes_per_poll": 1, "kept_deltas": 10_000, **page_renderers()}
     with open_live_shard(data, None, **options) as live:
         while live.tick():
             pass
@@ -428,7 +436,7 @@ def _card_links(live, alert: str) -> list[tuple[str, str]]:
     reply = answered(live, "GET", alert)
     assert reply.status == 200, alert
     return [
-        (card.attrs.get("data-card"), a.attrs["href"])
+        (card.attrs["data-card"], a.attrs["href"])
         for card in tree(reply.body.decode()).all(lambda n: "card" in n.classes())
         for a in card.all(lambda n: n.tag == "a" and "href" in n.attrs)
     ]
