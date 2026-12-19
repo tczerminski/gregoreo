@@ -178,27 +178,6 @@ class ColFound:
     physical_hash: bytes | None
 
 
-class _Compaction:
-    """The `.col` being written (begin, write, seal), one at a time.
-
-    `hash`: the physical hash of the records appended so far, kept as they
-    are written, as the active segment's chain hash is; `end`: the COL_END
-    payload once appended; `sealed`: the physical hash, once seal checked it;
-    `size`: the bytes appended so far, as the medium counts them (each
-    record's header and payload), what its SegmentCompacted says; `first`:
-    the first record appended, (offset, type, payload), its COL_HEADER if
-    the builder's records are right.
-    """
-
-    def __init__(self, start: int, file: RecordFile) -> None:
-        self.start, self.file = start, file
-        self.hash = hashlib.sha256()
-        self.end: bytes | None = None
-        self.sealed: bytes | None = None
-        self.size = 0
-        self.first: tuple[int, int, bytes] | None = None
-
-
 @dataclass(frozen=True)
 class CatalogDrop:
     """A CATALOG_DROPS entry: the series a SERIES_DROPPED record named (docs/adr/0030).
@@ -339,6 +318,26 @@ class TenantLog:
     gone too, its series leave the catalog: `compact_catalog` writes the
     next generation without them (docs/adr/0030).
     """
+
+    class Compaction:
+        """The `.col` being written (begin, write, seal), one at a time.
+
+        `hash`: the physical hash of the records appended so far, kept as they
+        are written, as the active segment's chain hash is; `end`: the COL_END
+        payload once appended; `sealed`: the physical hash, once seal checked it;
+        `size`: the bytes appended so far, as the medium counts them (each
+        record's header and payload), what its SegmentCompacted says; `first`:
+        the first record appended, (offset, type, payload), its COL_HEADER if
+        the builder's records are right.
+        """
+
+        def __init__(self, start: int, file: RecordFile) -> None:
+            self.start, self.file = start, file
+            self.hash = hashlib.sha256()
+            self.end: bytes | None = None
+            self.sealed: bytes | None = None
+            self.size = 0
+            self.first: tuple[int, int, bytes] | None = None
 
     class Leaders:
         """Each HA cluster's leader at each point of the log, to refuse a log whose
@@ -505,7 +504,7 @@ class TenantLog:
         # reference log that keeps the `.seg`, tests/stores.py's KeepingLog,
         # keeps the fact too). Filled by recovery and by `append`.
         self._facts: dict[int, SegmentCompacted] = {}
-        self._compaction: _Compaction | None = None
+        self._compaction: TenantLog.Compaction | None = None
         # Recovery only: what was found of the `.col` files (the verified
         # `.col` of each segment read through one), and the starts with both
         # forms; settled by _settle_forms once the whole log was read.
@@ -956,9 +955,9 @@ class TenantLog:
             raise RuntimeError(f"{name} already holds something; no job may write to it")
         file = self._medium.open(name)
         list(file.recover())  # a new file: no records; sets its end
-        self._compaction = _Compaction(start, file)
+        self._compaction = TenantLog.Compaction(start, file)
 
-    def _open_compaction(self) -> _Compaction:
+    def _open_compaction(self) -> TenantLog.Compaction:
         if self._compaction is None:
             raise ValueError("no compaction is open")
         return self._compaction
