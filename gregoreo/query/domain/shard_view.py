@@ -289,7 +289,54 @@ class ShardView:
             case CheckRemovedEntry():
                 _removed()
             case DeliveredEntry() if entry.delivered.deliveries:
-                self._delivered_entry(entry)
+                # Defined here: only a delivered entry pays for the closure.
+                def _deliver(delivery: Delivery) -> list[Held]:
+                    """Hold one delivery where it belongs; returns where it is held."""
+                    # Each delivery kept on its own, in an entry of its round: the round's
+                    # LSN and position, with this one delivery. Options were the round's
+                    # entry whole (an episode would list the deliveries of every alert
+                    # that round sent) or a bare Delivery (the LSN of the record that
+                    # says it went out, its evidence, would be lost).
+                    # Its position is its round's entry: a reader of the file finds the
+                    # round there and this delivery in it.
+                    own = DeliveredEntry(entry.lsn, Delivered(entry.delivered.up_to, (delivery,)))
+                    episodes = self._decided(
+                        delivery.check, delivery.version, delivery.group, delivery.lsn
+                    )
+                    held = [self._held(own) for _ in episodes]
+                    for episode, one in zip(episodes, held, strict=True):
+                        episode.deliveries.append(one)
+                    self._owed.pop(
+                        (delivery.check, delivery.version, delivery.group, delivery.lsn), None
+                    )
+                    if not episodes:
+                        # No decision of it in the audit (a subscribed check's), or a
+                        # removal that closed nothing: the check's, labelled by being here.
+                        check = self._check(delivery.check, f"{delivery.check}@{delivery.version}")
+                        held = [self._held(own)]
+                        check.facts.append(held[0])
+                    return held
+
+                for delivery in entry.delivered.deliveries:
+                    identity = (
+                        delivery.check,
+                        delivery.version,
+                        delivery.group,
+                        delivery.lsn,
+                        delivery.recipient,
+                        delivery.channel,
+                        delivery.target,
+                    )
+                    kept = self._delivered.get(identity)
+                    if kept is None:
+                        self._delivered[identity] = _deliver(delivery)
+                    else:
+                        # The same notification told the same receiver again: folded
+                        # into the first, with when it was repeated. Options were
+                        # dropping it (a page that went out twice would read as once)
+                        # or a row per copy (the same delivery listed twice).
+                        for held in kept:
+                            held.also_at.append((self._offset, self._index))
             case CheckQuarantinedEntry():
                 identity = entry.fact.identity
                 held = self._held(entry)
@@ -447,51 +494,6 @@ class ShardView:
             for superseded in [n for n in self._owed if n[:2] == (check, version)]:
                 del self._owed[superseded]
         self._owed[notice] = episodes
-
-    def _delivered_entry(self, entry: DeliveredEntry) -> None:
-        for delivery in entry.delivered.deliveries:
-            identity = (
-                delivery.check,
-                delivery.version,
-                delivery.group,
-                delivery.lsn,
-                delivery.recipient,
-                delivery.channel,
-                delivery.target,
-            )
-            kept = self._delivered.get(identity)
-            if kept is None:
-                self._delivered[identity] = self._deliver(entry, delivery)
-            else:
-                # The same notification told the same receiver again: folded
-                # into the first, with when it was repeated. Options were
-                # dropping it (a page that went out twice would read as once)
-                # or a row per copy (the same delivery listed twice).
-                for held in kept:
-                    held.also_at.append((self._offset, self._index))
-
-    def _deliver(self, entry: DeliveredEntry, delivery: Delivery) -> list[Held]:
-        """Hold one delivery where it belongs; returns where it is held."""
-        # Each delivery kept on its own, in an entry of its round: the round's
-        # LSN and position, with this one delivery. Options were the round's
-        # entry whole (an episode would list the deliveries of every alert
-        # that round sent) or a bare Delivery (the LSN of the record that
-        # says it went out, its evidence, would be lost).
-        # Its position is its round's entry: a reader of the file finds the
-        # round there and this delivery in it.
-        own = DeliveredEntry(entry.lsn, Delivered(entry.delivered.up_to, (delivery,)))
-        episodes = self._decided(delivery.check, delivery.version, delivery.group, delivery.lsn)
-        held = [self._held(own) for _ in episodes]
-        for episode, one in zip(episodes, held, strict=True):
-            episode.deliveries.append(one)
-        self._owed.pop((delivery.check, delivery.version, delivery.group, delivery.lsn), None)
-        if not episodes:
-            # No decision of it in the audit (a subscribed check's), or a
-            # removal that closed nothing: the check's, labelled by being here.
-            check = self._check(delivery.check, f"{delivery.check}@{delivery.version}")
-            held = [self._held(own)]
-            check.facts.append(held[0])
-        return held
 
     def _decided(
         self, check: str, version: str, group: Labels | None, lsn: int
