@@ -48,12 +48,12 @@ from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefined
+from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.facts.domain.checks import SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import Window
 from tests.ingest_process import IngestProcess
 from tests.kill_rule import CHECK, check, recovered, sent_batches, write_config
-from tests.stores import disk_events
+from tests.stores import disk_events, holds
 
 KILLS = 20
 # Killed without waiting for the bind: the first at once after Popen, so before
@@ -83,13 +83,14 @@ def decisions_whole(kill: int, data, out: dict[str, Any]) -> None:
     record cut by the kill is whole or gone, so the rule holds after every
     kill; and the record replays as it was written, so no start quarantined
     the check (a DecisionMismatch would be a fact in the log)."""
-    first = {}  # phase -> the value of its first batch above the threshold
+    first: dict[int, int] = {}  # phase -> the value of its first batch above the threshold
     for n, (_, phase) in sorted(out["sent"].items()):
         if n > CHECK["threshold"]:
             first.setdefault(phase, n)
     events = disk_events(data)
-    hosts: dict[str, Any] = {}
-    expected, found = [], []
+    hosts: dict[SeriesId, str] = {}
+    expected: list[tuple[int, SeriesId, int]] = []
+    found: list[tuple[int | None, SeriesId, int]] = []
     for i, recorded in enumerate(events):
         event = recorded.event
         assert not isinstance(event, CheckQuarantined), f"kill {kill}: {event}"
@@ -102,6 +103,7 @@ def decisions_whole(kill: int, data, out: dict[str, Any]) -> None:
         elif isinstance(event, SeriesPhaseChanged):
             sample = events[i - 1] if events[i - 1].lsn == recorded.cause else None
             assert sample is not None, f"kill {kill}: a decision away from its sample"
+            assert holds(sample, SampleAppended), f"kill {kill}: a decision caused by no sample"
             assert (event.from_phase, event.to_phase) == (SeriesPhase.OK, SeriesPhase.FIRING)
             assert event.window == Window(sample.event.sample.timestamp, 1)
             found.append((recorded.cause, event.series_id, event.window.since))
