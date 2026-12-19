@@ -58,6 +58,7 @@ from tests.stores import (
     open_full_read_store,
     read_segment,
     tenant_log,
+    whole_records,
 )
 from tests.test_local_recovery import Clock, _head_payloads, _rewrite_head
 from tests.test_snapshots import _down, _files
@@ -173,14 +174,6 @@ def _segment_of(name: str) -> int:
 # the segment a refusal must name.
 
 
-def _whole(m: MemoryMedium, name: str) -> list[tuple[int, int, bytes]]:
-    """A file's records, every one whole: the histories here tear none."""
-    entries = m._files[name].entries
-    whole = [e for e in entries if isinstance(e, tuple)]
-    assert len(whole) == len(entries), f"{name} has a torn record"
-    return whole
-
-
 def _rewrite(m: MemoryMedium, name: str, records) -> None:
     """File `name` written again with these (type, payload) records, each at the
     LSN its position gives, as a writer would have written them."""
@@ -248,7 +241,7 @@ def _catalog_cut(m: MemoryMedium, b: _Built) -> int:
     # defined.
     name = catalog_name(0)
     records = []
-    for _, rtype, payload in _whole(m, name):
+    for _, rtype, payload in whole_records(m, name):
         if rtype == RecordType.DEFINITIONS:
             kept = [(lsn, d) for lsn, d in decode_catalog(rtype, payload) if d.series_id != 1]
             payload = encode_catalog(kept)
@@ -263,7 +256,7 @@ def _catalog_stray(m: MemoryMedium, b: _Built) -> int:
     lsn = b.older[3] + 1
     labels = {**CPU, "host": "nowhere"}
     extra = encode_catalog([(lsn, SeriesDefined(SeriesId(99), Labels.of(labels)))])
-    records = [(t, p) for _, t, p in _whole(m, catalog_name(0))]
+    records = [(t, p) for _, t, p in whole_records(m, catalog_name(0))]
     _rewrite(m, catalog_name(0), [*records, (RecordType.DEFINITIONS, extra)])
     return b.older[3]
 
@@ -275,7 +268,7 @@ def _audit_leads(m: MemoryMedium, b: _Built) -> int:
     audit.recover(LOG)
     entries = m._files[segment_name(b.active)].entries
     entries[:] = [
-        (lsn, t, p) for lsn, t, p in _whole(m, segment_name(b.active))
+        (lsn, t, p) for lsn, t, p in whole_records(m, segment_name(b.active))
         if lsn + HEADER_SIZE + len(p) <= audit.last
     ]  # fmt: skip
     return b.active

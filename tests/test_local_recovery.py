@@ -17,6 +17,7 @@ import contextlib
 import dataclasses
 import functools
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
@@ -50,9 +51,13 @@ from tests.stores import (
     bounds,
     compact_inline,
     copied,
+    holds,
     open_disk_store,
     open_full_read_store,
     read_segment,
+    series_checks,
+    tenant_log,
+    whole_records,
 )
 from tests.test_snapshots import _down, _files
 
@@ -120,7 +125,7 @@ class Built:
 
     @property
     def log(self) -> TenantLog:
-        return self.store._log
+        return tenant_log(self.store)
 
     def write(self, labels: dict[str, Any] = CPU) -> None:
         t = self.clock.now
@@ -161,7 +166,9 @@ def _base(log_id: bytes = LOG, value: float = 1.0, fork: float | None = None):
         b.roll()
     before_ttl = copied(b.m)
     # Past the TTL for the two oldest segments: the next roll's pass deletes them.
-    b.clock.now = b.log.segments()[1].newest_timestamp + TTL + 1
+    newest = b.log.segments()[1].newest_timestamp
+    assert newest is not None  # the segment holds samples
+    b.clock.now = newest + TTL + 1
     b.roll()
     before_compaction = copied(b.m)
     compacted_starts = [compact_inline(b.store), compact_inline(b.store)]
@@ -397,14 +404,15 @@ def _in_place(m: MemoryMedium, start: int, header=None, snapshot=None) -> None:
     """Segment `start`'s head rewritten in place, each record valid and of the same
     size as before, so no LSN after it moves."""
     entries = m._files[segment_name(start)].entries
+    whole = whole_records(m, segment_name(start))
     if header is not None:
-        lsn, rtype, payload = entries[0]
+        lsn, rtype, payload = whole[0]
         new = encode_segment_header(header)
         assert len(new) == len(payload)
         entries[0] = (lsn, rtype, new)
     if snapshot is not None:
         payloads = snapshot_codec.encode(snapshot)
-        old = entries[1 : 1 + len(payloads)]
+        old = whole[1 : 1 + len(payloads)]
         assert [(t, len(p)) for _, t, p in old] == [(RecordType.SNAPSHOT, len(p)) for p in payloads]
         entries[1 : 1 + len(payloads)] = [
             (e[0], e[1], p) for e, p in zip(old, payloads, strict=True)
@@ -578,9 +586,7 @@ def test_redefined_series_after_local_start() -> None:
     b.roll()
     hot = b.log.hot_tail_start()
     definitions = [
-        r
-        for r in b.log.replay(0)
-        if isinstance(r.event, SeriesDefined) and r.event.labels == Labels.of(X)
+        r for r in b.log.replay(0) if holds(r, SeriesDefined) and r.event.labels == Labels.of(X)
     ]
     assert [r.lsn < hot for r in definitions] == [True, False]
     m = copied(b.m)
@@ -609,7 +615,7 @@ def test_idle_past_the_ttl_restarts_alike() -> None:
     assert live == ([], [], ("TooOld",))
     m = copied(b.m)
     b.store.close()
-    kwargs = {"clock": b.clock, "retention": Retention(ttl_ms=TTL)}
+    kwargs: dict[str, Any] = {"clock": b.clock, "retention": Retention(ttl_ms=TTL)}
     assert _full_read_answers(m, resends, **kwargs) == live
     store = _store(m, **kwargs)
     try:
@@ -633,13 +639,14 @@ def test_forced_delete_of_the_newest_closed_local_start() -> None:
     live = _answers(store, resends)
     assert live == ([], [], ("OutOfOrderSample",) * 3)
     store.close()
-    kwargs = {"clock": clock, "retention": retention, "segment_size": 32}
+    kwargs: dict[str, Any] = {"clock": clock, "retention": retention, "segment_size": 32}
     crashed = m.crash()
     assert _full_read_answers(crashed, resends, **kwargs) == live
     store = _store(crashed, **kwargs)
     try:
         assert store._log.replay_starts() == [active.start]
-        assert store._log.first_snapshot().lsn == active.start
+        first = store._log.first_snapshot()
+        assert first is not None and first.lsn == active.start
         assert _answers(store, resends) == live
     finally:
         store.close()
@@ -695,7 +702,7 @@ def test_local_start_equals_full_read_in_the_log() -> None:
     for full_read in (False, True):
         store = _store(copied(m), full_read=full_read)
         try:
-            views.append(view(store._log))
+            views.append(view(tenant_log(store)))
         finally:
             store.close()
     local, full = views
@@ -765,7 +772,7 @@ def _hot() -> Check:
 
 
 # The check sets a `config` step moves between: none, one, one more.
-CHECK_SETS = (
+CHECK_SETS: tuple[Callable[[], list[Check]], ...] = (
     lambda: [],
     lambda: [_hot()],
     lambda: [_hot(), Check("warm", CPU, threshold=0.2)],
@@ -859,7 +866,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         if inline:
             compact_inline(self.store, start)
             return
-        log = self.store._log
+        log = tenant_log(self.store)
         built = compacted.build(log.log_id, start, read_segment(log._medium, start))
         assert self.store.compaction_begin(start)
         records = list(built.records)
@@ -870,6 +877,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
     @precondition(lambda self: self.job is not None)
     @rule(commit=st.booleans())
     def finish(self, commit) -> None:
+        assert self.job is not None  # the precondition
         start, records, written, physical = self.job
         self.job = None
         if not self.store.compaction_write(start, records[written:]):
@@ -915,7 +923,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         return (
             store.latest({}),
             store.read_series({}, -(2**62), 2**62),
-            {c.identity: c.snapshot() for c in store._checks},
+            {c.identity: c.snapshot() for c in series_checks(store)},
             store.problems(),
             store.pending,
         )
@@ -949,7 +957,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
                 if currently_in_test_context():
                     skipped = len(local._log.segments()) - len(local._log.replay_starts())
                     event(f"older segments a local start skipped: {min(skipped, 3)}")
-                    event(f"of them compacted: {min(len(local._log._cols), 2)}")
+                    event(f"of them compacted: {min(len(tenant_log(local)._cols), 2)}")
                 assert self._answers(local) == self._answers(full)
                 assert self._log_view(local) == self._log_view(full)
                 assert local._registry.held() == full._registry.held()
@@ -990,7 +998,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
         # live store read every segment at the first step after a restart).
         return (
             store.latest({}),
-            {c.identity: c.snapshot() for c in store._checks},
+            {c.identity: c.snapshot() for c in series_checks(store)},
             store.problems(),
             store.pending,
         )
@@ -1005,7 +1013,8 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
             # otherwise lose its purpose without a word.
             # Every read of a segment's file goes through `_file`, which
             # recovers an unread one first.
-            log, file_of = store._log, store._log._file
+            log = tenant_log(store)
+            file_of = log._file
 
             def first_read(start: int):
                 if start in log._unread:
@@ -1018,7 +1027,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
     @invariant()
     def older_segments_stay_unread(self) -> None:
         if currently_in_test_context():
-            unread = len(self.store._log._unread)
+            unread = len(tenant_log(self.store)._unread)
             event(f"live segments never read: {min(unread, 3)}")
 
 
@@ -1048,7 +1057,7 @@ def test_a_restart_after_facts_filled_the_segment_answers_as_live() -> None:
         before = machine.store._log.segments()[-1].start
         machine.roll(0.0)
         # The facts filled it: the active segment is past its size, unrolled.
-        log = machine.store._log
+        log = tenant_log(machine.store)
         assert log.segments()[-1].start != before
         active = log.segments()[-1].start
         assert log._files[active].end - active >= MACHINE_SIZE
@@ -1161,7 +1170,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
     name = segment_name(oldest)
     entries = m._files[name].entries
     i = len(entries) // 2
-    lsn, rtype, payload = entries[i]
+    lsn, rtype, payload = whole_records(m, name)[i]
     entries[i] = (lsn, rtype, _flip_middle(bytearray(payload)))
     store.close()
     m = m.crash()

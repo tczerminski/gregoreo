@@ -2,6 +2,7 @@ import contextlib
 import dataclasses
 import itertools
 import logging
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, override
 
@@ -11,12 +12,14 @@ from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
+from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
     DeliveryFailing,
     DeliveryRestored,
+    DomainEvent,
     ErrorValue,
     Labels,
     QuarantineCause,
@@ -34,6 +37,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhase,
     SeriesPhaseChanged,
 )
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.problems import Problem
@@ -46,7 +50,13 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.faults import for_each_failure
-from tests.stores import forge_snapshots, memory_events, open_disk_store
+from tests.stores import (
+    forge_snapshots,
+    memory_events,
+    open_disk_store,
+    quarantined_check,
+    whole_records,
+)
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
@@ -80,9 +90,9 @@ class BuggyProjection:
 
 class RecordingNotifier:
     def __init__(self) -> None:
-        self.sent: list[AlertTransition] = []
+        self.sent: list[Notification] = []
 
-    def notify(self, transition: AlertTransition) -> tuple[()]:
+    def notify(self, transition: Notification) -> tuple[()]:
         self.sent.append(transition)
         return ()
 
@@ -116,7 +126,9 @@ def test_failing_check_is_quarantined_and_the_others_keep_working(
         )
         assert "quarantined" in caplog.text
 
-    assert [(t.check, t.to_state) for t in notifier.sent] == [
+    assert [
+        (t.check, t.to_state if isinstance(t, AlertTransition) else t) for t in notifier.sent
+    ] == [
         ("cpu_high", FIRING),
         ("cpu_high", OK),
     ]
@@ -138,7 +150,9 @@ def test_restart_quarantines_at_the_same_lsn_and_the_store_starts(path) -> None:
 
     rebuilt = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[BuggyCheck(), rebuilt]) as store:
-        assert [(q.projection.name, q.lsn) for q in store.quarantined] == [("buggy", poisoned)]
+        assert [(quarantined_check(q).name, q.lsn) for q in store.quarantined] == [
+            ("buggy", poisoned)
+        ]
         assert rebuilt.states() == healthy.states()
         store.append(CPU, timestamp=4, value=1.0)  # and it keeps working
 
@@ -162,7 +176,7 @@ def test_check_failing_during_warm_up_is_quarantined(path) -> None:
 
 def test_decisions_made_before_the_failure_are_still_owed_after_restart(path) -> None:
     class Down:
-        def notify(self, transition: AlertTransition) -> tuple[()]:
+        def notify(self, transition: Notification) -> tuple[()]:
             raise RuntimeError("notifier is down")
 
     with open_disk_store(path, projections=[BuggyCheck()], notifier=Down()) as store:
@@ -331,7 +345,9 @@ def test_the_frozen_alerts_of_a_quarantined_check_stay_open() -> None:
     store.append(CPU, timestamp=1, value=1.0)  # FIRING, delivered
     store.append(CPU, timestamp=2, value=POISON)  # quarantined
     store.append(CPU, timestamp=3, value=0.1)  # would resolve it
-    assert [(t.check, t.to_state) for t in notifier.sent] == [("buggy", FIRING)]
+    assert [
+        (t.check, t.to_state if isinstance(t, AlertTransition) else t) for t in notifier.sent
+    ] == [("buggy", FIRING)]
     assert store.pending == ()
 
 
@@ -366,7 +382,7 @@ def test_problems_are_read_only() -> None:
     store = _memory_store([BuggyCheck()])
     write(store)
     problems = store.problems()
-    assert isinstance(problems, tuple) and isinstance(problems[0], Problem)
+    assert isinstance(problems[0], Problem)
 
 
 # --- plain projections see a fact in LSN order, live as on replay -----------------
@@ -593,7 +609,7 @@ def _state(store: TimeSeriesStore) -> tuple[Any, ...]:
     """What live and recovered must agree on: quarantines, problems, decisions,
     what is open and how far delivery got."""
     return (
-        [(q.projection.identity, q.lsn, q.error) for q in store.quarantined],
+        [(quarantined_check(q).identity, q.lsn, q.error) for q in store.quarantined],
         store.problems(),
         store.pending,
         store._open.snapshot(),
@@ -1077,45 +1093,18 @@ def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored() -
     assert [q.lsn for q in store.quarantined] == [poisoned]
 
 
-class _SnapshotOnly:
+class _SnapshotOnly(MemoryEventLog):
     """A log that keeps a snapshot and no record at all: what no log of the store
-    leaves (retention keeps the newest closed segment), but one could."""
+    leaves (retention keeps the newest closed segment), but one could. The
+    rest is the memory log's: nothing kept."""
 
     def __init__(self, snapshot: Snapshot) -> None:
+        super().__init__()
         self._snapshot = snapshot
 
-    def recover(self):
+    @override
+    def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
         return self._snapshot, iter(())
-
-    def replay(self, start: int):
-        return iter(())
-
-    def first_snapshot(self) -> None:
-        return None
-
-    def replay_starts(self) -> list[int]:
-        return []
-
-    def hot_tail_start(self) -> int:
-        return 0
-
-    def finish_recovery(self) -> None:
-        pass
-
-    def next_series_id(self) -> int:
-        return 0
-
-    def audited_to(self) -> None:
-        return None
-
-    def audit(self, entries) -> None:
-        pass
-
-    def roll(self, snapshot) -> bool:
-        return False
-
-    def close(self) -> None:
-        pass
 
 
 def test_a_quarantine_no_retained_record_reaches_is_obeyed_still() -> None:
@@ -1132,7 +1121,7 @@ def test_a_quarantine_no_retained_record_reaches_is_obeyed_still() -> None:
         problems=(Recorded(50, fact),),
     )
     store = TimeSeriesStore(_SnapshotOnly(snapshot), [Flaky()])
-    assert [(q.projection.identity, q.lsn) for q in store.quarantined] == [(identity, 10)]
+    assert [(quarantined_check(q).identity, q.lsn) for q in store.quarantined] == [(identity, 10)]
     assert [p.id for p in store.problems()] == [50]
 
 
@@ -1174,8 +1163,9 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old) -> N
     medium = medium.crash()
     newest = sorted(n for n in medium.names() if n.startswith("wal/"))[-1]
     entries = medium._files[newest].entries
-    index = next(i for i, (_, rtype, _) in enumerate(entries) if rtype == RecordType.SNAPSHOT)
-    lsn, rtype, payload = entries[index]
+    whole = whole_records(medium, newest)
+    index = next(i for i, (_, rtype, _) in enumerate(whole) if rtype == RecordType.SNAPSHOT)
+    lsn, rtype, payload = whole[index]
     assert payload[0] == 6
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     before = _files(medium)
@@ -1207,7 +1197,7 @@ def _warm_up_quarantine(medium: MemoryMedium) -> None:
         pass
 
 
-def _audit_of_a_restart(medium: MemoryMedium) -> tuple[list[Any], list, TimeSeriesStore]:
+def _audit_of_a_restart(medium: MemoryMedium) -> tuple[list[Any], list[Any], TimeSeriesStore]:
     """(audit, log, store) after a restart with the buggy check configured."""
     with _open("tenant", medium, _tenant_checks(), RecordingNotifier()) as store:
         return list(store.audit()), _logged(medium), store
@@ -1284,7 +1274,7 @@ class Eager05(Check):
         return super().evaluate(current, sample)
 
 
-_MACHINE_CONFIGS = [
+_MACHINE_CONFIGS: list[Callable[[], list[Check]]] = [
     # Each one raising: in a bad environment (flaky), or on a value (buggy).
     lambda: [Flaky(), BuggyCheck(), Check("hot", CPU, 0.9)],
     # Both gone: their problems close, and coming back they are new checks.
@@ -1482,6 +1472,6 @@ def test_two_checks_quarantined_at_one_lsn_are_listed_live_and_recovered_alike()
     machine.restart(1)
     machine.restart(0)
     machine.raise_in_apply([POISON])
-    assert [q.projection.name for q in machine.store.quarantined] == ["flaky", "buggy"]
+    assert [quarantined_check(q).name for q in machine.store.quarantined] == ["flaky", "buggy"]
     machine.recovered_agrees()
     machine.teardown()

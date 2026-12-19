@@ -7,7 +7,7 @@ test's directory.
 
 import os
 from collections.abc import Callable, Iterable, Iterator
-from typing import TypeIs, override
+from typing import Any, TypeIs, override
 
 from gregoreo.facts.domain import (
     DomainEvent,
@@ -17,7 +17,7 @@ from gregoreo.facts.domain import (
     SegmentCompacted,
 )
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.checks.base import DecidingProjection, MalformedState, SeriesCheck
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted
@@ -36,6 +36,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import _open
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.store import Quarantine
 
 
 def open_disk_store(
@@ -104,6 +105,28 @@ def disk_events(directory: str | os.PathLike[str]) -> list[Recorded[DomainEvent]
 def memory_events(medium: MemoryMedium) -> list[Recorded[DomainEvent]]:
     """Every event a restart of `medium` recovers (`medium` dies, as in a crash)."""
     return _events(medium.crash())
+
+
+def whole_records(m: MemoryMedium, name: str) -> list[tuple[int, int, bytes]]:
+    """A memory file's records, (lsn, type, payload), asserting none is torn."""
+    entries = m._files[name].entries
+    whole = [e for e in entries if isinstance(e, tuple)]
+    assert len(whole) == len(entries), f"{name} has a torn record"
+    return whole
+
+
+def series_checks(store: TimeSeriesStore) -> list[SeriesCheck[Any]]:
+    """The store's active checks, asserting each is a SeriesCheck (its states,
+    its snapshot), as every check the tests give a store is."""
+    checks = [c for c in store._checks if isinstance(c, SeriesCheck)]
+    assert len(checks) == len(store._checks), store._checks
+    return checks
+
+
+def quarantined_check(quarantine: Quarantine) -> DecidingProjection:
+    """A quarantine's projection, asserting it is a check (it has an identity)."""
+    assert isinstance(quarantine.projection, DecidingProjection), quarantine.projection
+    return quarantine.projection
 
 
 def tenant_log(store: TimeSeriesStore) -> TenantLog:

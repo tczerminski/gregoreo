@@ -11,6 +11,7 @@ import hashlib
 import math
 import random
 import struct
+from collections.abc import Callable
 from typing import Any, override
 
 import pytest
@@ -44,20 +45,22 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
-from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.event_log import (
+    RecordType,
+    SegmentHeader,
+    decode_segment_header,
+    encode_segment_header,
+)
 from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import (
     CatalogDrop,
-    SegmentHeader,
     SegmentReader,
     TenantLog,
     catalog_name,
     decode_catalog,
     decode_catalog_drops,
-    decode_segment_header,
     empty_snapshot,
     encode_catalog,
-    encode_segment_header,
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
@@ -65,7 +68,15 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from tests.faults import for_each_failure
-from tests.stores import KeepingLog, delete_oldest, read_segment
+from tests.stores import (
+    KeepingLog,
+    delete_oldest,
+    quarantined_check,
+    read_segment,
+    series_checks,
+    tenant_log,
+    whole_records,
+)
 from tests.test_quarantine import _copy
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
@@ -231,7 +242,7 @@ def _generations(m: MemoryMedium) -> list[str]:
 def _catalog_entries(m: MemoryMedium, name: str) -> dict[int, SeriesDefined | CatalogDrop]:
     """A generation's entries, its base and what was appended after its end:
     WAL LSN -> definition or drop."""
-    header, *records = m._files[name].entries
+    header, *records = whole_records(m, name)
     assert header[1] == RecordType.CATALOG_HEADER
     out: dict[int, SeriesDefined | CatalogDrop] = {}
     for _, rtype, payload in records:
@@ -251,7 +262,7 @@ def _start(name: str) -> int:
 
 def _snapshot_of(m: MemoryMedium, name: str) -> Snapshot:
     reader = SegmentReader(m.open(name, _start(name)).recover())
-    assert reader.read_head()
+    assert reader.read_head() and reader.snapshot is not None
     return snapshot_codec.decode(reader.snapshot)
 
 
@@ -495,7 +506,7 @@ def test_crash_inside_a_snapshot_drops_the_new_segment() -> None:
     _big(probe)
     writes = sum(len(f.entries) for f in probe._files.values())
     newest = _segments(probe)[-1]
-    rtypes = [r[1] for r in probe._files[newest].entries]
+    rtypes = [r[1] for r in whole_records(probe, newest)]
     payloads = rtypes.count(RecordType.SNAPSHOT)
     assert payloads > 1 and rtypes[-1] == RecordType.SNAPSHOT_END
     # The roll's writes are the last ones: header, payloads, end.
@@ -587,9 +598,11 @@ def test_quarantined_check_has_no_section_and_warms_up() -> None:
     with _open(m.crash(), checks) as s:
         # It warmed up from the log and met its bug at the same record.
         assert [(q.projection, q.lsn) for q in s.quarantined] == [(checks[0], bad)]
-        assert checks[1].state(SeriesId(1)).firing
+        state = checks[1].state(SeriesId(1))
+        assert state is not None and state.firing
         s.append(CPU, 3, 10.0)  # the restored check is live again
-        assert not checks[1].state(SeriesId(1)).firing
+        state = checks[1].state(SeriesId(1))
+        assert state is not None and not state.firing
 
 
 class _DecidesNothing:
@@ -612,7 +625,7 @@ def test_a_check_without_a_codec_warms_up() -> None:
         name, version, identity = "plain", "v", "plain@v"
 
         def __init__(self) -> None:
-            self.seen = []
+            self.seen: list[int] = []
 
         def apply(self, entry) -> None:
             self.seen.append(entry.lsn)
@@ -692,9 +705,14 @@ def test_snapshot_holds_what_went_out_but_the_position_does_not_cover() -> None:
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
     with _open(m, checks, notifier) as s:
         # The store's snapshot, as it hands it to the log at each roll check.
-        taken = []
+        taken: list[Callable[[int], Snapshot]] = []
         roll = s._log.roll
-        s._log.roll = lambda snapshot: taken.append(snapshot) or roll(snapshot)
+
+        def rolled(snapshot: Callable[[int], Snapshot]) -> bool:
+            taken.append(snapshot)
+            return roll(snapshot)
+
+        vars(s._log)["roll"] = rolled
         lsn = s.append(CPU, 1, 99.0)
         assert [n.check for n in notifier.sent] == ["a"]
         assert [n.check for n in s.pending] == ["b"]
@@ -780,8 +798,9 @@ def _event_after_the_snapshot(m: MemoryMedium) -> MemoryMedium:
 
 def _catalog_lagging(m: MemoryMedium) -> None:
     """The catalog without its definitions, as a crash between the WAL and it leaves."""
-    entries = m._files[CATALOG].entries
-    entries[:] = [e for e in entries if e[1] != RecordType.DEFINITIONS]
+    m._files[CATALOG].entries[:] = [
+        e for e in whole_records(m, CATALOG) if e[1] != RecordType.DEFINITIONS
+    ]
 
 
 @pytest.mark.parametrize("refused", list(_REFUSED))
@@ -855,7 +874,7 @@ def test_closed_segment_cut_short_is_corruption() -> None:
 def test_a_header_naming_another_start_is_corruption() -> None:
     m = _rolled()
     name = _segments(m)[1]
-    lsn, rtype, payload = m._files[name].entries[0]
+    lsn, rtype, payload = whole_records(m, name)[0]
     header = decode_segment_header(rtype, payload)
     wrong = dataclasses.replace(header, start=header.start + 1)
     m._files[name].entries[0] = (lsn, rtype, encode_segment_header(wrong))
@@ -899,7 +918,9 @@ def test_forks_alone_each_recover() -> None:
 def test_catalog_disagreeing_with_a_segment_is_corruption() -> None:
     m = _rolled()
     entries = m._files[CATALOG].entries
-    lsn, rtype, payload = entries[2]  # after the header and the end of an empty base
+    lsn, rtype, payload = whole_records(m, CATALOG)[
+        2
+    ]  # after the header and the end of an empty base
     assert rtype == RecordType.DEFINITIONS
     entries[2] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
     _refuses(m, "disagree", checks=[], log=FullRead)
@@ -934,7 +955,7 @@ def test_a_snapshot_of_another_lsn_is_corruption() -> None:
     m = _rolled()
     name = _segments(m)[-1]
     entries = m._files[name].entries
-    lsn, rtype, _ = entries[1]
+    lsn, rtype, _ = whole_records(m, name)[1]
     [payload] = snapshot_codec.encode(empty_snapshot(_start(name) + 1))
     entries[1] = (lsn, rtype, payload)
     _refuses(m, "snapshot of LSN", checks=[])
@@ -1179,7 +1200,7 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
 
 
 def _checked(store: TimeSeriesStore) -> list[Any]:
-    return [(c.identity, c.states()) for c in store._checks]
+    return [(c.identity, c.states()) for c in series_checks(store)]
 
 
 def _both(m: MemoryMedium, checks) -> tuple[Any, ...]:
@@ -1268,7 +1289,7 @@ def test_a_refusal_keeps_the_partial_newest_segment() -> None:
     names = _segments(m)
     # An older segment that doesn't follow its predecessor...
     entries = m._files[names[1]].entries
-    lsn, rtype, payload = entries[0]
+    lsn, rtype, payload = whole_records(m, names[1])[0]
     header = decode_segment_header(rtype, payload)
     entries[0] = (
         lsn,
@@ -1276,7 +1297,7 @@ def test_a_refusal_keeps_the_partial_newest_segment() -> None:
         encode_segment_header(dataclasses.replace(header, prev_hash=bytes(32))),
     )
     # ...and a crash during a roll left a newest segment of a header only.
-    active = m._files[names[-1]].entries
+    active = whole_records(m, names[-1])
     end = active[-1][0] + HEADER_SIZE + len(active[-1][2])
     partial = m.open(f"wal/{end:020d}.seg", end)
     list(partial.recover())
@@ -1390,8 +1411,8 @@ def _warming_from(check, since: int):
 def _taken_names(store: TimeSeriesStore) -> set[str]:
     """The check names `subscribe` refuses as taken: the active checks' and the
     quarantined ones' (a quarantined check's name stays taken)."""
-    quarantined = (q.projection for q in store.quarantined)
-    return {getattr(c, "name", None) for c in (*store._checks, *quarantined)} - {None}
+    quarantined = (quarantined_check(q) for q in store.quarantined)
+    return {c.name for c in (*store._checks, *quarantined)}
 
 
 class SnapshotEquivalence(RuleBasedStateMachine):
@@ -1451,7 +1472,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.job: _Job | None = None
         self._start()
 
-    def _checks(self) -> tuple[list[Any], list]:
+    def _checks(self) -> tuple[list[Any], list[Any]]:
         """This start's checks: the subject's, and the reference's held to the hot
         tail its state began at.
 
@@ -1624,7 +1645,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             return
         built = []
         for store in self.stores:
-            log = store._log
+            log = tenant_log(store)
             built.append(compacted.build(log.log_id, start, read_segment(log._medium, start)))
             assert store.compaction_begin(start)
         self.job = _Job(start, built)
@@ -1635,6 +1656,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     @rule(size=st.sampled_from([1, None, None]))
     def compaction_write(self, size) -> None:
         job = self.job
+        assert job is not None  # the precondition
         end = len(job.built[0].records) if size is None else job.written + size
         done = [
             store.compaction_write(job.start, b.records[job.written : end])
@@ -1657,11 +1679,14 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     @precondition(lambda self: self.job is not None)
     @rule(honest=st.sampled_from([True, True, False]))
     def compaction_commit(self, honest) -> None:
-        if not self.job.whole:
+        started = self.job
+        assert started is not None  # the precondition
+        if not started.whole:
             self.compaction_write(None)
             if self.job is None:  # cancelled by retention: nothing to commit
                 return
         job, self.job = self.job, None
+        assert job is not None  # not cancelled: checked above
         open_ = job.start in _starts_of(self.stores[0])
         done = []
         for store, b in zip(self.stores, job.built, strict=True):
@@ -1675,6 +1700,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     @rule()
     def compaction_abort(self) -> None:
         job, self.job = self.job, None
+        assert job is not None  # the precondition
         for store in self.stores:
             store.compaction_abort(job.start)
 
@@ -1778,7 +1804,7 @@ def _starts_of(store: TimeSeriesStore) -> set[int]:
 
 
 def _quarantined(store: TimeSeriesStore) -> list[Any]:
-    return [(q.projection.identity, q.lsn, q.error) for q in store.quarantined]
+    return [(quarantined_check(q).identity, q.lsn, q.error) for q in store.quarantined]
 
 
 def _leaders(store: TimeSeriesStore) -> tuple[Any, ...]:
