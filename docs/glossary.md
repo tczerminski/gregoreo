@@ -1083,7 +1083,8 @@ nowhere to report. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.m
 **Leftover (segment).** A closed segment still on the medium although a
 durable `RetentionForced` deleted it: a crash between the fact and the
 unlink. Accepted at start only when the fact is in the active segment;
-the start completes the deletion (`_delete_up_to`), unread. Anything else
+the start completes the deletion (`TimeSeriesStore.__init__`'s
+`_delete_up_to`), unread. Anything else
 on the medium that the manifest doesn't list is corruption.
 → [ADR 0042](adr/0042-local-recovery.md), "Every deletion is a fact"
 

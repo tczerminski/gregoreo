@@ -51,7 +51,7 @@ entry that spans packages stays here.
 - **Watch out:** the log's own `TenantLog.read_series` is a plain read with
   no clock, so it does return those samples until the files go. Read through
   the store (`TimeSeriesStore.read_series`) unless you want what is on disk.
-- **Where:** `TimeSeriesStore.latest`, `read_series`, `_retain` and `_delete_segment` in
+- **Where:** `TimeSeriesStore.latest`, `read_series`, `deliver`'s `_retain` and `_delete_segment` in
   `gregoreo/ingest/application/store.py`, ADR [0029](adr/0029-retention-ttl-per-tenant.md);
   the cases were found by the compaction time-lapse
   (`tests/test_compaction_store.py`) and fixed as ADR 0029's amendment

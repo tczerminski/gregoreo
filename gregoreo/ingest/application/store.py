@@ -386,6 +386,363 @@ class TimeSeriesStore:
         Options were a second replay for verify (two copies of the rules a
         start checks, which could drift apart; verify exists to check what a
         start does) or stopping this one early (this)."""
+
+        def _ignore(lsn: int) -> None:
+            """on_durable's default: nobody is told."""
+
+        def _prepass() -> tuple[list[CheckQuarantined], set[str], set[str], dict[str, int]]:
+            """Before replay: the quarantine facts in force, of configured identities,
+            by failed LSN; the identities not configured that one names; the
+            identities the snapshot has a section for that a ConfigApplied after
+            it leaves out (see _hold); and per configured identity the LSN of the
+            last ConfigApplied that leaves it out (see deciding.compared).
+
+            In force: in the snapshot's problems or the retained records, and not
+            followed by a ConfigApplied that leaves its identity out. That one
+            ended the quarantine (the check went), and the identity coming back
+            later is a new check. Of an identity's facts in force the first is
+            kept that failed earliest, as the Problems projection keeps it (a
+            second is written only for a replay that quarantined the check
+            before the first's L, see recover). So what replay obeys is what
+            Problems holds in force at the end of it, for the same log.
+            """
+            in_force: dict[str, Recorded[CheckQuarantined]] = {}
+            removed: set[str] = set()
+            left_out: dict[str, int] = {}
+
+            def meet(fact: Recorded[CheckQuarantined]) -> None:
+                known = in_force.get(fact.event.identity)
+                if known is None or fact.event.failed_lsn < known.event.failed_lsn:
+                    in_force[fact.event.identity] = fact
+
+            if snapshot is not None:
+                for opening in snapshot.problems:
+                    if isinstance(opening.event, CheckQuarantined):
+                        meet(opening)  # type: ignore[arg-type]
+            for entry in recovered:
+                match entry.event:
+                    case CheckQuarantined():
+                        meet(entry)  # type: ignore[arg-type]
+                    case ConfigApplied(identities=identities):
+                        # A snapshot's fact may come after a record before it.
+                        kept = set(identities)
+                        left_out |= dict.fromkeys(self._configured - kept, entry.lsn)
+                        if snapshot is not None and entry.lsn > snapshot.lsn:
+                            removed |= snapshot.checks.keys() - kept
+                        in_force = {
+                            identity: fact
+                            for identity, fact in in_force.items()
+                            if identity in kept or fact.lsn > entry.lsn
+                        }
+            # By failed LSN, then by the fact's own LSN: checks that raised on one
+            # L were quarantined live in the order they raised, and their facts
+            # written in that order, so replay takes them out in it too and
+            # `quarantined` lists them as the live store did. Options were the
+            # order they were met in (a snapshot's problems are met first, then
+            # the records before it again, where an older fact of a check, closed
+            # by a ConfigApplied since, moves the check behind another: a restart
+            # listed two checks of one L the other way round, which
+            # LiveAndRecovered found) or this.
+            facts = [
+                fact.event
+                for fact in sorted(in_force.values(), key=lambda f: (f.event.failed_lsn, f.lsn))
+                if fact.event.identity in self._configured
+            ]
+            return facts, set(in_force) - self._configured, removed, left_out
+
+        def _hold() -> _Held | None:
+            """Take the checks the snapshot has a section for out of dispatch until it is
+            restored; None without a snapshot. `removed` (_prepass's): identities a
+            ConfigApplied after the snapshot left out, whose sections are not
+            restored."""
+            if snapshot is None:
+                return None
+            # Only a SeriesCheck has a codec (snapshot/restore). Options for
+            # other deciding projections were a codec method on the
+            # DecidingProjection protocol (every check, test doubles too, would
+            # need one) or this: one without a codec gets no section and warms
+            # up from the hot tail on every start (see subscribe), which is
+            # correct, only slower, and forgets what it saw before the hot tail.
+            #
+            # Nor a check quarantined before the snapshot. The store never writes a
+            # section for one (a quarantined check is out of _checks), so one
+            # there is not ours to trust; and held, it would sit out of dispatch
+            # when replay meets its L, so _obey could not take it out, and the
+            # restore would put it back to run. Not held, it warms up until L and
+            # is quarantined there like any other.
+            #
+            # Nor a check whose identity a ConfigApplied after the snapshot left
+            # out (docs/adr/0040, "The hot tail"): a config removed it at one start
+            # and brought it back at a later one, with no roll in between, so the
+            # section is of the object that ran before it went. CheckRemoved closed
+            # that identity; the one back is a new check and warms up from the hot
+            # tail, as any first-time add does (checks work on fresh data,
+            # docs/adr/0040, "The hot tail"). Options were keeping the section (its
+            # memory would reach back past the hot tail, across a time the check
+            # did not exist, and the same config history would decide differently
+            # with a roll in between or not), ignoring it when the identity was
+            # removed (this), or keying sections by incarnation (a counter per
+            # identity in every snapshot, a format change for the same answer). A
+            # check subscribed again with no ConfigApplied in between still gets
+            # its earlier section: subscribe writes nothing to the log to tell the
+            # two apart, it is a test tool, and at-least-once delivery covers the
+            # decision it may repeat.
+            before = {f.identity for f in self._facts if f.failed_lsn < snapshot.lsn}
+            taken = [
+                c
+                for c in self._checks
+                if isinstance(c, SeriesCheck)
+                and c.identity in snapshot.checks
+                and c.identity not in before
+                and c.identity not in removed
+            ]
+            ids = {id(c) for c in taken}
+            kept = _Held(
+                snapshot,
+                taken,
+                list(self._projections),
+                list(self._checks),
+            )
+            self._projections = [p for p in self._projections if id(p) not in ids]
+            self._checks = [c for c in self._checks if id(c) not in ids]
+            self._check_ids -= ids
+            return kept
+
+        def _cross(lsn: int | None) -> None:
+            """Replay is at `lsn` (None: past the last entry): seed or roll the registry
+            at every start in `starts[crossed:]` at or before it, counting them in
+            `crossed`."""
+            nonlocal crossed
+            while crossed < len(starts) and (lsn is None or lsn >= starts[crossed]):
+                at = starts[crossed]
+                if crossed:
+                    self._registry.roll(at)
+                else:
+                    first = self._log.first_snapshot()
+                    assert first is not None  # a log with segments keeps snapshots
+                    try:
+                        self._registry.restore_newest(first.newest_samples, at)
+                    except UnknownSeries as error:
+                        # Damage in the snapshot, reported as `_restore` reports a
+                        # newest time of an undefined series, for the same reasons.
+                        raise MalformedState(
+                            f"segment {first.lsn}'s newest samples: {error}"
+                        ) from error
+                crossed += 1
+
+        # `held` is passed: the replay sets it to None once restored.
+        def _restore(held: _Held) -> tuple[int, list[Notification]]:
+            """Replay reached the snapshot: take its state; returns (delivered, decided)."""
+            snapshot = held.snapshot
+            # Decisions of checks warming up are about a past the snapshot already
+            # accounts for (owed in its pending, or delivered): drop them.
+            for check in self._checks:
+                check.drain()
+            self._salvaged, self._touched = [], {}
+            labels = self._registry.labels()
+            for check in held.checks:
+                # MalformedState if the section isn't what this check type writes;
+                # the composition root reports it as corruption (gregoreo/__init__),
+                # naming the segment whose snapshot it is: a snapshot's LSN is its
+                # segment's start. Options were the root naming it (it doesn't know
+                # which snapshot the store restored) or here, where it is known.
+                try:
+                    check.restore(snapshot.checks[check.identity], labels)
+                except MalformedState as error:
+                    raise MalformedState(
+                        f"segment {snapshot.lsn}'s section of {check.identity}: {error}"
+                    ) from error
+            # Back in configured order, as if they had never sat out; whatever was
+            # quarantined meanwhile stays out. Routes are rebuilt the way
+            # SeriesDefined builds them, so the restored checks get their series'
+            # samples and every route keeps projection order.
+            alive = {id(p) for p in (*self._projections, *held.checks)}
+            self._projections = [p for p in held.projections if id(p) in alive]
+            self._checks = [c for c in held.all_checks if id(c) in alive]
+            self._check_ids = {id(c) for c in self._checks}
+            self._routes = {
+                series_id: tuple(p for p in self._projections if wants(p, series_labels))
+                for series_id, series_labels in labels.items()
+            }
+            try:
+                self._registry.restore_last_timestamps(snapshot.last_timestamps)
+            except UnknownSeries as error:
+                # A snapshot naming a series the log never defined is damage in
+                # the snapshot, like a check section that isn't its type's, so it
+                # is reported the same way: MalformedState, which the composition
+                # root turns into WALCorrupted. Options were the registry raising
+                # MalformedState itself (but UnknownSeries is right for a caller
+                # passing a bad id, and the registry doesn't know where the ids
+                # came from), the composition root catching UnknownSeries too
+                # (it would also catch a bug elsewhere and call it corruption),
+                # or translating here, the one place that knows the ids came
+                # from a snapshot (this).
+                raise MalformedState(
+                    f"segment {snapshot.lsn}'s last timestamps: {error}"
+                ) from error
+            self._open.restore(snapshot.open_alerts)
+            # The snapshot is a durable record at its segment's start: with no event
+            # after it (retention may have deleted all before), it is the newest.
+            self._durable_lsn = max(self._durable_lsn, snapshot.lsn)
+            # The open problems: delivery's, so a restart while it fails writes no
+            # second DeliveryFailing, and the quarantines, of configured
+            # identities only, as on replay (_dispatch).
+            self._problems.restore(
+                entry
+                for entry in snapshot.problems
+                if not isinstance(entry.event, CheckQuarantined)
+                or entry.event.identity in self._configured
+            )
+            self._config = snapshot.config
+            self._applied = frozenset(snapshot.config.identities if snapshot.config else ())
+            # Only decisions of identities applied at L stay owed, as on replay,
+            # which keeps nothing else (_settle): a check added at runtime with
+            # subscribe owes nothing across a restart on either path. A check
+            # configured no more is closed by the ConfigApplied of this start,
+            # whose CheckRemoved then supersedes what it owed (see __init__).
+            #
+            # Nor the decisions of a check quarantined before the snapshot, from
+            # its L on: replay quarantined it there (it raised warming up, or its
+            # fact says so), and a full replay drops what it decided from L, as
+            # a live quarantine does. A snapshot can still hold some: one
+            # written while the check ran, before a restart quarantined it
+            # earlier than live (an L' below the fact's L, see recover). Options
+            # were trusting the snapshot (a restart from a snapshot owing what a
+            # replay of the whole log doesn't) or this.
+            stopped = {
+                q.projection.identity: q.lsn
+                for q in self._quarantined
+                if isinstance(q.projection, DecidingProjection)
+            }
+            return snapshot.delivered, [
+                n
+                for n in snapshot.pending
+                if isinstance(n, CheckRemoved)
+                or (
+                    identity_of(n) in self._applied
+                    and n.lsn < stopped.get(identity_of(n), n.lsn + 1)
+                )
+            ]
+
+        def _obey(upto: int | None) -> None:
+            """On replay: quarantine each check whose fact's failed LSN is at or before
+            `upto` (every one left, for None), before it applies anything there (see
+            _prepass)."""
+            while self._facts and (upto is None or self._facts[0].failed_lsn <= upto):
+                fact = self._facts.pop(0)
+                check = next((c for c in self._checks if c.identity == fact.identity), None)
+                # None: replay quarantined it already, earlier than its fact says
+                # (it raised at L' before L this time). It stays out from L';
+                # recovery writes the fact for L' (see recover).
+                if check is not None:
+                    logger.error(
+                        "check %s quarantined at LSN %d, as its fact says",
+                        fact.identity,
+                        fact.failed_lsn,
+                    )
+                    self._take_out(check, fact.failed_lsn, fact.error, fact.cause)
+
+        def _settle() -> list[AlertTransition]:
+            """On replay: drain the checks, keeping the decisions of applied identities only.
+
+            A check whose identity isn't applied is warming up (new in this
+            config, or present while a config without it was in force): its
+            decisions are about a past nobody was to be told of, as with subscribe.
+            """
+            kept = [t for t in self._drain_checks() if identity_of(t) in self._applied]
+            for decision in kept:
+                self._open.record(decision)
+            return kept
+
+        def _orphans(applied: frozenset[str]) -> set[str]:
+            """Identities outside `applied` with an alert known open: to be closed."""
+            return self._open.open_identities() - applied
+
+        def _apply_config(entry: Recorded[ConfigApplied]) -> list[Notification]:
+            """Dispatch a ConfigApplied and return what it decides at its LSN.
+
+            Decisions before it are drained first, under the identities applied
+            until now. Then, at its LSN: every identity that went, and every one
+            not in it with an alert known open, gets one CheckRemoved, closing
+            all its alerts; every alert (group) of an identity that came is
+            brought from what is known to have been decided for it (nothing,
+            for a new check: OK) to FIRING if a series of it is firing, OK
+            otherwise.
+
+            A PENDING series opens no alert (docs/adr/0028): receivers hear of
+            an alert when a series of it fires.
+            """
+            self._dispatch(entry)
+            kept = _settle()
+            self._config = entry.event
+            previous, self._applied = self._applied, frozenset(entry.event.identities)
+            at = entry.lsn
+            changes: list[Notification] = []
+            # Closing: one per identity, always, whether anything is known to be
+            # open or not. It depends on the identity sets of consecutive
+            # ConfigApplied events alone, so the same log closes the same way
+            # whatever checks are configured today. Per series was the first
+            # take (docs/adr/0026 says why it was dropped): a removed check's
+            # series are known only from Delivered, and a FIRING that went out
+            # just before a crash may have none.
+            for identity in sorted((previous | _orphans(self._applied)) - self._applied):
+                name, _, version = identity.rpartition("@")
+                changes.append(CheckRemoved(name, version, at))
+                self._open.close(identity, at)
+            # Announcing: from the check's state where its warm-up ended. Only a
+            # check that is here and not quarantined has a state to tell; an
+            # identity listed in the log whose check is gone announces nothing
+            # (its CheckRemoved, when it goes, closes whatever it had told).
+            checks = {c.identity: c for c in self._checks}
+            for identity in sorted(self._applied - previous):
+                if (check := checks.get(identity)) is None:
+                    continue
+                # Every alert of the check, which has a series in each group it
+                # still decides for (a dropped series leaves its group only after
+                # closing the alert, SeriesCheck.apply, so none known open is
+                # left out).
+                for alert in check.alerts():
+                    # Known from Delivered and earlier closings, its own decisions
+                    # being warm-up: nothing for a new check, what a subscribed
+                    # one told.
+                    known = self._open.state(identity, alert.group)
+                    if known is not alert.state:
+                        announced = AlertTransition(
+                            check.name,
+                            check.version,
+                            alert.group,
+                            known,
+                            alert.state,
+                            at,
+                            # The series' newest sample time: when the config met
+                            # the data, in data time like every other decision
+                            # (docs/adr/0005). The registry's newest time, not its
+                            # newest sample: after a restart from a snapshot (or
+                            # retention) samples may be gone, the time isn't.
+                            self._registry.last_timestamp(alert.series_id),
+                            alert.series_id,
+                            alert.labels,
+                            None,  # no sample decided this, the config did
+                            Cause.CONFIG,
+                        )
+                        changes.append(announced)
+                        self._open.record(announced)
+            return [*kept, *changes]
+
+        def _delete_up_to() -> None:
+            """Delete the oldest closed segments that end at or before `forced`: the start's
+            repair of RetentionForced facts whose delete a crash cut short. No second
+            fact: the one there already says it, and took the segment out of the
+            manifest."""
+            # One highest end is enough only because forced deletes are always
+            # of the oldest closed segment: every range a RetentionForced named
+            # lies before it, so whatever ends at or before it went (or was to
+            # go). Forced deletes in any other order would need each range.
+            for segment in self._log.segments()[:-1]:
+                if segment.end > forced:
+                    break
+                self._delete_segment(segment.start)
+
         self._log = log
         self._read_only = read_only
         self._clock = clock
@@ -550,7 +907,7 @@ class TimeSeriesStore:
         # check the log's read makes, to keep in step) or (c) deferring the
         # repairs (this): the log's reads stop at a torn tail until it is cut,
         # and it takes no write before.
-        self._facts, orphaned, removed, self._left_out = self._prepass(snapshot, recovered)
+        self._facts, orphaned, removed, self._left_out = _prepass()
         # Checks warm up from the hot tail (docs/adr/0040, "The hot tail": by
         # position, and a restart follows the same rule). A check warming up
         # here, one the snapshot has no section for, gets no sample older than
@@ -594,7 +951,7 @@ class TimeSeriesStore:
         # the snapshot's, so warm-up decisions there are dropped and a
         # ConfigApplied there closes and announces nothing: the snapshot
         # already holds what it decided.
-        held = self._hold(snapshot, removed)
+        held = _hold()
         forced = -1  # the end of the last range a RetentionForced names
         # docs/adr/0031. The audit lags the log by at most the last write
         # (WAL first, then audit). Its facts from there on are taken as
@@ -616,16 +973,16 @@ class TimeSeriesStore:
         pending: int | None = None
         crossed = 0
         for entry in entries:
-            crossed = self._cross(starts, crossed, entry.lsn)
+            _cross(entry.lsn)
             if held is not None and entry.lsn >= held.snapshot.lsn:
-                delivered, decided = self._restore(held)
+                delivered, decided = _restore(held)
                 held = None
             # Before dispatch, after a restore: a check whose fact names L
             # never applies L, held behind the snapshot or not. One whose L
             # is before the snapshot warmed up until L (the store writes no
             # section for a quarantined check), and _restore dropped what
             # that warm-up decided, its salvaged decisions too.
-            self._obey(entry.lsn)
+            _obey(entry.lsn)
             # Before dispatch: a drop's labels are the registry's until then.
             # Anything not raw data, so an event type added later reaches
             # the audit (and fails there without an encoder) by default. But
@@ -645,7 +1002,7 @@ class TimeSeriesStore:
                     delivered = max(delivered, up_to)
                     self._dispatch(entry)
                 case ConfigApplied() as event if held is None:
-                    decided += self._apply_config(Recorded(entry.lsn, event))
+                    decided += _apply_config(Recorded(entry.lsn, event))
                 case RetentionForced(_, end):
                     forced = max(forced, end)
                     self._dispatch(entry)
@@ -669,10 +1026,10 @@ class TimeSeriesStore:
                 self._made = []
         # The starts no entry reached: a segment holding no event yet (the
         # newest, right after a roll) is still one live rolled into.
-        self._cross(starts, crossed, None)
+        _cross(None)
         mismatched(self._ledger.close(), self._checks, self._quarantine)
         if held is not None:
-            delivered, decided = self._restore(held)
+            delivered, decided = _restore(held)
         # The replay is over: every entry from here on is new, so past the
         # hot tail's start anyway. Back to 0 all the same, so the live path
         # plainly holds nothing back, whatever a roll later makes the hot
@@ -683,7 +1040,7 @@ class TimeSeriesStore:
         # after L left to replay. Retention always keeps the newest closed
         # segment, so the store's own logs never leave one; a log that does
         # still gets its checks taken out.
-        self._obey(None)
+        _obey(None)
         if read_only:
             # Everything a start checks was checked: what follows repairs
             # and writes.
@@ -702,7 +1059,7 @@ class TimeSeriesStore:
         # Before the deletes below: the audit must hold what replay decided
         # before a segment may go (docs/adr/0031).
         self._touched = {id(c): c for c in self._checks}
-        decided += self._settle()
+        decided += _settle()
         # docs/adr/0031. Catching up: everything after the audit's last
         # SOURCE_LSN, derived again; the audit keeps what it lacks of it.
         # After, not from: writes are whole and no two share a SOURCE_LSN,
@@ -724,7 +1081,7 @@ class TimeSeriesStore:
         # crash in between leaves segments it names: deleted now, whatever
         # the retention configured today, since the record says they went.
         if forced >= 0:
-            self._delete_up_to(forced)
+            _delete_up_to()
         # Replay brought back the hot tail and each series' newest sample,
         # and the newest closed segment is kept whatever its age: evict by
         # time as the last pass did, or a restart would answer reads with
@@ -818,14 +1175,10 @@ class TimeSeriesStore:
         # same set, whose identities the fact's is not in, closes it in
         # Problems, for every replay after, as a config dropping a
         # configured check does (ADR 0026: written when it closes something).
-        if (
-            frozenset(configured) != self._applied
-            or self._orphans(frozenset(configured))
-            or orphaned
-        ):
+        if frozenset(configured) != self._applied or _orphans(frozenset(configured)) or orphaned:
             event = ConfigApplied(config_sha, configured, self._clock())
             [entry] = self._log.append(event)
-            changes = self._apply_config(entry)
+            changes = _apply_config(entry)
             # Its closings and announcements are of applied identities by
             # construction; whatever was decided before it is audited already.
             self._audit([Audited(entry.lsn, event)], [n for n in changes if n.lsn == entry.lsn])
@@ -906,6 +1259,23 @@ class TimeSeriesStore:
         durable, in batch order, and transitions are delivered once for the
         whole batch.
         """
+
+        def _bounds() -> tuple[int | None, int | None]:
+            """The sample times a batch accepts now: (oldest, newest), None for no bound.
+
+            Too old: retention would delete it at the next roll, and a check
+            would decide on data the store is about to forget. Too far in the
+            future: data time is what retention compares with the wall clock,
+            so one sample stamped 2030 would make its segment, and every older
+            one, look recent for years; and its series would then refuse every
+            honest sample until 2030 (the out-of-order guard). A margin (10 min
+            by default) leaves room for clocks that are a little off.
+            """
+            if self._retention is None:
+                return None, None
+            now = self._clock()
+            return now - self._retention.ttl_ms, now + self._retention.future_margin_ms
+
         self._writable()
         # Decide (record), make durable (log), then change state (dispatch):
         # nothing in memory ever reflects an event a crash could take back,
@@ -928,7 +1298,7 @@ class TimeSeriesStore:
         # docs/adr/0049. The applied checks decide each sample on the side
         # first (Deciding), so its decisions are written in its unit.
         deciding = Deciding(self._checks, self._check_ids, self._applied, self._routes)
-        registry, ha = self._registry.batch(*self._bounds()), self._ha.batch()
+        registry, ha = self._registry.batch(*_bounds()), self._ha.batch()
         admitted = admit(samples, registry, ha, self._log.encode, deciding.decide, deciding.undo)
         lsns: list[int | None] = [None] * admitted.count
         if admitted.accepted:
@@ -978,6 +1348,111 @@ class TimeSeriesStore:
         after the round, so the snapshot holds what the round changed. After
         a roll, retention deletes what is past the tenant's TTL.
         """
+
+        # `retention` is passed, self._retention as the caller found it not None.
+        def _retain(retention: Retention) -> bool:
+            """One retention pass, after a roll (docs/adr/0029); True if it dropped series.
+
+            Retention compares data time (a segment's newest sample) with the
+            wall clock. Checks decide in data time only (docs/adr/0005); this is
+            an operational policy, not a decision, and it changes none: checks
+            hold their state, the snapshot holds what is owed, delivered and
+            open, and the catalog every series. Options were data time alone
+            (the newest sample seen as "now": one sample from a skewed clock
+            would delete a tenant's history) or wall time alone (this, with
+            ingestion bounds keeping data time near it).
+            """
+            now = self._clock()
+            cutoff = now - retention.ttl_ms
+            # Past the TTL, oldest first, stopping at the first one that isn't:
+            # only the oldest can go, or the log would have a gap. Never the
+            # newest closed one: it holds the history right before the active
+            # segment's snapshot, so a check that starts (a new config, a
+            # subscribe) always has a segment's worth of recent data to warm up
+            # from, however short the TTL, and a reader the latest whole segment.
+            # With the active one it is the hot tail, all a check warms up from
+            # (see subscribe): so a TTL never shortens a warm-up below it.
+            # A segment without samples (deliveries, configs) holds no data a
+            # TTL protects, so it goes with its neighbours.
+            for segment in self._log.segments()[:-2]:
+                newest = segment.newest_timestamp
+                if newest is not None and newest >= cutoff:
+                    break
+                self._forget(segment, "ttl", now)
+            # The disk limit, off unless configured: over it, the oldest closed
+            # segment goes even within its TTL, the active one never (so the
+            # limit is a target, not a quota). Like Prometheus' retention.size,
+            # it wins over the TTL; like every deletion, each is a fact in the
+            # log (see _forget).
+            limit = retention.max_disk_bytes
+            while limit is not None and self._log.size() > limit:
+                *closed, _ = self._log.segments()
+                if not closed:
+                    break
+                self._forget(closed[0], "max_disk_bytes", now)
+            # docs/adr/0030. Series nobody has written to within the TTL are
+            # dropped, in one record. The comparison is ADR 0029's: the series'
+            # newest sample time against the wall clock minus the TTL, as for
+            # a segment and for the registry's samples. Options for when were
+            # a timer or a check on every append (a thread the store has none
+            # of, or a scan of every series per batch) or here, at the roll, at
+            # the cadence of the rest of retention: a series may outlive its
+            # TTL by up to one segment's time, as a segment does.
+            #
+            # Why only here, never in recovery: this decision reads the wall
+            # clock, which a replay must not (it would drop what the original
+            # run didn't, and differ with every restart). Options were deciding
+            # again at the end of a replay (a store restarted after a pause
+            # would drop on start, and a snapshot restart and a full replay
+            # could disagree) or this: the decision is a fact in the log, the
+            # SeriesDropped record, and replay applies what it recorded, so the
+            # roll at the first batch after a start does what the replay did not
+            # (never the start itself: it ends with a delivery round and never
+            # rolls, ADR 0042).
+            #
+            # After the segment deletes, before eviction: a series' newest time
+            # is kept by the registry past its samples' eviction, so the order
+            # matters only in that the drop is recorded while the series is
+            # still known, and eviction then has one series fewer to look at.
+            stale = [sid for sid, t in self._registry.last_timestamps().items() if t < cutoff]
+            if stale:
+                self._drop(stale, DropReason.TTL, "")
+            # docs/adr/0030. Dropped series whose drop's segment went above
+            # leave the catalog. After the deletes, since those are what let a
+            # series leave, and after the drops, so one pass sees the most;
+            # a drop just written is in the active segment and stays until
+            # that one is deleted, a TTL or more later. The registry's counter
+            # goes in the new generation's header: it is the one count of IDs
+            # handed out that survives their series leaving.
+            self._log.compact_catalog(self._registry.next_id)
+            self._registry.evict_before(cutoff)
+            return bool(stale)
+
+        def _snapshot(lsn: int) -> Snapshot:
+            """The state now, for a segment starting at `lsn` (see EventLog.roll)."""
+            # Pending notifications are in it, so a notifier that is down never
+            # keeps old segments alive (docs/adr/0027). OpenAlerts goes in as it
+            # is: OK markers included, since a marker is what keeps an older
+            # Delivered replayed after the snapshot from reopening an alert;
+            # entries a closing covers it no longer holds (see OpenAlerts).
+            return Snapshot(
+                lsn,
+                {c.identity: c.snapshot() for c in self._checks if isinstance(c, SeriesCheck)},
+                (*self._resend, *self._pending),
+                self._delivered,
+                self._open.snapshot(),
+                self._registry.last_timestamps(),
+                self._config,
+                # Both, always: their defaults mean HA off and no leaders, so a
+                # snapshot without them would say so silently (docs/adr/0034).
+                ha_config=self._ha.config,
+                ha_leaders=self._ha.table(),
+                problems=self._problems.state(),
+                # A start that replays from here holds each series' newest from
+                # these (SeriesRegistry.restore_newest), as live holds it.
+                newest_samples=self._registry.newest_samples(),
+            )
+
         self._writable()
         self._deliver_round()
         # docs/adr/0027. Options for when to snapshot were before the round
@@ -993,7 +1468,7 @@ class TimeSeriesStore:
         # a roll is the only moment a segment can become deletable (only
         # closed ones are). Options were a timer (a thread, which the store
         # has none of, and a pass while a batch is half applied) or this.
-        rolled = self._log.roll(self._snapshot)
+        rolled = self._log.roll(_snapshot)
         if rolled:
             # Live equals restart (ADR 0029, amendment): the new segment's
             # snapshot record is synced at its start, so
@@ -1014,7 +1489,7 @@ class TimeSeriesStore:
             # will hold: retention's deletion facts then trim a registry
             # whose marks already name the new hot tail, live and on replay.
             self._registry.roll(start)
-        if rolled and self._retention is not None and self._retain(self._retention):
+        if rolled and self._retention is not None and _retain(self._retention):
             # A TTL drop's closings are queued; a tenant that stopped writing
             # would keep a dead alert FIRING until its next write, and that
             # is exactly when TTL drops happen. So one more round, here.
@@ -1026,6 +1501,66 @@ class TimeSeriesStore:
             self._deliver_round()
 
     def _deliver_round(self) -> None:
+        def _record_round() -> list[Audited]:
+            """Take the `sent` first pending notifications as delivered and write the
+            round's Delivered, if it says anything; returns it as audited."""
+            done, self._pending = self._pending[:sent], self._pending[sent:]
+            # One sample can make several checks change state, so several
+            # transitions share an LSN. The position may only pass an LSN once all
+            # of them went out, or a restart would lose the ones that didn't.
+            owed_lsn = self._pending[0].lsn if self._pending else None
+            safe = [t.lsn for t in done if owed_lsn is None or t.lsn < owed_lsn]
+            moved = bool(safe) and safe[-1] > self._delivered
+            if moved:
+                self._delivered = safe[-1]
+            self._resend = [t for t in (*self._resend, *done) if t.lsn > self._delivered]
+            # Recorded even when the position can't move (a transition at the
+            # same LSN failed): those notifications did go out, and the log is
+            # where the facts live. A restart still notifies again from the
+            # position, so they may be recorded twice; at least once allows it.
+            if not (moved or deliveries):
+                return []
+            # Once per round, not per transition: a storm of 500 alerts costs
+            # one synced record (or a few, if it doesn't fit one), not 500.
+            recorded = self._log.append(Delivered(self._delivered, tuple(deliveries)))
+            for entry in recorded:
+                self._dispatch(entry)
+            return [Audited(entry.lsn, entry.event) for entry in recorded]
+
+        def _delivery_fact() -> DeliveryFailing | DeliveryRestored | None:
+            """The fact the round ends in (`failed`), if it moves delivery's problem;
+            None if not.
+
+            A two-state machine: a round that ends in a failure while no delivery
+            problem is open writes DeliveryFailing, one that ends without a
+            failure while it is open writes DeliveryRestored, a round with
+            nothing pending included. Only transitions are facts: every other
+            failed round is a DEBUG log line (_deliver_round), or a notifier down
+            for an hour would fill the WAL with the same fact. Options for when Restored is
+            written were the first round that delivers anything (but pending can
+            empty without a send: after a restart a later CheckRemoved may
+            supersede what was owed, and the problem would never close) or this.
+            Whether it is open is the Problems projection's, the one source,
+            which replay rebuilds from the facts like the rest of the store.
+            """
+            failing = self._problems.delivery_failing()
+            if failed is not None and not failing:
+                transition, error = failed
+                # A removed check's closing names no group (docs/adr/0026), as
+                # Delivery.group says it: None, not the empty Labels, a real group.
+                group = None if isinstance(transition, CheckRemoved) else transition.group
+                return DeliveryFailing(
+                    transition.check,
+                    transition.version,
+                    group,
+                    transition.lsn,
+                    ErrorValue.of(error),
+                    self._clock(),
+                )
+            if failed is None and failing:
+                return DeliveryRestored(self._clock())
+            return None
+
         # docs/adr/0006. Why at least once and not exactly once: exactly once would need the
         # notifier's side effect and our record of it to commit together,
         # which a webhook or a pager can't do. So delivery may repeat, never
@@ -1047,11 +1582,11 @@ class TimeSeriesStore:
             deliveries += [Delivery.of(transition, receipt, at) for receipt in receipts]
             sent += 1
         owed = len(self._pending) - sent
-        written = self._record_round(sent, deliveries) if sent else []
+        written = _record_round() if sent else []
         # Then the problem's transition, if the round made one: after the
         # round's Delivered, so a round that sent some and then failed reads
         # in the log as it happened.
-        fact = self._delivery_fact(failed)
+        fact = _delivery_fact()
         if failed is not None:
             # One WARNING, with the traceback, when delivery starts failing
             # (the round that writes DeliveryFailing); DEBUG for every round
@@ -1080,161 +1615,6 @@ class TimeSeriesStore:
             self._record(fact)
         if written or self._unaudited:
             self._audit(written)
-
-    def _delivery_fact(
-        self, failed: tuple[Notification, Exception] | None
-    ) -> DeliveryFailing | DeliveryRestored | None:
-        """The fact a round ends in, if it moves delivery's problem; None if not.
-
-        A two-state machine: a round that ends in a failure while no delivery
-        problem is open writes DeliveryFailing, one that ends without a
-        failure while it is open writes DeliveryRestored, a round with
-        nothing pending included. Only transitions are facts: every other
-        failed round is a DEBUG log line (_deliver_round), or a notifier down
-        for an hour would fill the WAL with the same fact. Options for when Restored is
-        written were the first round that delivers anything (but pending can
-        empty without a send: after a restart a later CheckRemoved may
-        supersede what was owed, and the problem would never close) or this.
-        Whether it is open is the Problems projection's, the one source,
-        which replay rebuilds from the facts like the rest of the store.
-        """
-        failing = self._problems.delivery_failing()
-        if failed is not None and not failing:
-            transition, error = failed
-            # A removed check's closing names no group (docs/adr/0026), as
-            # Delivery.group says it: None, not the empty Labels, a real group.
-            group = None if isinstance(transition, CheckRemoved) else transition.group
-            return DeliveryFailing(
-                transition.check,
-                transition.version,
-                group,
-                transition.lsn,
-                ErrorValue.of(error),
-                self._clock(),
-            )
-        if failed is None and failing:
-            return DeliveryRestored(self._clock())
-        return None
-
-    def _record_round(self, sent: int, deliveries: list[Delivery]) -> list[Audited]:
-        """Take the `sent` first pending notifications as delivered and write the
-        round's Delivered, if it says anything; returns it as audited."""
-        done, self._pending = self._pending[:sent], self._pending[sent:]
-        # One sample can make several checks change state, so several
-        # transitions share an LSN. The position may only pass an LSN once all
-        # of them went out, or a restart would lose the ones that didn't.
-        owed = self._pending[0].lsn if self._pending else None
-        safe = [t.lsn for t in done if owed is None or t.lsn < owed]
-        moved = bool(safe) and safe[-1] > self._delivered
-        if moved:
-            self._delivered = safe[-1]
-        self._resend = [t for t in (*self._resend, *done) if t.lsn > self._delivered]
-        # Recorded even when the position can't move (a transition at the
-        # same LSN failed): those notifications did go out, and the log is
-        # where the facts live. A restart still notifies again from the
-        # position, so they may be recorded twice; at least once allows it.
-        if not (moved or deliveries):
-            return []
-        # Once per round, not per transition: a storm of 500 alerts costs
-        # one synced record (or a few, if it doesn't fit one), not 500.
-        recorded = self._log.append(Delivered(self._delivered, tuple(deliveries)))
-        for entry in recorded:
-            self._dispatch(entry)
-        return [Audited(entry.lsn, entry.event) for entry in recorded]
-
-    def _bounds(self) -> tuple[int | None, int | None]:
-        """The sample times a batch accepts now: (oldest, newest), None for no bound.
-
-        Too old: retention would delete it at the next roll, and a check
-        would decide on data the store is about to forget. Too far in the
-        future: data time is what retention compares with the wall clock,
-        so one sample stamped 2030 would make its segment, and every older
-        one, look recent for years; and its series would then refuse every
-        honest sample until 2030 (the out-of-order guard). A margin (10 min
-        by default) leaves room for clocks that are a little off.
-        """
-        if self._retention is None:
-            return None, None
-        now = self._clock()
-        return now - self._retention.ttl_ms, now + self._retention.future_margin_ms
-
-    def _retain(self, retention: Retention) -> bool:
-        """One retention pass, after a roll (docs/adr/0029); True if it dropped series.
-
-        Retention compares data time (a segment's newest sample) with the
-        wall clock. Checks decide in data time only (docs/adr/0005); this is
-        an operational policy, not a decision, and it changes none: checks
-        hold their state, the snapshot holds what is owed, delivered and
-        open, and the catalog every series. Options were data time alone
-        (the newest sample seen as "now": one sample from a skewed clock
-        would delete a tenant's history) or wall time alone (this, with
-        ingestion bounds keeping data time near it).
-        """
-        now = self._clock()
-        cutoff = now - retention.ttl_ms
-        # Past the TTL, oldest first, stopping at the first one that isn't:
-        # only the oldest can go, or the log would have a gap. Never the
-        # newest closed one: it holds the history right before the active
-        # segment's snapshot, so a check that starts (a new config, a
-        # subscribe) always has a segment's worth of recent data to warm up
-        # from, however short the TTL, and a reader the latest whole segment.
-        # With the active one it is the hot tail, all a check warms up from
-        # (see subscribe): so a TTL never shortens a warm-up below it.
-        # A segment without samples (deliveries, configs) holds no data a
-        # TTL protects, so it goes with its neighbours.
-        for segment in self._log.segments()[:-2]:
-            newest = segment.newest_timestamp
-            if newest is not None and newest >= cutoff:
-                break
-            self._forget(segment, "ttl", now)
-        # The disk limit, off unless configured: over it, the oldest closed
-        # segment goes even within its TTL, the active one never (so the
-        # limit is a target, not a quota). Like Prometheus' retention.size,
-        # it wins over the TTL; like every deletion, each is a fact in the
-        # log (see _forget).
-        limit = retention.max_disk_bytes
-        while limit is not None and self._log.size() > limit:
-            *closed, _ = self._log.segments()
-            if not closed:
-                break
-            self._forget(closed[0], "max_disk_bytes", now)
-        # docs/adr/0030. Series nobody has written to within the TTL are
-        # dropped, in one record. The comparison is ADR 0029's: the series'
-        # newest sample time against the wall clock minus the TTL, as for
-        # a segment and for the registry's samples. Options for when were
-        # a timer or a check on every append (a thread the store has none
-        # of, or a scan of every series per batch) or here, at the roll, at
-        # the cadence of the rest of retention: a series may outlive its
-        # TTL by up to one segment's time, as a segment does.
-        #
-        # Why only here, never in recovery: this decision reads the wall
-        # clock, which a replay must not (it would drop what the original
-        # run didn't, and differ with every restart). Options were deciding
-        # again at the end of a replay (a store restarted after a pause
-        # would drop on start, and a snapshot restart and a full replay
-        # could disagree) or this: the decision is a fact in the log, the
-        # SeriesDropped record, and replay applies what it recorded, so the
-        # roll at the first batch after a start does what the replay did not
-        # (never the start itself: it ends with a delivery round and never
-        # rolls, ADR 0042).
-        #
-        # After the segment deletes, before eviction: a series' newest time
-        # is kept by the registry past its samples' eviction, so the order
-        # matters only in that the drop is recorded while the series is
-        # still known, and eviction then has one series fewer to look at.
-        stale = [sid for sid, t in self._registry.last_timestamps().items() if t < cutoff]
-        if stale:
-            self._drop(stale, DropReason.TTL, "")
-        # docs/adr/0030. Dropped series whose drop's segment went above
-        # leave the catalog. After the deletes, since those are what let a
-        # series leave, and after the drops, so one pass sees the most;
-        # a drop just written is in the active segment and stays until
-        # that one is deleted, a TTL or more later. The registry's counter
-        # goes in the new generation's header: it is the one count of IDs
-        # handed out that survives their series leaving.
-        self._log.compact_catalog(self._registry.next_id)
-        self._registry.evict_before(cutoff)
-        return bool(stale)
 
     def _forget(self, segment: Segment, reason: str, now: int) -> None:
         """Delete the oldest closed segment for retention: its RetentionForced first,
@@ -1266,20 +1646,6 @@ class TimeSeriesStore:
             self._dispatch(entry)
         self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
         self._delete_segment(segment.start)
-
-    def _delete_up_to(self, end: int) -> None:
-        """Delete the oldest closed segments that end at or before `end`: the start's
-        repair of RetentionForced facts whose delete a crash cut short. No second
-        fact: the one there already says it, and took the segment out of the
-        manifest."""
-        # One highest end is enough only because forced deletes are always
-        # of the oldest closed segment: every range a RetentionForced named
-        # lies before it, so whatever ends at or before it went (or was to
-        # go). Forced deletes in any other order would need each range.
-        for segment in self._log.segments()[:-1]:
-            if segment.end > end:
-                break
-            self._delete_segment(segment.start)
 
     def _delete_segment(self, start: int) -> None:
         """Delete the oldest closed segment; a compaction of it is cancelled with it."""
@@ -1690,6 +2056,15 @@ class TimeSeriesStore:
         A test tool: production checks come only from the repo's YAML config,
         and the decisions of a check added here alone are not in the audit.
         """
+
+        def _check_names() -> set[str]:
+            """Names of active and quarantined checks: a quarantined check's
+            transitions may still be on their way, so its name stays taken."""
+            quarantined = (q.projection for q in self._quarantined)
+            return {
+                c.name for c in (*self._checks, *quarantined) if isinstance(c, DecidingProjection)
+            }
+
         self._writable()
         # A check added here is not a config change: no ConfigApplied, its
         # warm-up decisions discarded, its live ones delivered from now on.
@@ -1704,7 +2079,7 @@ class TimeSeriesStore:
         # way that start's ConfigApplied announces what is FIRING (or
         # resolves what receivers were told and is no longer so): at least
         # once, never an alert left open.
-        if isinstance(projection, DecidingProjection) and projection.name in self._check_names():
+        if isinstance(projection, DecidingProjection) and projection.name in _check_names():
             raise ValueError(f"duplicate check name: {projection.name}")
         # Routed during warm-up too, as on replay: the same samples reach the
         # projection either way, so warm-up costs what replay would.
@@ -1790,6 +2165,28 @@ class TimeSeriesStore:
             self._check_ids.add(id(projection))
 
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
+        def _bystanders() -> list[Projection]:
+            """The projections a fact about the store itself goes to (a problem fact, a
+            SegmentCompacted): every one that is neither an Observer nor a check."""
+            # One list for both cases in _dispatch, so they can't drift apart.
+            # Checks are excluded by id as well, not only as Observers: every
+            # check is one today, but "never to a check" should not rest on that.
+            return [
+                p for p in self._projections if not is_observer(p) and id(p) not in self._check_ids
+            ]
+
+        def _touch(projection: Projection) -> None:
+            if id(projection) in self._check_ids:
+                self._touched[id(projection)] = projection  # type: ignore[assignment]
+
+        def _apply_to(projections: list[Projection]) -> None:
+            for projection in projections:
+                try:
+                    projection.apply(entry)
+                    _touch(projection)
+                except Exception as error:
+                    self._quarantine(projection, entry, error)
+
         # Facts written before this entry go first: projections see the log
         # in LSN order, live as on replay (see _record).
         self._flush(entry.lsn)
@@ -1832,7 +2229,7 @@ class TimeSeriesStore:
                         continue
                     try:
                         projection.apply(entry)
-                        self._touch(projection)
+                        _touch(projection)
                         if id(projection) in self._check_ids:
                             made = projection.decided()  # type: ignore[attr-defined]
                             identity = projection.identity  # type: ignore[attr-defined]
@@ -1851,13 +2248,13 @@ class TimeSeriesStore:
                     mismatched([self._ledger.recorded(entry)], self._checks, self._quarantine)
                     labels = self._registry.labels_of(entry.event.series_id)
                     self._made.append(self._ledger.fact(entry, labels))  # type: ignore[arg-type]
-                    self._apply_to(entry, self._bystanders())
+                    _apply_to(_bystanders())
             case SeriesDefined(series_id, labels):
                 route = []
                 for projection in tuple(self._projections):
                     try:
                         projection.apply(entry)
-                        self._touch(projection)
+                        _touch(projection)
                         if wants(projection, labels):
                             route.append(projection)
                     except Exception as error:
@@ -1876,7 +2273,7 @@ class TimeSeriesStore:
                 # series and went to that series' observers too). Sending it
                 # to all would undo routing: every check touched, so drained,
                 # after every round (docs/adr/0011).
-                self._apply_to(entry, [p for p in self._projections if not is_observer(p)])
+                _apply_to([p for p in self._projections if not is_observer(p)])
             case SeriesDropped(series_ids):
                 # The registry forgot them (it ran first), so no sample of
                 # them can come; their routes go too, or churn would grow
@@ -1889,7 +2286,7 @@ class TimeSeriesStore:
                 # its alert.
                 for series_id in series_ids:
                     del self._routes[series_id]
-                self._apply_to(entry, list(self._projections))
+                _apply_to(list(self._projections))
                 # Each dropped series' lifecycle ends here (docs/adr/0049):
                 # derived, as the drop's alert closings, never recorded.
                 self._made += closings(entry, self._checks, self._applied, gone)  # type: ignore[arg-type]
@@ -1899,7 +2296,7 @@ class TimeSeriesStore:
                 # one series per pair), and touching every check at every
                 # leader change would drain them all for nothing.
                 self._ha.apply(entry.event)
-                self._apply_to(entry, [p for p in self._projections if not is_observer(p)])
+                _apply_to([p for p in self._projections if not is_observer(p)])
             case CheckQuarantined() | DeliveryFailing() | DeliveryRestored():
                 # Live, every fact is written by _record, which applied it to
                 # Problems already, at its append: once is all. On replay, a
@@ -1919,7 +2316,7 @@ class TimeSeriesStore:
                 # drain, every check for nothing, and a check that read one
                 # could decide by the store's health, which replay of a log
                 # from a healthy store would not reproduce) or this.
-                self._apply_to(entry, self._bystanders())
+                _apply_to(_bystanders())
             case SegmentCompacted():
                 # A fact about the log's storage, not about series, alerts or
                 # the store's health. Options were every projection, as
@@ -1931,7 +2328,7 @@ class TimeSeriesStore:
                 # projection could not see it), or every projection that is
                 # not a check (this, as the problem facts above): the same
                 # set live and on replay, since both come here.
-                self._apply_to(entry, self._bystanders())
+                _apply_to(_bystanders())
             # No case for "none of these": the fourteen are every kind of
             # DomainEvent, the union every caller is typed against, and
             # every event comes from the log's decoders or the store's own
@@ -1944,307 +2341,7 @@ class TimeSeriesStore:
                 # per forced deletion), and facts an audit projection may want.
                 # A config closes the quarantine of an identity it drops.
                 self._problems.apply(entry)
-                self._apply_to(entry, list(self._projections))
-
-    def _bystanders(self) -> list[Projection]:
-        """The projections a fact about the store itself goes to (a problem fact, a
-        SegmentCompacted): every one that is neither an Observer nor a check."""
-        # One list for both cases in _dispatch, so they can't drift apart.
-        # Checks are excluded by id as well, not only as Observers: every
-        # check is one today, but "never to a check" should not rest on that.
-        return [p for p in self._projections if not is_observer(p) and id(p) not in self._check_ids]
-
-    def _apply_to(self, entry: Recorded[DomainEvent], projections: list[Projection]) -> None:
-        for projection in projections:
-            try:
-                projection.apply(entry)
-                self._touch(projection)
-            except Exception as error:
-                self._quarantine(projection, entry, error)
-
-    def _settle(self) -> list[AlertTransition]:
-        """On replay: drain the checks, keeping the decisions of applied identities only.
-
-        A check whose identity isn't applied is warming up (new in this
-        config, or present while a config without it was in force): its
-        decisions are about a past nobody was to be told of, as with subscribe.
-        """
-        kept = [t for t in self._drain_checks() if identity_of(t) in self._applied]
-        for decision in kept:
-            self._open.record(decision)
-        return kept
-
-    def _orphans(self, applied: frozenset[str]) -> set[str]:
-        """Identities outside `applied` with an alert known open: to be closed."""
-        return self._open.open_identities() - applied
-
-    def _apply_config(self, entry: Recorded[ConfigApplied]) -> list[Notification]:
-        """Dispatch a ConfigApplied and return what it decides at its LSN.
-
-        Decisions before it are drained first, under the identities applied
-        until now. Then, at its LSN: every identity that went, and every one
-        not in it with an alert known open, gets one CheckRemoved, closing
-        all its alerts; every alert (group) of an identity that came is
-        brought from what is known to have been decided for it (nothing,
-        for a new check: OK) to FIRING if a series of it is firing, OK
-        otherwise.
-
-        A PENDING series opens no alert (docs/adr/0028): receivers hear of
-        an alert when a series of it fires.
-        """
-        self._dispatch(entry)
-        kept = self._settle()
-        self._config = entry.event
-        previous, self._applied = self._applied, frozenset(entry.event.identities)
-        at = entry.lsn
-        changes: list[Notification] = []
-        # Closing: one per identity, always, whether anything is known to be
-        # open or not. It depends on the identity sets of consecutive
-        # ConfigApplied events alone, so the same log closes the same way
-        # whatever checks are configured today. Per series was the first
-        # take (docs/adr/0026 says why it was dropped): a removed check's
-        # series are known only from Delivered, and a FIRING that went out
-        # just before a crash may have none.
-        for identity in sorted((previous | self._orphans(self._applied)) - self._applied):
-            name, _, version = identity.rpartition("@")
-            changes.append(CheckRemoved(name, version, at))
-            self._open.close(identity, at)
-        # Announcing: from the check's state where its warm-up ended. Only a
-        # check that is here and not quarantined has a state to tell; an
-        # identity listed in the log whose check is gone announces nothing
-        # (its CheckRemoved, when it goes, closes whatever it had told).
-        checks = {c.identity: c for c in self._checks}
-        for identity in sorted(self._applied - previous):
-            if (check := checks.get(identity)) is None:
-                continue
-            # Every alert of the check, which has a series in each group it
-            # still decides for (a dropped series leaves its group only after
-            # closing the alert, SeriesCheck.apply, so none known open is
-            # left out).
-            for alert in check.alerts():
-                # Known from Delivered and earlier closings, its own decisions
-                # being warm-up: nothing for a new check, what a subscribed
-                # one told.
-                known = self._open.state(identity, alert.group)
-                if known is not alert.state:
-                    announced = AlertTransition(
-                        check.name,
-                        check.version,
-                        alert.group,
-                        known,
-                        alert.state,
-                        at,
-                        # The series' newest sample time: when the config met
-                        # the data, in data time like every other decision
-                        # (docs/adr/0005). The registry's newest time, not its
-                        # newest sample: after a restart from a snapshot (or
-                        # retention) samples may be gone, the time isn't.
-                        self._registry.last_timestamp(alert.series_id),
-                        alert.series_id,
-                        alert.labels,
-                        None,  # no sample decided this, the config did
-                        Cause.CONFIG,
-                    )
-                    changes.append(announced)
-                    self._open.record(announced)
-        return [*kept, *changes]
-
-    def _hold(self, snapshot: Snapshot | None, removed: set[str]) -> _Held | None:
-        """Take the checks the snapshot has a section for out of dispatch until it is
-        restored; None without a snapshot. `removed`: identities a
-        ConfigApplied after the snapshot left out, whose sections are not
-        restored."""
-        if snapshot is None:
-            return None
-        # Only a SeriesCheck has a codec (snapshot/restore). Options for
-        # other deciding projections were a codec method on the
-        # DecidingProjection protocol (every check, test doubles too, would
-        # need one) or this: one without a codec gets no section and warms
-        # up from the hot tail on every start (see subscribe), which is
-        # correct, only slower, and forgets what it saw before the hot tail.
-        #
-        # Nor a check quarantined before the snapshot. The store never writes a
-        # section for one (a quarantined check is out of _checks), so one
-        # there is not ours to trust; and held, it would sit out of dispatch
-        # when replay meets its L, so _obey could not take it out, and the
-        # restore would put it back to run. Not held, it warms up until L and
-        # is quarantined there like any other.
-        #
-        # Nor a check whose identity a ConfigApplied after the snapshot left
-        # out (docs/adr/0040, "The hot tail"): a config removed it at one start
-        # and brought it back at a later one, with no roll in between, so the
-        # section is of the object that ran before it went. CheckRemoved closed
-        # that identity; the one back is a new check and warms up from the hot
-        # tail, as any first-time add does (checks work on fresh data,
-        # docs/adr/0040, "The hot tail"). Options were keeping the section (its
-        # memory would reach back past the hot tail, across a time the check
-        # did not exist, and the same config history would decide differently
-        # with a roll in between or not), ignoring it when the identity was
-        # removed (this), or keying sections by incarnation (a counter per
-        # identity in every snapshot, a format change for the same answer). A
-        # check subscribed again with no ConfigApplied in between still gets
-        # its earlier section: subscribe writes nothing to the log to tell the
-        # two apart, it is a test tool, and at-least-once delivery covers the
-        # decision it may repeat.
-        before = {f.identity for f in self._facts if f.failed_lsn < snapshot.lsn}
-        held = [
-            c
-            for c in self._checks
-            if isinstance(c, SeriesCheck)
-            and c.identity in snapshot.checks
-            and c.identity not in before
-            and c.identity not in removed
-        ]
-        ids = {id(c) for c in held}
-        kept = _Held(
-            snapshot,
-            held,
-            list(self._projections),
-            list(self._checks),
-        )
-        self._projections = [p for p in self._projections if id(p) not in ids]
-        self._checks = [c for c in self._checks if id(c) not in ids]
-        self._check_ids -= ids
-        return kept
-
-    def _cross(self, starts: list[int], crossed: int, lsn: int | None) -> int:
-        """Replay is at `lsn` (None: past the last entry): seed or roll the registry
-        at every start in `starts[crossed:]` at or before it; returns how many
-        of `starts` are crossed now."""
-        while crossed < len(starts) and (lsn is None or lsn >= starts[crossed]):
-            at = starts[crossed]
-            if crossed:
-                self._registry.roll(at)
-            else:
-                first = self._log.first_snapshot()
-                assert first is not None  # a log with segments keeps snapshots
-                try:
-                    self._registry.restore_newest(first.newest_samples, at)
-                except UnknownSeries as error:
-                    # Damage in the snapshot, reported as `_restore` reports a
-                    # newest time of an undefined series, for the same reasons.
-                    raise MalformedState(
-                        f"segment {first.lsn}'s newest samples: {error}"
-                    ) from error
-            crossed += 1
-        return crossed
-
-    def _restore(self, held: _Held) -> tuple[int, list[Notification]]:
-        """Replay reached the snapshot: take its state; returns (delivered, decided)."""
-        snapshot = held.snapshot
-        # Decisions of checks warming up are about a past the snapshot already
-        # accounts for (owed in its pending, or delivered): drop them.
-        for check in self._checks:
-            check.drain()
-        self._salvaged, self._touched = [], {}
-        labels = self._registry.labels()
-        for check in held.checks:
-            # MalformedState if the section isn't what this check type writes;
-            # the composition root reports it as corruption (gregoreo/__init__),
-            # naming the segment whose snapshot it is: a snapshot's LSN is its
-            # segment's start. Options were the root naming it (it doesn't know
-            # which snapshot the store restored) or here, where it is known.
-            try:
-                check.restore(snapshot.checks[check.identity], labels)
-            except MalformedState as error:
-                raise MalformedState(
-                    f"segment {snapshot.lsn}'s section of {check.identity}: {error}"
-                ) from error
-        # Back in configured order, as if they had never sat out; whatever was
-        # quarantined meanwhile stays out. Routes are rebuilt the way
-        # SeriesDefined builds them, so the restored checks get their series'
-        # samples and every route keeps projection order.
-        alive = {id(p) for p in (*self._projections, *held.checks)}
-        self._projections = [p for p in held.projections if id(p) in alive]
-        self._checks = [c for c in held.all_checks if id(c) in alive]
-        self._check_ids = {id(c) for c in self._checks}
-        self._routes = {
-            series_id: tuple(p for p in self._projections if wants(p, series_labels))
-            for series_id, series_labels in labels.items()
-        }
-        try:
-            self._registry.restore_last_timestamps(snapshot.last_timestamps)
-        except UnknownSeries as error:
-            # A snapshot naming a series the log never defined is damage in
-            # the snapshot, like a check section that isn't its type's, so it
-            # is reported the same way: MalformedState, which the composition
-            # root turns into WALCorrupted. Options were the registry raising
-            # MalformedState itself (but UnknownSeries is right for a caller
-            # passing a bad id, and the registry doesn't know where the ids
-            # came from), the composition root catching UnknownSeries too
-            # (it would also catch a bug elsewhere and call it corruption),
-            # or translating here, the one place that knows the ids came
-            # from a snapshot (this).
-            raise MalformedState(f"segment {snapshot.lsn}'s last timestamps: {error}") from error
-        self._open.restore(snapshot.open_alerts)
-        # The snapshot is a durable record at its segment's start: with no event
-        # after it (retention may have deleted all before), it is the newest.
-        self._durable_lsn = max(self._durable_lsn, snapshot.lsn)
-        # The open problems: delivery's, so a restart while it fails writes no
-        # second DeliveryFailing, and the quarantines, of configured
-        # identities only, as on replay (_dispatch).
-        self._problems.restore(
-            entry
-            for entry in snapshot.problems
-            if not isinstance(entry.event, CheckQuarantined)
-            or entry.event.identity in self._configured
-        )
-        self._config = snapshot.config
-        self._applied = frozenset(snapshot.config.identities if snapshot.config else ())
-        # Only decisions of identities applied at L stay owed, as on replay,
-        # which keeps nothing else (_settle): a check added at runtime with
-        # subscribe owes nothing across a restart on either path. A check
-        # configured no more is closed by the ConfigApplied of this start,
-        # whose CheckRemoved then supersedes what it owed (see __init__).
-        #
-        # Nor the decisions of a check quarantined before the snapshot, from
-        # its L on: replay quarantined it there (it raised warming up, or its
-        # fact says so), and a full replay drops what it decided from L, as
-        # a live quarantine does. A snapshot can still hold some: one
-        # written while the check ran, before a restart quarantined it
-        # earlier than live (an L' below the fact's L, see recover). Options
-        # were trusting the snapshot (a restart from a snapshot owing what a
-        # replay of the whole log doesn't) or this.
-        stopped = {
-            q.projection.identity: q.lsn
-            for q in self._quarantined
-            if isinstance(q.projection, DecidingProjection)
-        }
-        return snapshot.delivered, [
-            n
-            for n in snapshot.pending
-            if isinstance(n, CheckRemoved)
-            or (identity_of(n) in self._applied and n.lsn < stopped.get(identity_of(n), n.lsn + 1))
-        ]
-
-    def _snapshot(self, lsn: int) -> Snapshot:
-        """The state now, for a segment starting at `lsn` (see EventLog.roll)."""
-        # Pending notifications are in it, so a notifier that is down never
-        # keeps old segments alive (docs/adr/0027). OpenAlerts goes in as it
-        # is: OK markers included, since a marker is what keeps an older
-        # Delivered replayed after the snapshot from reopening an alert;
-        # entries a closing covers it no longer holds (see OpenAlerts).
-        return Snapshot(
-            lsn,
-            {c.identity: c.snapshot() for c in self._checks if isinstance(c, SeriesCheck)},
-            (*self._resend, *self._pending),
-            self._delivered,
-            self._open.snapshot(),
-            self._registry.last_timestamps(),
-            self._config,
-            # Both, always: their defaults mean HA off and no leaders, so a
-            # snapshot without them would say so silently (docs/adr/0034).
-            ha_config=self._ha.config,
-            ha_leaders=self._ha.table(),
-            problems=self._problems.state(),
-            # A start that replays from here holds each series' newest from
-            # these (SeriesRegistry.restore_newest), as live holds it.
-            newest_samples=self._registry.newest_samples(),
-        )
-
-    def _touch(self, projection: Projection) -> None:
-        if id(projection) in self._check_ids:
-            self._touched[id(projection)] = projection  # type: ignore[assignment]
+                _apply_to(list(self._projections))
 
     def _quarantine(
         self,
@@ -2319,95 +2416,9 @@ class TimeSeriesStore:
                 logger.exception("could not drain quarantined check %s", name)
         self._quarantined.append(Quarantine(projection, lsn, failure, cause))
 
-    def _prepass(
-        self, snapshot: Snapshot | None, entries: Iterable[Recorded[DomainEvent]]
-    ) -> tuple[list[CheckQuarantined], set[str], set[str], dict[str, int]]:
-        """Before replay: the quarantine facts in force, of configured identities,
-        by failed LSN; the identities not configured that one names; the
-        identities the snapshot has a section for that a ConfigApplied after
-        it leaves out (see _hold); and per configured identity the LSN of the
-        last ConfigApplied that leaves it out (see deciding.compared).
-
-        In force: in the snapshot's problems or the retained records, and not
-        followed by a ConfigApplied that leaves its identity out. That one
-        ended the quarantine (the check went), and the identity coming back
-        later is a new check. Of an identity's facts in force the first is
-        kept that failed earliest, as the Problems projection keeps it (a
-        second is written only for a replay that quarantined the check
-        before the first's L, see recover). So what replay obeys is what
-        Problems holds in force at the end of it, for the same log.
-        """
-        in_force: dict[str, Recorded[CheckQuarantined]] = {}
-        removed: set[str] = set()
-        left_out: dict[str, int] = {}
-
-        def meet(fact: Recorded[CheckQuarantined]) -> None:
-            known = in_force.get(fact.event.identity)
-            if known is None or fact.event.failed_lsn < known.event.failed_lsn:
-                in_force[fact.event.identity] = fact
-
-        if snapshot is not None:
-            for opening in snapshot.problems:
-                if isinstance(opening.event, CheckQuarantined):
-                    meet(opening)  # type: ignore[arg-type]
-        for entry in entries:
-            match entry.event:
-                case CheckQuarantined():
-                    meet(entry)  # type: ignore[arg-type]
-                case ConfigApplied(identities=identities):
-                    # A snapshot's fact may come after a record before it.
-                    kept = set(identities)
-                    left_out |= dict.fromkeys(self._configured - kept, entry.lsn)
-                    if snapshot is not None and entry.lsn > snapshot.lsn:
-                        removed |= snapshot.checks.keys() - kept
-                    in_force = {
-                        identity: fact
-                        for identity, fact in in_force.items()
-                        if identity in kept or fact.lsn > entry.lsn
-                    }
-        # By failed LSN, then by the fact's own LSN: checks that raised on one
-        # L were quarantined live in the order they raised, and their facts
-        # written in that order, so replay takes them out in it too and
-        # `quarantined` lists them as the live store did. Options were the
-        # order they were met in (a snapshot's problems are met first, then
-        # the records before it again, where an older fact of a check, closed
-        # by a ConfigApplied since, moves the check behind another: a restart
-        # listed two checks of one L the other way round, which
-        # LiveAndRecovered found) or this.
-        facts = [
-            fact.event
-            for fact in sorted(in_force.values(), key=lambda f: (f.event.failed_lsn, f.lsn))
-            if fact.event.identity in self._configured
-        ]
-        return facts, set(in_force) - self._configured, removed, left_out
-
-    def _obey(self, upto: int | None) -> None:
-        """On replay: quarantine each check whose fact's failed LSN is at or before
-        `upto` (every one left, for None), before it applies anything there (see
-        _prepass)."""
-        while self._facts and (upto is None or self._facts[0].failed_lsn <= upto):
-            fact = self._facts.pop(0)
-            check = next((c for c in self._checks if c.identity == fact.identity), None)
-            # None: replay quarantined it already, earlier than its fact says
-            # (it raised at L' before L this time). It stays out from L';
-            # recovery writes the fact for L' (see recover).
-            if check is not None:
-                logger.error(
-                    "check %s quarantined at LSN %d, as its fact says",
-                    fact.identity,
-                    fact.failed_lsn,
-                )
-                self._take_out(check, fact.failed_lsn, fact.error, fact.cause)
-
     def _writable(self) -> None:
         if self._read_only:
             raise RuntimeError("a read-only store takes no writes")
-
-    def _check_names(self) -> set[str]:
-        """Names of active and quarantined checks: a quarantined check's
-        transitions may still be on their way, so its name stays taken."""
-        quarantined = (q.projection for q in self._quarantined)
-        return {c.name for c in (*self._checks, *quarantined) if isinstance(c, DecidingProjection)}
 
     def _drain_checks(self) -> list[AlertTransition]:
         salvaged, self._salvaged = self._salvaged, []
@@ -2433,10 +2444,6 @@ class _Held:
     checks: list[SeriesCheck]
     projections: list[Projection]
     all_checks: list[DecidingProjection]
-
-
-def _ignore(lsn: int) -> None:
-    """on_durable's default: nobody is told."""
 
 
 def _cause(

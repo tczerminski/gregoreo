@@ -170,10 +170,16 @@ allow-list.
   the outer truly accumulates; a value the outer rebinds after the
   closure is defined (a loop variable, a later assignment) is passed, with
   a comment.
-- **The cost: one function object per call of the outer**, about 55 ns
-  in CPython. Where the outer runs once per sample, that is paid at sample
-  rate: `Deciding.decide`'s two closures, `HABatch.decide`'s `_current`
-  when HA is on, and `CanonicalOrder.place`'s `_check_order`, defined in
-  the decision case only, so a sample pays nothing for it. Under 0.5% of
-  a sample's cost; ADR 0022 makes the Python reference readable first and
-  leaves speed to Rust, which this rule does not bind (ADR 0065).
+- **The cost: one function object per call of the outer.** Where the
+  outer runs once per sample, that is paid at sample rate:
+  `Deciding.decide`'s two closures, `HABatch.decide`'s `_current`
+  when HA is on, and `TimeSeriesStore._dispatch`'s three (`_bystanders`,
+  `_touch`, `_apply_to`), once per event dispatched. Where only a rare
+  branch calls them they are defined in it, so an in-order sample pays
+  nothing: `CanonicalOrder.place`'s `_check_order` in the decision case,
+  `RecordBatch.record`'s `_is_duplicate` for a sample not after its
+  series' last. Measured in CPython: about 55 ns a closure, and
+  `Deciding.decide`'s under 0.5% of a sample's cost; the others are not
+  measured on their own. ADR 0022 makes the Python reference readable
+  first and leaves speed to Rust, which this rule does not bind
+  (ADR 0065).
