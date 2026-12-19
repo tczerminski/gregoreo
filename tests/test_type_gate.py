@@ -125,8 +125,17 @@ def test_no_type_check_is_switched_off_unlisted() -> None:
 # test run by construction, and says why. A `case _` after exhaustive cases is not one:
 # mypy's exhaustive-match proves the cases, so the arm goes.
 PRAGMAS = [
+    "gregoreo/facts/domain/checks/check.py: ):  # pragma: no branch (the four variants are every state)",
+    "gregoreo/facts/domain/checks/check.py: ):  # pragma: no branch (the six edges are every edge)",
+    "gregoreo/facts/domain/checks/check.py: case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)",
+    "gregoreo/facts/domain/checks/check.py: case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)",
+    "gregoreo/facts/domain/checks/check.py: case SeriesState.Resolving():  # pragma: no branch (the four variants are every state)",
+    "gregoreo/facts/domain/checks/series_state.py: ):  # pragma: no branch (the four variants are every state)",
+    "gregoreo/facts/domain/checks/series_state.py: case SeriesPhase.RESOLVING:  # pragma: no branch (the three phases are every phase)",
+    "gregoreo/facts/domain/ha.py: case ():  # pragma: no branch (None, a pair and the empty pair are every undo)",
     "gregoreo/facts/domain/ha.py: case HAConfigApplied(config):  # pragma: no branch (the two events are every case)",
     "gregoreo/facts/infrastructure/audit_codec.py: case DeliveryRestoredEntry():  # pragma: no branch (the fourteen kinds are every entry)",
+    "gregoreo/facts/infrastructure/audit_scanner.py: ):  # pragma: no branch (the three decision kinds are every decision)",
     "gregoreo/facts/infrastructure/column_codec.py: if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)",
     "gregoreo/facts/infrastructure/tenant_log.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
