@@ -74,19 +74,18 @@ def classify(
     for tree in trees.values():
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
-                for base in node.bases:
-                    if isinstance(base, ast.Subscript):
-                        base = base.value
-                    if isinstance(base, ast.Attribute | ast.Name):
+                for written in node.bases:
+                    named = written.value if isinstance(written, ast.Subscript) else written
+                    if isinstance(named, ast.Attribute | ast.Name):
                         based_on.setdefault(node.name, set()).add(
-                            base.attr if isinstance(base, ast.Attribute) else base.id
+                            named.attr if isinstance(named, ast.Attribute) else named.id
                         )
                 for c in {c.name for c in node.body if isinstance(c, _FUNCTIONS)}:
                     defined_in.setdefault(c, []).append(node.name)
     derived: dict[str, set[str]] = {}
-    for name, bases_of in based_on.items():
-        for base in bases_of:
-            derived.setdefault(base, set()).add(name)
+    for subclass, bases_of in based_on.items():
+        for named_base in bases_of:
+            derived.setdefault(named_base, set()).add(subclass)
 
     def family(owner: str) -> set[str]:
         """`owner`, its ancestors and its descendants, by simple name."""
@@ -94,9 +93,9 @@ def classify(
         for links in (based_on, derived):
             todo = list(links.get(owner, ()))
             while todo:
-                if (name := todo.pop()) not in found:
-                    found.add(name)
-                    todo += links.get(name, ())
+                if (linked := todo.pop()) not in found:
+                    found.add(linked)
+                    todo += links.get(linked, ())
         return found
 
     def an_override(owner: str, method: str) -> bool:
