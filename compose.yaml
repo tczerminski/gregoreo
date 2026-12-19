@@ -53,12 +53,21 @@ x-dev: &dev
   # unreadable file gets through the same mount while the copy lacks it.
   # The listings compare names and types, not contents: a file edited while
   # the copy is made may be copied half old, half new.
+  # First a guard: the copy starts by clearing /work, so a writable bind
+  # mount at or under it (`-v ./gregoreo:/work/gregoreo`) would have its host
+  # files deleted, as happened once. The run is refused, naming the mount,
+  # before anything is cleared. It reads the kernel's mount table (field 5 is
+  # the mount point, proc(5)) rather than findmnt, which the slim image may
+  # lack. tests/test_compose_guard.py runs it on mount tables of its own.
   entrypoint:
     - bash
     - -euo
     - pipefail
     - -c
     - |
+      if awk '$$5 ~ "^/work(/|$$)" { print "refused: " $$5 " is mounted at or under /work, which this entrypoint clears; mount it elsewhere (the worktree is /src)"; found = 1 } END { exit !found }' /proc/self/mountinfo >&2; then
+        exit 1
+      fi
       rm -rf /work/* /work/.[!.]*
       cd /src
       find . \( -name .venv -o -name .git -o -name .worktrees -o -name .superpowers -o -name .hypothesis -o -name .pytest_cache -o -name .ruff_cache -o -name .coverage -o -name __pycache__ -o -path ./bench/.tools -o -path ./bench/results \) -prune -o -printf '%y %p\0' | sort -z > /tmp/source.list

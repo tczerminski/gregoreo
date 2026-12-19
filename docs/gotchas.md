@@ -362,6 +362,23 @@ test here, and to the Rust port, which is tested against this version.
   copied half old, half new.
 - **Where:** the entrypoint in `compose.yaml`.
 
+### Never bind-mount into /work: the entrypoint clears it
+
+- **What happens:** a run with an extra mount at or under `/work` (`docker
+  compose run -v ./gregoreo:/work/gregoreo dev ...`) is refused before its
+  command: `refused: /work/gregoreo is mounted at or under /work, which this
+  entrypoint clears`, exit 1.
+- **Why:** the entrypoint starts by clearing `/work` (`rm -rf /work/*`) and
+  then copies the worktree there. Through a writable bind mount the clearing
+  deletes the host's files; once it deleted a worktree's `gregoreo/` until it
+  was restored from git. The worktree is already in the container, read-only,
+  at `/src`, and every run gets a fresh copy of it, so a change on the host
+  needs no mount: run again.
+- **How it is checked:** the entrypoint reads the kernel's mount table
+  (`/proc/self/mountinfo`) before the clearing; `tests/test_compose_guard.py`
+  runs that guard on mount tables of its own.
+- **Where:** the entrypoint in `compose.yaml`.
+
 ### A seam can hide a call that skips the poison check
 
 - **What happened:** the poison tests failed `FileOps.fsync`, the seam, and
