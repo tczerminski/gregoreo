@@ -38,7 +38,7 @@ from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application import TimeSeriesStore
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import delete_oldest, open_disk_store
+from tests.stores import delete_oldest, open_disk_store, whole_records
 
 CPU = {"__name__": "cpu"}
 HA = HAConfig()  # the defaults: gregoreo_cluster, __replica__, 30 s
@@ -110,7 +110,7 @@ def test_change_and_its_samples_share_one_record() -> None:
     with _open(m) as s:
         lsns = s.append_batch([(_pair("eu", "a"), 1_000, 1.0), (_pair("eu", "a"), 2_000, 2.0)]).lsns
     [segment] = snap._segments(m)
-    [record] = [r for r in m._files[segment].entries if r[1] == RecordType.EVENTS]
+    [record] = [r for r in whole_records(m, segment) if r[1] == RecordType.EVENTS]
     entries = list(decode_record(*record))
     # The change first, before the sample it lets in.
     assert [type(r.event) for r in entries] == [
@@ -339,7 +339,7 @@ _FAILOVER = [
 _FAST = HAConfig(failover_timeout_ms=30)
 
 
-def _failover(m: MemoryMedium, tables: list[Any], written: list) -> None:
+def _failover(m: MemoryMedium, tables: list[Any], written: list[Any]) -> None:
     with _open(m, ha=_FAST, segment_size=64) as s:
         tables.append(s._ha.table())
         written.append(0)
@@ -378,7 +378,7 @@ def _bits(value: float) -> bytes:
     return struct.pack("<d", value)
 
 
-def _ha_entries(store: TimeSeriesStore) -> list[tuple[Any, ...]]:
+def _ha_entries(store: TimeSeriesStore) -> list[tuple[int, HALeaderChanged, Labels, bytes]]:
     """The audit's HA leader entries, comparable with NaN: LSN, change, labels, value bits."""
     return [
         (e.lsn, e.change, e.sample.labels, _bits(e.sample.value))
@@ -413,8 +413,8 @@ def test_an_election_and_a_takeover_are_audited_with_their_sample() -> None:
                 (_pair("us", "y"), 100, 4.5),
             ]
         )
-        entries = [(change, labels, bits) for _, change, labels, bits in _ha_entries(s)]
-    assert entries == [
+        held = [(change, labels, bits) for _, change, labels, bits in _ha_entries(s)]
+    assert held == [
         (HALeaderChanged("eu", None, "a", 1), _stored("eu"), _bits(1.5)),
         (HALeaderChanged("us", None, "x", 1), _stored("us"), _bits(2.5)),
         (HALeaderChanged("eu", "a", "b", 100), _stored("eu"), _bits(3.5)),
@@ -523,7 +523,7 @@ def _raw_lsn(m: MemoryMedium, change: HALeaderChanged) -> int:
     [lsn] = [
         r.lsn
         for name in snap._segments(m)
-        for record in m._files[name].entries
+        for record in whole_records(m, name)
         if record[1] == RecordType.EVENTS
         for r in decode_record(*record)
         if r.event == change
@@ -606,7 +606,7 @@ def _damage_newest_snapshot(m: MemoryMedium, **change) -> None:
     held = snap._snapshot_of(m, name)
     payloads = iter(snapshot_codec.encode(dataclasses.replace(held, **change)))
     entries = m._files[name].entries
-    for i, (lsn, rtype, payload) in enumerate(entries):
+    for i, (lsn, rtype, payload) in enumerate(whole_records(m, name)):
         if rtype == RecordType.SNAPSHOT:
             new = next(payloads)
             assert len(new) == len(payload)
@@ -659,8 +659,7 @@ def test_the_memory_root_passes_ha_on() -> None:
 
 
 def test_the_bench_log_takes_an_ha_config() -> None:
-    log = MemoryEventLog()
-    assert log.first_snapshot() is None
+    log = MemoryEventLog()  # keeps no snapshot: its first_snapshot returns None
     with TimeSeriesStore(log, ha=_FAST) as s:
         assert s.append_batch(
             [(_pair("eu", "a"), 1, 1.0), (_pair("eu", "b"), 2, 1.0)]

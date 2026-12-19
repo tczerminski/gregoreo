@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -88,10 +89,10 @@ def _run(argv: list[str]) -> int | None:
     both are, so a missing check fails the test instead of hanging it.
     """
     settled = threading.Event()
-    handlers: dict[int, object] = {}
+    handlers: dict[int, Callable[[int, object], object]] = {}
     result: list[int] = []
 
-    def keep(number, handler) -> None:
+    def keep(number: int, handler: Callable[[int, object], object]) -> None:
         handlers[number] = handler
         if len(handlers) == 2:
             settled.set()
@@ -238,20 +239,16 @@ _FROM_IMPORTS = {("sys", "platform"), ("os", "uname"), ("os", "name")}
 _PROBED_MODULES = {"fcntl", "os", "sys"}
 
 
-def _qualified(node: ast.AST) -> str:
-    return f"{node.value.id}.{node.attr}"
-
-
-def _platform_reads(tree: ast.AST) -> list[tuple[ast.AST, str]]:
+def _platform_reads(tree: ast.AST) -> list[tuple[ast.expr | ast.stmt, str]]:
     """Every node of `tree` that reads the platform, with what it reads."""
-    found = []
+    found: list[tuple[ast.expr | ast.stmt, str]] = []
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
             and isinstance(node.value, ast.Name)
             and (node.value.id, node.attr) in _ATTRIBUTES
         ):
-            found.append((node, _qualified(node)))
+            found.append((node, f"{node.value.id}.{node.attr}"))
         elif isinstance(node, ast.Import):
             found += [(node, "import platform") for a in node.names if a.name == "platform"]
         elif isinstance(node, ast.ImportFrom):
