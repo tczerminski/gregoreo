@@ -45,10 +45,11 @@ def classify(
             for child in ast.iter_child_nodes(node):
                 parents[child] = node
 
-    def chain(node: ast.AST) -> tuple[list[ast.AST], bool]:
+    def chain(node: ast.AST) -> tuple[list[ast.FunctionDef | ast.AsyncFunctionDef], bool]:
         """The functions whose bodies hold `node`, outermost first, and
         whether it lies in a loose part of a function."""
-        functions, loose, child = [], False, node
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+        loose, child = False, node
         while child in parents:
             parent = parents[child]
             if any(child is part for part in _loose_children(parent)):
@@ -165,11 +166,13 @@ def classify(
             if classes_of[node.name] > 1:
                 why["defined in two classes"] += 1
                 continue
-            if method and hooked(parent.name, node.name):
+            if isinstance(parent, ast.ClassDef) and hooked(parent.name, node.name):
                 why["overridden by a test class"] += 1
                 continue
             depth = len(chain(node)[0])
-            outers = set()
+            # A reason no fold applies (another module, a loose part, the
+            # module or class level), or a function that calls it.
+            outers: set[str | ast.FunctionDef | ast.AsyncFunctionDef] = set()
             for ref_path, ref in references.get(node.name, []):
                 if not reaches(ref_path, ref, path, method):
                     continue
@@ -184,15 +187,16 @@ def classify(
                     outers.add("module or class level")
                 else:
                     outers.add(functions[depth])
+            reasons = sorted(o for o in outers if isinstance(o, str))
+            callers = [o for o in outers if not isinstance(o, str)]
             if not outers:
                 why["no caller"] += 1
                 unused.append(f"{where} (no caller)")
-            elif len(outers) == 1 and not isinstance(next(iter(outers)), str):
+            elif reasons:
+                why[reasons[0]] += 1
+            elif len(callers) == 1:
                 why["one caller"] += 1
-                one.append(f"{where} (only caller: {qualname(next(iter(outers)))})")
-            elif any(isinstance(o, str) for o in outers):
-                for reason in sorted(o for o in outers if isinstance(o, str))[:1]:
-                    why[reason] += 1
+                one.append(f"{where} (only caller: {qualname(callers[0])})")
             else:
                 why["two callers"] += 1
     return why, sorted(one), sorted(unused)
@@ -412,7 +416,7 @@ _WRITE_PATH = {
 }
 
 
-def _closures(function: ast.FunctionDef) -> tuple[int, int]:
+def _closures(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, int]:
     def built(node: ast.AST) -> int:
         if isinstance(node, ast.If | ast.Match | ast.ExceptHandler):
             return 0
