@@ -440,3 +440,16 @@ def test_the_largest_position_is_a_position(tmp_path):
     journal = Journal(path)
     assert journal.last_position() == (MAX_POSITION - 1, 0)
     journal.close()
+
+
+def test_a_refused_open_closes_its_file(tmp_path):
+    from tests.test_deliver_main import open_files
+
+    path = tmp_path / "journal"
+    path.write_bytes(b"{}\n")
+    with pytest.raises(Journal.Refused) as refused:
+        Journal(path)
+    # `refused` keeps the traceback, and with it __init__'s frame, its `self`
+    # and that object's file: only an explicit close lets the fd go here.
+    assert refused.value.__traceback__ is not None
+    assert open_files(path) == []
