@@ -1,11 +1,11 @@
 /* The shard explorer, a status board: dark, dense, monospace; colour carries
-   state, and every state also carries an icon and a word (application/svg_parts.py
-   has the palette and its contrast ratios). No inline styles anywhere: the
-   page's CSP allows this file only.
+   state, and every state also carries an icon and a word
+   (gregoreo/query/application/svg_parts.py has the palette and its contrast
+   ratios). No inline styles anywhere: the page's CSP allows this file only.
 
-   The palette is application/svg_parts.py's, token for token: `--link` is
-   LINK there, with the same value, and tests/test_palette.py holds the two
-   equal. Its values are derived in OKLCH, not picked (svg_parts.py shows
+   The palette is gregoreo/query/application/svg_parts.py's, token for
+   token: `--link` is LINK there, with the same value, and
+   tests/test_palette.py holds the two equal. Its values are derived in OKLCH, not picked (svg_parts.py shows
    each token's lightness, chroma and hue; docs/adr/0061). A state is
    filled where it is settled (ok, firing, quarantined), hatched where it
    is on its way (pending, resolving: the hatch in its destination's hue),
@@ -255,6 +255,12 @@ a.act, .card a { white-space: nowrap; }
   border-bottom: 1px solid var(--grid);
 }
 .rows .row .name { overflow-wrap: anywhere; }
+/* A check's quarantined marker follows its name with no space between
+   them (the open alert's name cell, the alert page's crumb to its check):
+   flush, the name's last letter touched the marker. 8 px, the crumbs' own
+   gap, keeps the two apart; a marker wrapped to the next line keeps it as
+   an indent. */
+.rows.alerts .name .badge, .crumbs a + .badge { margin-left: 8px; }
 .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
 .rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: 1 / -1; }
 .rows .row .history svg { margin: 0; }
@@ -303,8 +309,8 @@ svg.chart:not([data-active]) .readout { display: none; }
 /* A finger dragged across the chart reads its line (static/chart.js); up
    and down it still scrolls the page. */
 svg.chart { touch-action: pan-y; }
-/* A chart's or a strip's plot is stretched across its box (application/svg_parts.py,
-   "A picture at the page's size"); its lines keep the width they say
+/* A chart's or a strip's plot is stretched across its box
+   (gregoreo/query/application/svg_parts.py, "A picture at the page's size"); its lines keep the width they say
    instead of widening with the stretch. */
 svg.chart svg *, svg.strip svg * { vector-effect: non-scaling-stroke; }
 figure.marble { margin: 8px 0; }
@@ -429,8 +435,8 @@ button {
      character a line. The room comes from the cells that can give it: the
      value shrinks to 8em, and the since, at least 8em, takes its one-line
      width only where the row has it, else its time and its duration wrap
-     (white-space normal below). The cost: on a two-column 1440 px screen a
-     long duration reads on two or three lines, not one; a name, the row's
+     (white-space normal below). The cost: where the row is too narrow for
+     the since's one line, a long duration reads on two or three lines, not one; a name, the row's
      subject, stays readable instead. */
   .rows.alerts, .rows.series, .rows.episodes { display: grid; column-gap: 12px; }
   /* The since takes its one-line width where the row has it: the open

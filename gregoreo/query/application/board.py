@@ -137,7 +137,7 @@ def board_model(
     answer, its fact (for its wall time) and where that fact is, the page
     and its place in its audit write (`_fact_place`, where its banner
     links), the notifications owed, the checks' rows, and `newest`, the
-    newest sample time the log holds (where an open alert's FIRING ends;
+    newest sample time the log holds (where an open alert's firing ends;
     None: not said)."""
     answer = shard(view)
     alerts = board_alerts(view, answer, definition)

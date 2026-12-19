@@ -403,7 +403,7 @@ def chart_window(evidence: JSON, newest_ms: int | None) -> tuple[int, int]:
     `newest_ms` None (a log that holds no sample yet): the facts alone.
     """
     opened = evidence["opened"]
-    # An opening is a FIRING, decided by a sample or announced by a config,
+    # An opening is a firing, decided by a sample or announced by a config,
     # both in data time: a drop only ever closes.
     data_times = [opened["at"]]
     inputs = []

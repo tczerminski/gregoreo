@@ -64,7 +64,7 @@ from gregoreo.query.application.page_parts import (
     time_html,
 )
 from gregoreo.query.application.row_strips import reach, row_strip
-from gregoreo.query.application.strips import groups, history_spans
+from gregoreo.query.application.strips import groups
 from gregoreo.query.application.svg import esc
 
 ROW_STRIP = 240
@@ -147,7 +147,9 @@ def _series(check: JSON) -> list[tuple[JSON, list[JSON]]]:
 
 def _series_rows(check: JSON, newest: int, number: int, href: str) -> str:
     """A row per series the check fired for, page `number` of them: its
-    state (its strip's last segment) and for how long (its age: from its
+    own state (firing while it has an open episode, else ok; a quarantined
+    or dead check says so on the check axis, its h1, while its strip's
+    overlay ends the row's strip) and for how long (its age: from its
     last edge to `newest`, in data time), whether it flaps, and its history
     strip, on the axis every row shares (from the check's first fact to the
     answer's LSN). Only the page's rows are drawn: a strip each."""
@@ -155,8 +157,7 @@ def _series_rows(check: JSON, newest: int, number: int, href: str) -> str:
     axis = (reach(check)[0], check["lsn"] + 1)
     every = _series(check)
     for group, episodes in every[(number - 1) * PAGE_ROWS : number * PAGE_ROWS]:
-        spans, _, _ = history_spans(check, episodes)
-        state = spans[-1].kind
+        state = "firing" if any(e["closed"] is None for e in episodes) else "ok"
         key = episodes[0]["group_key"]
         rows.append(
             f'<li class="row" data-group="{esc(key)}" data-state="{esc(state)}"'
@@ -294,8 +295,8 @@ def check_page(
     """A check: its state, its series, its episodes, its definitions and its own
     facts, newest first (each with its id, `f-<lsn>-<index>`: `fact_id`,
     which the status page's quarantine banner links to). `newest`: the newest sample time the log
-    holds, where the series' ages and open episodes' FIRING end (left out:
-    the check's own last data-time edge, and no FIRING for an open one).
+    holds, where the series' ages and open episodes' firing end (left out:
+    the check's own last data-time edge, and no firing for an open one).
     `owed`: (group key, opening LSN) of its episodes with a decision owed (the
     view's `owed_episodes`), each marked not sent. `pages`: the page shown
     of each list that grows with history, by its parameter (`series_page`,
