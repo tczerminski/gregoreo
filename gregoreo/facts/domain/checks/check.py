@@ -215,7 +215,7 @@ class Check:
                     return None
                 case Duration(ms):
                     return {"ms": ms}
-                case Samples(n):
+                case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)
                     return {"samples": n}
 
         definition: Check.Definition = {
@@ -328,7 +328,7 @@ class Check:
                     match before:
                         case SeriesState.Pending() | SeriesState.Resolving():
                             return Window(*self._continued(before, now))
-                        case SeriesState.OK() | SeriesState.Firing():
+                        case SeriesState.OK() | SeriesState.Firing():  # pragma: no branch (closed)
                             return Window(now, 1)
                 # DROPPED is no sample's edge (`edge` asks the table for a
                 # sample's); it shares this arm so the match is exhaustive
@@ -338,7 +338,7 @@ class Check:
                     | PhaseEdge.RESOLVING_ENTERED
                     | PhaseEdge.WINDOW_RESTARTED
                     | PhaseEdge.DROPPED
-                ):
+                ):  # pragma: no branch (the six edges are every edge)
                     return SeriesState.window_of(after)
 
         return SeriesPhaseChanged(
@@ -640,7 +640,7 @@ class Check:
                     self.resolve_debounce,
                     then=SeriesState.OK,
                 )
-            case SeriesState.Resolving():
+            case SeriesState.Resolving():  # pragma: no branch (the four variants are every state)
                 if above:
                     return SeriesState.Firing(now)
                 since, count = self._continued(current, now)
@@ -677,7 +677,7 @@ class Check:
                     return True
                 case Duration(ms):
                     return now - since >= ms
-                case Samples(n):
+                case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)
                     return count >= n
 
         if _held():

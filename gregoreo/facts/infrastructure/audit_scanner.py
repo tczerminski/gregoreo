@@ -127,7 +127,9 @@ class AuditScanner:
                     return isinstance(fact, ConfigEntry)
                 case TransitionEntry(cause=Cause.SAMPLE) | PhaseEntry(cause=Cause.SAMPLE):
                     return fact is None
-                case TransitionEntry(drop=drop) | PhaseEntry(drop=drop):
+                case (
+                    TransitionEntry(drop=drop) | PhaseEntry(drop=drop)
+                ):  # pragma: no branch (every decision)
                     # A drop's decision: its entry carries the drop (`drop`).
                     if isinstance(fact, OperatorDropEntry):
                         return (

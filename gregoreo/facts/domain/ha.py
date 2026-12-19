@@ -250,6 +250,6 @@ class HABatch:
                     self._table[cluster] = previous
             case None:
                 raise RuntimeError("nothing to undo")
-            case ():
+            case ():  # pragma: no branch (None, a pair and the empty pair are every undo)
                 pass  # the decision changed nothing
         self._undo = None

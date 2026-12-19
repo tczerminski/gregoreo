@@ -88,7 +88,7 @@ class SeriesState:
         match state:
             case SeriesState.Pending(window) | SeriesState.Resolving(window):
                 return window
-            case SeriesState.OK() | SeriesState.Firing():
+            case SeriesState.OK() | SeriesState.Firing():  # pragma: no branch (all four variants)
                 return None
 
     # Why an explicit codec, not pickle: options were (a) pickle, which ties
@@ -157,5 +157,5 @@ class SeriesState:
                 return SeriesState.Pending(Window(since, count), last_seen)
             case SeriesPhase.FIRING:
                 return SeriesState.Firing(last_seen)
-            case SeriesPhase.RESOLVING:
+            case SeriesPhase.RESOLVING:  # pragma: no branch (the three phases are every phase)
                 return SeriesState.Resolving(Window(since, count), last_seen)
