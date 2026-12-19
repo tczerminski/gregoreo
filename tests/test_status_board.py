@@ -25,7 +25,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, TypedDict, override
@@ -33,7 +33,7 @@ from typing import Any, TypedDict, override
 import pytest
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
-from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.audit import AuditEntry, DeliveryFailingEntry, DeliveryRestoredEntry
 from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
@@ -43,6 +43,7 @@ from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, VENDORED
 from gregoreo.query.application.chart import ChartAnswer, SeriesAnswer
 from gregoreo.query.application.evidence import CheckAnswer, EvidenceAnswer
+from gregoreo.query.application.explorer import ConfiguredChecks
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import alert_href, check_href
@@ -329,7 +330,7 @@ def _selector_matches(selector: str, node: Node) -> bool:
 
 
 def _cascaded(
-    node: Node, names: tuple[str, ...], rules: list[tuple[str, str]], tokens
+    node: Node, names: tuple[str, ...], rules: list[tuple[str, str]], tokens: Mapping[str, str]
 ) -> str | None:
     """The colour `node`'s own rules give one of `names` (by specificity, then
     order), a `var(--x)` resolved from `:root`; None when no rule sets it."""
@@ -547,7 +548,7 @@ class _Calls(Receipts):
     """Tells the notifications whose call numbers are in `ok`; every other
     call fails (the pager down)."""
 
-    def __init__(self, ok) -> None:
+    def __init__(self, ok: Iterable[int]) -> None:
         self.ok, self.calls = set(ok), 0
         self.told: list[str] = []
         """The check of each notification told, in order: ingest's side."""
@@ -566,7 +567,7 @@ def _wall() -> Callable[[], int]:
     return lambda: next(clock)
 
 
-def _banner_owed(data, config) -> int:
+def _banner_owed(data: Path, config: ConfiguredChecks) -> int:
     """The status page's owed count, as served: `data-owed` and its words agree."""
     with open_live_shard(data, config) as live:
         for _ in range(100):
@@ -943,7 +944,7 @@ def drawn_window(svg: Node) -> tuple[int, int]:
     return int(attr(svg, "data-start")), int(attr(svg, "data-end"))
 
 
-def last_ok_before(samples, at: int, threshold: float) -> int:
+def last_ok_before(samples: Sequence[tuple[int, float]], at: int, threshold: float) -> int:
     """The data time of the last sample at or below the threshold before `at`:
     where the wait that ended in the opening began."""
     # A NaN is no sample (Check.apply drops it): no wait begins there.
@@ -1038,7 +1039,7 @@ def own_title(node: Node) -> str:
     return "".join(c for c in first.children if isinstance(c, str)).strip()
 
 
-def described(node: Node, what) -> str:
+def described(node: Node, what: object) -> str:
     """`node` describes itself: an image of its own (`role="img"`) with a
     non-empty `<title>` as its first child, and nothing above it hides it
     from assistive technology (an ancestor `role="img"` makes its children
@@ -1168,7 +1169,7 @@ KIND_WORDS = {
 """What an event icon's title calls its fact: the words the legend gave it."""
 
 
-def assert_marks_name_their_facts(strip: Node, e: Mapping[str, Any], what) -> int:
+def assert_marks_name_their_facts(strip: Node, e: Mapping[str, Any], what: object) -> int:
     """Each event mark of `strip` describes itself (`described`): its title
     names its fact, by its kind's word (KIND_WORDS) and its `LSN n`, and for
     a decision the state it moved to. One mark per fact the lane draws (each
@@ -1432,7 +1433,7 @@ the differential's expected values come from what was written, never from
 the page under test."""
 
 
-def engine(samples, spec_text: str) -> dict[int, dict[str, str]]:
+def engine(samples: Sequence[tuple[int, float]], spec_text: str) -> dict[int, dict[str, str]]:
     """The docs' marble engine (tests/marble.py) over every sample of one
     series, from its first: each data time to its column's rows."""
     values = tuple("NaN" if math.isnan(v) else repr(v) for _, v in samples)
@@ -1882,7 +1883,9 @@ def board_numbers(html: str) -> dict[str, Any]:
         ),
     ],
 )
-def test_a_delta_moves_the_row_the_banner_and_the_counts_together(entries, expected) -> None:
+def test_a_delta_moves_the_row_the_banner_and_the_counts_together(
+    entries: tuple[AuditEntry, ...], expected: dict[str, Any]
+) -> None:
     before = page_of(folded(*entries[:-1])[0])
     view, rows = folded(*entries)
     patched = apply_swaps(before, delta_fragments(view, rows))
@@ -1892,7 +1895,7 @@ def test_a_delta_moves_the_row_the_banner_and_the_counts_together(entries, expec
 
 def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable() -> None:
     pairs = 10
-    entries = [config(1, "cpu@v1"), firing(2)]
+    entries: list[AuditEntry] = [config(1, "cpu@v1"), firing(2)]
     lsn = 3
     for _ in range(pairs):
         entries.append(DeliveryFailingEntry(lsn, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, lsn)))
