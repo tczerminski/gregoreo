@@ -13,9 +13,9 @@ import pytest
 
 from gregoreo.facts.domain import DeliveryRestored
 from gregoreo.facts.domain.audit import Audited
-from gregoreo.facts.infrastructure.audit_codec import CHUNK
+from gregoreo.facts.infrastructure.audit_codec import CHUNK, write_records
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
-from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog, encode_entry, write_records
+from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog, encode_entry
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
@@ -38,6 +38,17 @@ def _writer(path) -> tuple[DiskMedium, AuditLog]:
 
 def _reader(path) -> AuditFollower:
     return AuditFollower(DiskMedium(path, read_only=True))
+
+
+def _problem(follower: AuditFollower) -> str | None:
+    """The follower's problem, read afresh: after an assert on it, a poll
+    may change what the checker still takes as narrowed."""
+    return follower.problem
+
+
+def _behind(follower: AuditFollower) -> bool:
+    """Whether the follower is behind, read afresh (see _problem)."""
+    return follower.behind
 
 
 def _lsns(entries) -> list[int]:
@@ -149,7 +160,7 @@ def test_corruption_before_the_tail_sets_problem_and_keeps_state(tmp_path: Path)
     assert follower.poll() == []
     assert follower.problem is None  # one verdict is a suspicion (a restart's race)
     assert follower.poll() == []
-    assert follower.problem is not None  # the same one again is damage
+    assert _problem(follower) is not None  # the same one again is damage
     assert follower.lsn == 2  # what was returned stays valid
     assert follower.poll() == []
     medium.close()
@@ -167,7 +178,7 @@ def test_damage_to_a_write_not_yet_returned_keeps_the_writes_before_it(tmp_path:
     assert _lsns(follower.poll()) == [1]  # the write before the damage is returned at once
     assert follower.problem is None
     assert follower.poll() == []
-    assert follower.problem is not None
+    assert _problem(follower) is not None
     assert follower.lsn == 1
     medium.close()
 
@@ -453,7 +464,7 @@ EMFILE = OSError(24, "Too many open files")
 EACCES = PermissionError(13, "Permission denied")
 
 
-def _failing(kind: str) -> _CountingOps:
+def _failing(kind: str) -> _FailingOps | _NoOpen:
     if kind == "pread EIO":
         return _FailingOps()
     return _NoOpen(EMFILE if kind == "open EMFILE" else EACCES)
@@ -609,12 +620,12 @@ def test_a_bounded_poll_returns_at_most_that_many_whole_writes_and_says_it_is_be
     assert _lsns(follower.poll(max_writes=2)) == [30, 31, 40, 41]
     assert follower.behind
     assert _lsns(follower.poll(max_writes=2)) == [50, 51]
-    assert not follower.behind  # stopped by the file's end, not the bound
+    assert not _behind(follower)  # stopped by the file's end, not the bound
     assert follower.poll(max_writes=2) == []
-    assert not follower.behind
+    assert not _behind(follower)
     audit.append(_facts(60))
     assert _lsns(follower.poll()) == [60]
-    assert not follower.behind
+    assert not _behind(follower)
     medium.close()
 
 
@@ -627,7 +638,7 @@ def test_a_bounded_poll_that_ends_exactly_at_the_files_end_is_behind_once(tmp_pa
     assert _lsns(follower.poll(max_writes=2)) == [1, 2]
     assert follower.behind
     assert follower.poll(max_writes=2) == []
-    assert not follower.behind
+    assert not _behind(follower)
     medium.close()
 
 
