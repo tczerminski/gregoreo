@@ -381,6 +381,11 @@ def test_no_name_in_the_code_says_frozen() -> None:
                 names = [node.name.rpartition(".")[2], node.asname or ""]
             elif isinstance(node, ast.keyword) and node.arg != "frozen":
                 names = [node.arg or ""]
+            if not names:
+                continue
+            # Every kind above has a line: an expression, a statement, an
+            # argument, an import's alias or a keyword argument.
+            assert isinstance(node, ast.expr | ast.stmt | ast.arg | ast.alias | ast.keyword)
             for name in names:
                 if "frozen" in identifier_words(name):
                     found.append(f"{path.relative_to(ROOT)}:{node.lineno}: {name}")
@@ -521,7 +526,9 @@ def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path: Path) -> None:
         _caught_up(live)
         [episode], _, _ = live.snapshot(lambda view: list(view.episodes("nanny")))
         assert episode.closed_by == "removed", episode.closed_by
-        evidence, _ = live.alert_chart("nanny", episode.group_key, episode.opening_lsn)
+        charted = live.alert_chart("nanny", episode.group_key, episode.opening_lsn)
+        assert charted is not None
+        evidence, _ = charted
         html = _get(live, alert_href("nanny", episode.group_key, episode.opening_lsn))
     held = evidence["quarantined_since"]
     assert held is not None and held["until"] is not None, held
@@ -567,7 +574,7 @@ def test_an_open_episode_beside_closed_ones_shows_its_alerts_state(closings: Clo
 def state_values(root: Node) -> list[tuple[str, str]]:
     """Every state a page carries as a seam: `data-badge` and `data-state`
     values, `st-*` classes, and strip segments' `s-*` classes."""
-    out = []
+    out: list[tuple[str, str]] = []
     for node in root.walk():
         for name in ("data-badge", "data-state"):
             if name in node.attrs:
@@ -603,7 +610,7 @@ def test_each_seam_says_a_state_of_its_own_axis(board: Board, closings: Closings
     `Check.State`."""
     axes = {"series": PHASES, "alert": ALERT_STATES | {EPISODE_CLOSED}, "marker": CHECK_STATES}
     seen: dict[str, set[str]] = {seam: set() for seam in axes}
-    stray = []
+    stray: list[tuple[str, str, str]] = []
 
     def take(path: str, seam: str, values: list[str]) -> None:
         seen[seam] |= set(values)
@@ -703,6 +710,7 @@ SEMANTIC = ("green", "red", "yellow", "problem")
 def test_a_settled_states_badge_is_filled_in_its_colour() -> None:
     for state, colour in SOLID.items():
         background = declared(f".badge.st-{state}", "background")
+        assert background is not None, state
         assert var_names(background) == [colour], (state, background)
         assert "gradient" not in background, (state, background)
 
