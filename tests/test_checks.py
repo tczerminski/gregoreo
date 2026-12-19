@@ -1,6 +1,6 @@
 import dataclasses
 import math
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -89,14 +89,21 @@ def outward(state) -> Watched:
     return FIRING if state.firing else OK
 
 
+def _state[S: SeriesState](check: SeriesCheck[S], series: int) -> S:
+    """The check's state of a series it holds."""
+    state = check.state(SeriesId(series))
+    assert state is not None, series
+    return state
+
+
 def feed(check, *entries: Recorded) -> list[Move]:
     out = []
     for entry in entries:
-        series_id = getattr(entry.event, "series_id", None)
+        series_id: SeriesId | None = getattr(entry.event, "series_id", None)
         before = check.state(series_id)
         check.apply(entry)
         after = check.state(series_id)
-        if before is not None and outward(after) != outward(before):
+        if series_id is not None and before is not None and outward(after) != outward(before):
             out.append(Move(series_id, outward(before), outward(after), entry.lsn))
     check.drain()
     return out
@@ -223,7 +230,7 @@ def test_threshold_gap_never_changes_state_by_itself() -> None:
         (OK, FIRING)
     ]
     assert feed(check, log.sample(1, 1_000, 1.0)) == []  # FIRING stays FIRING
-    assert check.state(SeriesId(1)).firing
+    assert _state(check, 1).firing
 
 
 def test_threshold_gap_is_per_series() -> None:
@@ -359,7 +366,8 @@ def test_unknown_event_types_are_ignored() -> None:
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 1, 1.0))
     before = check.states()
 
-    assert feed(check, Recorded(10_000, SeriesDeleted(SeriesId(1)))) == []
+    unknown: Any = SeriesDeleted(SeriesId(1))  # no kind of the log's: typed as none
+    assert feed(check, Recorded(10_000, unknown)) == []
     assert check.states() == before
 
 
@@ -367,7 +375,7 @@ def test_check_state_is_plain_data() -> None:
     log = Log()
     check = Check("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 100, 1.0))
-    assert dataclasses.asdict(check.state(SeriesId(1))) == {
+    assert dataclasses.asdict(_state(check, 1)) == {
         "phase": SeriesPhase.PENDING,
         "since": 100,
         "count": 1,
@@ -555,7 +563,7 @@ def test_dropping_a_pending_series_sends_nothing() -> None:
     check = Check("cpu_high", CPU, threshold=0.9, debounce=Duration(1000))
     check.apply(log.define(1, __name__="cpu"))
     check.apply(log.sample(1, 1, 1.0))
-    assert check.state(SeriesId(1)).phase is not SeriesPhase.OK
+    assert _state(check, 1).phase is not SeriesPhase.OK
     check.apply(_drop(500, 1, 1))
     assert check.drain() == []
     assert check.states() == {}
@@ -672,7 +680,7 @@ def _phases(check, log: Log, *samples: tuple[int, float]) -> list[Watched]:
     out = []
     for ts, value in samples:
         feed(check, log.sample(1, ts, value))
-        out.append(outward(check.state(SeriesId(1))))
+        out.append(outward(_state(check, 1)))
     return out
 
 
@@ -709,9 +717,9 @@ def test_samples_resolve_debounce_counts_samples_below() -> None:
     check = Check("cpu_high", CPU, threshold=0.9, resolve_debounce=Samples(2))
     log = _one_series(check)
     assert _phases(check, log, (1, ABOVE)) == [FIRING]
-    assert check.state(SeriesId(1)).phase is SeriesPhase.FIRING
+    assert _state(check, 1).phase is SeriesPhase.FIRING
     assert _phases(check, log, (2, BELOW)) == [FIRING]
-    assert check.state(SeriesId(1)).phase is SeriesPhase.RESOLVING
+    assert _state(check, 1).phase is SeriesPhase.RESOLVING
     # A sample above forgets the dip, and the next dip counts from 1 again.
     assert _phases(check, log, (3, ABOVE), (4, BELOW), (5, BELOW)) == [FIRING, FIRING, OK]
 

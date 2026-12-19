@@ -65,7 +65,7 @@ from gregoreo.facts.infrastructure.wal import (
     parse_records,
 )
 from tests.hypothesis_profiles import examples
-from tests.stores import open_disk_store
+from tests.stores import holds, open_disk_store
 
 CPU = {"__name__": "cpu"}
 HOST_A = {**CPU, "host": "a"}
@@ -230,7 +230,7 @@ def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path: Pat
         changes = [
             e
             for e in decode_record(lsn, RecordType.EVENTS, payload)
-            if isinstance(e.event, AlertChanged)
+            if holds(e, AlertChanged)
         ]
         if not changes:
             return None
