@@ -23,10 +23,18 @@ from gregoreo.query.domain.shard_view import ShardView
 
 
 class AuditSource(Protocol):
-    """Whole audit writes as they arrive: what `AuditFollower` gives."""
+    """Whole audit writes as they arrive: what `AuditFollower` gives.
 
-    last_offsets: Sequence[int]
-    behind: bool
+    Read-only properties, not plain attributes: a protocol attribute is
+    read-write, so only a settable attribute of exactly its type would
+    satisfy it, while the explorer only reads them (a `list[int]` is a
+    `Sequence[int]` to read, not to assign)."""
+
+    @property
+    def last_offsets(self) -> Sequence[int]: ...
+
+    @property
+    def behind(self) -> bool: ...
 
     @property
     def problem(self) -> str | None: ...
@@ -38,9 +46,13 @@ class AuditSource(Protocol):
 
 
 class ConfiguredChecks(Protocol):
-    """The checks a config gives: what `ingest`'s `Config` has."""
+    """The checks a config gives: what `ingest`'s `Config` has.
 
-    checks: Sequence[DecidingProjection]
+    A read-only property, not a plain attribute: a protocol attribute is
+    read-write, which a frozen `Config` cannot satisfy."""
+
+    @property
+    def checks(self) -> Sequence[DecidingProjection]: ...
 
 
 @dataclass(frozen=True)
