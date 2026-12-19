@@ -16,6 +16,7 @@ import os
 import random
 import shutil
 import struct
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, TypeIs, override
@@ -56,7 +57,6 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesPhase,
     SeriesPhaseChanged,
-    SeriesState,
 )
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import Decision
@@ -127,7 +127,7 @@ def _record_of(m: MemoryMedium, lsn: int) -> int:
     return max(start for start, _, _ in _records(m) if start <= lsn)
 
 
-def _phase(check, series, frm, to, since, count) -> SeriesPhaseChanged:
+def _phase(check, series, frm, to, since, count: int) -> SeriesPhaseChanged:
     return SeriesPhaseChanged(
         check.name, check.version, SeriesId(series), frm, to, Window(since, count)
     )
@@ -427,7 +427,7 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
 # --- a check that raises while deciding ----------------------------------------------
 
 
-class _RaisingBatch(CheckBatch[SeriesState]):
+class _RaisingBatch(CheckBatch):
     @override
     def decide(self, series_id, sample):
         if sample.value == 66.0:
@@ -691,7 +691,7 @@ def test_a_check_quarantined_at_a_sample_leaves_that_sample_s_decisions_inert() 
     assert audit == []
 
 
-class _Forgets(CheckBatch[SeriesState]):
+class _Forgets(CheckBatch):
     @override
     def decide(self, series_id, sample):
         super().decide(series_id, sample)
@@ -750,8 +750,8 @@ def test_a_live_mismatch_mid_batch_quarantines_once_at_its_sample() -> None:
 
 
 class _TwoState(Check):
-    """A check type that keeps SeriesCheck's default phase_change: no phase
-    machine, so its alert changes come with no phase change before them."""
+    """A check that decides no phase change, so its alert changes come with
+    no phase change before them."""
 
     @override
     def phase_change(self, series_id, before, after, sample):
@@ -792,7 +792,7 @@ class _Plain:
 class _Watching(_Plain):
     """An Observer: it says which series it tracks."""
 
-    def observes(self, labels) -> bool:
+    def observes(self, labels: Sequence[str]) -> bool:
         return True
 
 
@@ -1155,7 +1155,7 @@ def _checks():
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_live_equals_restart(seed) -> None:
+def test_live_equals_restart(seed: int) -> None:
     m = MemoryMedium()
     live = _checks()
     with _open(m, live, snap._down()) as s:
@@ -1173,7 +1173,7 @@ def test_live_equals_restart(seed) -> None:
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_a_crash_before_the_audit_write_is_caught_up_to_the_same_bytes(seed) -> None:
+def test_a_crash_before_the_audit_write_is_caught_up_to_the_same_bytes(seed: int) -> None:
     m = MemoryMedium()
     with _open(m, _checks(), snap._down()) as s:
         for batch in _batches(seed, 6):
@@ -1262,7 +1262,7 @@ class Seen:
 
 
 class SeenByObserver(Seen):
-    def observes(self, labels) -> bool:
+    def observes(self, labels: Sequence[str]) -> bool:
         return True
 
 

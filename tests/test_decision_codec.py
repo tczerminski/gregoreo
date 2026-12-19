@@ -47,7 +47,7 @@ OK, PENDING, FIRING, RESOLVING = (
     SeriesPhase.FIRING,
     SeriesPhase.RESOLVING,
 )
-# A version as SeriesCheck makes them: 16 hex digits, so the sizes are the
+# A version as Check makes them: 16 hex digits, so the sizes are the
 # ones the layout promises, 45 + n and 33 + n + G.
 VERSION = "0123456789abcdef"
 LSN = 4096

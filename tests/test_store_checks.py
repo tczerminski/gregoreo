@@ -40,8 +40,8 @@ class RecordingNotifier:
 
     @property
     def transitions(self) -> list[AlertTransition]:
-        """What was sent, asserting each is an alert's transition: these tests
-        remove no check, so no closing of a removed one is sent."""
+        """What was sent, asserting each is an alert's transition: a test that
+        reads them removes no check, so no closing of a removed one is sent."""
         found = [n for n in self.sent if isinstance(n, AlertTransition)]
         assert len(found) == len(self.sent), self.sent
         return found
@@ -63,11 +63,11 @@ def write_history(store) -> None:
 
 
 @pytest.fixture
-def path(tmp_path: Path):
+def path(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def test_live_append_notifies_with_the_lsn_of_the_sample(path) -> None:
+def test_live_append_notifies_with_the_lsn_of_the_sample(path: Path) -> None:
     notifier = RecordingNotifier()
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check], notifier=notifier) as store:
@@ -79,7 +79,7 @@ def test_live_append_notifies_with_the_lsn_of_the_sample(path) -> None:
     assert (transition.check, transition.to_state, transition.lsn) == ("cpu_high", FIRING, lsn)
 
 
-def test_restart_reproduces_check_state_and_sends_nothing(path) -> None:
+def test_restart_reproduces_check_state_and_sends_nothing(path: Path) -> None:
     live_checks, live_notifier = make_checks(), RecordingNotifier()
     with open_disk_store(path, projections=live_checks, notifier=live_notifier) as store:
         write_history(store)
@@ -95,7 +95,7 @@ def test_restart_reproduces_check_state_and_sends_nothing(path) -> None:
     assert restart_notifier.transitions == []
 
 
-def test_every_transition_can_be_replayed_from_its_lsn(path) -> None:
+def test_every_transition_can_be_replayed_from_its_lsn(path: Path) -> None:
     notifier = RecordingNotifier()
     with open_disk_store(path, projections=make_checks(), notifier=notifier) as store:
         write_history(store)
@@ -114,7 +114,7 @@ def test_every_transition_can_be_replayed_from_its_lsn(path) -> None:
         assert fresh.drain()[-1] == transition
 
 
-def test_subscribe_warms_up_from_history_without_notifying(path) -> None:
+def test_subscribe_warms_up_from_history_without_notifying(path: Path) -> None:
     notifier = RecordingNotifier()
     with open_disk_store(path, notifier=notifier) as store:
         write_history(store)  # no checks yet
@@ -135,14 +135,14 @@ def test_subscribe_warms_up_from_history_without_notifying(path) -> None:
     )
 
 
-def test_store_without_notifier_still_drains_checks(path) -> None:
+def test_store_without_notifier_still_drains_checks(path: Path) -> None:
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=1.0)
     assert check.drain() == []
 
 
-def test_restart_reproduces_debounce_resolve_and_gap_state(path) -> None:
+def test_restart_reproduces_debounce_resolve_and_gap_state(path: Path) -> None:
     def checks():
         return [
             Check(
@@ -189,7 +189,7 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path) -> None:
     assert restart_notifier.transitions == []
 
 
-def test_subscribed_check_and_plain_projection_both_work(path) -> None:
+def test_subscribed_check_and_plain_projection_both_work(path: Path) -> None:
     class Counter:  # a projection without drain
         def __init__(self) -> None:
             self.samples = 0
@@ -211,7 +211,7 @@ def test_subscribed_check_and_plain_projection_both_work(path) -> None:
     ]
 
 
-def test_registry_still_stores_nan_samples(path) -> None:
+def test_registry_still_stores_nan_samples(path: Path) -> None:
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=math.nan)
@@ -223,7 +223,7 @@ def test_registry_still_stores_nan_samples(path) -> None:
     assert state is not None and state.last_seen is None  # the check saw no data
 
 
-def test_duplicate_check_names_are_rejected(path) -> None:
+def test_duplicate_check_names_are_rejected(path: Path) -> None:
     def check():
         return Check("cpu_high", CPU, threshold=0.9)
 
@@ -415,7 +415,7 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
     assert state.window.since == hot_samples[0][1]
     # The old object was FIRING (above 0.9 since t=100); the new one tells
     # receivers nothing.
-    assert [n for n in notifier.transitions if n.check == back.name] == []
+    assert [n for n in notifier.sent if n.check == back.name] == []
 
 
 def _compact_old(m: MemoryMedium) -> list[int]:

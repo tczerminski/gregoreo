@@ -1429,7 +1429,7 @@ def test_no_name_lives_in_the_code_only_for_the_tests() -> None:
 # LABELS | VALUE f64, for a drop REASON u8 | NOTE str | LABELS. Every byte
 # below is written by hand from that layout, never taken from the encoder.
 
-_V = "0123456789abcdef"  # a 16-digit version, as SeriesCheck.version makes them
+_V = "0123456789abcdef"  # a 16-digit version, as Check.version makes them
 _SERIES = Labels.of({"__name__": "cpu", "host": "a"})
 _PENDING, _RESOLVING = SeriesPhase.PENDING, SeriesPhase.RESOLVING
 _P_OK, _P_FIRING = SeriesPhase.OK, SeriesPhase.FIRING
@@ -1840,7 +1840,7 @@ _ORDER_NAMES = [
 
 
 @pytest.mark.parametrize("name", _ORDER_NAMES)
-def test_the_scanner_orders_phase_entries_before_their_transitions(name) -> None:
+def test_the_scanner_orders_phase_entries_before_their_transitions(name: str) -> None:
     cases = _orders()
     assert list(cases) == _ORDER_NAMES
     control, damaged, match = cases[name]

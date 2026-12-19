@@ -1,5 +1,6 @@
 import dataclasses
 import math
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -21,7 +22,6 @@ from gregoreo.facts.domain.checks import (
     Check,
     Duration,
     Samples,
-    SeriesCheck,
     SeriesPhase,
     SeriesState,
 )
@@ -89,7 +89,7 @@ def outward(state) -> Watched:
     return FIRING if state.firing else OK
 
 
-def _state[S: SeriesState](check: SeriesCheck[S], series: int) -> S:
+def _state(check: Check, series: int) -> SeriesState.Variant:
     """The check's state of a series it holds."""
     state = check.state(SeriesId(series))
     assert state is not None, series
@@ -293,7 +293,7 @@ EDGES = [
     ids=[f"{e[0].name}->{e[5].name}: {e[9]}" for e in EDGES],
 )
 def test_threshold_automaton_edge(
-    from_phase, since, count, ts, value, to_phase, to_since, to_count, overrides
+    from_phase, since, count: int, ts, value, to_phase, to_since, to_count, overrides
 ) -> None:
     params = {
         "threshold": 0.9,
@@ -321,7 +321,7 @@ def test_threshold_resolving_is_still_firing_from_outside() -> None:
     assert {outward(s) for s in states} == {OK, PENDING, FIRING}
 
 
-# --- What every check gets from SeriesCheck ---------------------------------
+# --- What every check gets from Check.apply ----------------------------------
 
 
 def test_matcher_picks_up_series_defined_after_the_check_and_ignores_others() -> None:
@@ -375,10 +375,15 @@ def test_check_state_is_plain_data() -> None:
     log = Log()
     check = Check("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 100, 1.0))
-    assert dataclasses.asdict(_state(check, 1)) == {
-        "phase": SeriesPhase.PENDING,
-        "since": 100,
-        "count": 1,
+    state = _state(check, 1)
+    # A PENDING series holds its window and when it was last seen, nothing
+    # more: its phase is the variant's, not a field.
+    assert isinstance(state, SeriesState.Pending)
+    assert dataclasses.asdict(state) == {
+        "window": {
+            "since": 100,
+            "count": 1,
+        },
         "last_seen": 100,
     }
 
@@ -460,7 +465,7 @@ def _drop(lsn: int, at: int, *ids: int) -> Recorded:
     )
 
 
-def _firing(check, log: Log, ids_and_labels) -> None:
+def _firing(check, log: Log, ids_and_labels: Sequence[str]) -> None:
     """Define each series and feed it a sample above the threshold (no debounce)."""
     for series_id, labels in ids_and_labels:
         check.apply(log.define(series_id, **labels))
@@ -715,7 +720,7 @@ def test_gap_restarts_the_count() -> None:
 
 
 def test_nan_neither_counts_nor_breaks_a_count_window() -> None:
-    # NaN is filtered in SeriesCheck.apply, before evaluate: fed through
+    # NaN is filtered in Check.apply, before evaluate: fed through
     # apply here, so the test holds wherever that filter lives.
     check = Check("cpu_high", CPU, threshold=0.9, debounce=Samples(3))
     log = _one_series(check)

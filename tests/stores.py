@@ -7,7 +7,7 @@ test's directory.
 
 import os
 from collections.abc import Callable, Generator, Iterable
-from typing import Any, TypeIs, override
+from typing import TypeIs, override
 
 from gregoreo.facts.domain import (
     DomainEvent,
@@ -17,7 +17,8 @@ from gregoreo.facts.domain import (
     SegmentCompacted,
 )
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.domain.checks.base import DecidingProjection, MalformedState, SeriesCheck
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import DecidingProjection, MalformedState
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted
@@ -125,10 +126,10 @@ def whole_records(m: MemoryMedium, name: str) -> list[tuple[int, int, bytes]]:
     return whole
 
 
-def series_checks(store: TimeSeriesStore) -> list[SeriesCheck[Any]]:
-    """The store's active checks, asserting each is a SeriesCheck (its states,
-    its snapshot), as every check the tests give a store is."""
-    checks = [c for c in store._checks if isinstance(c, SeriesCheck)]
+def series_checks(store: TimeSeriesStore) -> list[Check]:
+    """The store's active checks, asserting each is a Check (its states, its
+    snapshot), as every check the tests give a store is."""
+    checks = [c for c in store._checks if isinstance(c, Check)]
     assert len(checks) == len(store._checks), store._checks
     return checks
 

@@ -46,7 +46,7 @@ noise. A row that is absent is not compared; a row that is there must be
 right in every column. `verify` runs the check and compares only what the
 diagram claims.
 
-Why the check is fed through `SeriesCheck.apply`, with real log entries:
+Why the check is fed through `Check.apply`, with real log entries:
 that is the real entry point, so NaN filtering, per-series state and the
 alert's "first series in, last series out" rule are the code's own, not a
 second copy in the helper. And why the check line reuses config.py's
@@ -71,7 +71,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase
+from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase, SeriesState
 from gregoreo.facts.domain.checks.debounce import Debounce
 from gregoreo.ingest.application.config import _parse_debounce, _parse_duration
 
@@ -283,7 +283,7 @@ def run(m: Marble) -> Marble:
     """The diagram with `count`, `phase` and `notify` computed by a real check,
     and `fact` too when the diagram has that row.
 
-    Each column is one `SampleAppended` fed through `SeriesCheck.apply`, in
+    Each column is one `SampleAppended` fed through `Check.apply`, in
     column order. `count` and `phase` are the column's own series' state
     after its sample (`.` for no window); `notify` is the alert's
     notification that sample caused: ● when the alert went FIRING, ○ when it
@@ -331,7 +331,12 @@ def run(m: Marble) -> Marble:
         apply(SampleAppended(series_id, Sample(seconds * 1000, value)))
         state = check.state(series_id)
         assert state is not None  # defined above, and the check observes it
-        counts.append(str(state.count) if state.count else ".")
+        window = (
+            state.window
+            if isinstance(state, (SeriesState.Pending, SeriesState.Resolving))
+            else None
+        )
+        counts.append(str(window.count) if window else ".")
         phases.append(_PHASES[state.phase])
         if "fact" in m.rows:
             changes = [d for d in check.decided() if isinstance(d, SeriesPhaseChanged)]

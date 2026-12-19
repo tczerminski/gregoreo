@@ -11,7 +11,7 @@ import hashlib
 import math
 import random
 import struct
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, override
 
 import pytest
@@ -364,7 +364,7 @@ def _workload(seed: int) -> list[list[Any]]:
 
 
 @pytest.mark.parametrize("seed", range(50))
-def test_restoring_from_snapshots_equals_replaying_everything(seed) -> None:
+def test_restoring_from_snapshots_equals_replaying_everything(seed: int) -> None:
     # A never rolls, so a restart replays everything; B rolls after every
     # batch, so a restart starts from a snapshot. LSNs differ between the two
     # (B's segments hold headers and snapshots), so they are compared without.
@@ -619,7 +619,7 @@ def test_quarantined_check_has_no_section_and_warms_up() -> None:
 class _DecidesNothing:
     """A check's batch (CheckBatch's three calls) for a check that decides nothing."""
 
-    def define(self, series_id, labels) -> None:
+    def define(self, series_id, labels: Sequence[str]) -> None:
         pass
 
     def decide(self, series_id, sample) -> list[Any]:
@@ -631,7 +631,7 @@ class _DecidesNothing:
 
 def test_a_check_without_a_codec_warms_up() -> None:
     class Plain:
-        """A DecidingProjection that is no SeriesCheck: it has no section, so it replays everything."""
+        """A DecidingProjection that is no Check: it has no section, so it replays everything."""
 
         name, version, identity = "plain", "v", "plain@v"
 
@@ -1582,7 +1582,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # Hosts h0-h2 are in batches; h3 never is, so a drop of it is a no-op,
     # which must write nothing on either path.
     @rule(number=st.integers(0, 3), note=st.sampled_from(["", "decommissioned"]))
-    def drop(self, number, note) -> None:
+    def drop(self, number: int, note) -> None:
         for store in self.stores:
             store.drop_series({"host": f"h{number}"}, note)
 
@@ -1667,7 +1667,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # commit, and stays open across other rules often enough to meet them.
     @precondition(lambda self: self.job is not None and not self.job.whole)
     @rule(size=st.sampled_from([1, None, None]))
-    def compaction_write(self, size) -> None:
+    def compaction_write(self, size: int) -> None:
         job = self.job
         assert job is not None  # the precondition
         end = len(job.built[0].records) if size is None else job.written + size

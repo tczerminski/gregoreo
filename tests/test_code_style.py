@@ -153,7 +153,7 @@ def _scan(path: str, tree: ast.Module, refs: list[dict[str, Any]], found: dict) 
             last = names[place]
         at.setdefault((*place, last), set()).add(target)
 
-    def visit(node, prefix, inside, loose, defining) -> None:
+    def visit(node, prefix: str, inside, loose, defining) -> None:
         """`defining`: the node is a direct child of a module or class body."""
         if isinstance(node, functions):
             found["names"][node] = prefix + node.name
@@ -322,7 +322,7 @@ def violations(
         for target in reference.targets:
             by_target.setdefault(target, []).append(reference)
     # mypy names an inherited method by the class it is reached through:
-    # `self._grouping()` in Check is `...Check._grouping`, though SeriesCheck
+    # `self.m()` in a subclass is `...Subclass.m`, though its base class
     # defines it. So a method's references are those through its class or
     # any subclass, by simple name (two classes of one name are one: more
     # references, never fewer).
