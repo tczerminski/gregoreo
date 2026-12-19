@@ -117,7 +117,121 @@ def fact(entry: AuditEntry, position: Position | None = None, role: str | None =
     kind the audit holds has a row except those in `NOT_FACT_ROWS`; a new
     kind is a new row type here (and its test), or a name in that set.
     """
-    at, clock, fields = _fields(entry)
+
+    def _fields() -> tuple[int | None, str | None, JSON]:
+        """(at, clock, the kind's own fields) of one entry."""
+        match entry:
+            case TransitionEntry():
+                return entry.timestamp, transition_clock(entry), _transition(entry)
+            case CheckRemovedEntry():
+                fields = {
+                    "identity": identity(entry.check, entry.version),
+                    "cause": cause_of(entry),
+                }
+                return None, None, fields
+            case ConfigEntry(config=applied):
+                return (
+                    applied.at,
+                    "wall",
+                    {"sha": applied.sha, "identities": list(applied.identities)},
+                )
+            case OperatorDropEntry():
+                series = [labels_object(labels) for labels in entry.labels]
+                return entry.at, "wall", {"note": entry.note, "series": series}
+            case TTLDropEntry():
+                span = {"count": entry.count, "lowest": entry.lowest, "highest": entry.highest}
+                return entry.at, "wall", span
+            case RetentionEntry(forced=forced):
+                return (
+                    forced.at,
+                    "wall",
+                    {"start": forced.start, "end": forced.end, "reason": forced.reason},
+                )
+            case SegmentCompactedEntry(compacted=done):
+                return (
+                    None,
+                    None,
+                    {
+                        "start": done.start,
+                        "end": done.end,
+                        "physical_hash": done.physical_hash.hex(),
+                        "size": done.size,
+                    },
+                )
+            case DeliveredEntry(delivered=round_):
+                rows = [_delivered_row(delivery) for delivery in round_.deliveries]
+                return None, None, {"up_to": round_.up_to, "deliveries": rows}
+            case HALeaderEntry(change=change):
+                return (
+                    change.at,
+                    "data",
+                    {
+                        "cluster": change.cluster,
+                        "previous": change.previous,
+                        "leader": change.leader,
+                        "sample": _sample(entry.sample, change.at),
+                    },
+                )
+            case HAConfigEntry(applied=applied):
+                ha = applied.config
+                policy = (
+                    None
+                    if ha is None
+                    else {
+                        "cluster_label": ha.cluster_label,
+                        "replica_label": ha.replica_label,
+                        "failover_timeout_ms": ha.failover_timeout_ms,
+                    }
+                )
+                return applied.at, "wall", {"config": policy}
+            case CheckQuarantinedEntry(fact=quarantined):
+                # `failure`, not `/status`'s `cause`: in a fact row `cause` is the
+                # decision vocabulary (CAUSES), and an object under the same key
+                # would collide with it. Problem rows follow `/status` instead.
+                return (
+                    quarantined.at,
+                    "wall",
+                    {
+                        "identity": quarantined.identity,
+                        "failed_lsn": quarantined.failed_lsn,
+                        "failure": failure_object(quarantined.cause),
+                        "error": error_text(quarantined.error),
+                    },
+                )
+            case DeliveryFailingEntry(fact=failing):
+                group = None if failing.group is None else labels_object(failing.group)
+                return (
+                    failing.at,
+                    "wall",
+                    {
+                        "notification": {
+                            "identity": identity(failing.check, failing.version),
+                            "group": group,
+                            "lsn": failing.lsn,
+                        },
+                        "error": error_text(failing.error),
+                    },
+                )
+            case _:
+                # The last kind: a DeliveryRestored says when, and nothing else.
+                assert isinstance(entry, DeliveryRestoredEntry)
+                return entry.fact.at, "wall", {}
+
+    def _delivered_row(delivery: Delivery) -> JSON:
+        """One Delivery inside a `delivered` fact (a check's or the timeline's)."""
+        return {
+            "decision_lsn": delivery.lsn,
+            "identity": identity(delivery.check, delivery.version),
+            "group": None if delivery.group is None else labels_object(delivery.group),
+            "state": delivery.state.value,
+            "recipient": delivery.recipient,
+            "channel": delivery.channel,
+            "target": delivery.target,
+            "reference": delivery.reference,
+            "at": delivery.at,
+        }
+
+    at, clock, fields = _fields()
     row: JSON = {"kind": _KINDS[type(entry)], "lsn": entry.lsn, "at": at, "clock": clock}
     if role is not None:
         row["role"] = role
@@ -142,99 +256,6 @@ _KINDS: dict[type, str] = {
     DeliveryFailingEntry: "delivery_failing",
     DeliveryRestoredEntry: "delivery_restored",
 }
-
-
-def _fields(entry: AuditEntry) -> tuple[int | None, str | None, JSON]:
-    """(at, clock, the kind's own fields) of one entry."""
-    match entry:
-        case TransitionEntry():
-            return entry.timestamp, transition_clock(entry), _transition(entry)
-        case CheckRemovedEntry():
-            fields = {"identity": identity(entry.check, entry.version), "cause": cause_of(entry)}
-            return None, None, fields
-        case ConfigEntry(config=applied):
-            return applied.at, "wall", {"sha": applied.sha, "identities": list(applied.identities)}
-        case OperatorDropEntry():
-            series = [labels_object(labels) for labels in entry.labels]
-            return entry.at, "wall", {"note": entry.note, "series": series}
-        case TTLDropEntry():
-            span = {"count": entry.count, "lowest": entry.lowest, "highest": entry.highest}
-            return entry.at, "wall", span
-        case RetentionEntry(forced=forced):
-            return (
-                forced.at,
-                "wall",
-                {"start": forced.start, "end": forced.end, "reason": forced.reason},
-            )
-        case SegmentCompactedEntry(compacted=done):
-            return (
-                None,
-                None,
-                {
-                    "start": done.start,
-                    "end": done.end,
-                    "physical_hash": done.physical_hash.hex(),
-                    "size": done.size,
-                },
-            )
-        case DeliveredEntry(delivered=round_):
-            rows = [_delivered_row(delivery) for delivery in round_.deliveries]
-            return None, None, {"up_to": round_.up_to, "deliveries": rows}
-        case HALeaderEntry(change=change):
-            return (
-                change.at,
-                "data",
-                {
-                    "cluster": change.cluster,
-                    "previous": change.previous,
-                    "leader": change.leader,
-                    "sample": _sample(entry.sample, change.at),
-                },
-            )
-        case HAConfigEntry(applied=applied):
-            ha = applied.config
-            policy = (
-                None
-                if ha is None
-                else {
-                    "cluster_label": ha.cluster_label,
-                    "replica_label": ha.replica_label,
-                    "failover_timeout_ms": ha.failover_timeout_ms,
-                }
-            )
-            return applied.at, "wall", {"config": policy}
-        case CheckQuarantinedEntry(fact=quarantined):
-            # `failure`, not `/status`'s `cause`: in a fact row `cause` is the
-            # decision vocabulary (CAUSES), and an object under the same key
-            # would collide with it. Problem rows follow `/status` instead.
-            return (
-                quarantined.at,
-                "wall",
-                {
-                    "identity": quarantined.identity,
-                    "failed_lsn": quarantined.failed_lsn,
-                    "failure": failure_object(quarantined.cause),
-                    "error": error_text(quarantined.error),
-                },
-            )
-        case DeliveryFailingEntry(fact=failing):
-            group = None if failing.group is None else labels_object(failing.group)
-            return (
-                failing.at,
-                "wall",
-                {
-                    "notification": {
-                        "identity": identity(failing.check, failing.version),
-                        "group": group,
-                        "lsn": failing.lsn,
-                    },
-                    "error": error_text(failing.error),
-                },
-            )
-        case _:
-            # The last kind: a DeliveryRestored says when, and nothing else.
-            assert isinstance(entry, DeliveryRestoredEntry)
-            return entry.fact.at, "wall", {}
 
 
 def transition_clock(entry: TransitionEntry) -> str:
@@ -299,18 +320,3 @@ def drop_object(drop: DropCause | None) -> JSON | None:
 
 def position_object(position: Position) -> JSON:
     return {"offset": position.offset, "index": position.index}
-
-
-def _delivered_row(delivery: Delivery) -> JSON:
-    """One Delivery inside a `delivered` fact (a check's or the timeline's)."""
-    return {
-        "decision_lsn": delivery.lsn,
-        "identity": identity(delivery.check, delivery.version),
-        "group": None if delivery.group is None else labels_object(delivery.group),
-        "state": delivery.state.value,
-        "recipient": delivery.recipient,
-        "channel": delivery.channel,
-        "target": delivery.target,
-        "reference": delivery.reference,
-        "at": delivery.at,
-    }
