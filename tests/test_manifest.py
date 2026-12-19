@@ -12,6 +12,7 @@ everything, and refuses a log whose manifest, facts and files disagree.
 
 import dataclasses
 import hashlib
+from collections.abc import Callable
 from typing import override
 
 import pytest
@@ -32,7 +33,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_segment_compacted,
     hash_record,
 )
-from gregoreo.facts.infrastructure.medium import MemoryMedium, MemoryRecordFile
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, MemoryRecordFile
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
@@ -64,7 +65,11 @@ class Clock:
 
 
 def _store(
-    m: MemoryMedium, clock=None, retention=None, *, segment_size: int = 64
+    m: MemoryMedium,
+    clock: Callable[[], int] | None = None,
+    retention: Retention | None = None,
+    *,
+    segment_size: int = 64,
 ) -> TimeSeriesStore:
     log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
     try:
@@ -81,7 +86,7 @@ def _recovered(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
     return log
 
 
-def _head(m: MemoryMedium, start: int) -> tuple[SegmentHeader, Snapshot]:
+def _head(m: Medium, start: int) -> tuple[SegmentHeader, Snapshot]:
     """A `.seg`'s header and snapshot, read by name from the medium."""
     reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
     assert reader.read_head()
@@ -119,7 +124,7 @@ def _chain(log: TenantLog, start: int) -> bytes:
     return h.digest()
 
 
-def _agrees(log: EventLog, m: MemoryMedium) -> None:
+def _agrees(log: EventLog, m: Medium) -> None:
     """`log.manifest()` is the head's advanced by the facts, the files, and the chain."""
     assert isinstance(log, TenantLog)
     manifest = log.manifest()

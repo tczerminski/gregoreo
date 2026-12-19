@@ -24,7 +24,7 @@ answers on a copy of the crashed medium or directory.
 import functools
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -40,11 +40,13 @@ from gregoreo.facts.domain.series import (
     TooFarInFuture,
     TooOld,
 )
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.application.store import Segment
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import bounds, compact_inline, copied, forge_snapshots, tenant_log
@@ -67,7 +69,7 @@ def _checks() -> list[Any]:
     return [Check("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))]
 
 
-def _bad_snapshot(log: TenantLog, *args, **kwargs) -> TimeSeriesStore:
+def _bad_snapshot(log: TenantLog, *args: Any, **kwargs: Any) -> TimeSeriesStore:
     """A store whose snapshot the codec refuses (a newest sample of no series):
     every roll raises ValueError before anything of it is written."""
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
@@ -143,7 +145,7 @@ class Scenario:
     resends: tuple[Resend, ...] = ()
 
 
-def _every_sample_of(host: str, times) -> tuple[Resend, ...]:
+def _every_sample_of(host: str, times: Iterable[int]) -> tuple[Resend, ...]:
     """Resends of a host's samples at `times`, as they were written: where the
     deletion facts' trim and the resend decision meet, at every crash point."""
     return tuple(({**CPU, "host": host}, t, _value(t)) for t in times)
@@ -192,16 +194,16 @@ SCENARIOS: dict[str, Scenario] = {
 # --- the models, the run and the rule ------------------------------------------------
 
 
-def _full_read(m: MemoryMedium) -> TenantLog:
+def _full_read(m: Medium) -> TenantLog:
     return TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID, full_read=True)
 
 
-def _local(m) -> TenantLog:
+def _local(m: Medium) -> TenantLog:
     return TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID)
 
 
 # The restart's log: the full read, and the local start (the default).
-RESTARTS: dict[str, Callable[[object], TenantLog]] = {"full_read": _full_read, "local": _local}
+RESTARTS: dict[str, Callable[[Medium], TenantLog]] = {"full_read": _full_read, "local": _local}
 
 Answers = tuple[Any, ...]
 
@@ -271,7 +273,13 @@ class State:
         self.clock = Clock()
 
 
-def _open(scenario: Scenario, m, clock: Clock, log=None, store=None) -> TimeSeriesStore:
+def _open(
+    scenario: Scenario,
+    m: Medium,
+    clock: Clock,
+    log: Callable[[Medium], TenantLog] | None = None,
+    store: Callable[..., TimeSeriesStore] | None = None,
+) -> TimeSeriesStore:
     tenant = (log or _local)(m)
     try:
         return (store or scenario.store)(
@@ -293,7 +301,7 @@ def _run(m: Medium, state: State, observe: Callable[[TimeSeriesStore], None] | N
 
     forget = store._forget
 
-    def forgetting(segment, reason: str, now: int) -> None:
+    def forgetting(segment: Segment, reason: str, now: int) -> None:
         boundary()
         forget(segment, reason, now)
         boundary()
@@ -301,7 +309,7 @@ def _run(m: Medium, state: State, observe: Callable[[TimeSeriesStore], None] | N
     vars(store)["_forget"] = forgetting
     roll = store._log.roll
 
-    def rolling(snapshot) -> bool:
+    def rolling(snapshot: Callable[[int], Snapshot]) -> bool:
         boundary()
         return roll(snapshot)
 
@@ -418,7 +426,7 @@ def _memory_check(state: State, restart: str) -> Callable[[MemoryMedium], None]:
 
 
 @pytest.mark.parametrize(("name", "restart"), _sweep_cases())
-def test_manifest_sweep_memory(name, restart) -> None:
+def test_manifest_sweep_memory(name: str, restart: str) -> None:
     state = State(SCENARIOS[name])
     _models(name)
     writes = for_each_failure(lambda m: _run(m, state), _memory_check(state, restart), deletes=True)
@@ -437,8 +445,8 @@ def _on_disk(state: State) -> Callable[[CachingOps], None]:
     return scenario
 
 
-def _disk_check(state: State, restart: str):
-    def check(root) -> None:
+def _disk_check(state: State, restart: str) -> Callable[[Path], None]:
+    def check(root: Path) -> None:
         # Without syncs: the restart's own durability is not what is swept here.
         with tempfile.TemporaryDirectory() as scratch:
 
@@ -455,7 +463,7 @@ _CALLS = {"fsync", "sync_directory", "unlink"}
 
 
 @pytest.mark.parametrize(("name", "restart"), _sweep_cases())
-def test_manifest_sweep_syscalls(name, restart) -> None:
+def test_manifest_sweep_syscalls(name: str, restart: str) -> None:
     state = State(SCENARIOS[name])
     _models(name)
     calls = for_each_syscall_failure(_on_disk(state), _disk_check(state, restart))
@@ -482,7 +490,7 @@ def test_the_sweep_catches_a_delete_before_its_fact(monkeypatch: pytest.MonkeyPa
     name = "ttl_delete"
     _models(name)
 
-    def delete_first(store: TimeSeriesStore, segment, reason: str, now: int) -> None:
+    def delete_first(store: TimeSeriesStore, segment: Segment, reason: str, now: int) -> None:
         log = tenant_log(store)
         log._files[segment.start].close()
         log._medium.delete(segment_name(segment.start))
@@ -539,10 +547,10 @@ def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() ->
         _open(state.scenario, m, state.clock).close()
 
     def check(m: MemoryMedium) -> None:
-        with _opened(m) as m:
-            again = _open(state.scenario, m, state.clock)
+        with _opened(m) as medium:
+            again = _open(state.scenario, medium, state.clock)
             try:
-                _agrees(again._log, m)
+                _agrees(again._log, medium)
                 assert _answers(again) == expected
             finally:
                 again.close()

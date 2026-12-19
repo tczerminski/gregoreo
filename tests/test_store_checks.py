@@ -1,11 +1,12 @@
 import math
 import random
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import HALeaderChanged, Labels, SampleAppended, SeriesId
+from gregoreo.facts.domain import HALeaderChanged, Labels, Projection, SampleAppended, SeriesId
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertTransition,
@@ -20,8 +21,9 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.tenant_log import SegmentInfo, TenantLog
 from gregoreo.ingest import open_memory_store
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from tests.stores import disk_events, open_disk_store
 from tests.test_quarantine import _copy
 from tests.test_tenant_log import _compact
@@ -48,7 +50,7 @@ class RecordingNotifier:
         return found
 
 
-def make_checks():
+def make_checks() -> list[Check]:
     # One alert per host (docs/adr/0028), so each host's decisions are heard.
     return [
         Check("cpu_high", CPU, threshold=0.9, debounce=Duration(30), independent_by=["host"]),
@@ -56,7 +58,7 @@ def make_checks():
     ]
 
 
-def write_history(store) -> None:
+def write_history(store: TimeSeriesStore) -> None:
     values = [0.5, 0.95, 0.97, 0.99, 0.2, 0.95]
     for host in ("a", "b"):
         for i, value in enumerate(values):
@@ -144,7 +146,7 @@ def test_store_without_notifier_still_drains_checks(path: Path) -> None:
 
 
 def test_restart_reproduces_debounce_resolve_and_gap_state(path: Path) -> None:
-    def checks():
+    def checks() -> list[Check]:
         return [
             Check(
                 "cpu_high",
@@ -181,7 +183,9 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path: Path) -> None:
         (OK, FIRING, 130),
         (FIRING, OK, 270),
     ]
-    assert live[0].state(SeriesId(1)).phase is PENDING  # at 300, kept across the restart
+    state = live[0].state(SeriesId(1))
+    assert state is not None
+    assert state.phase is PENDING  # at 300, kept across the restart
 
     rebuilt, restart_notifier = checks(), RecordingNotifier()
     with open_disk_store(path, projections=rebuilt, notifier=restart_notifier):
@@ -195,7 +199,7 @@ def test_subscribed_check_and_plain_projection_both_work(path: Path) -> None:
         def __init__(self) -> None:
             self.samples = 0
 
-        def apply(self, entry) -> None:
+        def apply(self, entry: Recorded) -> None:
             self.samples += type(entry.event).__name__ == "SampleAppended"
 
     notifier = RecordingNotifier()
@@ -225,7 +229,7 @@ def test_registry_still_stores_nan_samples(path: Path) -> None:
 
 
 def test_duplicate_check_names_are_rejected(path: Path) -> None:
-    def check():
+    def check() -> Check:
         return Check("cpu_high", CPU, threshold=0.9)
 
     with pytest.raises(ValueError, match="cpu_high"):
@@ -253,7 +257,7 @@ _NO_ROLL = 64 << 20
 class SeenCheck(Check):
     """A threshold check that also notes the LSN of every sample it applies."""
 
-    def __init__(self, name: str = "cpu_long", **kwargs) -> None:
+    def __init__(self, name: str = "cpu_long", **kwargs: Any) -> None:
         # Fires only after 600 s above 0.9: more than the hot tail holds in
         # the histories below (300 s), less than the whole log does (1100 s).
         kwargs.setdefault("debounce", Duration(600))
@@ -357,7 +361,7 @@ class SeenSamples:
     def __init__(self) -> None:
         self.seen: list[int] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, SampleAppended):
             self.seen.append(entry.lsn)
 
@@ -460,7 +464,7 @@ def test_warm_up_same_with_and_without_compaction() -> None:
     assert seen[0] == [lsn for lsn, _ in written if lsn >= hot]
 
 
-def _segments(m: MemoryMedium):
+def _segments(m: MemoryMedium) -> list[SegmentInfo]:
     log = TenantLog(_copy(m), _SEGMENT)
     try:
         list(log.recover()[1])
@@ -513,7 +517,7 @@ def _twins(checkpoint: int) -> list[Any]:
     ]
 
 
-def _model(log_events, hot: int, checkpoint: int) -> list[Any]:
+def _model(log_events: Iterable[Recorded], hot: int, checkpoint: int) -> list[Any]:
     """The trivially simple model of a warm-up: fresh checks fed every event in
     LSN order, skipping only the samples before `hot`."""
     checks = _twins(checkpoint)
@@ -559,7 +563,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
         silent, and b takes over: the leader change is HA's, before the
         checks' hot tail; b's samples are refused while a leads)."""
         nonlocal t
-        out = []
+        out: list[tuple[dict[str, str], int, float]] = []
         for _ in range(steps):
             t += 100
             for host in ["a", "b"] + (["c"] if t > 1500 else []):
@@ -570,10 +574,12 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
                 out.append(({**_PAIR, "__replica__": replica}, t, value))
         return out
 
-    def write(store, samples) -> None:
+    def write(store: TimeSeriesStore, samples: list[tuple[dict[str, str], int, float]]) -> None:
         store.append_batch(samples)
 
-    def opened(medium, checks=(), notifier=None):
+    def opened(
+        medium: MemoryMedium, checks: Iterable[Projection] = (), notifier: Notifier | None = None
+    ) -> TimeSeriesStore:
         return open_memory_store(medium, checks, notifier, segment_size=_SEGMENT, ha=_HA)
 
     compacted, bit, decided, changes = [], 0, 0, []
