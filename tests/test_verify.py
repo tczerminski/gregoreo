@@ -16,7 +16,7 @@ import functools
 import os
 import pathlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -825,7 +825,7 @@ class _Shared(MemoryMedium):
     since it was cleared. Triggers keyed on these, not on how many times a
     file was opened: the order of opens is the log's business."""
 
-    def __init__(self, files, on_open=None, on_names=None) -> None:
+    def __init__(self, files, on_open=None, on_names: Sequence[str] | None = None) -> None:
         super().__init__()
         self._files = files
         self._on_open = on_open or (lambda name, medium: None)
@@ -839,14 +839,14 @@ class _Shared(MemoryMedium):
         return super().names()
 
     @override
-    def open(self, name, base: int = 0):
+    def open(self, name: str, base: int = 0):
         self._on_open(name, self)
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return _Watched(super().open(name, base), name, self.read)
 
     @override
-    def size(self, name):
+    def size(self, name: str):
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return super().size(name)
@@ -904,13 +904,13 @@ class _Once:
         self.when, self.then = when, then
         self.fired: list[str] = []
 
-    def __call__(self, name, medium) -> None:
+    def __call__(self, name: str, medium) -> None:
         if not self.fired and self.when(name, medium):
             self.fired.append(name)
             self.then()
 
 
-def test_verify_retries_when_a_segment_goes_under_it(full_reads) -> None:
+def test_verify_retries_when_a_segment_goes_under_it(full_reads: None) -> None:
     m, store, clock = _serving()
     victim = tenant_log(store).segments()[0].name
     under = _Once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
@@ -920,7 +920,7 @@ def test_verify_retries_when_a_segment_goes_under_it(full_reads) -> None:
     store.close()
 
 
-def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads) -> None:
+def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads: None) -> None:
     m, store, clock = _serving()
     victim = tenant_log(store).segments()[0].name
     under = _Once(
@@ -932,7 +932,7 @@ def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads) -> No
     store.close()
 
 
-def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads) -> None:
+def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads: None) -> None:
     # A segment in the middle, removed while verify reads, by no rule of
     # ours: the manifest read again still lists it, a local start refuses
     # the directory as it is now, and so does verify.
@@ -970,10 +970,10 @@ def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact() -> None:
     store.close()
 
 
-def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads) -> None:
+def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads: None) -> None:
     m, store, clock = _serving()
 
-    def under(name, medium) -> None:
+    def under(name: str, medium) -> None:
         # Each full read finds its oldest segment gone as it opens it.
         if medium.full and name == tenant_log(store).segments()[0].name:
             _goes(store, clock)
@@ -991,7 +991,7 @@ def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads) -> No
     store.close()
 
 
-def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads) -> None:
+def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads: None) -> None:
     # The full read meets the oldest segment gone; the manifest read again
     # meets the next one gone as well, as it opens it: a deletion in
     # progress, so the pass is retried, not refused.
@@ -999,7 +999,7 @@ def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads) ->
     first, second = (s.name for s in tenant_log(store).segments()[:2])
     gone: list[str] = []
 
-    def under(name, medium) -> None:
+    def under(name: str, medium) -> None:
         if (
             name == first
             and medium.full
@@ -1017,7 +1017,7 @@ def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads) ->
     store.close()
 
 
-def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_reads) -> None:
+def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_reads: None) -> None:
     # The pass read the oldest segment, then it went with its fact; the
     # manifest read again meets the next one going as it opens it. No answer
     # yet from that read, so the pass is read again, and the second stands.
@@ -1030,7 +1030,7 @@ def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_r
             gone.append(first)
             _goes(store, clock)
 
-    def on_open(name, medium) -> None:
+    def on_open(name: str, medium) -> None:
         if name == second and not medium.full and gone == [first]:
             gone.append(second)
             _goes(store, clock)
@@ -1041,7 +1041,7 @@ def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_r
     store.close()
 
 
-def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads) -> None:
+def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads: None) -> None:
     # The first pass meets the oldest segment gone with its fact (the log
     # moved: read again); the second finds a segment of another history,
     # of the same size (what a local read passes), on a log that stood still
@@ -1054,7 +1054,7 @@ def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads) -> 
     twin = copied(_built(value=3.0).quiet)._files[swapped.name]
     passes: list[str] = []
 
-    def under(name, medium) -> None:
+    def under(name: str, medium) -> None:
         if medium.full and name == oldest and not passes:
             passes.append(name)
             _goes(store, clock)
@@ -1067,7 +1067,7 @@ def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads) -> 
     store.close()
 
 
-def test_verify_refuses_a_col_it_read_that_went_and_came_back(full_reads) -> None:
+def test_verify_refuses_a_col_it_read_that_went_and_came_back(full_reads: None) -> None:
     # The pass read a `.col`; at its end the file is gone; by the manifest's
     # second read it is back. A retire explains a `.seg` that went, never a
     # `.col`: no writer of ours deletes a committed `.col` and writes it again.
@@ -1113,7 +1113,7 @@ def test_a_full_read_start_refuses_a_file_gone_after_it_was_read() -> None:
 # directory.
 
 
-def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads) -> None:
+def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads: None) -> None:
     m, store, clock = _serving()
     start = store.compactable()
     assert start is not None and store.compaction_begin(start)
@@ -1129,7 +1129,7 @@ def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads) -> Non
     store.close()
 
 
-def test_verify_retries_when_a_partial_newer_catalog_generation_goes(full_reads) -> None:
+def test_verify_retries_when_a_partial_newer_catalog_generation_goes(full_reads: None) -> None:
     # A newer generation without its end (a crash while one was written),
     # deleted by the next start: no segment changes.
     m, store, clock = _serving()
@@ -1146,7 +1146,7 @@ def test_verify_retries_when_a_partial_newer_catalog_generation_goes(full_reads)
     store.close()
 
 
-def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads) -> None:
+def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads: None) -> None:
     # The SegmentCompacted is durable (in the hot tail, so in the manifest
     # verify read first), the `.seg` still beside its `.col`: the retire
     # comes while verify reads, and changes no manifest.
@@ -1265,7 +1265,7 @@ def test_the_replay_s_end_is_known_only_once_it_was_read() -> None:
         log.close()
 
 
-def test_verify_gives_each_pass_checks_of_its_own(full_reads) -> None:
+def test_verify_gives_each_pass_checks_of_its_own(full_reads: None) -> None:
     # A retried pass replays into fresh checks: a check fed by a pass that
     # failed half way would carry its state into the next. One config, the
     # way the CLI passes it, across a retry and then a second verify.

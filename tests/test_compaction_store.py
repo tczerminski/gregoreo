@@ -18,7 +18,7 @@ hour against a plain list of samples.
 import copy
 import functools
 import random
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -728,7 +728,7 @@ def _labels(host: int) -> dict[str, str]:
     return {**CPU, "host": f"h{host}"}
 
 
-def _key(labels) -> tuple[Any, ...]:
+def _key(labels: Sequence[str]) -> tuple[Any, ...]:
     return tuple(sorted(dict(labels).items()))
 
 
@@ -866,7 +866,7 @@ class TimeLapse:
         self._noted()
         assert last is None or max(self.seen) == last
 
-    def _against_full_read(self, subject, medium: MemoryMedium, notifier) -> None:
+    def _against_full_read(self, subject: str, medium: MemoryMedium, notifier) -> None:
         """The local start `subject` answers as a full-read start of the same log."""
         full = open_full_read_store(
             medium, self._config(), notifier, self.clock, subject._log.log_id
@@ -954,7 +954,7 @@ class TimeLapse:
 
     # The script -------------------------------------------------------------------
 
-    def scrape(self, t: int, hosts) -> None:
+    def scrape(self, t: int, hosts: Sequence[str]) -> None:
         self.clock.now = t
         batch = [(_labels(h), t, _value(h, t)) for h in hosts]
         results = self._do(lambda store: store.append_batch(batch))
@@ -1203,7 +1203,7 @@ class TimeLapse:
             assert self._scanned(store, a, b) == modelled
         self.sizes.append((now, subject._log.size()))
 
-    def _held_bounded(self, subject) -> None:
+    def _held_bounded(self, subject: str) -> None:
         """The registry's memory is bounded by the hot tail, not the TTL: at most
         the samples in the log at or after `hot_tail_start()`, plus one per
         live series (its newest, kept below the hot tail for the order
@@ -1450,7 +1450,7 @@ DEBOUNCES = st.tuples(_DEBOUNCE, _DEBOUNCE)
 
 @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_time_lapse_drawn(hours, limit, debounces) -> None:
+def test_time_lapse_drawn(hours, limit: int, debounces) -> None:
     # The time-lapse under drawn scripts: a TTL of two hours and 16 KiB
     # segments, so eight hours hold four TTLs and some thirty rolls; and a
     # disk limit, when drawn, small enough to force deletions within the
@@ -1463,7 +1463,7 @@ def test_time_lapse_drawn(hours, limit, debounces) -> None:
 @_LONG
 @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_time_lapse_drawn_long(hours, limit, debounces) -> None:
+def test_time_lapse_drawn_long(hours, limit: int, debounces) -> None:
     # The same scripts, some 200 of them, for the nightly run (its time: _LONG).
     _drawn(hours, limit, debounces=debounces)
 

@@ -44,7 +44,7 @@ from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import Node, charts, placement, tree, view_box
 from tests.hypothesis_profiles import examples
 from tests.test_chart_words import THRESHOLD, _episodes, assert_no_text_overprints_another
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?!T)")
 """A date on screen: YYYY-MM-DD, not the start of an ISO time (those stay in
@@ -153,7 +153,7 @@ def _events(evidence: dict[str, Any]) -> list[int]:
     ]
 
 
-def test_an_alert_pages_axis_has_a_tick_at_each_decision(board) -> None:  # noqa: F811
+def test_an_alert_pages_axis_has_a_tick_at_each_decision(board: Board) -> None:  # noqa: F811
     """Every alert page of the board, wide and phone: a tick at each decision
     with a dot, beside the start and the end; merged where labels would
     collide; nothing overprints another."""
@@ -169,7 +169,7 @@ def test_an_alert_pages_axis_has_a_tick_at_each_decision(board) -> None:  # noqa
     assert merged, "a tick on the board stands for more than one time"
 
 
-def test_a_one_day_chart_says_its_date_once(board) -> None:  # noqa: F811
+def test_a_one_day_chart_says_its_date_once(board: Board) -> None:  # noqa: F811
     """The board's episodes each lie within one day (2024-12-12): the date is
     on the first tick, and nowhere else on the chart."""
     for i, alert in enumerate(board.alerts):
@@ -195,7 +195,7 @@ def _labelled_at(svg: Node, t: int) -> Node:
     return tick
 
 
-def test_every_alert_pages_axis_says_when_it_fired(board) -> None:  # noqa: F811
+def test_every_alert_pages_axis_says_when_it_fired(board: Board) -> None:  # noqa: F811
     """The opening is the episode's own time, the one its page is headed
     by: on every alert page of the board, wide and phone, a tick's label
     says it, at the opening's x. The opening is its episode's first
@@ -241,7 +241,9 @@ def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]
     return alert
 
 
-def test_a_decision_3_s_after_the_start_is_labelled_at_its_dot(three_seconds_in) -> None:
+def test_a_decision_3_s_after_the_start_is_labelled_at_its_dot(
+    three_seconds_in: dict[str, Any],
+) -> None:
     """FIRED at 10:40:03, 3 s after the start: the label says 10:40:03,
     dated (the first label), at FIRED's x: 229 of 800 units on the wide
     chart (40 + 3/12 of its 756-unit plot), 114.75 of 343 on the phone's
@@ -306,7 +308,7 @@ def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     return alert
 
 
-def test_a_tick_where_the_day_changes_says_its_date(over_midnight) -> None:
+def test_a_tick_where_the_day_changes_says_its_date(over_midnight: dict[str, Any]) -> None:
     """At every width, the tick rules: a tick's label says its date where its
     day is not the one before it's. On the wide chart the ticks are by
     hand: the start (2024-12-12), the opening (2024-12-13: the day
@@ -391,7 +393,7 @@ def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip(
 @settings(deadline=None, max_examples=examples(60))
 @given(_episodes(), st.sampled_from([0, MIDNIGHT - 500]))
 def test_a_generated_episodes_axis_ticks_each_event_and_no_label_overprints_another(
-    episode, offset
+    episode, offset: int
 ) -> None:
     markers, open_end, last = episode
     markers = [(t + offset, v, s, title) for t, v, s, title in markers]

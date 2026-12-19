@@ -11,19 +11,19 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, WriteAh
 
 
 @pytest.fixture
-def path(tmp_path: Path):
+def path(tmp_path: Path) -> Path:
     return tmp_path / "wal.bin"
 
 
 @pytest.fixture
-def wal(path):
+def wal(path: Path):
     log = WriteAheadLog(path)
     list(log.recover())
     yield log
     log.close()
 
 
-def test_append_and_read_before_recover_are_refused(path) -> None:
+def test_append_and_read_before_recover_are_refused(path: Path) -> None:
     log = WriteAheadLog(path)
     with pytest.raises(RuntimeError):
         log.append(0, b"x")
@@ -39,7 +39,7 @@ def test_records_carry_their_lsn(wal) -> None:
     assert list(wal.read(start=second)) == [(second, 0, b"")]
 
 
-def test_recover_truncates_torn_tail(path, wal) -> None:
+def test_recover_truncates_torn_tail(path: Path, wal) -> None:
     first = wal.append(0, b"first")
     good_end = wal.end
     wal.append(0, b"second")
@@ -50,7 +50,7 @@ def test_recover_truncates_torn_tail(path, wal) -> None:
     assert os.path.getsize(path) == good_end
 
 
-def test_read_never_modifies_the_file(path, wal) -> None:
+def test_read_never_modifies_the_file(path: Path, wal) -> None:
     wal.append(0, b"first")
     end = wal.end
     with open(path, "ab") as f:
@@ -61,7 +61,7 @@ def test_read_never_modifies_the_file(path, wal) -> None:
     assert os.path.getsize(path) > end
 
 
-def test_recover_rejects_corruption_before_tail(path, wal) -> None:
+def test_recover_rejects_corruption_before_tail(path: Path, wal) -> None:
     wal.append(0, b"first")
     wal.append(0, b"y" * 60_000)
     wal.append(0, b"z" * 60_000)
@@ -73,7 +73,7 @@ def test_recover_rejects_corruption_before_tail(path, wal) -> None:
         list(wal.recover())
 
 
-def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path, wal) -> None:
+def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path: Path, wal) -> None:
     # Small records: the corrupted one sits well within the last 64 KiB,
     # where a byte-window heuristic would have mistaken it for a torn write.
     lsns = [wal.append(0, b"sample") for _ in range(100)]
@@ -85,7 +85,7 @@ def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path,
         list(wal.recover())
 
 
-def test_recover_truncates_garbage_after_last_record(path, wal) -> None:
+def test_recover_truncates_garbage_after_last_record(path: Path, wal) -> None:
     first = wal.append(0, b"first")
     good_end = wal.end
     with open(path, "ab") as f:
@@ -299,7 +299,7 @@ def _wal_with(path, ops):
     return log
 
 
-def test_a_short_write_is_an_error_and_the_end_stays(path) -> None:
+def test_a_short_write_is_an_error_and_the_end_stays(path: Path) -> None:
     def short(fd, data):
         return os.write(fd, data[:3])
 
@@ -315,7 +315,7 @@ def _fail(fd):
     raise OSError("fsync failed")
 
 
-def test_after_a_short_write_the_log_refuses_until_recovered(path) -> None:
+def test_after_a_short_write_the_log_refuses_until_recovered(path: Path) -> None:
     # A short write's bytes are in the file, so it no longer ends at the
     # log's end. Appending after them would put a record at an offset its
     # LSN doesn't name, read back as a torn tail and cut: an acknowledged
@@ -339,7 +339,7 @@ def test_after_a_short_write_the_log_refuses_until_recovered(path) -> None:
 
 
 @pytest.mark.parametrize("where", ["append", "truncate"])
-def test_after_a_failed_sync_the_handle_refuses_everything(path, where) -> None:
+def test_after_a_failed_sync_the_handle_refuses_everything(path: Path, where) -> None:
     # fsyncgate: after a failed fsync, Linux may mark the pages clean
     # without writing them, so this handle's page cache can hold what the
     # disk doesn't. Recovering in place would read it back as durable;
@@ -374,7 +374,7 @@ def test_after_a_failed_sync_the_handle_refuses_everything(path, where) -> None:
     fresh.close()
 
 
-def test_an_append_to_a_file_that_grew_under_the_log_is_refused(path, wal) -> None:
+def test_an_append_to_a_file_that_grew_under_the_log_is_refused(path: Path, wal) -> None:
     wal.append(0, b"first")
     with open(path, "ab") as f:
         f.write(b"garbage past the durable end")
@@ -384,7 +384,7 @@ def test_an_append_to_a_file_that_grew_under_the_log_is_refused(path, wal) -> No
     assert os.path.getsize(path) == size
 
 
-def test_records_carry_their_lsn_from_the_base(path) -> None:
+def test_records_carry_their_lsn_from_the_base(path: Path) -> None:
     log = WriteAheadLog(path, 4096)
     list(log.recover())
     first = log.append(1, b"abc")
@@ -406,7 +406,7 @@ def test_records_carry_their_lsn_from_the_base(path) -> None:
 
 
 @pytest.mark.parametrize("wrong", ["length past the end", "checksum"])
-def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path, wal, wrong) -> None:
+def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path: Path, wal, wrong) -> None:
     # Recovery tells a torn tail from corruption by searching the rest of the
     # file for a valid record. A header that names its own position is not
     # enough to count as one: its length must fit and its checksum match.
@@ -457,7 +457,7 @@ def test_recovery_makes_what_it_read_durable(tmp_path: Path) -> None:
     survivor.close()
 
 
-def test_a_sync_that_fails_in_recovery_poisons_the_handle(path) -> None:
+def test_a_sync_that_fails_in_recovery_poisons_the_handle(path: Path) -> None:
     # recover() syncs what it read (above); if that sync fails, the handle
     # is as poisoned as after a failed append's: nothing more through it.
     ops = _Ops(fsync=_fail)
@@ -477,7 +477,7 @@ def test_a_sync_that_fails_in_recovery_poisons_the_handle(path) -> None:
 
 @pytest.mark.parametrize("where", ["append", "truncate"])
 def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(
-    path, monkeypatch: pytest.MonkeyPatch, where
+    path: Path, monkeypatch: pytest.MonkeyPatch, where
 ) -> None:
     # The poison tests above fail `FileOps.fsync`, the seam. This one fails
     # the system call underneath it, `os.fdatasync`, the only sync a file
@@ -551,7 +551,7 @@ class _Calls(FileOps):
         super().fsync(fd)
 
     @override
-    def truncate(self, fd, size) -> None:
+    def truncate(self, fd, size: int) -> None:
         self.calls.append("truncate")
         super().truncate(fd, size)
 
@@ -569,7 +569,7 @@ def _written(path, *payloads: bytes) -> None:
     log.close()
 
 
-def test_a_read_only_log_opens_without_writing_and_never_creates(path) -> None:
+def test_a_read_only_log_opens_without_writing_and_never_creates(path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         WriteAheadLog(path, read_only=True)
     assert not path.exists()
@@ -588,7 +588,7 @@ def test_a_read_only_log_opens_without_writing_and_never_creates(path) -> None:
     assert ops.calls == []
 
 
-def test_a_read_only_log_refuses_append_and_cut_tail(path) -> None:
+def test_a_read_only_log_refuses_append_and_cut_tail(path: Path) -> None:
     _written(path, b"a")
     with open(path, "ab") as raw:
         raw.write(b"torn")
@@ -610,7 +610,7 @@ def test_a_read_only_log_refuses_append_and_cut_tail(path) -> None:
     assert path.read_bytes() == before
 
 
-def test_a_read_only_log_refuses_a_cut_with_no_tail(path) -> None:
+def test_a_read_only_log_refuses_a_cut_with_no_tail(path: Path) -> None:
     # Nothing to cut: still refused, so a caller never takes a read-only
     # handle for one it may write through.
     _written(path, b"a")

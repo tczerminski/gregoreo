@@ -177,7 +177,7 @@ def leaders(first: int, last: int):
     return [leader(lsn) for lsn in range(first, last + 1)]
 
 
-def test_a_full_list_drops_its_oldest_row_for_each_new_one(three) -> None:
+def test_a_full_list_drops_its_oldest_row_for_each_new_one(three: None) -> None:
     entries = (config(1, "cpu@v1"), *leaders(2, 6))
     page, fresh, delta = patched(*entries, last=2)
     # 4, 3, 2 on the page; 6 and 5 come: 3 and 2 fall out.
@@ -188,12 +188,12 @@ def test_a_full_list_drops_its_oldest_row_for_each_new_one(three) -> None:
     assert 'hx-get="/fragments/timeline?before=4"' in page
 
 
-def test_a_list_not_yet_full_deletes_nothing(three) -> None:
+def test_a_list_not_yet_full_deletes_nothing(three: None) -> None:
     _, _, delta = patched(config(1, "cpu@v1"), *leaders(2, 3), last=1)
     assert 'hx-swap-oob="delete"' not in delta and "timeline-older" not in delta
 
 
-def test_more_new_rows_than_a_page_send_the_timeline_whole(three) -> None:
+def test_more_new_rows_than_a_page_send_the_timeline_whole(three: None) -> None:
     entries = (config(1, "cpu@v1"), *leaders(2, 3), *leaders(4, 9))
     page, fresh, delta = patched(*entries, last=6)
     assert 'hx-swap-oob="true" id="timeline"' in delta
@@ -201,7 +201,7 @@ def test_more_new_rows_than_a_page_send_the_timeline_whole(three) -> None:
     assert page == fresh
 
 
-def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three) -> None:
+def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three: None) -> None:
     """Loaded pages would no longer join the list once rows fall out between
     them: they go, and the button starts again below the list."""
     before = fold(config(1, "cpu@v1"), *leaders(2, 8))

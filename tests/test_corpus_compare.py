@@ -184,7 +184,7 @@ def no_fsync(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wal_module.os, "fsync", lambda fd: None)  # a directory's sync
 
 
-def test_measure_gregoreo_holds_every_corpus_sample(tmp_path: Path, no_fsync) -> None:
+def test_measure_gregoreo_holds_every_corpus_sample(tmp_path: Path, no_fsync: None) -> None:
     corpus = synthetic(20, 600)
     row = measure_gregoreo(corpus, 64, tmp_path)
     assert isinstance(row, GregoreoRow)
@@ -203,7 +203,9 @@ def test_measure_gregoreo_holds_every_corpus_sample(tmp_path: Path, no_fsync) ->
     assert row.full_col_b_per_sample == row.full_col_bytes / row.full_samples
 
 
-def test_measure_gregoreo_of_one_segment_has_no_full_segment(tmp_path: Path, no_fsync) -> None:
+def test_measure_gregoreo_of_one_segment_has_no_full_segment(
+    tmp_path: Path, no_fsync: None
+) -> None:
     corpus = synthetic(4, 40)
     row = measure_gregoreo(corpus, 4096, tmp_path)
     assert row.segments == 1 and row.samples == corpus.samples()
@@ -259,7 +261,7 @@ def test_gregoreo_row_of_no_segment_is_empty() -> None:
 
 
 def test_measure_gregoreo_fails_when_a_sample_is_missing(
-    tmp_path: Path, no_fsync, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, no_fsync: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = corpus_compare.requests
 

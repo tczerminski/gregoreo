@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, override
 
@@ -29,7 +30,7 @@ MEM = {"__name__": "mem", "host": "a"}
 
 
 @pytest.fixture
-def path(tmp_path: Path):
+def path(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
@@ -69,7 +70,7 @@ def write(store) -> None:
         store.append(MEM, timestamp=ts, value=1.0)
 
 
-def test_a_check_only_gets_samples_of_series_it_tracks(path) -> None:
+def test_a_check_only_gets_samples_of_series_it_tracks(path: Path) -> None:
     host_a = CountingCheck("host_a", {"host": "a"})
     cpu_b = CountingCheck("cpu_b", CPU_B)
     with open_disk_store(path, projections=[host_a, cpu_b]) as store:
@@ -78,7 +79,7 @@ def test_a_check_only_gets_samples_of_series_it_tracks(path) -> None:
     assert cpu_b.samples == 3
 
 
-def test_definitions_reach_every_projection_and_plain_ones_get_every_sample(path) -> None:
+def test_definitions_reach_every_projection_and_plain_ones_get_every_sample(path: Path) -> None:
     plain, cpu_only = Counting(), Counting("cpu")
     with open_disk_store(path, projections=[plain, cpu_only]) as store:
         write(store)
@@ -97,7 +98,7 @@ class Unrouted:
         self.check.apply(entry)
 
 
-def test_routing_changes_no_decision(path) -> None:
+def test_routing_changes_no_decision(path: Path) -> None:
     def checks():
         return [Check("cpu", {"__name__": "cpu"}, 0.9), Check("all", {}, 0.9)]
 
@@ -110,7 +111,7 @@ def test_routing_changes_no_decision(path) -> None:
     assert routed[0].states() and len(routed[1].states()) == 3
 
 
-def test_routes_are_rebuilt_on_restart(path) -> None:
+def test_routes_are_rebuilt_on_restart(path: Path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=0, value=0.1)
         store.append(MEM, timestamp=0, value=0.1)
@@ -122,7 +123,7 @@ def test_routes_are_rebuilt_on_restart(path) -> None:
     assert check.state(1).firing
 
 
-def test_a_subscribed_check_is_routed_for_old_and_new_series(path) -> None:
+def test_a_subscribed_check_is_routed_for_old_and_new_series(path: Path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=0, value=0.1)
         store.append(MEM, timestamp=0, value=0.1)
@@ -141,13 +142,13 @@ class BrokenSelects(Counting):
         super().__init__()
         self.observes = self._observes
 
-    def _observes(self, labels) -> bool:
+    def _observes(self, labels: Sequence[str]) -> bool:
         if dict(labels.pairs)["__name__"] == "mem":
             raise KeyError("bug in observes")
         return True
 
 
-def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path) -> None:
+def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path: Path) -> None:
     healthy = Counting()
     with open_disk_store(path, projections=[BrokenSelects(), healthy]) as store:
         cpu_lsn = store.append(CPU_A, timestamp=0, value=1.0)
@@ -174,7 +175,7 @@ class CountingDrains(Check):
         return super().drain()
 
 
-def test_only_checks_that_got_an_event_are_drained(path) -> None:
+def test_only_checks_that_got_an_event_are_drained(path: Path) -> None:
     cpu, disk = (
         CountingDrains("cpu", {"__name__": "cpu"}),
         CountingDrains("disk", {"__name__": "disk"}),
@@ -222,7 +223,7 @@ PROBLEMS = [
 ]
 
 
-def test_problem_facts_reach_plain_projections_only(path) -> None:
+def test_problem_facts_reach_plain_projections_only(path: Path) -> None:
     # As a Delivered: about the store, not about series, so never to an
     # Observer, and so never to a check (checks are Observers).
     with open_disk_store(path) as store:
@@ -258,7 +259,7 @@ class UnobservingCheck(FactsCheck):
             self.facts.append(entry.event)
 
 
-def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path) -> None:
+def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path: Path) -> None:
     with open_disk_store(path) as store:
         for fact in PROBLEMS:
             store._log.append(fact)

@@ -209,7 +209,7 @@ def ordered(tmp_path_factory: pytest.TempPathFactory) -> Board:
     return build(tmp_path_factory.mktemp("ordered") / "data", script)
 
 
-def test_a_series_that_fires_created_last_is_the_first_row(ordered) -> None:
+def test_a_series_that_fires_created_last_is_the_first_row(ordered: Board) -> None:
     doc, _ = page(ordered)
     hosts = series_hosts(doc)
     assert hosts[0] == "s004", hosts
@@ -217,7 +217,7 @@ def test_a_series_that_fires_created_last_is_the_first_row(ordered) -> None:
     assert hosts[2:] == ["s003", "s001", "s000", "s002"], hosts
 
 
-def test_episodes_open_first_then_closed_by_their_closing_newest_first(ordered) -> None:
+def test_episodes_open_first_then_closed_by_their_closing_newest_first(ordered: Board) -> None:
     doc, _ = page(ordered)
     opened, closed = expected_episodes(ordered)
     lsns = episode_lsns(doc)
@@ -276,7 +276,7 @@ def rows_line(total: int, number: int) -> str:
     return f"{first}–{min(number * PAGE_ROWS, total)} of {total}"
 
 
-def test_the_headers_count_the_whole_list_and_the_rows_line_the_page(sized) -> None:
+def test_the_headers_count_the_whole_list_and_the_rows_line_the_page(sized: Board) -> None:
     total = len(sized.episodes)
     doc, _ = page(sized)
     for name, _ in LISTS:
@@ -286,7 +286,7 @@ def test_the_headers_count_the_whole_list_and_the_rows_line_the_page(sized) -> N
         assert rows_line(total, 1) in said, (name, said)
 
 
-def test_the_pager_is_always_there_and_its_ends_are_disabled(sized) -> None:
+def test_the_pager_is_always_there_and_its_ends_are_disabled(sized: Board) -> None:
     """`page 1 of 1` with one page, never `0 of 0`; at the first page there
     is no previous one, and at the last no next one."""
     total = len(sized.episodes)
@@ -310,7 +310,7 @@ def test_an_empty_list_says_no_rows_beside_its_empty_words(tmp_path: Path) -> No
         assert "page 1 of 1" in " ".join(pager(doc, name).text().split())
 
 
-def test_each_page_holds_its_rows_and_the_pages_hold_every_row_once(sized) -> None:
+def test_each_page_holds_its_rows_and_the_pages_hold_every_row_once(sized: Board) -> None:
     total = len(sized.episodes)
     seen_hosts, seen_lsns = [], []
     for number in range(1, pages_of(total) + 1):
@@ -324,7 +324,7 @@ def test_each_page_holds_its_rows_and_the_pages_hold_every_row_once(sized) -> No
     assert seen_lsns == expected_episodes(sized)[1]
 
 
-def test_a_page_past_the_end_is_an_html_404_with_a_way_back(sized) -> None:
+def test_a_page_past_the_end_is_an_html_404_with_a_way_back(sized: Board) -> None:
     past = pages_of(len(sized.episodes)) + 1
     for _, parameter in LISTS:
         reply = get(sized, f"/checks/hot?{parameter}={past}")
@@ -341,7 +341,7 @@ def test_a_page_past_the_end_is_an_html_404_with_a_way_back(sized) -> None:
     ["9" * 19, "9" * 20, "1" + "0" * 19, "9" * 30, "9" * 4301],
     ids=lambda d: f"{len(d)} digits from {d[0]}",
 )
-def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered, digits) -> None:
+def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered: Board, digits) -> None:
     """A page number is a page or one past the end, however many digits it
     has: one rule, the same answer as the first page past the end. Not a
     400 saying "a page is a number from 1", which the number given is, and
@@ -356,7 +356,7 @@ def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered, digits) -
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "01", "x", "", "1.5"])
-def test_a_malformed_page_is_an_html_400_with_a_way_back(ordered, value) -> None:
+def test_a_malformed_page_is_an_html_400_with_a_way_back(ordered: Board, value) -> None:
     for _, parameter in LISTS:
         reply = get(ordered, f"/checks/hot?{parameter}={urllib.parse.quote(value)}")
         assert reply.status == 400, (parameter, value, reply.status)
@@ -374,7 +374,7 @@ def crowded(tmp_path_factory: pytest.TempPathFactory) -> Board:
     return many(tmp_path_factory.mktemp("crowded") / "data", PAGE_ROWS + 10, 10)
 
 
-def test_the_pages_walk_the_open_rows_before_the_closed_ones(crowded) -> None:
+def test_the_pages_walk_the_open_rows_before_the_closed_ones(crowded: Board) -> None:
     want = expected_series(crowded)
     opened, closed = expected_episodes(crowded)
     first, _ = page(crowded)
@@ -387,7 +387,7 @@ def test_the_pages_walk_the_open_rows_before_the_closed_ones(crowded) -> None:
     assert lsns[len(opened) :] == closed
 
 
-def test_a_pagers_links_reproduce_their_page_and_keep_the_other_lists(crowded) -> None:
+def test_a_pagers_links_reproduce_their_page_and_keep_the_other_lists(crowded: Board) -> None:
     """Next from page 1 of the series, with the episodes at page 2: the
     link's page shows the series' second page and the episodes' second
     page still; its previous link leads back to the first."""
@@ -472,7 +472,7 @@ def total_of(doc, name: str) -> int:
     return int(section(doc, name).tagged("h2")[0].text().split("·")[-1])
 
 
-def test_the_facts_are_paged_newest_first_each_once(versioned) -> None:
+def test_the_facts_are_paged_newest_first_each_once(versioned: Board) -> None:
     doc, _ = page(versioned)
     total = total_of(doc, "audit")
     assert total >= CHANGES, total
@@ -496,7 +496,7 @@ def test_the_facts_are_paged_newest_first_each_once(versioned) -> None:
     assert lsns == sorted(lsns, reverse=True), lsns[:10]
 
 
-def test_a_facts_link_reproduces_its_page_and_keeps_the_other_lists(versioned) -> None:
+def test_a_facts_link_reproduces_its_page_and_keeps_the_other_lists(versioned: Board) -> None:
     doc, _ = page(versioned, **{SERIES_PAGE: 1, EPISODES_PAGE: 1})
     enabled(link(pager(doc, "audit"), "next"), "next", "audit")
     href = link(pager(doc, "audit"), "next").attrs["href"]
@@ -514,7 +514,7 @@ def test_a_facts_link_reproduces_its_page_and_keeps_the_other_lists(versioned) -
                 assert kept.get(FACTS_PAGE) == ["2"], (name, rel, a.attrs["href"])
 
 
-def test_a_facts_page_past_the_end_is_404_and_a_malformed_one_400_as_html(versioned) -> None:
+def test_a_facts_page_past_the_end_is_404_and_a_malformed_one_400_as_html(versioned: Board) -> None:
     doc, _ = page(versioned)
     past = pages_of(total_of(doc, "audit")) + 1
     for value, status in ((str(past), 404), ("0", 400), ("x", 400), ("01", 400), ("", 400)):
@@ -524,7 +524,7 @@ def test_a_facts_page_past_the_end_is_404_and_a_malformed_one_400_as_html(versio
         assert re.search(r'<a\s[^>]*href="/', reply.body.decode()), value
 
 
-def test_a_short_facts_list_still_has_its_pager_on_one_page(sized) -> None:
+def test_a_short_facts_list_still_has_its_pager_on_one_page(sized: Board) -> None:
     doc, _ = page(sized)
     total = total_of(doc, "audit")
     assert total == len(fact_ids(doc)) <= PAGE_ROWS
@@ -535,7 +535,7 @@ def test_a_short_facts_list_still_has_its_pager_on_one_page(sized) -> None:
         disabled(link(nav, rel), rel, "audit")
 
 
-def test_the_definitions_have_no_pager(versioned) -> None:
+def test_the_definitions_have_no_pager(versioned: Board) -> None:
     """However many versions the check has had: they grow only with its
     config, and every one is listed."""
     doc, _ = page(versioned)

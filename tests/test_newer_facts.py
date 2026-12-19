@@ -67,7 +67,7 @@ from tests.audit_entries import (
 from tests.audit_entries import resolved as resolved_entry
 from tests.board_tools import Node, one, tree
 from tests.test_fragments import folded
-from tests.test_status_board import ROOT, board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import ROOT, Board, board  # noqa: F401  (the module's fixture)
 
 WORDS = "newer facts · reload"
 HX_VERBS = ("get", "post", "put", "patch", "delete")
@@ -90,7 +90,9 @@ def _status_stream(board) -> str:  # noqa: F811
     return _body(board.status_html).attrs["sse-connect"]
 
 
-def test_an_open_episodes_page_listens_to_the_stream_from_where_it_was_rendered(board) -> None:  # noqa: F811
+def test_an_open_episodes_page_listens_to_the_stream_from_where_it_was_rendered(
+    board: Board,  # noqa: F811
+) -> None:
     """Its body connects to `/events` at the position the status page, rendered
     at the same moment, connects at. One element listens to the `delta`
     event by `hx-trigger="sse:delta"`, and asks for nothing (no `hx-get` or
@@ -121,7 +123,7 @@ def _triggers(node: Node) -> list[str]:
     return [part.split()[0] for part in node.attrs["hx-trigger"].split(",") if part.strip()]
 
 
-def test_an_open_episodes_page_has_a_hidden_newer_facts_link_to_itself(board) -> None:  # noqa: F811
+def test_an_open_episodes_page_has_a_hidden_newer_facts_link_to_itself(board: Board) -> None:  # noqa: F811
     """In the header, beside "as of LSN n" (the truth it amends): hidden until
     the script shows it, naming the episode whose facts it waits for (its
     check and its group key), and one link, "newer facts · reload", to the
@@ -140,7 +142,7 @@ def test_an_open_episodes_page_has_a_hidden_newer_facts_link_to_itself(board) ->
         assert link.text() == WORDS, link.text()
 
 
-def test_the_newer_facts_indicator_is_a_polite_live_region(board) -> None:  # noqa: F811
+def test_the_newer_facts_indicator_is_a_polite_live_region(board: Board) -> None:  # noqa: F811
     """It turned visible without a word to a screen reader: a reader who
     cannot see it was never told the page went out of date. It is a status
     message (`role="status"`), announced when the reader is idle
@@ -153,7 +155,7 @@ def test_the_newer_facts_indicator_is_a_polite_live_region(board) -> None:  # no
         assert indicator.attrs.get("aria-live") == "polite", indicator.attrs
 
 
-def test_a_closed_episodes_page_opens_no_stream_and_has_no_indicator(board) -> None:  # noqa: F811
+def test_a_closed_episodes_page_opens_no_stream_and_has_no_indicator(board: Board) -> None:  # noqa: F811
     closed = [a for a in board.alerts if a["evidence"]["closed"] is not None]
     assert closed
     for alert in closed:

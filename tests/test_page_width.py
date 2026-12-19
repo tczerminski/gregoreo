@@ -45,7 +45,7 @@ import pytest
 
 from tests.board_tools import Node, tree
 from tests.test_page_layout import ROOM, _before, _crumbs, least_width
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 LABELS = (None, "UTC+14:00")
 """The zone label as served (None: `UTC`), and the widest the script writes.
@@ -131,7 +131,7 @@ def crumb_line(li: Node, screen: int, room: float) -> float:
     return line
 
 
-def test_no_crumbs_line_runs_past_the_screen_in_any_zone(board) -> None:  # noqa: F811
+def test_no_crumbs_line_runs_past_the_screen_in_any_zone(board: Board) -> None:  # noqa: F811
     seen = 0
     for html in board.pages():
         for label in LABELS:
@@ -149,7 +149,7 @@ PHONES = {320: ROOM[320], 375: ROOM[375]}
 times a phone's, the fonts at most 22 / 16 as large."""
 
 
-def test_nothing_kept_on_one_line_with_a_time_outgrows_a_phone_in_any_zone(board) -> None:  # noqa: F811
+def test_nothing_kept_on_one_line_with_a_time_outgrows_a_phone_in_any_zone(board: Board) -> None:  # noqa: F811
     """Every element a stylesheet rule keeps on one line (`white-space:
     nowrap`: a time, a crumb, a firing span) that holds a moment needs no
     more than a phone leaves, with the widest zone label in each time. No
@@ -178,7 +178,7 @@ def test_nothing_kept_on_one_line_with_a_time_outgrows_a_phone_in_any_zone(board
     assert seen
 
 
-def test_the_widest_label_is_written_into_every_moment_and_the_axis(board) -> None:  # noqa: F811
+def test_the_widest_label_is_written_into_every_moment_and_the_axis(board: Board) -> None:  # noqa: F811
     """The measuring above sees the script's labels: every moment and the
     axis' zone say `UTC+14:00` once written."""
     alert = tree(board.alerts[0]["html"])

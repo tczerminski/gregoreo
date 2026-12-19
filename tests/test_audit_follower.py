@@ -279,7 +279,7 @@ class _CountingOps(FileOps):
         self.calls[name] = self.calls.get(name, 0) + 1
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd, n, offset: int):
         self._count("pread")
         return super().pread(fd, n, offset)
 
@@ -299,7 +299,7 @@ class _CountingOps(FileOps):
         super().fsync(fd)
 
     @override
-    def truncate(self, fd, size) -> None:
+    def truncate(self, fd, size: int) -> None:
         self._count("truncate")
         super().truncate(fd, size)
 
@@ -426,7 +426,7 @@ class _FailingOps(_CountingOps):
         self.error = OSError(5, "Input/output error")
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd, n, offset: int):
         if self.fail:
             self.fail -= 1
             raise self.error
@@ -518,7 +518,7 @@ class _FailingFrom(FileOps):
         self.at: int | None = None
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd, n, offset: int):
         if self.at is not None and offset >= self.at:
             raise OSError(5, "Input/output error")
         return super().pread(fd, n, offset)

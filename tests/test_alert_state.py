@@ -228,9 +228,7 @@ def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path: Pat
         # ALERT_CHANGED: TYPE, then BACK|SERIES_ID|FROM|TO (_ALERT_HEAD), ...
         # An entry's LSN is its TYPE byte's file offset.
         changes = [
-            e
-            for e in decode_record(lsn, RecordType.EVENTS, payload)
-            if holds(e, AlertChanged)
+            e for e in decode_record(lsn, RecordType.EVENTS, payload) if holds(e, AlertChanged)
         ]
         if not changes:
             return None

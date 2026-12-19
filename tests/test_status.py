@@ -17,6 +17,7 @@ import math
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from types import MappingProxyType
 from typing import Any, override
 
@@ -204,7 +205,7 @@ def test_problems_keep_the_view_s_order() -> None:
     [(math.nan, "NaN"), (math.inf, "+Inf"), (-math.inf, "-Inf"), (-0.5, -0.5), (3.0, 3.0)],
 )
 def test_a_value_that_is_no_json_number_is_prometheus_s_string(value, shown) -> None:
-    def refuse(name):
+    def refuse(name: str):
         raise ValueError(f"not JSON: {name}")
 
     cause = QuarantineCause(Labels.of(LATENCY), 1, value, 2)
@@ -257,7 +258,7 @@ def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at) -> None:
         ({"__name__": "m", "v": 'a"b\\c\nd'}, 'm{v="a\\"b\\\\c\\nd"}'),
     ],
 )
-def test_series_text_is_prometheus_s_form(labels, text) -> None:
+def test_series_text_is_prometheus_s_form(labels: Sequence[str], text: str) -> None:
     assert series_text(Labels.of(labels)) == text
 
 

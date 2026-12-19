@@ -150,7 +150,9 @@ def expected(version: str, states: tuple[str, str], timestamp: int, value: float
     }
 
 
-def test_a_sample_is_shown_by_query_and_journaled_by_deliver(tmp_path: Path, config, data) -> None:
+def test_a_sample_is_shown_by_query_and_journaled_by_deliver(
+    tmp_path: Path, config: Path, data: Path
+) -> None:
     [check] = load_config(config).checks
     journal = tmp_path / "journal.jsonl"
     ingest = IngestProcess(config, data)
@@ -207,12 +209,14 @@ def _restarted(tmp_path: Path, config: Path, data: Path, torn: bytes) -> list[by
         killed(deliver, ingest, *([again] if again is not None else []))
 
 
-def test_a_restarted_deliver_resumes_after_its_last_line(tmp_path: Path, config, data) -> None:
+def test_a_restarted_deliver_resumes_after_its_last_line(
+    tmp_path: Path, config: Path, data: Path
+) -> None:
     held = _restarted(tmp_path, config, data, b"")
     assert len(held) == 3
 
 
-def test_deliver_resumes_after_a_torn_last_line(tmp_path: Path, config, data) -> None:
+def test_deliver_resumes_after_a_torn_last_line(tmp_path: Path, config: Path, data: Path) -> None:
     held = _restarted(tmp_path, config, data, TORN)
     # The half line stands alone, sealed, and the third notification follows it whole.
     assert len(held) == 4
@@ -220,7 +224,7 @@ def test_deliver_resumes_after_a_torn_last_line(tmp_path: Path, config, data) ->
 
 
 def test_deliver_started_before_ingest_journals_its_first_write(
-    tmp_path: Path, config, data
+    tmp_path: Path, config: Path, data: Path
 ) -> None:
     """`deliver` on a data directory no `ingest` has written yet: it follows
     an audit that does not exist, and journals the first firing once

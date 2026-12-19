@@ -10,6 +10,7 @@ import errno
 import json
 import math
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -84,7 +85,7 @@ def episodes(data: Path):
 
 
 def test_without_group_it_lists_the_checks_episodes_newest_first(
-    capsys: pytest.CaptureFixture[str], data
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     first, second = episodes(data)
     code, out, err = run(capsys, "hot", "--data", str(data))
@@ -110,7 +111,7 @@ def test_a_check_with_no_episode_says_so(
 
 
 def test_the_listing_as_json_is_the_check_answer(
-    capsys: pytest.CaptureFixture[str], data, config
+    capsys: pytest.CaptureFixture[str], data: Path, config: Path
 ) -> None:
     code, out, _ = run(capsys, "hot", "--data", str(data), "--config", str(config), "--json")
     assert code == 0
@@ -126,7 +127,7 @@ def test_the_listing_as_json_is_the_check_answer(
 
 
 def test_with_group_it_explains_the_newest_episode_of_that_group_as_text(
-    capsys: pytest.CaptureFixture[str], data, config
+    capsys: pytest.CaptureFixture[str], data: Path, config: Path
 ) -> None:
     _, second = episodes(data)
     code, out, err = run(
@@ -161,7 +162,7 @@ def test_with_group_it_explains_the_newest_episode_of_that_group_as_text(
 
 
 def test_opened_picks_an_older_episode_of_the_group(
-    capsys: pytest.CaptureFixture[str], data
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     first, _ = episodes(data)
     code, out, _ = run(
@@ -183,7 +184,7 @@ def test_opened_picks_an_older_episode_of_the_group(
 
 
 def test_the_json_round_trips_to_the_evidence(
-    capsys: pytest.CaptureFixture[str], data, config
+    capsys: pytest.CaptureFixture[str], data: Path, config: Path
 ) -> None:
     _, second = episodes(data)
     code, out, _ = run(
@@ -259,7 +260,7 @@ def test_a_repeated_delivery_shows_where_it_was_repeated() -> None:
 
 
 def test_an_unknown_check_exits_1_with_one_line_on_stderr(
-    capsys: pytest.CaptureFixture[str], data
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     code, out, err = run(capsys, "cold", "--data", str(data))
     assert (code, out) == (1, "")
@@ -267,13 +268,13 @@ def test_an_unknown_check_exits_1_with_one_line_on_stderr(
     assert err.startswith(f"no check named 'cold' in the audit of {data} (read to LSN ")
 
 
-def test_an_unknown_group_exits_1(capsys: pytest.CaptureFixture[str], data) -> None:
+def test_an_unknown_group_exits_1(capsys: pytest.CaptureFixture[str], data: Path) -> None:
     code, out, err = run(capsys, "hot", "--group", "0" * 16, "--data", str(data))
     assert (code, out) == (1, "")
     assert err == f"check 'hot' has no episode of group {'0' * 16} in the audit of {data}\n"
 
 
-def test_an_unknown_opening_lsn_exits_1(capsys: pytest.CaptureFixture[str], data) -> None:
+def test_an_unknown_opening_lsn_exits_1(capsys: pytest.CaptureFixture[str], data: Path) -> None:
     code, out, err = run(capsys, "hot", "--group", KEY_A, "--opened", "1", "--data", str(data))
     assert (code, out) == (1, "")
     assert err == (
@@ -284,7 +285,7 @@ def test_an_unknown_opening_lsn_exits_1(capsys: pytest.CaptureFixture[str], data
 @pytest.mark.parametrize(
     "key", ["", "abc", "0" * 15, "0" * 17, "A" * 16, "g" * 16, " " + "0" * 15, "0" * 15 + "\n"]
 )
-def test_a_malformed_group_key_exits_2(capsys: pytest.CaptureFixture[str], data, key) -> None:
+def test_a_malformed_group_key_exits_2(capsys: pytest.CaptureFixture[str], data: Path, key) -> None:
     code, out, err = run(capsys, "hot", "--group", key, "--data", str(data))
     assert (code, out) == (2, "")
     assert err == (
@@ -293,7 +294,7 @@ def test_a_malformed_group_key_exits_2(capsys: pytest.CaptureFixture[str], data,
     )
 
 
-def test_opened_without_group_exits_2(capsys: pytest.CaptureFixture[str], data) -> None:
+def test_opened_without_group_exits_2(capsys: pytest.CaptureFixture[str], data: Path) -> None:
     code, out, err = run(capsys, "hot", "--opened", "5", "--data", str(data))
     assert (code, out, err) == (
         2,
@@ -323,14 +324,16 @@ def test_data_that_is_a_file_exits_2(capsys: pytest.CaptureFixture[str], tmp_pat
     assert err.startswith(f"data directory {path}: Not a directory")
 
 
-def test_a_bad_config_exits_2(capsys: pytest.CaptureFixture[str], data, tmp_path: Path) -> None:
+def test_a_bad_config_exits_2(
+    capsys: pytest.CaptureFixture[str], data: Path, tmp_path: Path
+) -> None:
     code, out, err = run(capsys, "hot", "--data", str(data), "--config", str(tmp_path / "nope"))
     assert (code, out) == (2, "")
     assert err == f"config directory {tmp_path / 'nope'}: No such file or directory\n"
 
 
 def test_an_io_error_opening_the_data_exits_70(
-    capsys: pytest.CaptureFixture[str], data, monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture[str], data: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fail(*args, **kwargs):
         raise OSError(errno.EIO, "Input/output error")
@@ -341,7 +344,7 @@ def test_an_io_error_opening_the_data_exits_70(
 
 
 def test_an_audit_that_cannot_be_followed_exits_65(
-    capsys: pytest.CaptureFixture[str], data
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     """Damage before the tail: the second read confirms it (the follower's rule),
     and nothing is printed from a prefix that may be missing its closings."""
@@ -438,7 +441,7 @@ HOST_A = Labels.of({"host": "a"})
         ("host=žółw", {"host": "žółw"}),
     ],
 )
-def test_a_label_set_names_its_group(text, labels) -> None:
+def test_a_label_set_names_its_group(text: str, labels: Sequence[str]) -> None:
     expected = Labels.of(labels)
     assert parse_group(text) == (group_key(expected), expected)
 
@@ -461,7 +464,7 @@ def test_a_label_set_names_its_group(text, labels) -> None:
         ('host="a"}', "'host=\"a\"}' is not a label set"),
     ],
 )
-def test_a_malformed_label_set_is_refused_saying_why(text, reason) -> None:
+def test_a_malformed_label_set_is_refused_saying_why(text: str, reason: str) -> None:
     with pytest.raises(ValueError) as refused:
         parse_group(text)
     assert reason in str(refused.value)
@@ -469,7 +472,7 @@ def test_a_malformed_label_set_is_refused_saying_why(text, reason) -> None:
 
 
 def test_group_by_labels_explains_that_groups_newest_episode(
-    capsys: pytest.CaptureFixture[str], data
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     _, second = episodes(data)
     for text in ("host=a", '{host="a"}'):
@@ -479,7 +482,7 @@ def test_group_by_labels_explains_that_groups_newest_episode(
 
 
 def test_a_label_set_with_no_episode_exits_1_naming_the_labels_a_group_needs(
-    capsys: pytest.CaptureFixture[str], data
+    capsys: pytest.CaptureFixture[str], data: Path
 ) -> None:
     code, out, err = run(capsys, "hot", "--group", "job=a", "--data", str(data))
     assert (code, out) == (1, "")
@@ -547,7 +550,7 @@ def test_a_label_set_for_a_check_with_no_episode_names_no_labels(
     assert err == f"check 'hot' has no episode of group {{host=\"a\"}} in the audit of {data}\n"
 
 
-def test_a_malformed_label_set_exits_2(capsys: pytest.CaptureFixture[str], data) -> None:
+def test_a_malformed_label_set_exits_2(capsys: pytest.CaptureFixture[str], data: Path) -> None:
     code, out, err = run(capsys, "hot", "--group", "host=a,host=b", "--data", str(data))
     assert (code, out) == (2, "")
     assert err == "--group 'host=a,host=b' is not a label set: label 'host' is given twice\n"

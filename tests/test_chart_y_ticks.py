@@ -55,7 +55,7 @@ from tests.test_chart_words import (
     _extent,
     assert_no_text_overprints_another,
 )
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 GUTTER = 40.0
 """The plot's left edge, units (query/application/svg.py): the y ticks' room."""
@@ -186,7 +186,7 @@ WIDE = {
 
 
 @pytest.mark.parametrize("name", list(WIDE))
-def test_the_widest_numbers_a_round_step_makes_stay_in_the_gutter(name) -> None:
+def test_the_widest_numbers_a_round_step_makes_stay_in_the_gutter(name: str) -> None:
     values, threshold = WIDE[name]
     for width, height in LAYOUTS:
         svg = _chart(values, width, height, threshold)
@@ -260,7 +260,7 @@ def test_every_generated_episodes_y_ticks_stay_in_the_gutter(episode) -> None:
         event(f"widest tick text {max(len(t.text()) for t in y_ticks(svg))} characters")
 
 
-def test_every_alert_pages_y_ticks_stay_in_the_gutter(board) -> None:  # noqa: F811
+def test_every_alert_pages_y_ticks_stay_in_the_gutter(board: Board) -> None:  # noqa: F811
     for alert in board.alerts:
         for svg in charts(tree(alert["html"])):
             said = (alert["check"], view_box(svg)[2])
@@ -284,7 +284,7 @@ ticks all fit four characters in one form, whole tried first."""
 
 
 @pytest.mark.parametrize("name", list(ONE_FORM))
-def test_one_axis_writes_its_ticks_in_one_form(name) -> None:
+def test_one_axis_writes_its_ticks_in_one_form(name: str) -> None:
     values, threshold, texts = ONE_FORM[name]
     for width, height in LAYOUTS:
         svg = _chart(values, width, height, threshold)
@@ -304,5 +304,5 @@ def test_one_axis_writes_its_ticks_in_one_form(name) -> None:
         ("1µ", "0.000001"),
     ],
 )
-def test_the_oracle_reads_a_ticks_text(text, value) -> None:
+def test_the_oracle_reads_a_ticks_text(text: str, value) -> None:
     assert tick_value(text) == Decimal(value)

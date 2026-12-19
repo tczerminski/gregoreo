@@ -18,7 +18,7 @@ from tests.explain_store import WALL, A, B, Receipts, hot, tenant
 from tests.stores import open_disk_store
 from tests.test_evidence import explored
 from tests.test_fragments import CHART
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 
 def _card(page: Node, name: str) -> Node:
@@ -31,7 +31,9 @@ def _evidence_link(card: Node) -> Node:
     return link
 
 
-def test_a_delivery_the_episode_timeline_does_not_list_is_evidenced_on_the_strip(board) -> None:  # noqa: F811
+def test_a_delivery_the_episode_timeline_does_not_list_is_evidenced_on_the_strip(
+    board: Board,  # noqa: F811
+) -> None:
     """Who knows rests on the newest delivery, which has no row in the episode
     timeline: its evidence link lands on the page's own time strip, where
     the delivery's icon names its LSN, never on the status page's shard

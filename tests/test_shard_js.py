@@ -48,7 +48,7 @@ from tests.audit_entries import DOWN, WEB, config, firing, removed
 from tests.board_tools import Node, as_json, tree
 from tests.page_tools import arrive_older
 from tests.test_fragments import folded, page_of
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 pytestmark = [
     pytest.mark.js,
@@ -455,7 +455,7 @@ def test_every_keyed_row_moves_under_a_name_its_key_gives_it() -> None:
         assert loaded[key] == swapped[key], (key, loaded[key], swapped[key])
 
 
-def test_the_boards_rows_each_get_their_own_name(board) -> None:  # noqa: F811
+def test_the_boards_rows_each_get_their_own_name(board: Board) -> None:  # noqa: F811
     """On the board (hostile labels in its alerts' keys, a 200-character host):
     every keyed row named, every name a CSS identifier, no two alike."""
     [[answer]] = run_page({"body": body_of(board.status_html), "steps": [["query", "[data-key]"]]})
@@ -530,7 +530,7 @@ def _with_check(body: list[dict[str, Any]], check: str) -> list[dict]:
     return [walk(node) for node in body]
 
 
-def test_a_delta_with_a_fact_of_the_pages_episode_shows_the_newer_facts_link(board) -> None:  # noqa: F811
+def test_a_delta_with_a_fact_of_the_pages_episode_shows_the_newer_facts_link(board: Board) -> None:  # noqa: F811
     """Hidden on load; another check's delta, a check whose name only starts
     with this one's, a reader message naming it, and a fact of another
     episode of this check leave it hidden; a delta with a fact of this
@@ -557,7 +557,7 @@ def test_a_delta_with_a_fact_of_the_pages_episode_shows_the_newer_facts_link(boa
     assert [_indicator(a) for a in answers] == [False, False, False, False, False, True, True]
 
 
-def test_a_fact_of_the_whole_check_shows_it_on_every_episodes_page(board) -> None:  # noqa: F811
+def test_a_fact_of_the_whole_check_shows_it_on_every_episodes_page(board: Board) -> None:  # noqa: F811
     """A removal closes every episode of the check (as a quarantine freezes
     them all): it names no group, and the page of each shows the link."""
     body = body_of(_open_page(board))
@@ -566,7 +566,7 @@ def test_a_fact_of_the_whole_check_shows_it_on_every_episodes_page(board) -> Non
     assert [_indicator(a) for a in answers] == [True]
 
 
-def test_a_hostile_check_name_is_matched_whole(board) -> None:  # noqa: F811
+def test_a_hostile_check_name_is_matched_whole(board: Board) -> None:  # noqa: F811
     """The page's check and the delta's name compared as the names they are:
     the attribute decoded, never a substring."""
     name = "a\"b<c>&d'e"
@@ -599,7 +599,7 @@ def _deltas() -> dict[str, str]:
     return {"board": shown, "prepend": prepend, "trim": trim}
 
 
-def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board) -> None:  # noqa: F811
+def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board: Board) -> None:  # noqa: F811
     """A delta is the status page's: its trim deletes the shard timeline's
     pushed-out rows by id (`<li hx-swap-oob="delete" id="f-<lsn>-<index>">`), and
     the alert page's episode timeline uses those ids. Handed to htmx's
@@ -628,7 +628,7 @@ def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board) -> None:  # n
     assert [(e["attrs"], e["text"]) for e in after] == [(e["attrs"], e["text"]) for e in before]
 
 
-def test_showing_the_indicator_changes_nothing_else_on_the_page(board) -> None:  # noqa: F811
+def test_showing_the_indicator_changes_nothing_else_on_the_page(board: Board) -> None:  # noqa: F811
     """No card, chart or section is swapped live: everything but the
     indicator reads as it did, as of the header's LSN."""
     body = body_of(_open_page(board))

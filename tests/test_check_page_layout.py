@@ -17,6 +17,7 @@ here: 60 series that fired and resolved, then 7 that fire and stay open.
 
 import json
 import threading
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -55,7 +56,7 @@ def _harness(
     tmp_path_factory: pytest.TempPathFactory,
     paths: list[str],
     fill=lambda data: many(data, 7, 60),
-    widths=WIDE,
+    widths: Sequence[int] = WIDE,
 ):
     """The harness run on `paths` of the board `fill` writes (the 67-series
     one unless told), at `widths`."""

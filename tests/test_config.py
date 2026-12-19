@@ -97,7 +97,7 @@ def test_tenant_file_sets_the_future_margin(tmp_path: Path) -> None:
     ("text", "ms"),
     [("5ms", 5), ("2s", 2000), ("3m", 180_000), ("1h", 3_600_000), ("15d", 15 * DAY_MS)],
 )
-def test_durations_have_a_unit(tmp_path: Path, text, ms) -> None:
+def test_durations_have_a_unit(tmp_path: Path, text: str, ms) -> None:
     write(tmp_path, "tenant.json", {"retention": text})
     assert load_config(tmp_path).retention.ttl_ms == ms
 
@@ -178,7 +178,7 @@ def test_a_bad_ha_section_is_rejected(tmp_path: Path, ha, match) -> None:
 
 
 @pytest.mark.parametrize("text", ["{not json", "[]", '"x"'])
-def test_a_file_that_is_not_a_json_object_is_rejected(tmp_path: Path, text) -> None:
+def test_a_file_that_is_not_a_json_object_is_rejected(tmp_path: Path, text: str) -> None:
     write(tmp_path, "tenant.json", text)
     with pytest.raises(ValueError, match="tenant.json"):
         load_config(tmp_path)
@@ -279,7 +279,7 @@ def test_debounce_integer_is_a_count(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("text", "ms"), [("30s", 30_000), ("500ms", 500), ("5m", 300_000), ("1h", 3_600_000)]
 )
-def test_debounce_string_is_a_duration(tmp_path: Path, text, ms) -> None:
+def test_debounce_string_is_a_duration(tmp_path: Path, text: str, ms) -> None:
     check = loaded(tmp_path, debounce=text, resolve_debounce=text)
     assert check.debounce == Duration(ms) and check.resolve_debounce == Duration(ms)
 

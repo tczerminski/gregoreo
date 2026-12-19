@@ -144,7 +144,7 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(
 
 @pytest.mark.parametrize("number", [0, 2, 7])
 def test_every_check_of_a_config_moves_with_the_number(
-    monkeypatch: pytest.MonkeyPatch, number
+    monkeypatch: pytest.MonkeyPatch, number: int
 ) -> None:
     def checks() -> list[Check]:
         return [_cpu_high(), Check("hot", CPU, 50.0, independent_by=["host"])]

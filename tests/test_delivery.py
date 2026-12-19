@@ -59,7 +59,7 @@ def cpu_high() -> Check:
 
 
 @pytest.fixture
-def path(tmp_path: Path):
+def path(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
@@ -77,7 +77,7 @@ def deliveries(path) -> list[Delivery]:
     return [d for r in records(path) if isinstance(r.event, Delivered) for d in r.event.deliveries]
 
 
-def test_transition_lost_to_a_crash_is_delivered_after_restart(path) -> None:
+def test_transition_lost_to_a_crash_is_delivered_after_restart(path: Path) -> None:
     down = FlakyNotifier(down=True)
     with open_disk_store(path, projections=[cpu_high()], notifier=down) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)  # durable, notify fails
@@ -90,7 +90,7 @@ def test_transition_lost_to_a_crash_is_delivered_after_restart(path) -> None:
     assert [(t.check, t.to_state, t.lsn) for t in up.transitions] == [("cpu_high", FIRING, lsn)]
 
 
-def test_delivered_transition_is_not_sent_again_after_restart(path) -> None:
+def test_delivered_transition_is_not_sent_again_after_restart(path: Path) -> None:
     first = FlakyNotifier()
     with open_disk_store(path, projections=[cpu_high()], notifier=first) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
@@ -146,7 +146,7 @@ def test_a_restart_into_an_open_outage_logs_one_warning(caplog: pytest.LogCaptur
 
 
 def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(
-    path, caplog: pytest.LogCaptureFixture
+    path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     notifier = FlakyNotifier(down=True)
     with open_disk_store(path, projections=[cpu_high()], notifier=notifier) as store:
@@ -168,7 +168,7 @@ def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(
         assert [t.lsn for t in notifier.transitions] == [fired, resolved]
 
 
-def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(path) -> None:
+def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(path: Path) -> None:
     def checks():
         return [
             Check("cpu_high", CPU, threshold=0.9),
@@ -195,7 +195,7 @@ def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(p
     assert delivered_up_to(path) == lsn
 
 
-def test_a_notifier_that_never_worked_loses_nothing_across_restarts(path) -> None:
+def test_a_notifier_that_never_worked_loses_nothing_across_restarts(path: Path) -> None:
     with open_disk_store(
         path, projections=[cpu_high()], notifier=FlakyNotifier(down=True)
     ) as store:
@@ -220,7 +220,7 @@ class Everything:
         self.events.append(entry.event)
 
 
-def test_projections_see_delivered_live_on_replay_and_on_warm_up(path) -> None:
+def test_projections_see_delivered_live_on_replay_and_on_warm_up(path: Path) -> None:
     live = Everything()
     with open_disk_store(path, projections=[live, cpu_high()], notifier=FlakyNotifier()) as store:
         store.append(CPU, timestamp=1, value=1.0)
@@ -238,7 +238,7 @@ def test_projections_see_delivered_live_on_replay_and_on_warm_up(path) -> None:
         assert any(isinstance(e, Delivered) for e in seen)
 
 
-def test_delivered_records_what_to_whom_how_where_and_when(path) -> None:
+def test_delivered_records_what_to_whom_how_where_and_when(path: Path) -> None:
     class TwoWays:
         def notify(self, transition):
             return [
@@ -280,7 +280,7 @@ def test_delivered_records_what_to_whom_how_where_and_when(path) -> None:
     assert delivered_up_to(path) == lsn
 
 
-def test_sent_to_nobody_still_moves_the_position(path) -> None:
+def test_sent_to_nobody_still_moves_the_position(path: Path) -> None:
     class Nobody:
         def notify(self, transition):
             return []
@@ -292,7 +292,9 @@ def test_sent_to_nobody_still_moves_the_position(path) -> None:
     assert delivered_up_to(path) == lsn
 
 
-def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it(path) -> None:
+def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it(
+    path: Path,
+) -> None:
     # 2,000 alerts (one per host) fire in one batch: about 70 bytes per
     # delivery, so the round needs more than one 64 KiB record.
     def per_host():

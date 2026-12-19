@@ -336,20 +336,20 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def laid_out(run) -> list[dict[str, Any]]:
+def laid_out(run: dict[str, Any]) -> list[dict[str, Any]]:
     """Every page's measures at every width in every view."""
     measured: list[dict[str, Any]] = run["measured"]
     return measured
 
 
-def test_every_kind_of_page_is_laid_out(laid_out) -> None:
+def test_every_kind_of_page_is_laid_out(laid_out: list[dict[str, Any]]) -> None:
     paths = {m["path"] for m in laid_out}
     assert "/" in paths
     assert any(p.count("/") == 2 and p.startswith("/checks/") for p in paths)
     assert any(p.count("/") > 2 for p in paths)
 
 
-def test_no_text_runs_out_of_its_box(laid_out) -> None:
+def test_no_text_runs_out_of_its_box(laid_out: list[dict[str, Any]]) -> None:
     found = [
         (m["path"], m["zone"], m["width"], o["what"], o["client"], o["scroll"])
         for m in laid_out
@@ -358,7 +358,7 @@ def test_no_text_runs_out_of_its_box(laid_out) -> None:
     assert not found, "\n".join(map(str, found))
 
 
-def test_no_two_sibling_boxes_intersect(laid_out) -> None:
+def test_no_two_sibling_boxes_intersect(laid_out: list[dict[str, Any]]) -> None:
     found = [
         (m["path"], m["zone"], m["width"], o["a"], o["b"], o["at"])
         for m in laid_out
@@ -367,7 +367,7 @@ def test_no_two_sibling_boxes_intersect(laid_out) -> None:
     assert not found, "\n".join(map(str, found))
 
 
-def test_the_path_is_one_line_where_there_is_room(laid_out) -> None:
+def test_the_path_is_one_line_where_there_is_room(laid_out: list[dict[str, Any]]) -> None:
     """From 1440 px every crumb fits beside the others (a group label longer
     than a whole line is the exception: no line holds it, and it is cut
     with an ellipsis), and their texts share one band."""
@@ -395,7 +395,7 @@ COLUMNS_FROM = 1440
 them under the name)."""
 
 
-def test_each_column_of_a_list_starts_at_one_x(laid_out) -> None:
+def test_each_column_of_a_list_starts_at_one_x(laid_out: list[dict[str, Any]]) -> None:
     """The series and the episodes share their list's columns: each cell of
     a row starts where the same cell of every other row starts, and a
     series' strip is as wide as every other's (they share one time axis).
@@ -420,7 +420,7 @@ def test_each_column_of_a_list_starts_at_one_x(laid_out) -> None:
     assert lists, "no list of rows measured"
 
 
-def test_no_label_is_cut_where_its_line_holds_it(laid_out) -> None:
+def test_no_label_is_cut_where_its_line_holds_it(laid_out: list[dict[str, Any]]) -> None:
     """A label cut with an ellipsis (a crumb's group) is cut only when its
     whole text is wider than its line: shorter, a phone shows `host…` for
     `host=e` and its value is gone (the title holds it, and a phone has no
@@ -434,7 +434,7 @@ def test_no_label_is_cut_where_its_line_holds_it(laid_out) -> None:
     assert not found, "\n".join(map(str, found))
 
 
-def test_the_narrow_view_is_as_narrow_as_consolas(laid_out) -> None:
+def test_the_narrow_view_is_as_narrow_as_consolas(laid_out: list[dict[str, Any]]) -> None:
     """The narrow view measures what it claims: the path's `0` is Consolas'
     width there (else the font was not found, and that view proves nothing),
     and Menlo's elsewhere."""
@@ -453,7 +453,9 @@ SIZED_TO_CONTENT = {
 width: each is as wide as its widest cell (`max-content`)."""
 
 
-def test_a_column_of_varying_text_is_as_wide_as_its_widest_cell(laid_out) -> None:
+def test_a_column_of_varying_text_is_as_wide_as_its_widest_cell(
+    laid_out: list[dict[str, Any]],
+) -> None:
     """No guessed width: a fixed em width wide enough for today's texts
     leaves the column wider than any of them (and the next zone label or
     duration may outgrow it), so the column is exactly its widest cell."""
@@ -485,7 +487,9 @@ a column squeezed narrower than this breaks a name into a few characters a
 line, which neither overflows nor overlaps anything, and is unreadable."""
 
 
-def test_no_cell_wraps_its_text_on_lines_of_a_few_characters(laid_out) -> None:
+def test_no_cell_wraps_its_text_on_lines_of_a_few_characters(
+    laid_out: list[dict[str, Any]],
+) -> None:
     """In every list, at every width and in every view, a cell whose text
     takes more than one line is at least 8ch wide. A short text in a narrow
     column (a badge, a count) stays on one line and is fine; a column taken
@@ -515,7 +519,9 @@ NAME_FLOOR = 10
 """The narrowest an open alert's name column may be there, in the list's em."""
 
 
-def test_an_open_alerts_name_is_at_least_ten_em_wide_where_columns_are(laid_out) -> None:
+def test_an_open_alerts_name_is_at_least_ten_em_wide_where_columns_are(
+    laid_out: list[dict[str, Any]],
+) -> None:
     """Where the status page lays its open alerts out in columns, the name's
     column keeps at least 10em, whatever the other columns' texts take: the
     room comes from them (the since text may wrap), never from the name,
@@ -612,7 +618,7 @@ def said(label: dict[str, Any] | None, word: str) -> bool:
     return any(pattern.search(text) for text in texts)
 
 
-def test_a_point_pointed_at_shows_a_dot_on_it_in_its_series_colour(run) -> None:
+def test_a_point_pointed_at_shows_a_dot_on_it_in_its_series_colour(run: dict[str, Any]) -> None:
     found: list[tuple[object, ...]] = []
     seen = 0
     for m, chart in readouts(run):
@@ -634,7 +640,9 @@ def test_a_point_pointed_at_shows_a_dot_on_it_in_its_series_colour(run) -> None:
     assert seen
 
 
-def test_its_label_says_the_series_the_value_and_the_moment_in_the_zone_chosen(run) -> None:
+def test_its_label_says_the_series_the_value_and_the_moment_in_the_zone_chosen(
+    run: dict[str, Any],
+) -> None:
     found: list[tuple[object, ...]] = []
     seen = 0
     for m, chart in readouts(run):
@@ -650,7 +658,7 @@ def test_its_label_says_the_series_the_value_and_the_moment_in_the_zone_chosen(r
     assert seen
 
 
-def test_a_decisions_point_also_says_its_transition_lsn_and_cause(run) -> None:
+def test_a_decisions_point_also_says_its_transition_lsn_and_cause(run: dict[str, Any]) -> None:
     found: list[tuple[object, ...]] = []
     seen = 0
     for m, chart in readouts(run):
@@ -667,7 +675,7 @@ def test_a_decisions_point_also_says_its_transition_lsn_and_cause(run) -> None:
     assert seen, "no decision's point probed"
 
 
-def test_the_label_stays_inside_the_plot_and_off_its_dot(run) -> None:
+def test_the_label_stays_inside_the_plot_and_off_its_dot(run: dict[str, Any]) -> None:
     """At every width, a point at the right edge (the last), at the top (the
     highest) and everywhere else probed: the label is within the chart's
     box, flipped left or below where it must be, and never on its dot."""
@@ -700,7 +708,7 @@ def test_the_label_stays_inside_the_plot_and_off_its_dot(run) -> None:
     assert seen
 
 
-def test_the_keyboard_moves_the_dot_and_the_label(run) -> None:
+def test_the_keyboard_moves_the_dot_and_the_label(run: dict[str, Any]) -> None:
     """End shows the newest point, ArrowLeft the one before it."""
     found: list[tuple[object, ...]] = []
     for m, chart in readouts(run):
@@ -712,7 +720,7 @@ def test_the_keyboard_moves_the_dot_and_the_label(run) -> None:
     assert not found, "\n".join(map(str, found[:40]))
 
 
-def test_switching_the_zone_rewrites_the_label_shown(run) -> None:
+def test_switching_the_zone_rewrites_the_label_shown(run: dict[str, Any]) -> None:
     """With a point shown, pressing the zone toggle's other button rewrites
     its label in the zone now chosen, without a reload."""
     found: list[tuple[object, ...]] = []
@@ -730,7 +738,7 @@ def test_switching_the_zone_rewrites_the_label_shown(run) -> None:
     assert seen
 
 
-def test_the_corner_readout_is_gone_and_leaving_hides_the_point(run) -> None:
+def test_the_corner_readout_is_gone_and_leaving_hides_the_point(run: dict[str, Any]) -> None:
     found: list[tuple[object, ...]] = []
     for m, chart in readouts(run):
         where = (m["path"], m["zone"], m["width"])
@@ -755,7 +763,9 @@ def _within(inner: list[float], outer: list[float]) -> bool:
     )
 
 
-def test_the_label_lies_on_a_backing_inside_the_plot_over_no_other_text(run) -> None:
+def test_the_label_lies_on_a_backing_inside_the_plot_over_no_other_text(
+    run: dict[str, Any],
+) -> None:
     """On a phone the label was written over the y axis' `0.9`, the
     threshold's `> 0.9` and a decision's `RESOLVED`, each glyph haloed, the
     two texts one smear. The label sits on a backing in the panel's colour
@@ -789,7 +799,7 @@ def test_the_label_lies_on_a_backing_inside_the_plot_over_no_other_text(run) -> 
     assert seen
 
 
-def test_a_point_with_no_decision_says_no_decision(run) -> None:
+def test_a_point_with_no_decision_says_no_decision(run: dict[str, Any]) -> None:
     """Only a decision's point says a transition: every other point's label
     is its series and its value with its moment, nothing after (a label
     that said the chart's first decision at every point stated a decision
@@ -829,7 +839,7 @@ def _days(chart, zone) -> int:
 DAY = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 
 
-def test_a_window_within_one_day_says_no_day(run) -> None:
+def test_a_window_within_one_day_says_no_day(run: dict[str, Any]) -> None:
     """The day is said only where the chart's window spans more than one day
     in the zone chosen; within one day a label says the time alone (a label
     that always said the day passed every other test: `HH:MM:SS` reads on
@@ -859,7 +869,7 @@ def test_a_window_within_one_day_says_no_day(run) -> None:
     assert within and across, (within, across)
 
 
-def test_the_label_wraps_between_words_never_inside_one(run) -> None:
+def test_the_label_wraps_between_words_never_inside_one(run: dict[str, Any]) -> None:
     """A line of the label ends at a space or at ` · `: on a phone the value
     and the moment with its day (the long label's `0.30000000000000004`
     on nanny's 400 days) took more than a line, and cutting every n
@@ -888,7 +898,7 @@ def test_the_label_wraps_between_words_never_inside_one(run) -> None:
     assert wrapped, "no value and moment took two lines: this tests no wrap"
 
 
-def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run) -> None:
+def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run: dict[str, Any]) -> None:
     """Pointing at FIRED or RESOLVED turned its red or green dot the line's
     blue: the readout's dot was painted over the decision's marker. On a
     decision's point, hovered or picked by keyboard, what is painted on top
@@ -925,7 +935,7 @@ def _key(text: dict[str, Any]) -> tuple[Any, ...]:
     return (text["text"], *(round(c) for c in text["rect"]))
 
 
-def test_a_text_the_label_hid_shows_again_at_the_next_point(run) -> None:
+def test_a_text_the_label_hid_shows_again_at_the_next_point(run: dict[str, Any]) -> None:
     """The label's backing hides what lies under it (`RESOLVED`, `> 0.9`)
     while it shows; at the next point, its label elsewhere, those texts
     show again. Every text shown at rest is shown at each point but those
@@ -955,7 +965,7 @@ def test_a_text_the_label_hid_shows_again_at_the_next_point(run) -> None:
     assert again, "no text hidden at one point and shown at a later one"
 
 
-def test_the_backing_hides_what_lies_under_it_yet_shows_it_is_a_layer(run) -> None:
+def test_the_backing_hides_what_lies_under_it_yet_shows_it_is_a_layer(run: dict[str, Any]) -> None:
     """Opaque enough that a text under it does not read through (at 0 the
     backing hid nothing a reader sees), and not wholly (a hint of the chart
     under the label): 0.8 <= fill-opacity < 1."""
@@ -998,7 +1008,9 @@ def _cost(texts: list[Any], points: list[tuple[float, float]]):
     return cost
 
 
-def test_the_label_takes_a_side_clear_of_texts_and_of_the_line_where_one_is(run) -> None:
+def test_the_label_takes_a_side_clear_of_texts_and_of_the_line_where_one_is(
+    run: dict[str, Any],
+) -> None:
     """Of the places beside its dot, the label takes one that covers no
     text where there is one (hiding a word is the last resort, not a free
     choice), and of those, one that covers no more points of the line than
@@ -1038,7 +1050,9 @@ UNITS = (
 time with its zone."""
 
 
-def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(run) -> None:
+def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(
+    run: dict[str, Any],
+) -> None:
     """On a phone `… · LSN` / `485` and `03:12:51` / `UTC+01:00 data` read as
     two things: an LSN with its number and a time with its zone are never
     split, and where the value and its moment take two lines, they break
@@ -1072,7 +1086,7 @@ def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(run)
 # again, and every way the label goes away.
 
 
-def test_a_tap_shows_the_tapped_point_and_a_later_tap_still_shows_one(run) -> None:
+def test_a_tap_shows_the_tapped_point_and_a_later_tap_still_shows_one(run: dict[str, Any]) -> None:
     """On a phone the finger is the pointer. A tap shows the point under it
     (not the newest), and a later tap on another point shows that one: a
     touch pointer leaves the chart as the finger lifts, and the label it
@@ -1093,7 +1107,7 @@ def test_a_tap_shows_the_tapped_point_and_a_later_tap_still_shows_one(run) -> No
     assert seen, "no chart tried with a finger"
 
 
-def test_a_drag_along_the_line_shows_the_point_under_the_finger(run) -> None:
+def test_a_drag_along_the_line_shows_the_point_under_the_finger(run: dict[str, Any]) -> None:
     """A finger dragged along the line reads it as a mouse does: while it
     moves and once it lifts, the point under it shows, not a page pan
     that drops the readout."""
@@ -1115,7 +1129,7 @@ def test_a_drag_along_the_line_shows_the_point_under_the_finger(run) -> None:
     assert seen, "no chart dragged"
 
 
-def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run) -> None:
+def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run: dict[str, Any]) -> None:
     """ArrowRight at the last point keeps it, and no key the chart takes
     throws: a throw in a listener leaves the label as it was, so only the
     page's errors show it. Home, End and the arrows are prevented, so they
@@ -1131,7 +1145,7 @@ def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run) -> None:
     assert not found, "\n".join(map(str, found[:40]))
 
 
-def test_focus_again_shows_the_point_last_picked(run) -> None:
+def test_focus_again_shows_the_point_last_picked(run: dict[str, Any]) -> None:
     """Picked by keyboard (End, ArrowLeft), then blur and focus: the same
     point shows, not the newest (the keyboard test reads `refocused`)."""
     found: list[tuple[object, ...]] = []
@@ -1144,7 +1158,7 @@ def test_focus_again_shows_the_point_last_picked(run) -> None:
     assert not found, "\n".join(map(str, found[:40]))
 
 
-def test_every_way_out_shows_again_what_the_label_hid(run) -> None:
+def test_every_way_out_shows_again_what_the_label_hid(run: dict[str, Any]) -> None:
     """From a point whose label hides a text: after the pointer leaves,
     after a blur and after Escape, no text is still hidden by the label."""
     found: list[tuple[object, ...]] = []
@@ -1178,7 +1192,7 @@ def zone_label(ms: int, zone) -> str:
     return f"UTC{sign}{abs(minutes) // 60:02}:{abs(minutes) % 60:02}"
 
 
-def test_every_time_of_day_shown_carries_the_zone_chosen(run) -> None:
+def test_every_time_of_day_shown_carries_the_zone_chosen(run: dict[str, Any]) -> None:
     """A time of day with no zone is read in whatever zone the reader
     assumes. Every `HH:MM:SS` a page shows, in the SVG too, is followed by
     the chosen zone's label; only the time axis' ticks are not, as the axis
@@ -1204,7 +1218,7 @@ def test_every_time_of_day_shown_carries_the_zone_chosen(run) -> None:
     assert seen
 
 
-def test_a_moment_off_the_day_of_the_pages_facts_says_its_day(run) -> None:
+def test_a_moment_off_the_day_of_the_pages_facts_says_its_day(run: dict[str, Any]) -> None:
     """`10:49:00 UTC data` beside a page whose newest fact is 400 days
     later reads as the same day. A moment whose day, in the chosen zone,
     is not the day of the page's "as of" fact says its day
@@ -1234,7 +1248,7 @@ def test_a_moment_off_the_day_of_the_pages_facts_says_its_day(run) -> None:
 # The check page's pagers.
 
 
-def test_every_check_pages_lists_have_a_pager_that_fits(laid_out) -> None:
+def test_every_check_pages_lists_have_a_pager_that_fits(laid_out: list[dict[str, Any]]) -> None:
     """The series, the episodes and the facts each have their pager, always
     (`page 1 of 1` with one page), and the definitions none: inside its
     section and the screen, its content
@@ -1267,7 +1281,7 @@ def test_every_check_pages_lists_have_a_pager_that_fits(laid_out) -> None:
     assert seen
 
 
-def test_a_scroll_that_starts_on_the_chart_leaves_no_label(run) -> None:
+def test_a_scroll_that_starts_on_the_chart_leaves_no_label(run: dict[str, Any]) -> None:
     """A finger that lands on the chart and moves up the screen scrolls the
     page (the browser cancels the pointer): no label is left on screen,
     where nothing a finger does would take it away."""
@@ -1287,7 +1301,7 @@ def test_a_scroll_that_starts_on_the_chart_leaves_no_label(run) -> None:
     assert seen
 
 
-def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run) -> None:
+def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run: dict[str, Any]) -> None:
     """Said again in the reader's zone (`UTC+14:00` is the widest label) and
     with its day where it has one, at the plot's right edge (a series that
     stops just before the chart's end) and its left: inside the plot."""
@@ -1305,7 +1319,7 @@ def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run) -> None:
     assert seen and any("/slow/" in p for p in paths), sorted(paths)
 
 
-def test_the_last_sample_label_says_its_day_off_the_pages_day(run) -> None:
+def test_the_last_sample_label_says_its_day_off_the_pages_day(run: dict[str, Any]) -> None:
     """The m1 rule, no exemption: a last sample on another day than the
     page's "as of" fact (the board's newest sample) says its day."""
     newest = max(at for samples in run["written"].values() for at, _ in samples)
@@ -1329,7 +1343,9 @@ SHORT_NAME = 40
 """Characters: an open alert's name that a wide screen holds on one line."""
 
 
-def test_an_open_alert_with_a_short_name_is_two_lines_at_most_on_a_wide_screen(run) -> None:
+def test_an_open_alert_with_a_short_name_is_two_lines_at_most_on_a_wide_screen(
+    run: dict[str, Any],
+) -> None:
     """From 1440 px the status page has room: an open alert's row, its since
     included, takes at most two lines (it took five, its dated since
     wrapped to three, beside an empty half of the page)."""
@@ -1352,7 +1368,7 @@ def test_an_open_alert_with_a_short_name_is_two_lines_at_most_on_a_wide_screen(r
 PAINT_SERVERS = {"pattern", "lineargradient", "radialgradient"}
 
 
-def test_a_shape_painted_with_a_hatch_finds_it_on_its_page(laid_out) -> None:
+def test_a_shape_painted_with_a_hatch_finds_it_on_its_page(laid_out: list[dict[str, Any]]) -> None:
     """A shape filled `url(#…)` (a hatched state, the band where a series
     has no more samples) finds a pattern of that id on its own page, at
     every width: a missing one draws the shape as nothing, and no error
@@ -1368,7 +1384,7 @@ def test_a_shape_painted_with_a_hatch_finds_it_on_its_page(laid_out) -> None:
     assert seen, "no shape painted with a reference"
 
 
-def test_a_dated_last_sample_reads_on_two_lines_its_day_above(run) -> None:
+def test_a_dated_last_sample_reads_on_two_lines_its_day_above(run: dict[str, Any]) -> None:
     """A last sample off the page's day says its day on a line of its own,
     above its time: two lines that do not overlap (one line at one height,
     46 characters, ran past a phone's plot; two at one height overprint)."""
@@ -1386,7 +1402,9 @@ def test_a_dated_last_sample_reads_on_two_lines_its_day_above(run) -> None:
     assert seen, "no dated last sample"
 
 
-def test_an_open_alerts_since_keeps_each_part_on_one_line_on_a_wide_screen(run) -> None:
+def test_an_open_alerts_since_keeps_each_part_on_one_line_on_a_wide_screen(
+    run: dict[str, Any],
+) -> None:
     """From 1440 px the open alerts span the page: a short-named alert's
     since cell says its moment and how long it has fired, each on one line
     (two lines), a dated moment included (`2024-12-12 10:47:30 UTC+14:00
@@ -1407,7 +1425,7 @@ def test_an_open_alerts_since_keeps_each_part_on_one_line_on_a_wide_screen(run) 
     assert seen, "no open alert with a short name"
 
 
-def test_an_open_alerts_value_is_one_line_on_a_wide_screen(run) -> None:
+def test_an_open_alerts_value_is_one_line_on_a_wide_screen(run: dict[str, Any]) -> None:
     """From 1440 px the open alerts span the page: a short-named alert's
     value takes its one-line width, a long one included (host d's
     `0.9876543210987654 > 0.9`, wider than 14em, which a cap of 14em broke
@@ -1533,7 +1551,9 @@ def stacking_found(
     return found
 
 
-def test_a_check_pages_sections_stack_in_one_column_one_gap_apart(laid_out) -> None:
+def test_a_check_pages_sections_stack_in_one_column_one_gap_apart(
+    laid_out: list[dict[str, Any]],
+) -> None:
     """The board's check pages at STACKED_AT, in every view: series,
     episodes, definitions and facts, one column (`stacking_found`)."""
     pages = [
@@ -1548,7 +1568,7 @@ def test_a_check_pages_sections_stack_in_one_column_one_gap_apart(laid_out) -> N
     assert not found, "\n".join(map(str, found[:40]))
 
 
-def test_the_status_pages_sections_stack_one_gap_apart(laid_out) -> None:
+def test_the_status_pages_sections_stack_one_gap_apart(laid_out: list[dict[str, Any]]) -> None:
     """The board's status page (problems and open alerts) at STACKED_AT, in
     every view: each section one SECTION_GAP under the one above it, ruled
     and headed as on every page (`stacking_found`)."""
@@ -1559,7 +1579,7 @@ def test_the_status_pages_sections_stack_one_gap_apart(laid_out) -> None:
     assert not found, "\n".join(map(str, found[:40]))
 
 
-def test_an_alert_pages_headed_sections_stack_one_gap_apart(laid_out) -> None:
+def test_an_alert_pages_headed_sections_stack_one_gap_apart(laid_out: list[dict[str, Any]]) -> None:
     """The board's alert pages at STACKED_AT, in every view: each headed
     section one SECTION_GAP under the one above it, ruled and headed as on
     every page (`stacking_found`, `headed`). The unheaded chart and strip
@@ -1576,7 +1596,9 @@ MARKER_GAP = 4
 beside it: a marker touching the name's last letter reads as part of it."""
 
 
-def test_a_quarantined_marker_stands_clear_of_its_checks_name(laid_out) -> None:
+def test_a_quarantined_marker_stands_clear_of_its_checks_name(
+    laid_out: list[dict[str, Any]],
+) -> None:
     """The marker beside a check's name (an open alert's name cell on the
     status page, the check's crumb on an alert page) starts at least
     MARKER_GAP right of the name's last letter, at every width, in every

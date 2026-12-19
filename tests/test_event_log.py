@@ -9,6 +9,7 @@ tests (test_fuzz_decoders.py) look for the cases nobody thought of.
 import dataclasses
 import os
 import struct
+from collections.abc import Sequence
 from typing import Any, override
 
 import pytest
@@ -319,7 +320,7 @@ def _drop_payload(
     reason: int = 1,
     at: int = 0,
     note: bytes = b"",
-    count=None,
+    count: int | None = None,
     ids=(1, 2),
     tail: bytes = b"",
     note_len=None,
@@ -836,7 +837,9 @@ def _quarantined(
     return body + (error if error is not None else _str(b"E") + _str(b"m")) + tail
 
 
-def _failing(labels=None, tail: bytes = b"", error=None, kind: int = 0) -> bytes:
+def _failing(
+    labels: Sequence[str] | None = None, tail: bytes = b"", error=None, kind: int = 0
+) -> bytes:
     return (
         struct.pack("<qQB", 9, 4, kind)
         + _str(b"c")

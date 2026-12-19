@@ -98,7 +98,7 @@ class RecordingNotifier:
 
 
 @pytest.fixture
-def path(tmp_path: Path):
+def path(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
@@ -111,7 +111,7 @@ def write(store: TimeSeriesStore) -> int:
 
 
 def test_failing_check_is_quarantined_and_the_others_keep_working(
-    path, caplog: pytest.LogCaptureFixture
+    path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     buggy, healthy = BuggyCheck(), Check("cpu_high", CPU, threshold=0.9)
     notifier = RecordingNotifier()
@@ -135,7 +135,7 @@ def test_failing_check_is_quarantined_and_the_others_keep_working(
     ]
 
 
-def test_quarantined_check_receives_no_further_events(path) -> None:
+def test_quarantined_check_receives_no_further_events(path: Path) -> None:
     buggy = BuggyCheck()
     with open_disk_store(path, projections=[buggy]) as store:
         write(store)
@@ -144,7 +144,7 @@ def test_quarantined_check_receives_no_further_events(path) -> None:
     assert buggy.seen == seen
 
 
-def test_restart_quarantines_at_the_same_lsn_and_the_store_starts(path) -> None:
+def test_restart_quarantines_at_the_same_lsn_and_the_store_starts(path: Path) -> None:
     healthy = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[BuggyCheck(), healthy]) as store:
         poisoned = write(store)
@@ -158,13 +158,13 @@ def test_restart_quarantines_at_the_same_lsn_and_the_store_starts(path) -> None:
         store.append(CPU, timestamp=4, value=1.0)  # and it keeps working
 
 
-def test_plain_projection_is_quarantined_too(path) -> None:
+def test_plain_projection_is_quarantined_too(path: Path) -> None:
     with open_disk_store(path, projections=[BuggyProjection()]) as store:
         poisoned = write(store)
         assert [(q.error.type, q.lsn) for q in store.quarantined] == [("KeyError", poisoned)]
 
 
-def test_check_failing_during_warm_up_is_quarantined(path) -> None:
+def test_check_failing_during_warm_up_is_quarantined(path: Path) -> None:
     with open_disk_store(path) as store:
         poisoned = write(store)
         buggy = BuggyCheck()
@@ -175,7 +175,7 @@ def test_check_failing_during_warm_up_is_quarantined(path) -> None:
         assert buggy.seen == seen
 
 
-def test_decisions_made_before_the_failure_are_still_owed_after_restart(path) -> None:
+def test_decisions_made_before_the_failure_are_still_owed_after_restart(path: Path) -> None:
     class Down:
         def notify(self, transition: Notification) -> tuple[()]:
             raise RuntimeError("notifier is down")
@@ -1348,7 +1348,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.store.deliver()
 
     @rule(host=st.integers(0, 1))
-    def drop(self, host) -> None:
+    def drop(self, host: str) -> None:
         last = self.store._durable_lsn
         self.store.drop_series({"host": f"h{host}"}, "gone")
         self.dropped_next.add(last)

@@ -799,7 +799,7 @@ def test_closing_the_server_waits_for_handlers_only_until_the_deadline() -> None
 
 def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
-):
+) -> None:
     server = _Server(("127.0.0.1", 0), handler(Writer(open_memory_store(MemoryMedium())), 1), 1)
     try:
         for gone in (ConnectionResetError("reset"), BrokenPipeError("pipe"), TimeoutError("slow")):
@@ -900,7 +900,7 @@ def test_no_store_call_off_the_writer_thread() -> None:
     calls: list[tuple[str, threading.Thread]] = []
 
     class Spy:
-        def __getattr__(self, name):
+        def __getattr__(self, name: str):
             method = getattr(store, name)
 
             def called(*args, **kwargs):

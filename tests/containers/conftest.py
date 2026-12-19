@@ -575,7 +575,7 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
 
 
 @pytest.fixture
-def gregoreo_server(tmp_path: Path, host_alias) -> Iterator[Callable[..., Gregoreo]]:
+def gregoreo_server(tmp_path: Path, host_alias: str) -> Iterator[Callable[..., Gregoreo]]:
     """`gregoreo_server(**options) -> Gregoreo`, started; see `Gregoreo` for the options."""
     made: list[Gregoreo] = []
 
@@ -593,7 +593,7 @@ def gregoreo_server(tmp_path: Path, host_alias) -> Iterator[Callable[..., Gregor
 
 
 @pytest.fixture
-def metrics_target(host_alias) -> Iterator[MetricsTarget]:
+def metrics_target(host_alias: str) -> Iterator[MetricsTarget]:
     target = MetricsTarget()
     yield target
     target.close()
@@ -648,7 +648,7 @@ class Exporter:
 
 
 @pytest.fixture
-def node_exporter(senders) -> Exporter:
+def node_exporter(senders: list[Sender]) -> Exporter:
     """node_exporter, started and answering `/metrics`; scraped through the host's port."""
     sender = _start(NODE_EXPORTER_IMAGE, 9100, {}, None)
     senders.append(sender)
@@ -703,7 +703,7 @@ def _scrape_config(target: MetricsTarget, host: str) -> str:
 
 
 @pytest.fixture
-def senders(host_alias) -> Iterator[list[Sender]]:
+def senders(host_alias: str) -> Iterator[list[Sender]]:
     made: list[Sender] = []
     yield made
     for sender in made:
@@ -728,7 +728,7 @@ def _start(image: str, port: int, files: dict[str, str], command: list[str] | No
 
 
 @pytest.fixture
-def prometheus(senders) -> Callable[[str], Sender]:
+def prometheus(senders: list[Sender]) -> Callable[[str], Sender]:
     """`prometheus(config) -> Sender`, ready (its `/-/ready` answers 200)."""
 
     def start(config: str) -> Sender:
@@ -741,7 +741,7 @@ def prometheus(senders) -> Callable[[str], Sender]:
 
 
 @pytest.fixture
-def vmagent(senders, host_alias) -> Callable[..., Sender]:
+def vmagent(senders: list[Sender], host_alias: str) -> Callable[..., Sender]:
     """`vmagent(target, gregoreo, *args, image=VMAGENT_IMAGE) -> Sender`, ready."""
 
     def start(

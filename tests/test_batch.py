@@ -31,7 +31,7 @@ CPU_B = {"__name__": "cpu", "host": "b"}
 
 
 @pytest.fixture
-def path(tmp_path: Path):
+def path(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
@@ -64,7 +64,7 @@ def events(path) -> list[Any]:
     return disk_events(path)
 
 
-def test_a_batch_is_one_record_and_one_sync(path, syncs) -> None:
+def test_a_batch_is_one_record_and_one_sync(path: Path, syncs) -> None:
     with open_disk_store(path) as store:
         syncs.clear()
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
@@ -93,7 +93,7 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(tmp_path: Path, syncs
     assert bool({"SeriesPhaseChanged", "AlertChanged"} & kinds) is bool(checks)
 
 
-def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path) -> None:
+def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path: Path) -> None:
     with open_disk_store(path) as store:
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
     lsns = result.lsns
@@ -113,14 +113,14 @@ def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path) -> None:
         assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1), Sample(2, 0.3)]
 
 
-def test_a_new_series_is_defined_once_per_batch(path) -> None:
+def test_a_new_series_is_defined_once_per_batch(path: Path) -> None:
     with open_disk_store(path) as store:
         store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2), (CPU_A, 3, 0.3)])
     defined = [r.event for r in events(path) if isinstance(r.event, SeriesDefined)]
     assert len(defined) == 1
 
 
-def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path) -> None:
+def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path: Path) -> None:
     too_long = {"__name__": "x" * 256}
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=5, value=0.1)
@@ -150,7 +150,7 @@ def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path) -> None:
     ]
 
 
-def test_an_empty_or_fully_rejected_batch_writes_nothing(path) -> None:
+def test_an_empty_or_fully_rejected_batch_writes_nothing(path: Path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=5, value=0.1)
         size = log_bytes(path)
@@ -159,7 +159,7 @@ def test_an_empty_or_fully_rejected_batch_writes_nothing(path) -> None:
         assert log_bytes(path) == size
 
 
-def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path, syncs) -> None:
+def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path: Path, syncs) -> None:
     many = [({"__name__": "cpu", "i": str(i)}, 1, 0.5) for i in range(4000)]
     with open_disk_store(path) as store:
         syncs.clear()
@@ -173,7 +173,7 @@ def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path, syncs)
         assert len(store.latest({"__name__": "cpu"})) == 4000
 
 
-def test_a_torn_batch_is_lost_whole(path) -> None:
+def test_a_torn_batch_is_lost_whole(path: Path) -> None:
     segment, catalog = path / segment_name(0), path / catalog_name(0)
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=1, value=0.1)
@@ -192,7 +192,7 @@ def test_a_torn_batch_is_lost_whole(path) -> None:
         assert store._registry.get(Labels.of(CPU_B)) is None
 
 
-def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path) -> None:
+def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path: Path) -> None:
     def checks():
         return [
             Check("cpu", {"__name__": "cpu"}, 0.9, debounce=Duration(1)),
@@ -216,7 +216,7 @@ def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path) -> Non
     assert not batched[0].states()[1].firing  # resolved again at t=4
 
 
-def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path) -> None:
+def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -> None:
     sent = []
 
     class Notifier:

@@ -35,7 +35,7 @@ from typing import Any
 import pytest
 
 from tests.board_tools import as_json, charts, plotted, series_lines, tree, view_box
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 pytestmark = [
     pytest.mark.js,
@@ -67,7 +67,7 @@ def run(*scenarios: dict[str, Any]) -> list[list[Any]]:
 
 
 @pytest.fixture(scope="module")
-def page(board):  # noqa: F811
+def page(board: Board):  # noqa: F811
     """The alert page of slow on host a, its first episode: closed, so it has
     two marble diagrams (its opening and its resolving)."""
     found = [
@@ -86,7 +86,7 @@ def body_of(page) -> list[dict[str, Any]]:
     return [as_json(child) for child in body.children if not isinstance(child, str)]
 
 
-def scenario(page, steps, *, width: float, reduced: bool = False, body=None) -> dict[str, Any]:
+def scenario(page, steps: int, *, width: float, reduced: bool = False, body=None) -> dict[str, Any]:
     return {
         "body": body_of(page) if body is None else body,
         "rect": {"width": width * SCALE, "height": 440},

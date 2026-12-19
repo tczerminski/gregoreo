@@ -12,6 +12,7 @@ import struct
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from pathlib import Path
 
 import cramjam
@@ -39,7 +40,7 @@ def body(*series: tuple[tuple[tuple[str, str], ...], list[tuple[int, float]]]) -
     )
 
 
-def series(labels, samples) -> CorpusSeries:
+def series(labels: Sequence[str], samples) -> CorpusSeries:
     return CorpusSeries(labels, tuple(t for t, _ in samples), tuple(bits_of(v) for _, v in samples))
 
 
@@ -220,12 +221,12 @@ def test_the_recorder_answers_400_and_remembers_what_it_refused() -> None:
     ("text", "seconds"),
     [("90s", 90.0), ("3m", 180.0), ("17h", 61200.0), ("1.5h", 5400.0), ("0.5s", 0.5)],
 )
-def test_durations_take_s_m_and_h(text, seconds) -> None:
+def test_durations_take_s_m_and_h(text: str, seconds) -> None:
     assert parse_duration(text) == seconds
 
 
 @pytest.mark.parametrize("text", ["", "17", "h", "5d", "-3m", "0s", "1e3s", "nan s", "infh"])
-def test_durations_without_a_known_suffix_or_not_positive_are_refused(text) -> None:
+def test_durations_without_a_known_suffix_or_not_positive_are_refused(text: str) -> None:
     with pytest.raises(ValueError, match="duration"):
         parse_duration(text)
 

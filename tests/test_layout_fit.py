@@ -37,7 +37,7 @@ from tests.test_evidence import explored
 from tests.test_fragments import READER
 from tests.test_page_layout import _intrinsic_min, _px, _tokens
 from tests.test_page_top import SCREENS, _cascaded, _length, font_px
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 CONTENT = {375: 343.0, 1440: 1368.0, 1920: 1824.0, 2560: 2400.0}
 """What each screen leaves for `main`: its width less the side gutters (16 px
@@ -327,7 +327,7 @@ def _room(fit: int, want: int, screen: int) -> bool:
     return fit == 1 if screen == SCREENS[0] else fit >= want
 
 
-def test_the_alert_pages_cards_have_room_for_four_in_a_row_from_1440_px(board) -> None:  # noqa: F811
+def test_the_alert_pages_cards_have_room_for_four_in_a_row_from_1440_px(board: Board) -> None:  # noqa: F811
     """With a card's least width 360 px instead of 240, a 1440 px row had room
     for three, and the CSS comment still said four. At 1440, 1920 and 2560
     px a row has room for four cards; a phone stacks them."""
@@ -338,7 +338,7 @@ def test_the_alert_pages_cards_have_room_for_four_in_a_row_from_1440_px(board) -
             assert _room(fit, CARDS_IN_A_ROW[screen], screen), (i, screen, fit)
 
 
-def test_two_columns_sit_side_by_side_from_1440_px(board) -> None:  # noqa: F811
+def test_two_columns_sit_side_by_side_from_1440_px(board: Board) -> None:  # noqa: F811
     """Every group of sections on the status page, a check's page and an alert
     page: room for two side by side at 1440 px and wider, one on a phone."""
     pages = [board.status_html, board.alerts[0]["html"], *(h for _, h in board.checks.values())]
@@ -354,7 +354,7 @@ def test_two_columns_sit_side_by_side_from_1440_px(board) -> None:  # noqa: F811
     assert groups >= 3, groups
 
 
-def test_a_long_line_scrolls_inside_its_column_and_never_widens_it(board) -> None:  # noqa: F811
+def test_a_long_line_scrolls_inside_its_column_and_never_widens_it(board: Board) -> None:  # noqa: F811
     """A grid item is as wide as its content by default (`min-width: auto`): a
     definition's long JSON line in a `<pre>` widened its column past the
     screen. Every `.column` lets its track decide (`min-width: 0`), and every

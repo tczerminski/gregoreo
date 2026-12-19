@@ -34,7 +34,7 @@ class Counting(FileOps):
         self.calls[name] = self.calls.get(name, 0) + 1
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd, n, offset: int):
         self._count("pread")
         return super().pread(fd, n, offset)
 

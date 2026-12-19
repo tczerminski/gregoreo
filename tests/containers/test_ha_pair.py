@@ -11,6 +11,7 @@ that the traffic rolled a segment and that the audit agrees with the WAL
 election is known: `p0` leads until it stops.
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -79,7 +80,7 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
     rolled, and the audit agrees with the WAL."""
     changes = contents.of(HALeaderChanged)
 
-    def from_the_leader(labels, timestamp) -> bool:
+    def from_the_leader(labels: Sequence[str], timestamp) -> bool:
         leaders = [c.leader for c in changes if c.at <= timestamp]
         return bool(leaders) and labels.get("__replica__") == leaders[-1]
 

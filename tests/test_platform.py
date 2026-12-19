@@ -91,7 +91,7 @@ def _run(argv: list[str]) -> int | None:
     handlers: dict[int, object] = {}
     result: list[int] = []
 
-    def keep(number, handler) -> None:
+    def keep(number: int, handler) -> None:
         handlers[number] = handler
         if len(handlers) == 2:
             settled.set()
@@ -121,7 +121,7 @@ def test_every_command_refuses_another_platform_and_changes_nothing(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    config,
+    config: Path,
     platform,
     layout,
     command,
@@ -149,7 +149,9 @@ def test_every_command_refuses_another_platform_and_changes_nothing(
         assert list(data.iterdir()) == []
 
 
-def test_linux_is_not_refused(capsys: pytest.CaptureFixture[str], tmp_path: Path, config) -> None:
+def test_linux_is_not_refused(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path
+) -> None:
     # The other side of the check, on the real platform: a command runs.
     data = tmp_path / "data"
     _populated(data)

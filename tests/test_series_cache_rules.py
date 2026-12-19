@@ -8,6 +8,7 @@ inside a read). The same answers on real stores: tests/test_series_cache.py.
 import threading
 import time
 from array import array
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, override
 
@@ -40,7 +41,9 @@ B = {**CPU, "host": "b"}
 C = {**CPU, "host": "c"}
 
 
-def _cached(cache: SeriesCache, labels, start: int, end: int, as_of=None) -> dict[str, Any]:
+def _cached(
+    cache: SeriesCache, labels: Sequence[str], start: int, end: int, as_of=None
+) -> dict[str, Any]:
     return series_window(cache, Selector(Labels.of(labels)), start, end, as_of_lsn=as_of)
 
 
@@ -543,7 +546,7 @@ def test_a_series_loaded_meanwhile_is_not_loaded_again() -> None:
     calls = len(script.calls)
     once = cache._flights.once
 
-    def after_another(key, load):
+    def after_another(key, load: bool):
         if isinstance(key[2], int):  # a series of a .seg read in part
             once(key, load)
         return once(key, load)
@@ -568,7 +571,7 @@ def test_a_block_decoded_meanwhile_is_not_decoded_again() -> None:
     cache.poll()
     once = cache._flights.once
 
-    def after_another(key, load):
+    def after_another(key, load: bool):
         if isinstance(key[2], tuple):  # a block's place: (offset, within)
             once(key, load)
         return once(key, load)

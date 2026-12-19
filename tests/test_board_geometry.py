@@ -47,6 +47,7 @@ from tests.test_fragments import folded
 from tests.test_status_board import (
     MIN_TEXT,
     PHONE_CONTENT,
+    Board,
     attr,
     board,  # noqa: F401  (the module's fixture)
 )
@@ -100,7 +101,7 @@ def plot_edges(chart: Node) -> tuple[float, float]:
 # The alert page: the strip is the chart's axis.
 
 
-def test_the_strip_under_each_chart_shares_its_axis(board) -> None:  # noqa: F811
+def test_the_strip_under_each_chart_shares_its_axis(board: Board) -> None:  # noqa: F811
     """For each layout of the chart (wide, phone) a strip of the same width
     sits under it, and the strip's segments run from the chart's left edge
     to its right: the FIRING segment starts where the chart's red span does."""
@@ -125,7 +126,7 @@ def test_the_strip_under_each_chart_shares_its_axis(board) -> None:  # noqa: F81
             )
 
 
-def test_a_phone_gets_a_strip_laid_out_for_its_width(board) -> None:  # noqa: F811
+def test_a_phone_gets_a_strip_laid_out_for_its_width(board: Board) -> None:  # noqa: F811
     for alert in board.alerts:
         narrow = [s for s in episode_strips(tree(alert["html"])) if box(s)[2] <= PHONE_CONTENT]
         assert narrow, "no phone-sized strip"
@@ -149,7 +150,7 @@ them, so a strip ends in the check's state, its row's badge in the
 series' own."""
 
 
-def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board) -> None:  # noqa: F811
+def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board: Board) -> None:  # noqa: F811
     """A row's strip ends in its row's state, but a check page's series row
     under a check that overlays it (quarantined, dead): there it ends in the
     overlay, and the row says the series' own state (firing or ok)."""
@@ -168,7 +169,7 @@ def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board) -> None:  #
     assert seen >= 10
 
 
-def test_no_glyph_sits_in_a_segment_narrower_than_the_glyph(board) -> None:  # noqa: F811
+def test_no_glyph_sits_in_a_segment_narrower_than_the_glyph(board: Board) -> None:  # noqa: F811
     for html in board.pages():
         for svg in tree(html).tagged("svg"):
             for state, _, width, g in segments(svg):
@@ -177,7 +178,7 @@ def test_no_glyph_sits_in_a_segment_narrower_than_the_glyph(board) -> None:  # n
                     assert width >= GLYPH_ROOM, (state, width, said)
 
 
-def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board) -> None:  # noqa: F811
+def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board: Board) -> None:  # noqa: F811
     """One fixed window per page, so rows compare: the same `data-from` and
     `data-to` (LSNs, half-open) on every row strip; the status page's ends
     after its newest entry (`#lsn`), a check page's after its answer's LSN."""
@@ -360,7 +361,7 @@ def test_one_long_incident_reads_one_transition_and_the_quiet_after_none() -> No
 # The chart: ticks inside the plot; an open series' end, said.
 
 
-def test_every_y_tick_lies_inside_the_plot(board) -> None:  # noqa: F811
+def test_every_y_tick_lies_inside_the_plot(board: Board) -> None:  # noqa: F811
     """The plot's top and bottom are where the crosshair runs (`data-crosshair`,
     y1 to y2); each tick's grid line (`line.grid`, one per tick, in order)
     lies between them."""
@@ -376,7 +377,7 @@ def test_every_y_tick_lies_inside_the_plot(board) -> None:  # noqa: F811
                 assert top - TOLERANCE <= y <= bottom + TOLERANCE, (tick.attrs["data-tick-y"], y)
 
 
-def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board) -> None:  # noqa: F811
+def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board: Board) -> None:  # noqa: F811
     """An open alert's chart runs to the log's newest sample; a series whose
     own last sample is older ends mid-chart. Where it ends, a muted label
     `last sample HH:MM:SS data` (`data-last-sample`), and from there to the
@@ -407,7 +408,7 @@ def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board) -> None
     assert ended >= 2
 
 
-def test_a_closed_episodes_chart_has_no_no_samples_band(board) -> None:  # noqa: F811
+def test_a_closed_episodes_chart_has_no_no_samples_band(board: Board) -> None:  # noqa: F811
     """A closed episode's chart ends where its window does, not at the log's
     newest sample: a line that stops before the right edge is the series
     after the episode, not a series gone quiet. No band says otherwise."""
@@ -421,7 +422,7 @@ def test_a_closed_episodes_chart_has_no_no_samples_band(board) -> None:  # noqa:
 @settings(deadline=None, max_examples=examples(40))
 @given(steps=st.lists(st.booleans(), min_size=5, max_size=150))
 @example(steps=[False] * 4 + [True])  # one decision on the LSN just past a column
-def test_each_column_counts_its_own_transitions_in_any_history(steps) -> None:
+def test_each_column_counts_its_own_transitions_in_any_history(steps: int) -> None:
     """Random histories of many columns: each step is cpu's next decision
     (True: it fires or resolves, alternating) or one flap of mem, which
     stretches the axis. Each column claims exactly cpu's decisions in its

@@ -93,7 +93,7 @@ from tests.test_chart_axis import (  # noqa: F401  (the module's fixtures)
 )
 from tests.test_chart_words import THRESHOLD, _episodes, assert_no_text_overprints_another
 from tests.test_fragments import folded
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 MOMENT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 """A moment's `datetime`: ISO 8601, UTC, to the second."""
@@ -212,7 +212,7 @@ def assert_moments_say_utc(root: Node, what) -> int:
     return found
 
 
-def test_every_moment_on_every_page_says_its_utc_time_and_the_zone(board) -> None:  # noqa: F811
+def test_every_moment_on_every_page_says_its_utc_time_and_the_zone(board: Board) -> None:  # noqa: F811
     seen = 0
     for i, html in enumerate(board.pages()):
         seen += assert_moments_say_utc(tree(html), i)
@@ -255,7 +255,7 @@ def toggle_of(page: Node, what) -> Node:
     return group
 
 
-def test_every_page_has_a_labelled_hidden_local_or_utc_toggle_of_two_buttons(board) -> None:  # noqa: F811
+def test_every_page_has_a_labelled_hidden_local_or_utc_toggle_of_two_buttons(board: Board) -> None:  # noqa: F811
     for what, page in _pages(board):
         group = toggle_of(page, what)
         assert group.attrs.get("aria-label", "").strip(), (what, group.attrs)
@@ -267,7 +267,7 @@ def test_every_page_has_a_labelled_hidden_local_or_utc_toggle_of_two_buttons(boa
         assert pressed == {"local": "false", "utc": "true"}, (what, pressed)
 
 
-def test_every_page_runs_the_zone_script_from_this_server(board) -> None:  # noqa: F811
+def test_every_page_runs_the_zone_script_from_this_server(board: Board) -> None:  # noqa: F811
     zone = getattr(ASSETS, "zone", None)
     assert zone is not None, "Assets has no `zone` (static/zone.js)"
     assert zone.startswith("/static/zone.js?v="), zone
@@ -281,7 +281,7 @@ def test_every_page_runs_the_zone_script_from_this_server(board) -> None:  # noq
         assert alert["html"].count(tag) == 1, alert["check"]
 
 
-def test_the_toggles_buttons_are_24_px_targets_and_it_fits_a_phone(board) -> None:  # noqa: F811
+def test_the_toggles_buttons_are_24_px_targets_and_it_fits_a_phone(board: Board) -> None:  # noqa: F811
     """Shown (the script takes `hidden` off), each button is at least 24 ×
     24 px at every width (`min-height` and `min-width`), in a box; the group
     takes no more than a phone's 343 px on a line, and the header bar wraps,
@@ -305,7 +305,7 @@ def test_the_toggles_buttons_are_24_px_targets_and_it_fits_a_phone(board) -> Non
         assert least_width(shown, 375, 343.0) <= 343, least_width(shown, 375, 343.0)
 
 
-def test_the_toggle_hidden_by_the_server_stays_hidden_by_the_stylesheet(board) -> None:  # noqa: F811
+def test_the_toggle_hidden_by_the_server_stays_hidden_by_the_stylesheet(board: Board) -> None:  # noqa: F811
     """The `hidden` attribute hides only where no rule of the stylesheet
     gives the group a display: one that does is overruled for `[hidden]`."""
     from tests.test_page_top import SCREENS, _cascaded
@@ -341,12 +341,12 @@ def assert_ticks_say_their_times(svg: Node, events: list[int], said) -> None:
     assert labels == axis_labels(said_times(svg), lambda _: None), (said, labels)
 
 
-def test_each_alert_pages_ticks_say_which_time_they_say_in_utc(board) -> None:  # noqa: F811
+def test_each_alert_pages_ticks_say_which_time_they_say_in_utc(board: Board) -> None:  # noqa: F811
     for svg, events, said in _alert_charts(board):
         assert_ticks_say_their_times(svg, events, said)
 
 
-def test_each_alert_pages_chart_says_its_axis_zone_once_under_it(board) -> None:  # noqa: F811
+def test_each_alert_pages_chart_says_its_axis_zone_once_under_it(board: Board) -> None:  # noqa: F811
     for alert in board.alerts:
         page = tree(alert["html"])
         section = page.by_id("chart")
@@ -360,7 +360,7 @@ def test_each_alert_pages_chart_says_its_axis_zone_once_under_it(board) -> None:
         assert len(page.having("data-zone-at")) == 1
 
 
-def test_no_axis_label_overprints_another_in_any_zone_on_the_board(board) -> None:  # noqa: F811
+def test_no_axis_label_overprints_another_in_any_zone_on_the_board(board: Board) -> None:  # noqa: F811
     tried = 0
     for svg, _, said in _alert_charts(board):
         tried += assert_every_zones_labels_stand_clear(svg, said)
@@ -380,7 +380,7 @@ def test_a_3_s_start_and_a_midnight_say_their_times_and_stand_clear_in_any_zone(
 
 @settings(deadline=None, max_examples=examples(40))
 @given(_episodes(), st.sampled_from([0, MIDNIGHT - 500, MIDNIGHT - 3_600_000 - 500]))
-def test_a_generated_episodes_ticks_stand_clear_in_any_zone(episode, offset) -> None:
+def test_a_generated_episodes_ticks_stand_clear_in_any_zone(episode, offset: int) -> None:
     """The generated episodes of tests/test_chart_words.py, on a day of their
     own, across UTC's midnight, or across Warsaw's (an hour before)."""
     markers, open_end, last = episode
@@ -412,5 +412,5 @@ def test_a_generated_episodes_ticks_stand_clear_in_any_zone(episode, offset) -> 
     ("offset", "label"),
     [(None, "UTC"), (60, "UTC+01:00"), (-210, "UTC-03:30"), (0, "UTC+00:00"), (345, "UTC+05:45")],
 )
-def test_the_oracles_zone_label(offset, label) -> None:
+def test_the_oracles_zone_label(offset: int, label: str) -> None:
     assert zone_label(offset) == label

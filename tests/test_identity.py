@@ -439,7 +439,7 @@ def test_config_applied_lists_identities_sorted_and_unique() -> None:
         ConfigApplied("", ("a@1", "a@1"), 0)
 
 
-def _decided(check, version, host, frm, to, lsn) -> AlertTransition:
+def _decided(check, version, host: str, frm, to, lsn) -> AlertTransition:
     group = Labels.of({"host": host})
     return AlertTransition(
         check, version, group, frm, to, lsn, 0, SeriesId(1), Labels.of(CPU), 0.0, Cause.SAMPLE

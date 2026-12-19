@@ -77,7 +77,7 @@ def ingest_argv(config: Path, data: Path) -> list[str]:
 
 
 def test_missing_config_directory_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data: Path
 ) -> None:
     before = tree(tmp_path)
     err = refused(capsys, ingest_argv(tmp_path / "nowhere", data))
@@ -86,7 +86,7 @@ def test_missing_config_directory_exits_2_and_creates_nothing(
 
 
 def test_config_that_is_a_file_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data: Path
 ) -> None:
     (tmp_path / "config.json").write_text("{}")
     before = tree(tmp_path)
@@ -96,7 +96,7 @@ def test_config_that_is_a_file_exits_2_and_creates_nothing(
 
 
 def test_invalid_config_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
     (config / "checks" / "typo.json").write_text(
         '{"type": "threshold", "name": "x", "treshold": 1}'
@@ -109,7 +109,7 @@ def test_invalid_config_exits_2_and_creates_nothing(
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
 def test_unreadable_config_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
     (config / "tenant.json").write_text("{}")
     (config / "tenant.json").chmod(0)
@@ -123,7 +123,7 @@ def test_unreadable_config_exits_2_and_creates_nothing(
 
 
 def test_bad_data_directory_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path
 ) -> None:
     # Missing: never created (a typo in --data must not become an empty log).
     before = tree(tmp_path)
@@ -133,7 +133,7 @@ def test_bad_data_directory_exits_2_and_creates_nothing(
 
 
 def test_data_that_is_a_file_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path
 ) -> None:
     (tmp_path / "data").write_text("not a directory")
     before = tree(tmp_path)
@@ -144,7 +144,7 @@ def test_data_that_is_a_file_exits_2_and_creates_nothing(
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
 def test_unwritable_data_directory_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
     # Found by trying (the first file's create), not by os.access.
     data.chmod(0o500)
@@ -159,7 +159,7 @@ def test_unwritable_data_directory_exits_2_and_creates_nothing(
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads anywhere")
 def test_unreadable_data_directory_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
     data.chmod(0)
     try:
@@ -172,7 +172,7 @@ def test_unreadable_data_directory_exits_2_and_creates_nothing(
 
 
 def test_data_directory_in_use_exits_2_and_changes_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
     with (
         DiskMedium(data, base_of) as medium,
@@ -201,7 +201,9 @@ def test_serve_is_no_longer_a_command(capsys: pytest.CaptureFixture[str]) -> Non
     assert "invalid choice: 'serve'" in capsys.readouterr().err
 
 
-def test_ingest_is_the_command_serve_was(capsys: pytest.CaptureFixture[str], config, data) -> None:
+def test_ingest_is_the_command_serve_was(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
     """The same arguments that `serve` took reach the process, and an unusable one
     is refused as before: exit 2, one line naming the path."""
     err = refused(capsys, ["ingest", "--config", str(config), "--data", str(data / "missing")])
@@ -243,7 +245,12 @@ def _raises(error: BaseException):
     ],
 )
 def test_a_system_call_failing_while_the_store_opens_exits_70(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, config, data, error, line
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    config: Path,
+    data: Path,
+    error,
+    line,
 ) -> None:
     """A log failure, as under a batch: fail-stop's code, one line, never "None"."""
     monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(error))
@@ -255,8 +262,8 @@ def test_an_io_error_while_the_medium_opens_exits_70(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    config,
-    data,
+    config: Path,
+    data: Path,
 ) -> None:
     # The root's sync failing (EIO) is the disk failing, as it would be a
     # moment later in recovery: the same code, 70, so a supervisor treats a
@@ -274,7 +281,11 @@ def test_an_io_error_while_the_medium_opens_exits_70(
 
 @pytest.mark.parametrize("where", ["medium", "store"])
 def test_a_read_only_data_directory_exits_2(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, config, data, where
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    config: Path,
+    data: Path,
+    where,
 ) -> None:
     # EROFS is not a PermissionError in Python, yet it is as much the
     # operator's to fix (a read-only mount for --data), and a supervisor
@@ -287,7 +298,7 @@ def test_a_read_only_data_directory_exits_2(
 
 
 def test_a_file_named_wal_in_the_data_directory_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
     # The segments' directory is a file: --data is not a data directory
     # gregoreo can use, which the operator must fix (2), not a failing disk
@@ -302,7 +313,7 @@ def test_a_file_named_wal_in_the_data_directory_exits_2_and_creates_nothing(
 
 @pytest.mark.parametrize("inside", ["same", "below", "via-symlink"])
 def test_data_in_the_config_directory_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, inside
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, inside
 ) -> None:
     # The config is the tenant's reviewed repo (ADR 0026): data must never
     # land in it, so --data equal to --config or inside it is refused,
@@ -323,7 +334,7 @@ def test_data_in_the_config_directory_exits_2_and_creates_nothing(
 
 
 def test_a_corrupted_log_exits_65_with_one_line(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], config, data
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     # EX_DATAERR, not 70: a restart can't repair it, so a supervisor must
     # be able to tell it from a disk failure and stop (ADR 0039).
@@ -335,7 +346,7 @@ def test_a_corrupted_log_exits_65_with_one_line(
 
 
 def test_ingest_lets_an_unexpected_error_through(
-    monkeypatch: pytest.MonkeyPatch, config, data
+    monkeypatch: pytest.MonkeyPatch, config: Path, data: Path
 ) -> None:
     # Not an OSError, not the log's: a bug, with its traceback, which Python
     # turns into exit 1 (the module docstring's "anything else"). The medium
@@ -348,7 +359,7 @@ def test_ingest_lets_an_unexpected_error_through(
 
 
 def test_a_real_corrupted_data_directory_exits_65(
-    capsys: pytest.CaptureFixture[str], config, data
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     # No mock: recovery itself meets a segment it can't trust.
     (data / "wal").mkdir()
@@ -363,7 +374,7 @@ def contents(path: Path) -> dict[str, bytes]:
 
 
 def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(
-    capsys: pytest.CaptureFixture[str], config, data
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     # A start reads the hot tail alone (local recovery), yet checks every
     # older segment against the manifest without reading it: one gone from
@@ -400,7 +411,7 @@ def _written(data: Path, segments: int = 5) -> list[int]:
 
 
 def test_verify_exits_0_and_prints_the_range(
-    capsys: pytest.CaptureFixture[str], config, data
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     starts = _written(data)
     before = contents(data)
@@ -419,7 +430,7 @@ def test_verify_exits_0_and_prints_the_range(
 
 
 def test_verify_reports_each_quarantine_its_replay_finds(
-    capsys: pytest.CaptureFixture[str], config, data
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     # The log was written by a check of hot's identity that never moves at
     # 0.95, so it records nothing there; the configured hot fires there.
@@ -461,7 +472,7 @@ def test_verify_reports_each_quarantine_its_replay_finds(
 
 
 def test_verify_reports_a_quarantine_its_facts_say_too(
-    capsys: pytest.CaptureFixture[str], config, data
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     # A check of hot's identity that raised live on 0.5: its CheckQuarantined
     # is in the log, the replay obeys it, and verify reports it the same way.
@@ -487,7 +498,7 @@ def test_verify_reports_a_quarantine_its_facts_say_too(
 
 
 def test_verify_exits_65_naming_the_segment(
-    capsys: pytest.CaptureFixture[str], config, data
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     # A byte flipped in an older segment: a start passes it (name, form and
     # size are right), verify reads it.
@@ -525,7 +536,7 @@ def test_verify_of_data_with_no_log_exits_2(
 
 
 def test_verify_of_a_log_caught_mid_creation_exits_2_and_changes_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data: Path
 ) -> None:
     # Segment 0 cut to its header, as a crash before the first snapshot was
     # whole leaves it: no acknowledged record, which the next start rewrites.
@@ -540,7 +551,7 @@ def test_verify_of_a_log_caught_mid_creation_exits_2_and_changes_nothing(
 
 
 def test_verify_of_a_log_that_lost_every_segment_exits_65_as_ingest_does(
-    capsys: pytest.CaptureFixture[str], config, data
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     # wal/ emptied (or not mounted), the catalog and the audit log still
     # there: everything acknowledged is gone. Not "no log" (2), which a
@@ -558,7 +569,7 @@ def test_verify_of_a_log_that_lost_every_segment_exits_65_as_ingest_does(
 
 
 def test_a_data_directory_of_an_older_snapshot_format_exits_65_and_is_left_as_found(
-    capsys: pytest.CaptureFixture[str], config, data
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
 ) -> None:
     # A directory written by an older gregoreo: its newest snapshot of
     # codec version 3 (no reader of an older version is kept). Both commands
@@ -588,7 +599,9 @@ def test_a_data_directory_of_an_older_snapshot_format_exits_65_and_is_left_as_fo
     assert contents(data) == before
 
 
-def test_verify_lets_an_unexpected_error_through(monkeypatch: pytest.MonkeyPatch, data) -> None:
+def test_verify_lets_an_unexpected_error_through(
+    monkeypatch: pytest.MonkeyPatch, data: Path
+) -> None:
     # Not an OSError, not the log's: a bug, with its traceback (Python's 1),
     # as for ingest.
     _written(data)
@@ -598,7 +611,7 @@ def test_verify_lets_an_unexpected_error_through(monkeypatch: pytest.MonkeyPatch
 
 
 def test_verify_with_a_bad_config_exits_2(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path
 ) -> None:
     _written(data)
     (config / "checks" / "bad.json").write_text("{")
@@ -610,7 +623,9 @@ def test_verify_with_a_bad_config_exits_2(
     assert tree(tmp_path) == before
 
 
-def test_verify_runs_beside_ingest(capsys: pytest.CaptureFixture[str], config, data) -> None:
+def test_verify_runs_beside_ingest(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
     _written(data)
     with DiskMedium(data, base_of):  # ingest's lock
         assert main(["verify", "--data", str(data)]) == 0
@@ -618,7 +633,7 @@ def test_verify_runs_beside_ingest(capsys: pytest.CaptureFixture[str], config, d
 
 
 def test_verify_exits_75_when_the_log_kept_changing_under_it(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, data
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, data: Path
 ) -> None:
     # EX_TEMPFAIL: nothing found damaged, the log moved under every pass; a
     # supervisor runs it again later, and pages for 65 only.
@@ -635,7 +650,7 @@ def test_verify_exits_75_when_the_log_kept_changing_under_it(
 
 
 def test_an_io_error_while_verify_reads_exits_70(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, data
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, data: Path
 ) -> None:
     _written(data)
     monkeypatch.setattr("gregoreo.__main__.verify_log", _raises(OSError(errno.EIO, "I/O error")))
@@ -644,7 +659,9 @@ def test_an_io_error_while_verify_reads_exits_70(
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads anywhere")
-def test_verify_of_an_unreadable_segment_exits_2(capsys: pytest.CaptureFixture[str], data) -> None:
+def test_verify_of_an_unreadable_segment_exits_2(
+    capsys: pytest.CaptureFixture[str], data: Path
+) -> None:
     starts = _written(data)
     path = data / "wal" / f"{starts[0]:020d}.seg"
     path.chmod(0o000)
@@ -655,7 +672,9 @@ def test_verify_of_an_unreadable_segment_exits_2(capsys: pytest.CaptureFixture[s
     assert str(path) in err
 
 
-def test_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], config, data) -> None:
+def test_a_port_in_use_exits_2(
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path
+) -> None:
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
         taken.listen()
@@ -668,14 +687,14 @@ def test_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], config, data)
 
 
 def test_an_os_error_after_binding_is_not_a_usage_error(
-    monkeypatch: pytest.MonkeyPatch, config, data
+    monkeypatch: pytest.MonkeyPatch, config: Path, data: Path
 ) -> None:
     """Only a failed bind is "cannot listen"; once bound, an OSError is a bug."""
 
     class Bound:
         server_address = ("127.0.0.1", 1)
 
-    def serve(store, host, port, ready, **options):  # options: the compactor, say
+    def serve(store, host: str, port: int, ready, **options):  # options: the compactor, say
         store.close()
         ready(Bound())
         raise OSError(errno.EBADF, "Bad file descriptor")
@@ -695,7 +714,7 @@ class Signals:
         self.handlers: dict[int, object] = {}
         self.installed = threading.Event()
 
-    def __call__(self, number, handler) -> None:
+    def __call__(self, number: int, handler) -> None:
         self.handlers[number] = handler
         if len(self.handlers) == 2:
             self.installed.set()
@@ -703,7 +722,7 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_sigterm_closes_store_and_medium_and_returns_0(
-    capsys: pytest.CaptureFixture[str], config, data, number
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, number: int
 ) -> None:
     signals = Signals()
     result: list[int] = []
@@ -739,7 +758,7 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
 
 
 @pytest.mark.process
-def test_ingest_end_to_end(config, data) -> None:
+def test_ingest_end_to_end(config: Path, data: Path) -> None:
     """Write, kill -9, restart: /status agrees, and every 204'd sample is in the log."""
     now = int(time.time() * 1000)
     sent = [({"__name__": "temp", "host": f"h{i}"}, now + i, 0.5 + i / 10) for i in range(6)]
@@ -778,7 +797,7 @@ def test_ingest_end_to_end(config, data) -> None:
 
 
 @pytest.mark.process
-def test_second_ingest_on_the_same_data_exits_2(tmp_path: Path, config, data) -> None:
+def test_second_ingest_on_the_same_data_exits_2(tmp_path: Path, config: Path, data: Path) -> None:
     first = IngestProcess(config, data)
     try:
         before = tree(tmp_path)
@@ -796,7 +815,7 @@ def test_second_ingest_on_the_same_data_exits_2(tmp_path: Path, config, data) ->
 
 
 @pytest.mark.process
-def test_bad_data_directory_exits_2_in_a_real_process(tmp_path: Path, config) -> None:
+def test_bad_data_directory_exits_2_in_a_real_process(tmp_path: Path, config: Path) -> None:
     before = tree(tmp_path)
     result = run_ingest(config, tmp_path / "nowhere")
     assert result.returncode == 2

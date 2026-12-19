@@ -39,6 +39,7 @@ import shutil
 import sys
 import tempfile
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, override
 
@@ -114,7 +115,7 @@ class FailingReads(FileOps):
         self.fired = False
 
     @override
-    def pread(self, fd, n, offset):
+    def pread(self, fd, n, offset: int):
         if self.after == 0:
             self.after = None
             self.fail = 1
@@ -261,13 +262,13 @@ class ShardMachine(RuleBasedStateMachine):
         hosts=st.lists(st.sampled_from(HOSTS), min_size=1, max_size=2, unique=True),
         values=st.lists(st.sampled_from(VALUES), min_size=2, max_size=2),
     )
-    def append(self, hosts, values) -> None:
+    def append(self, hosts: Sequence[str], values) -> None:
         self._batch([({**TEMP, "host": h}, v) for h, v in zip(hosts, values, strict=False)])
         self._follow()
 
     @precondition(lambda self: any(check.name == "nanny" for check in self.checks))
     @rule(host=st.sampled_from(HOSTS), before=st.sampled_from([0.1, 0.95]))
-    def nanny_raises(self, host, before) -> None:
+    def nanny_raises(self, host: str, before) -> None:
         # The rare path the frozen alerts hang on, made common: a value (an
         # alert that may be open), then the NaN that quarantines its check.
         self._batch([({**TEMP, "host": host}, before)])
@@ -275,7 +276,7 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(host=st.sampled_from(HOSTS))
-    def drop(self, host) -> None:
+    def drop(self, host: str) -> None:
         self.store.drop_series({**TEMP, "host": host}, "machine")
         self._track("drop")
         self._follow()
@@ -291,7 +292,7 @@ class ShardMachine(RuleBasedStateMachine):
 
     @precondition(lambda self: any(check.name == "hot" for check in self.checks))
     @rule(host=st.sampled_from(HOSTS))
-    def hot_changes_version_while_firing(self, host) -> None:
+    def hot_changes_version_while_firing(self, host: str) -> None:
         # Another rare path made common: an alert open while its check gets a
         # new definition, which continues the episode (one alert, two versions).
         self._batch([({**TEMP, "host": host}, 0.95)])
@@ -338,7 +339,7 @@ class ShardMachine(RuleBasedStateMachine):
         | st.integers(min_value=0, max_value=PREADS_PASSED),
         doubt_first=st.booleans(),
     )
-    def a_read_fails_after(self, host, passed, doubt_first) -> None:
+    def a_read_fails_after(self, host: str, passed, doubt_first) -> None:
         """New writes, then one tick whose audit read fails after `passed` preads
         that succeed: past one or more whole writes, or at the place it
         stopped before. Either way a doubt, however many polls fail in a row:

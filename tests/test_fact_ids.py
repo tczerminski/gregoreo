@@ -39,7 +39,7 @@ from tests.page_tools import answered, apply_swaps, shown
 from tests.stores import audit_writes, open_disk_store
 from tests.test_deltas import rows_after
 from tests.test_fragments import folded, page_of
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 FACT_ID = re.compile(r"f-(\d+)-(\d+)")
 
@@ -138,7 +138,7 @@ def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch: pytest.Mo
     assert shown(page) == shown(page_of(view))
 
 
-def test_every_banner_link_reaches_its_fact(board) -> None:  # noqa: F811
+def test_every_banner_link_reaches_its_fact(board: Board) -> None:  # noqa: F811
     """A problem banner links to the fact it began with: on the status page
     (`#f-…`) or on its check's page (`/checks/<name>#f-…`); the id is there.
     Not always its record's first fact: see the test below."""
@@ -486,7 +486,7 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
 URL_REF = re.compile(r"url\(\s*['\"]?#([^)'\"\s]+)")
 
 
-def test_every_reference_within_a_page_reaches_an_element_on_it(board) -> None:  # noqa: F811
+def test_every_reference_within_a_page_reaches_an_element_on_it(board: Board) -> None:  # noqa: F811
     """On every page of the board (status, check, alert; each holds its wide
     and its phone layout): every `url(#id)`, in an attribute or a style, and
     every `href="#id"` names an element of that page. A row strip that

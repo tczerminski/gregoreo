@@ -143,7 +143,7 @@ def _size(m: MemoryMedium) -> int:
 
 
 @pytest.mark.parametrize("seed", range(50))
-def test_retention_does_not_change_any_decision(seed) -> None:
+def test_retention_does_not_change_any_decision(seed: int) -> None:
     # The workload: 100 batches of 20 series around both checks'
     # threshold, a notifier failing one call in ten. The clock follows the
     # data, and a TTL of 10 ms keeps about ten batches: most segments are
@@ -198,7 +198,7 @@ def _reopened(
 
 
 @pytest.mark.parametrize("seed", range(20))
-def test_a_disk_limit_does_not_change_any_decision(seed) -> None:
+def test_a_disk_limit_does_not_change_any_decision(seed: int) -> None:
     # The same workload under a disk limit of about three segments, which
     # forces deletions the TTL would never make. RetentionForced records
     # shift LSNs, so notifications are compared without them.
@@ -865,7 +865,7 @@ def _limit() -> int:
     return _size(m)
 
 
-def _forced_run(m, returned, clock, limit, notifier, recorder=None) -> TimeSeriesStore:
+def _forced_run(m, returned, clock, limit: int, notifier, recorder=None) -> TimeSeriesStore:
     returned.clear()
     clock.now = 1
     checks = [*snap._checks(), *([recorder] if recorder else [])]

@@ -40,7 +40,7 @@ from tests.board_tools import (
     view_box,
 )
 from tests.hypothesis_profiles import examples
-from tests.test_status_board import SCALES, board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import SCALES, Board, board  # noqa: F401  (the module's fixture)
 
 WORDS = {
     "firing": "fired",
@@ -123,7 +123,7 @@ def assert_each_dot_carries_its_word(svg: Node, words: list[str], said) -> None:
             assert left >= 0 and right <= width * scale, (said, text.text(), scale, left, right)
 
 
-def test_every_decision_on_an_alert_pages_chart_carries_its_word(board) -> None:  # noqa: F811
+def test_every_decision_on_an_alert_pages_chart_carries_its_word(board: Board) -> None:  # noqa: F811
     """On every alert page, wide and phone: one word per decision dot, FIRED
     for the opening, RESOLVED for a closing by a sample, in the evidence's
     order, at its dot at every width and never clipped."""
@@ -188,7 +188,7 @@ STATE_WORDS = {
 spelled as the domain spells it."""
 
 
-def test_a_strips_segments_keep_the_state_words(board) -> None:  # noqa: F811
+def test_a_strips_segments_keep_the_state_words(board: Board) -> None:  # noqa: F811
     """The strip under each alert page's chart says states, not events: a
     segment's word is its state's name (FIRING, OK, PENDING, RESOLVING), or
     its glyph where the word does not fit; never a dot's past-tense word."""
@@ -317,7 +317,7 @@ def assert_drawn_words_sit_at_their_dots(svg: Node, said) -> None:
                 assert gap <= NEAR, (said, text.text(), scale, gap)
 
 
-def test_no_text_on_an_alert_pages_chart_overprints_another(board) -> None:  # noqa: F811
+def test_no_text_on_an_alert_pages_chart_overprints_another(board: Board) -> None:  # noqa: F811
     """On the board's alert pages, wide and phone: on the phone, "last sample
     10:47:30 data" (an open episode's quiet series) ran left over the y
     ticks' numbers."""
@@ -594,7 +594,7 @@ BAND_NEAR = 1.0
 point, CSS px."""
 
 
-def test_the_no_samples_band_starts_at_the_last_sample_at_every_width(board) -> None:  # noqa: F811
+def test_the_no_samples_band_starts_at_the_last_sample_at_every_width(board: Board) -> None:  # noqa: F811
     """An open episode's quiet series: the hatched band says where its samples
     stop. Its left edge is a share of the picture, as the last sample's
     point on the stretched plot is, so the two meet at every width; in

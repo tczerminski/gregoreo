@@ -445,7 +445,7 @@ the series already has (the text is a label name too)."""
 @example("</title><script>x</script>")
 @example("..")
 def test_any_text_never_breaks_out_of_its_element_or_attribute(
-    tmp_path_factory: pytest.TempPathFactory, text
+    tmp_path_factory: pytest.TempPathFactory, text: str
 ) -> None:
     """Fuzzed, the corpus first: any text as label, check name and errors gives
     pages of the same structure (tags and attribute names, in order) as a
@@ -498,7 +498,7 @@ def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text() -> None:
 @example(PAYLOADS[0])
 @example(PAYLOADS[3])
 @example(PAYLOADS[7])
-def test_any_text_in_a_fragment_stays_in_its_place(text) -> None:
+def test_any_text_in_a_fragment_stays_in_its_place(text: str) -> None:
     """Every dict-to-HTML fragment, fed `text` in every string it shows."""
     alert = {
         "check": text,
@@ -666,7 +666,7 @@ STEPS = st.lists(
 @example(steps=["nan", "config_drops"])
 @example(steps=["pager_down", "b_hot", "pager_up", "b_cold", "pager_down", "b_hot", "pager_up"])
 def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(
-    tmp_path_factory: pytest.TempPathFactory, rows, steps
+    tmp_path_factory: pytest.TempPathFactory, rows, steps: int
 ) -> None:
     """The equivalence machine: a real store driven by random steps; after each,
     the page rendered before, patched by the delta of what the step wrote,
@@ -682,7 +682,7 @@ def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(
 @example(steps=["pager_down", "b_hot", "pager_up", "b_cold"])
 @example(steps=["a_cold", "config_moves"])  # a random run's: the board ignoring deliveries fails it
 def test_a_page_patched_write_by_write_reads_as_a_fresh_render(
-    tmp_path_factory: pytest.TempPathFactory, steps
+    tmp_path_factory: pytest.TempPathFactory, steps: int
 ) -> None:
     """The same machine, a delta per write (`refresh(1)`), as a live page gets
     them when its polls fall between writes: a delivery then comes alone,
@@ -692,7 +692,7 @@ def test_a_page_patched_write_by_write_reads_as_a_fresh_render(
     _drive(tmp_path_factory, steps, per_write=True)
 
 
-def _drive(tmp_path_factory: pytest.TempPathFactory, steps, per_write: bool = False) -> None:
+def _drive(tmp_path_factory: pytest.TempPathFactory, steps: int, per_write: bool = False) -> None:
     data = tmp_path_factory.mktemp("m") / "data"
     data.mkdir()
     notifier = Switch(up=True)

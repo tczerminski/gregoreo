@@ -17,7 +17,7 @@ import contextlib
 import dataclasses
 import functools
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
@@ -218,7 +218,7 @@ class _Spying(MemoryMedium):
         for method in ("read", "recover"):
             real = getattr(file, method)
 
-            def spied(*args, real=real, name=name, **kwargs):
+            def spied(*args, real: float = real, name: str = name, **kwargs):
                 self.reads.add(name)
                 for record in real(*args, **kwargs):
                     self.records[name] += 1
@@ -832,13 +832,13 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         value=st.sampled_from(VALUES),
         resend=st.data(),
     )
-    def write(self, hosts, value, resend) -> None:
+    def write(self, hosts: Sequence[str], value, resend) -> None:
         extra = None
         if self.history and resend.draw(st.booleans()):
             extra = resend.draw(st.sampled_from(self.history))
         self._append(hosts, value, extra)
 
-    def _append(self, hosts, value: float, extra=None) -> None:
+    def _append(self, hosts: Sequence[str], value: float, extra=None) -> None:
         t = self.clock.now
         batch = [({**CPU, "host": h}, t, value) for h in hosts]
         if extra is not None:
@@ -897,7 +897,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         self._reopen()
 
     @rule(host=st.sampled_from(HOSTS))
-    def drop(self, host) -> None:
+    def drop(self, host: str) -> None:
         self.store.drop_series({"host": host}, "")
 
     @rule(checks=st.integers(0, len(CHECK_SETS) - 1))
@@ -1122,7 +1122,7 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(
     # The next roll's TTL pass names it; its delete "crashes" after the fact.
     real = DiskMedium.delete
 
-    def crashing(self, name):
+    def crashing(self, name: str):
         if name == f"wal/{oldest:020d}.seg":
             raise SimulatedCrash
         real(self, name)

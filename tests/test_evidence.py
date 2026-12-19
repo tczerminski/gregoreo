@@ -192,7 +192,7 @@ def data(tmp_path: Path) -> Path:
 # The contract, whole: one alert a sample opened and a sample closed.
 
 
-def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data) -> None:
+def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.5)
         opened = store.append(A, 2_000, 0.95)
@@ -315,7 +315,7 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data)
         assert list(found["facts"][0])[:6] == ["kind", "lsn", "at", "clock", "role", "position"]
 
 
-def test_the_positions_point_at_the_writes_that_hold_the_facts(data) -> None:
+def test_the_positions_point_at_the_writes_that_hold_the_facts(data: Path) -> None:
     """Each position is (offset of the write, index in it): reading audit.log from
     that offset gives the entry back, which a later page reader relies on."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -424,7 +424,7 @@ NOT_RECORDED = (
 )
 
 
-def test_a_drifted_config_gives_no_definition_and_says_why(data) -> None:
+def test_a_drifted_config_gives_no_definition_and_says_why(data: Path) -> None:
     """The config defines `hot` with another threshold than the one running:
     the evidence must never show that threshold (it did not decide this)."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -438,7 +438,7 @@ def test_a_drifted_config_gives_no_definition_and_says_why(data) -> None:
     assert "0.8" not in json.dumps(found)
 
 
-def test_without_a_config_there_is_no_definition(data) -> None:
+def test_without_a_config_there_is_no_definition(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with explored(data) as explorer:
@@ -448,7 +448,7 @@ def test_without_a_config_there_is_no_definition(data) -> None:
     assert (entry["definition"], entry["source"]) == (None, None)
 
 
-def test_an_identity_that_no_longer_runs_still_gets_its_definition_by_hash(data) -> None:
+def test_an_identity_that_no_longer_runs_still_gets_its_definition_by_hash(data: Path) -> None:
     """The check was removed, and the config still defines that very identity:
     the version is the hash of the definition, so it is the one that decided."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -463,7 +463,7 @@ def test_an_identity_that_no_longer_runs_still_gets_its_definition_by_hash(data)
     }
 
 
-def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(data) -> None:
+def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(data: Path) -> None:
     """hot(0.5) fires on 0.6; a config then moves hot to 0.9, under which 0.6
     fires nothing, so the alert is closed by the change. The opening was
     decided under 0.5: it names hot@old, whose definition the config no longer
@@ -589,7 +589,7 @@ def test_a_config_row_outside_an_episode_has_no_change() -> None:
 # How an episode opens and closes.
 
 
-def test_a_config_opened_episode_has_no_inputs(data) -> None:
+def test_a_config_opened_episode_has_no_inputs(data: Path) -> None:
     """`warm` is added while temp{host="a"} is already above its threshold: the
     config announces FIRING, and no sample decided it."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -614,7 +614,9 @@ def test_a_config_opened_episode_has_no_inputs(data) -> None:
     assert [f.get("cause") for f in found["facts"]] == ["config"]
 
 
-def test_a_version_change_continues_the_episode_and_shows_the_config_that_made_it(data) -> None:
+def test_a_version_change_continues_the_episode_and_shows_the_config_that_made_it(
+    data: Path,
+) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
@@ -675,7 +677,7 @@ def test_a_version_change_continues_the_episode_and_shows_the_config_that_made_i
     ]
 
 
-def test_an_episode_closed_by_its_checks_removal(data) -> None:
+def test_an_episode_closed_by_its_checks_removal(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Receipts(), lambda: WALL):
@@ -696,7 +698,7 @@ def test_an_episode_closed_by_its_checks_removal(data) -> None:
     }
 
 
-def test_an_episode_closed_by_a_drop_is_in_wall_time_and_names_the_series(data) -> None:
+def test_an_episode_closed_by_a_drop_is_in_wall_time_and_names_the_series(data: Path) -> None:
     """A drop's closing is stamped with the drop's own time, the wall clock: the
     evidence says which clock, so a reader never puts it on the data axis."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -721,7 +723,7 @@ def test_an_episode_closed_by_a_drop_is_in_wall_time_and_names_the_series(data) 
 # Numbers: JSON numbers, NaN and the infinities as strings.
 
 
-def test_an_infinite_input_is_a_string(data) -> None:
+def test_an_infinite_input_is_a_string(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, math.inf)
         store.append(A, 2_000, -math.inf)
@@ -806,7 +808,7 @@ def test_number_is_a_number_unless_json_has_none() -> None:
 # Context: what happened beside the alert, marked as such.
 
 
-def test_an_ha_leader_change_is_context_and_its_nan_sample_a_string(data) -> None:
+def test_an_ha_leader_change_is_context_and_its_nan_sample_a_string(data: Path) -> None:
     """Replica y takes over with a staleness marker (NaN) while the alert is open:
     a fact every open alert of the shard shows, and about none of them."""
     cluster = {"gregoreo_cluster": "eu"}
@@ -835,7 +837,7 @@ def test_an_ha_leader_change_is_context_and_its_nan_sample_a_string(data) -> Non
 # Derived claims: each says so, and names the fact it rests on.
 
 
-def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data) -> None:
+def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data: Path) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failed = store.append(A, 2_000, math.nan)
@@ -865,7 +867,7 @@ def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data) -> None:
     assert found["definitions"][f"nanny@{nanny().version}"]["definition"] == nanny().definition()
 
 
-def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data) -> None:
+def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data: Path) -> None:
     """Quarantined, then the check is removed: quarantined from the failure to
     the removal."""
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
@@ -880,7 +882,7 @@ def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data
     assert (held["failed_lsn"], held["until"]) == (failed, _closed(found)["lsn"])
 
 
-def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data) -> None:
+def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data: Path) -> None:
     """v1 is quarantined, then v2 continues the alert: v2 decides again."""
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -914,7 +916,7 @@ def test_the_earliest_failure_is_where_the_alert_froze() -> None:
     }
 
 
-def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data) -> None:
+def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data: Path) -> None:
     notifier = Switch(up=False)
     with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
@@ -939,7 +941,7 @@ def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data) -> None
     assert found["blocked_by"] == {"derived": True, "fact": problem.id, "decisions": [opened]}
 
 
-def test_an_alert_is_blocked_behind_another_alerts_failure(data) -> None:
+def test_an_alert_is_blocked_behind_another_alerts_failure(data: Path) -> None:
     """Delivery is in LSN order: b's decision waits behind a's, whose failure is
     the fact. b's episode does not hold that fact; its claim names it."""
     notifier = Switch(up=False)
@@ -954,7 +956,7 @@ def test_an_alert_is_blocked_behind_another_alerts_failure(data) -> None:
     assert found["blocked_by"] == {"derived": True, "fact": problem.id, "decisions": [b_opened]}
 
 
-def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data) -> None:
+def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data: Path) -> None:
     notifier = Switch(up=False)
     with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
@@ -974,7 +976,7 @@ def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data) -> No
     assert found["blocked_by"] is None
 
 
-def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data) -> None:
+def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data: Path) -> None:
     """The closing decision's delivery fails, and is restored later: both facts
     come after the closing one, which `closed` must still find."""
     notifier = Switch(up=True)
@@ -992,7 +994,7 @@ def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data) -> N
     assert found["blocked_by"] is None
 
 
-def test_a_decision_delivered_before_the_failure_is_not_blocked(data) -> None:
+def test_a_decision_delivered_before_the_failure_is_not_blocked(data: Path) -> None:
     """Delivered to nobody (no Delivery recorded) before delivery started failing:
     below the failing notification's LSN, so it went out."""
     with open_disk_store(data, [hot()], Nobody(), lambda: WALL) as store:
@@ -1008,7 +1010,7 @@ def test_a_decision_delivered_before_the_failure_is_not_blocked(data) -> None:
     assert found["blocked_by"] is None
 
 
-def test_a_removal_owed_behind_a_failure_is_a_blocked_decision(data) -> None:
+def test_a_removal_owed_behind_a_failure_is_a_blocked_decision(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Switch(up=False), lambda: WALL):
@@ -1059,7 +1061,7 @@ def test_an_unknown_episode_has_no_evidence() -> None:
 # The check answer.
 
 
-def test_a_check_lists_its_episodes_newest_first_with_its_definition(data) -> None:
+def test_a_check_lists_its_episodes_newest_first_with_its_definition(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         first = store.append(A, 1_000, 0.95)
         store.append(A, 2_000, 0.1)
@@ -1100,7 +1102,7 @@ def test_a_check_lists_its_episodes_newest_first_with_its_definition(data) -> No
     ]
 
 
-def test_a_dead_check_keeps_its_definitions_by_identity_and_its_period_ends(data) -> None:
+def test_a_dead_check_keeps_its_definitions_by_identity_and_its_period_ends(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Receipts(), lambda: WALL):
@@ -1129,7 +1131,7 @@ def test_an_unknown_check_has_no_answer() -> None:
     assert check(ShardView(), "hot", lambda identity: None) is None
 
 
-def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data) -> None:
+def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data: Path) -> None:
     """A check added with `subscribe` (a test tool): its decisions are not in the
     audit, so its delivery joins no episode and shows on the check."""
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
@@ -1159,7 +1161,7 @@ def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data) -> None:
 # The shard answer.
 
 
-def test_the_shard_says_what_burns_and_what_is_broken(data) -> None:
+def test_the_shard_says_what_burns_and_what_is_broken(data: Path) -> None:
     with open_disk_store(data, [hot(), NanBuggy()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failed = store.append(A, 2_000, math.nan)
@@ -1203,7 +1205,7 @@ def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
     assert "cause" not in row
 
 
-def test_the_shards_problems_are_the_problems_status_shows(data) -> None:
+def test_the_shards_problems_are_the_problems_status_shows(data: Path) -> None:
     """One problem, one shape: a real store with a quarantine (its cause a NaN)
     and a failing notifier, its `/status` rendered from the store itself, and
     the shard answer folded from its audit. Each problem row is `/status`'s,
@@ -1222,7 +1224,7 @@ def test_the_shards_problems_are_the_problems_status_shows(data) -> None:
     assert [list(p) for p in found["problems"]] == [list(p) for p in expected]  # same order
 
 
-def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data) -> None:
+def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data: Path) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failed = store.append(A, 2_000, math.nan)
@@ -1252,7 +1254,7 @@ def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data) -> None:
 # The timeline, and every fact kind it can hold.
 
 
-def test_the_timeline_pages_newest_first_with_a_cursor(data) -> None:
+def test_the_timeline_pages_newest_first_with_a_cursor(data: Path) -> None:
     with open_disk_store(data, [hot()], Nobody(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)  # a Delivered of nobody: a timeline fact
         store.drop_series({"host": "a"}, "gone")
@@ -1383,7 +1385,7 @@ def test_labels_are_an_object_of_strings() -> None:
 # Explorer: follows, applies, says why it stopped.
 
 
-def test_refresh_applies_what_was_appended_since(data) -> None:
+def test_refresh_applies_what_was_appended_since(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         with open_explorer(data, None) as explorer:
@@ -1398,7 +1400,7 @@ def test_refresh_applies_what_was_appended_since(data) -> None:
             assert explorer.problem is None
 
 
-def test_an_explorer_says_why_it_stopped_following(data) -> None:
+def test_an_explorer_says_why_it_stopped_following(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_explorer(data, None) as explorer:

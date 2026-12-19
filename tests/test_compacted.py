@@ -93,7 +93,7 @@ def _defined(series: int) -> list[Any]:
     ]
 
 
-def _closed_segment(steps) -> list[tuple[int, int, bytes]]:
+def _closed_segment(steps: int) -> list[tuple[int, int, bytes]]:
     """The first segment's records, after `steps` were written to it and it rolled.
 
     A step is a batch (a list of one sample's events each) or a fact.
@@ -201,7 +201,7 @@ _FACTS = st.one_of(
 )
 
 
-def _in_time_order(steps):
+def _in_time_order(steps: int):
     """`steps` with each series' sample times sorted and made strictly increasing,
     every sample where it was: what a store writes (its registry refuses a
     sample that isn't newer than its series' newest, OutOfOrderSample), and
@@ -239,7 +239,7 @@ _STEPS = st.lists(
 
 @settings(deadline=None, max_examples=60)
 @given(_STEPS)
-def test_expand_rebuilds_every_record(steps) -> None:
+def test_expand_rebuilds_every_record(steps: int) -> None:
     records = _closed_segment(steps)
     col = _compacted(records)
     assert list(expand(col)) == records
@@ -1049,13 +1049,13 @@ def _skims_as_it_expands(records) -> None:
 
 @settings(deadline=None, max_examples=60)
 @given(_STEPS)
-def test_skim_says_what_expand_says(steps) -> None:
+def test_skim_says_what_expand_says(steps: int) -> None:
     _skims_as_it_expands(_closed_segment(steps))
 
 
 @settings(deadline=None, max_examples=40)
 @given(_STEPS, st.integers(1, 3))
-def test_skim_says_what_expand_says_with_many_blocks_per_series(steps, block) -> None:
+def test_skim_says_what_expand_says_with_many_blocks_per_series(steps: int, block) -> None:
     # Blocks of 1 to 3 samples: every busy series in several blocks, so the
     # index names a series more than once (the FRAME's codes count each once).
     with pytest.MonkeyPatch.context() as patch:
@@ -1443,7 +1443,7 @@ def _steps_with_decisions(draw) -> list[Any]:
 
 @settings(deadline=None, max_examples=examples(60))
 @given(_steps_with_decisions())
-def test_a_segment_with_decisions_expands_and_skims_as_its_records_say(steps) -> None:
+def test_a_segment_with_decisions_expands_and_skims_as_its_records_say(steps: int) -> None:
     records = _closed_segment(steps)
     col = _compacted(records)
     assert list(expand(col)) == records

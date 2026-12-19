@@ -175,7 +175,7 @@ class AtOnce:
     def __init__(self) -> None:
         self.installed: list[int] = []
 
-    def __call__(self, number, handler) -> None:
+    def __call__(self, number: int, handler) -> None:
         self.installed.append(number)
         handler(number, None)
 
@@ -196,7 +196,7 @@ def refused(capsys: pytest.CaptureFixture[str], data: Path, journal: Path, code:
 
 
 def test_deliver_journals_what_a_real_log_holds_and_exits_0(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data, kept
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path, kept: list[object]
 ) -> None:
     fired, resolved = written(config, data)
     before = tree(data)
@@ -222,7 +222,7 @@ def test_a_missing_data_directory_is_refused_with_2_and_writes_nothing(
 
 
 def test_a_journal_in_a_missing_directory_is_refused_with_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, data
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data: Path
 ) -> None:
     journal = tmp_path / "nowhere" / "journal.jsonl"
     before = tree(tmp_path)
@@ -232,7 +232,7 @@ def test_a_journal_in_a_missing_directory_is_refused_with_2_and_creates_nothing(
 
 
 def test_a_journal_that_is_a_directory_is_refused_with_2(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, data, kept
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data: Path, kept: list[object]
 ) -> None:
     journal = tmp_path / "journal.d"
     journal.mkdir()
@@ -245,7 +245,7 @@ def test_a_journal_that_is_a_directory_is_refused_with_2(
 
 
 def test_damage_in_the_audit_exits_65(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, data, kept
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data: Path, kept: list[object]
 ) -> None:
     # A log that is not an audit (a record and no header first): damage the
     # follower believes on its first poll (tests/test_audit_follower.py).
@@ -274,9 +274,9 @@ def test_a_journal_write_failure_exits_70(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    config,
-    data,
-    kept,
+    config: Path,
+    data: Path,
+    kept: list[object],
 ) -> None:
     written(config, data)  # its syncs run before the failure is installed
 
@@ -294,7 +294,7 @@ def test_a_journal_write_failure_exits_70(
 
 
 def test_an_io_error_opening_the_data_exits_70(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, data
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, data: Path
 ) -> None:
     # Patched where `deliver` opens its medium, as `query`'s EIO test patches
     # its own opening (tests/test_query_main.py): EIO is the disk failing,
@@ -311,7 +311,7 @@ def test_an_io_error_opening_the_data_exits_70(
 
 
 def test_deliver_polls_again_until_a_stop_arrives(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config, data
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: Path, data: Path
 ) -> None:
     """A sample written while `deliver` runs is journaled by its next poll, one
     200 ms wait after the first, and a stop asked during a poll ends the run
@@ -350,7 +350,7 @@ def test_deliver_polls_again_until_a_stop_arrives(
 
 
 def test_a_journal_this_writer_did_not_write_exits_65(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data, kept
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, data: Path, kept: list[object]
 ) -> None:
     written(config, data)
     journal = tmp_path / "journal.jsonl"
@@ -374,7 +374,7 @@ def journaled(data: Path, journal: Path) -> None:
 
 
 def test_every_cut_of_the_journal_resumes_without_loss_glue_or_duplicate(
-    tmp_path: Path, config, data
+    tmp_path: Path, config: Path, data: Path
 ) -> None:
     """A crash sweep: `deliver` killed at every byte of its journal, then started
     again. Every whole line stays byte for byte, a torn one stands alone
@@ -402,7 +402,7 @@ def test_every_cut_of_the_journal_resumes_without_loss_glue_or_duplicate(
 
 
 def test_deliver_started_before_ingest_follows_from_the_first_write(
-    tmp_path: Path, config, data
+    tmp_path: Path, config: Path, data: Path
 ) -> None:
     journal = tmp_path / "journal.jsonl"
     with DiskMedium(data, base_of, read_only=True) as medium:
@@ -420,7 +420,7 @@ def test_deliver_started_before_ingest_follows_from_the_first_write(
 
 
 def test_deliver_on_an_empty_data_directory_exits_0(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, data, kept
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data: Path, kept: list[object]
 ) -> None:
     journal = tmp_path / "journal.jsonl"
     before = tree(data)
@@ -431,7 +431,9 @@ def test_deliver_on_an_empty_data_directory_exits_0(
     assert final_states(kept) == [Deliverer.State.STOPPED]
 
 
-def test_deliver_without_journal_is_a_usage_error(capsys: pytest.CaptureFixture[str], data) -> None:
+def test_deliver_without_journal_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str], data: Path
+) -> None:
     with pytest.raises(SystemExit) as exited:
         main(["deliver", "--data", str(data)], on_signal=AtOnce())
     assert exited.value.code == 2

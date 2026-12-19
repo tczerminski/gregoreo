@@ -457,7 +457,7 @@ class _Counting(MemoryMedium):
         for method in ("read", "recover"):
             real = getattr(file, method)
 
-            def counted(*args, real=real, **kwargs):
+            def counted(*args, real: float = real, **kwargs):
                 self.reads[name] = self.reads.get(name, 0) + 1
                 return real(*args, **kwargs)
 

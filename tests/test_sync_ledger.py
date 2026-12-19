@@ -49,7 +49,7 @@ def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, s
     real = {"fdatasync": os.fdatasync, "fsync": os.fsync}
     root = os.path.realpath(tmp_path)
 
-    def recording(name):
+    def recording(name: str):
         def call(fd):
             path = os.readlink(f"/proc/self/fd/{fd}")
             if path == root or path.startswith(root + os.sep):
@@ -83,13 +83,15 @@ def _recovered(wal, **options):
     return wal
 
 
-def test_a_writable_medium_opening_syncs_its_root_once(ledger, data) -> None:
+def test_a_writable_medium_opening_syncs_its_root_once(
+    ledger: list[tuple[str, str]], data: Path
+) -> None:
     with DiskMedium(data, base_of):
         assert _taken(ledger) == [("fsync", "data")]
 
 
 def test_the_first_segment_syncs_wal_and_the_root_then_its_directory_then_itself(
-    ledger, data
+    ledger: list[tuple[str, str]], data: Path
 ) -> None:
     with DiskMedium(data, base_of) as medium:
         _taken(ledger)
@@ -105,7 +107,9 @@ def test_the_first_segment_syncs_wal_and_the_root_then_its_directory_then_itself
         wal.close()
 
 
-def test_creating_a_segment_syncs_its_directory_and_the_file(ledger, data) -> None:
+def test_creating_a_segment_syncs_its_directory_and_the_file(
+    ledger: list[tuple[str, str]], data: Path
+) -> None:
     with DiskMedium(data, base_of) as medium:
         first = _recovered(medium.open(FIRST, 0))
         first.append(1, b"x")
@@ -121,7 +125,9 @@ def test_creating_a_segment_syncs_its_directory_and_the_file(ledger, data) -> No
 
 
 @pytest.mark.parametrize("appends", [1, 2, 7])
-def test_each_append_is_one_fdatasync_of_its_file_and_nothing_else(ledger, data, appends) -> None:
+def test_each_append_is_one_fdatasync_of_its_file_and_nothing_else(
+    ledger: list[tuple[str, str]], data: Path, appends
+) -> None:
     with DiskMedium(data, base_of) as medium:
         wal = _recovered(medium.open(FIRST, 0))
         _taken(ledger)
@@ -131,7 +137,7 @@ def test_each_append_is_one_fdatasync_of_its_file_and_nothing_else(ledger, data,
         wal.close()
 
 
-def test_an_unlink_is_one_fsync_of_its_directory(ledger, data) -> None:
+def test_an_unlink_is_one_fsync_of_its_directory(ledger: list[tuple[str, str]], data: Path) -> None:
     with DiskMedium(data, base_of) as medium:
         first = _recovered(medium.open(FIRST, 0))
         first.append(1, b"x")
@@ -155,7 +161,9 @@ def _torn(data: Path) -> int:
     return end
 
 
-def test_cutting_a_torn_tail_is_one_fdatasync_of_the_file(ledger, data) -> None:
+def test_cutting_a_torn_tail_is_one_fdatasync_of_the_file(
+    ledger: list[tuple[str, str]], data: Path
+) -> None:
     end = _torn(data)
     with DiskMedium(data, base_of) as medium:
         wal = medium.open(FIRST, 0)
@@ -167,7 +175,9 @@ def test_cutting_a_torn_tail_is_one_fdatasync_of_the_file(ledger, data) -> None:
         wal.close()
 
 
-def test_a_recover_that_cuts_a_torn_tail_syncs_the_file_once(ledger, data) -> None:
+def test_a_recover_that_cuts_a_torn_tail_syncs_the_file_once(
+    ledger: list[tuple[str, str]], data: Path
+) -> None:
     # The truncate's sync is the one sync of that start: not a second one
     # for the read (ADR 0039, "The torn-tail path already synced through
     # its truncate").
@@ -180,7 +190,9 @@ def test_a_recover_that_cuts_a_torn_tail_syncs_the_file_once(ledger, data) -> No
         wal.close()
 
 
-def test_a_recover_that_leaves_the_torn_tail_syncs_nothing(ledger, data) -> None:
+def test_a_recover_that_leaves_the_torn_tail_syncs_nothing(
+    ledger: list[tuple[str, str]], data: Path
+) -> None:
     _torn(data)
     with DiskMedium(data, base_of) as medium:
         wal = medium.open(FIRST, 0)
@@ -192,7 +204,7 @@ def test_a_recover_that_leaves_the_torn_tail_syncs_nothing(ledger, data) -> None
 
 @pytest.mark.parametrize(("strict", "expected"), [(False, 1), (True, 0)])
 def test_reopening_a_segment_syncs_it_once_unless_it_is_closed(
-    ledger, data, strict, expected
+    ledger: list[tuple[str, str]], data: Path, strict: bool, expected
 ) -> None:
     with DiskMedium(data, base_of) as medium:
         wal = _recovered(medium.open(FIRST, 0))
@@ -205,7 +217,7 @@ def test_reopening_a_segment_syncs_it_once_unless_it_is_closed(
         wal.close()
 
 
-def test_a_read_only_medium_syncs_nothing(ledger, data) -> None:
+def test_a_read_only_medium_syncs_nothing(ledger: list[tuple[str, str]], data: Path) -> None:
     with DiskMedium(data, base_of) as medium:
         wal = _recovered(medium.open(FIRST, 0))
         wal.append(1, b"x")

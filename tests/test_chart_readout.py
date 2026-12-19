@@ -31,7 +31,7 @@ from html.parser import HTMLParser
 from typing import Any, override
 
 from tests.board_tools import tree
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 EPOCH_MS = re.compile(r"(?<!\w)\d{12,14}(?!\w)")
 YEAR_2000, YEAR_2100 = 946_684_800_000, 4_102_444_800_000
@@ -75,14 +75,14 @@ def epoch_ms_said(html: str) -> list[str]:
     ]
 
 
-def test_no_page_says_a_moment_as_epoch_milliseconds(board) -> None:  # noqa: F811
+def test_no_page_says_a_moment_as_epoch_milliseconds(board: Board) -> None:  # noqa: F811
     found = [
         (path, text[:120]) for path, html in board.by_path.items() for text in epoch_ms_said(html)
     ]
     assert not found, "\n".join(map(str, found[:30]))
 
 
-def test_a_decisions_marker_says_its_moment_as_a_moment(board) -> None:  # noqa: F811
+def test_a_decisions_marker_says_its_moment_as_a_moment(board: Board) -> None:  # noqa: F811
     """The regression: host e's FIRED marker on hot's alert page said
     "data clock, 1734000480000 ms" in its title."""
     alert = board.alert("hot", "e", open_=False)
@@ -101,7 +101,7 @@ def charts(html: str):
     return [n for n in tree(html).walk() if n.tag == "svg" and "chart" in n.classes()]
 
 
-def test_every_series_line_names_its_series(board) -> None:  # noqa: F811
+def test_every_series_line_names_its_series(board: Board) -> None:  # noqa: F811
     """Each line of each chart carries its series' selector, the hostile
     labels (`c<script>…`, 200 characters) included, read back whole."""
     found, lines = [], 0
@@ -118,7 +118,7 @@ def test_every_series_line_names_its_series(board) -> None:  # noqa: F811
     assert lines
 
 
-def test_every_vertex_has_its_place_on_the_value_scale(board) -> None:  # noqa: F811
+def test_every_vertex_has_its_place_on_the_value_scale(board: Board) -> None:  # noqa: F811
     """Each vertex has an (x, y) in its line's `points`, one per time in
     `data-t`, and its y is where the chart's y ticks put the board's sample
     value: the readout's dot is drawn where the script reads it, and the
@@ -162,7 +162,7 @@ TRANSITION = re.compile(
 )
 
 
-def test_a_transition_is_said_with_one_arrow_everywhere(board) -> None:  # noqa: F811
+def test_a_transition_is_said_with_one_arrow_everywhere(board: Board) -> None:  # noqa: F811
     """The readout's label says `ok → firing`; a marker's title, a fact row
     and every other text say a transition the same way, never `ok ->
     firing`: one name for one thing, its arrow included. Every alert page
