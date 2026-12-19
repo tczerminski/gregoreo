@@ -22,7 +22,8 @@ from tests.test_status_board import board  # noqa: F401  (the module's fixture)
 
 
 def _card(page: Node, name: str) -> Node:
-    return one(page.having("data-card", name), f"{name} cards")
+    card: Node = one(page.having("data-card", name), f"{name} cards")
+    return card
 
 
 def _evidence_link(card: Node) -> Node:
@@ -75,12 +76,14 @@ def test_an_episode_closed_on_the_wall_clock_says_no_duration(tmp_path: Path) ->
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
+        assert opened is not None
         store.append(B, 1_000, 0.1)
         store.drop_series({"host": "a"}, "decommissioned")
     with explored(data) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
-    assert found["closed"]["clock"] == "wall", found["closed"]
+        assert found is not None
+    assert found["closed"] is not None and found["closed"]["clock"] == "wall", found["closed"]
     page = tree(episode_page(found, CHART))
     _status_says_no_duration(page, "a drop")
     [closing] = _card(page, "status").tagged("time")
@@ -92,12 +95,14 @@ def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path: Path) -> None
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
+        assert opened is not None
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
     with explored(data) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
-    assert found["closed"]["at"] is None, found["closed"]
+        assert found is not None
+    assert found["closed"] is not None and found["closed"]["at"] is None, found["closed"]
     _status_says_no_duration(tree(episode_page(found, CHART)), "a removal")
 
 
@@ -109,6 +114,7 @@ def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path: Path) ->
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
+        assert opened is not None
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.95)
     with open_disk_store(data, [hot(0.85)], Receipts(), lambda: WALL) as store:
@@ -116,12 +122,9 @@ def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path: Path) ->
     with explored(data, tenant(hot(), hot(0.8), hot(0.85))) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
+        assert found is not None
     changes = [
-        f
-        for f in found["facts"]
-        if f["kind"] == "config_applied"
-        and f.get("change") is not None
-        and f["change"]["from"] != f["change"]["to"]
+        f for f in found["facts"] if "change" in f and f["change"]["from"] != f["change"]["to"]
     ]
     assert len(changes) == 2, [f["kind"] for f in found["facts"]]
     first, second = (c["lsn"] for c in changes)
