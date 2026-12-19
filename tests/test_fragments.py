@@ -31,7 +31,7 @@ from gregoreo.query.application.fragments import (
     reset_fragments,
     status_page,
 )
-from gregoreo.query.application.live_shard import Reader
+from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import fact_row
 from gregoreo.query.application.pages import check_page, episode_page
 from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
@@ -819,7 +819,11 @@ def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(
     with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
     pages = {}
-    options = {"writes_per_poll": 1, "kept_deltas": kept_deltas, **page_renderers()}
+    options: LiveShard.Options = {
+        "writes_per_poll": 1,
+        "kept_deltas": kept_deltas,
+        **page_renderers(),
+    }
     with open_live_shard(data, None, **options) as live:
         while live.tick():
             pass

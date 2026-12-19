@@ -39,6 +39,7 @@ from typing import Any, override
 
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
+from gregoreo.facts.domain.problems import StatusView
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from tests.explain_store import TEMP, WALL, NanBuggy, Receipts, hot, nanny, tenant, warm
 from tests.stores import open_disk_store
@@ -114,7 +115,9 @@ class Pager(Receipts):
         return super().notify(notification)
 
 
-def board_store(data: Path, status: list[Any] | None = None) -> dict[str, list[tuple[int, float]]]:
+def board_store(
+    data: Path, status: list[StatusView] | None = None
+) -> dict[str, list[tuple[int, float]]]:
     """Writes the board's audit and series; returns each host's samples, in
     order, as written (the marble engine's input). `status`, when given,
     receives ingest's own status view as the store closes (what `/status`

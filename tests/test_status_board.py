@@ -34,6 +34,7 @@ import pytest
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.problems import StatusView
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import ASSETS
@@ -105,7 +106,7 @@ class Board:
 
     def __init__(self, data: Path, written, live) -> None:
         self.written = written
-        self.status = None
+        self.status: StatusView | None = None
         """ingest's own status view as its store closed (`/status`'s numbers)."""
         self.newest = max(t for samples in written.values() for t, _ in samples)
         self.shard = live.shard()
@@ -163,7 +164,7 @@ def _get(live, path: str) -> str:
 @pytest.fixture(scope="module")
 def board(tmp_path_factory: pytest.TempPathFactory) -> Board:
     data = tmp_path_factory.mktemp("board") / "data"
-    status: list[Any] = []
+    status: list[StatusView] = []
     written = board_store(data, status)
     with open_live_shard(data, board_config()) as live:
         for _ in range(10_000):
@@ -469,6 +470,7 @@ def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board:
     what is owed (`data-owed`, "N notifications owed"), equal to ingest's
     pending count, and to the decisions that wait in every episode's
     evidence, open or closed."""
+    assert board.status is not None
     pending = board.status.pending
     waiting = sum(
         len(a["evidence"]["blocked_by"]["decisions"])
@@ -1496,7 +1498,8 @@ def test_each_marble_has_a_tooltip_and_each_decision_a_link(board: Board) -> Non
             steps = sorted({int(n.attrs["data-step"]) for n in diagram.having("data-step")})
             assert steps == list(range(len(steps)))
             for column in marble_columns(diagram):
-                [title] = [n for n in column.walk() if n.tag == "title"][:1] or [None]
+                titles = [n for n in column.walk() if n.tag == "title"]
+                title = titles[0] if titles else None
                 assert title is not None, "no tooltip"
                 tip = "".join(c for c in title.children if isinstance(c, str))
                 assert ISO.search(tip) and "data" in tip, tip
@@ -1759,7 +1762,7 @@ def test_nothing_is_fixed_wider_than_a_phone(board: Board) -> None:
                 assert "data-phone" not in node.attrs, node.attrs
                 continue
             if node.tag == "svg" and "data-phone" in node.attrs:
-                assert "narrow" in node.parent.classes(), node.parent.classes()
+                assert "narrow" in node.up().classes(), node.up().classes()
             width = node.attrs.get("width")
             if width is not None and not width.endswith("%"):
                 assert float(width) <= PHONE, (node.tag, width)

@@ -44,6 +44,7 @@ import pytest
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.query.application.chart import Point
 from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import Node, charts, tree, view_box
@@ -53,6 +54,7 @@ from tests.test_chart_words import (
     WIDTHS,
     _episodes,
     _extent,
+    _window,
     assert_no_text_overprints_another,
 )
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
@@ -136,8 +138,8 @@ def assert_two_round_ticks(values: list[Decimal], said) -> None:
 
 
 def _chart(values: list[float], width: int, height: int, threshold: float | None = None):
-    points = [[i * 10, v] for i, v in enumerate(values)]
-    window = {"start": 0, "end": max(len(values), 1) * 10, "points": points, "note": None}
+    points: list[Point] = [(i * 10, v) for i, v in enumerate(values)]
+    window = _window(0, max(len(values), 1) * 10, points)
     thresholds = [] if threshold is None else [(0, window["end"], threshold, "threshold")]
     return tree(chart_svg(window, width, height, thresholds=thresholds)).tagged("svg")[0]
 
@@ -150,7 +152,7 @@ LAYOUTS = ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT))
 
 def test_the_fired_at_0_8984375_episodes_y_ticks_stay_in_the_gutter() -> None:
     markers = [(0, 0.8984375, "firing", "LSN 1 · decision to firing")]
-    window = {"start": 0, "end": 1000, "points": [[0, 0.8984375]], "note": None}
+    window = _window(0, 1000, [(0, 0.8984375)])
     for width, height in LAYOUTS:
         html = chart_svg(
             window,
@@ -242,10 +244,12 @@ def test_every_generated_episodes_y_ticks_stay_in_the_gutter(episode) -> None:
     """The generated episodes of tests/test_chart_words.py, at the contract's
     scales (that test measures the pages' widths)."""
     markers, open_end, last = episode
-    points = [[t, 0.95 if any(m[0] <= t for m in markers) else 0.5] for t in range(0, last + 1, 7)]
-    points += [[m[0], m[1]] for m in markers]
-    points = sorted({t: [t, v] for t, v in points}.values())
-    window = {"start": 0, "end": 1000, "points": points, "note": None}
+    points: list[Point] = [
+        (t, 0.95 if any(m[0] <= t for m in markers) else 0.5) for t in range(0, last + 1, 7)
+    ]
+    points += [(m[0], m[1]) for m in markers]
+    points = sorted({t: (t, v) for t, v in points}.values())
+    window = _window(0, 1000, points)
     for width, height in LAYOUTS:
         html = chart_svg(
             window,
