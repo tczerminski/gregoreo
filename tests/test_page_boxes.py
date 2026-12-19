@@ -71,12 +71,11 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from gregoreo.query import open_live_shard
-from gregoreo.query.adapters.http.query_http import Reply
+from gregoreo.query.adapters.http.query_http import Reply, respond
 from gregoreo.query.application.page_parts import alert_href
 from tests.board_store import LONG, D, E, Pager, board_config, board_store, minute, patient, slow
 from tests.board_tools import tree
 from tests.explain_store import WALL, NanBuggy, hot, warm
-from tests.page_tools import answered
 from tests.stores import open_disk_store
 from tests.test_status_board import Board, contrast
 
@@ -145,7 +144,7 @@ def serve(live) -> HTTPServer:
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            reply = answered(live, "GET", self.path)
+            reply = respond(live, "GET", self.path)
             if not isinstance(reply, Reply):
                 self.send_response(204)
                 self.end_headers()
@@ -206,7 +205,9 @@ def vary(data: Path, written: dict[str, Any]) -> None:
             written[labels["host"]].append((at, value))
 
 
-def hovered(html: str, evidence: dict[str, Any], written: dict) -> list[int]:
+def hovered(
+    html: str, evidence: dict[str, Any], written: dict[str, list[tuple[int, float]]]
+) -> list[int]:
     """The data times the readout is probed at on an alert page: its chart's
     first and last vertex (the left and right edges), its highest sample
     (the top edge) and every decision's sample (a marker's point)."""
@@ -224,7 +225,7 @@ def hovered(html: str, evidence: dict[str, Any], written: dict) -> list[int]:
     return sorted({times[0], times[-1], highest, *decided})
 
 
-def decisions(evidence: dict[str, Any]) -> dict[int, dict]:
+def decisions(evidence: dict[str, Any]) -> dict[int, dict[str, Any]]:
     """Each decision's transition fact, by the data time of its sample."""
     return {
         sample["timestamp"]: fact
@@ -278,7 +279,7 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
                 break
         board = Board(data, written, live)
         checks = [p for p in board.by_path if p.startswith("/checks/") and p.count("/") == 2]
-        alerts = {}
+        alerts: dict[str, str] = {}
         for p in board.by_path:
             if p.count("/") > 2:
                 alerts.setdefault(p.split("/")[2], p)
@@ -337,7 +338,8 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 @pytest.fixture(scope="module")
 def laid_out(run) -> list[dict[str, Any]]:
     """Every page's measures at every width in every view."""
-    return run["measured"]
+    measured: list[dict[str, Any]] = run["measured"]
+    return measured
 
 
 def test_every_kind_of_page_is_laid_out(laid_out) -> None:
@@ -369,7 +371,8 @@ def test_the_path_is_one_line_where_there_is_room(laid_out) -> None:
     """From 1440 px every crumb fits beside the others (a group label longer
     than a whole line is the exception: no line holds it, and it is cut
     with an ellipsis), and their texts share one band."""
-    found, measured = [], 0
+    found: list[tuple[object, ...]] = []
+    measured = 0
     for m in laid_out:
         if m["width"] < ONE_LINE_FROM:
             continue
@@ -397,7 +400,8 @@ def test_each_column_of_a_list_starts_at_one_x(laid_out) -> None:
     a row starts where the same cell of every other row starts, and a
     series' strip is as wide as every other's (they share one time axis).
     A column sized per row, to its own text, moves with that text."""
-    found, lists = [], 0
+    found: list[tuple[object, ...]] = []
+    lists = 0
     for m in laid_out:
         if m["width"] < COLUMNS_FROM:
             continue
@@ -453,13 +457,14 @@ def test_a_column_of_varying_text_is_as_wide_as_its_widest_cell(laid_out) -> Non
     """No guessed width: a fixed em width wide enough for today's texts
     leaves the column wider than any of them (and the next zone label or
     duration may outgrow it), so the column is exactly its widest cell."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in laid_out:
         if m["width"] < COLUMNS_FROM:
             continue
         for column in m["columns"]:
             kind = next((k for k in SIZED_TO_CONTENT if f".{k}" in column["list"].split()[0]), None)
-            for key in SIZED_TO_CONTENT.get(kind, ()):
+            for key in SIZED_TO_CONTENT[kind] if kind is not None else ():
                 cells = column["cells"].get(key, [])
                 if not cells:
                     continue
@@ -487,7 +492,8 @@ def test_no_cell_wraps_its_text_on_lines_of_a_few_characters(laid_out) -> None:
     to a few px by its neighbours' tracks breaks every name a character a
     line: on `/` at 1440 px the open alerts' names were 9 px wide, and the
     row of the board's longest label 4115 px tall."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in laid_out:
         for column in m["columns"]:
             for key, cells in column["cells"].items():
@@ -518,7 +524,8 @@ def test_an_open_alerts_name_is_at_least_ten_em_wide_where_columns_are(laid_out)
     1440 px, in a 668 px card. (The episodes' name, beside its own columns,
     keeps the general rule above: at 720 and 1440 px in UTC+14:00 it is
     121 to 125 px, about 15 characters a line.)"""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in laid_out:
         if m["width"] < NAME_FROM:
             continue
@@ -552,7 +559,9 @@ def moment(t: int, zone, start: int, end: int) -> str:
     """A moment as the page says it in `zone`: `HH:MM:SS <label> data`, its
     day first where the chart's window spans more than one day there."""
     at = datetime.fromtimestamp(t / 1000, zone)
-    offset = at.utcoffset().total_seconds() // 60
+    utc_offset = at.utcoffset()
+    assert utc_offset is not None  # an aware datetime: `zone` is a tzinfo
+    offset = utc_offset.total_seconds() // 60
     label = (
         "UTC"
         if zone is UTC
@@ -563,7 +572,7 @@ def moment(t: int, zone, start: int, end: int) -> str:
     return f"{day}{at:%H:%M:%S} {label} data"
 
 
-def readouts(run):
+def readouts(run: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """Each probed chart: (its page's measure, the chart's probe)."""
     found = [(m, chart) for m in run["measured"] for chart in m.get("readout", [])]
     assert found, "no chart probed"
@@ -604,7 +613,8 @@ def said(label: dict[str, Any] | None, word: str) -> bool:
 
 
 def test_a_point_pointed_at_shows_a_dot_on_it_in_its_series_colour(run) -> None:
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m, chart in readouts(run):
         for h in chart["hovers"]:
             where = (m["path"], m["zone"], m["width"], h["t"])
@@ -625,7 +635,8 @@ def test_a_point_pointed_at_shows_a_dot_on_it_in_its_series_colour(run) -> None:
 
 
 def test_its_label_says_the_series_the_value_and_the_moment_in_the_zone_chosen(run) -> None:
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m, chart in readouts(run):
         for h in chart["hovers"]:
             where = (m["path"], m["zone"], m["width"], h["t"])
@@ -640,7 +651,8 @@ def test_its_label_says_the_series_the_value_and_the_moment_in_the_zone_chosen(r
 
 
 def test_a_decisions_point_also_says_its_transition_lsn_and_cause(run) -> None:
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m, chart in readouts(run):
         for h in chart["hovers"]:
             words = expected_words(run, m, chart, h["t"], zone_of(m["zone"]))
@@ -659,7 +671,8 @@ def test_the_label_stays_inside_the_plot_and_off_its_dot(run) -> None:
     """At every width, a point at the right edge (the last), at the top (the
     highest) and everywhere else probed: the label is within the chart's
     box, flipped left or below where it must be, and never on its dot."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m, chart in readouts(run):
         box = chart["box"]
         for h in chart["hovers"]:
@@ -689,7 +702,7 @@ def test_the_label_stays_inside_the_plot_and_off_its_dot(run) -> None:
 
 def test_the_keyboard_moves_the_dot_and_the_label(run) -> None:
     """End shows the newest point, ArrowLeft the one before it."""
-    found = []
+    found: list[tuple[object, ...]] = []
     for m, chart in readouts(run):
         for key, shown in chart["keyboard"].items():
             text = shown["label"]["text"] if shown["label"] else ""
@@ -702,7 +715,8 @@ def test_the_keyboard_moves_the_dot_and_the_label(run) -> None:
 def test_switching_the_zone_rewrites_the_label_shown(run) -> None:
     """With a point shown, pressing the zone toggle's other button rewrites
     its label in the zone now chosen, without a reload."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m, chart in readouts(run):
         if chart["switched"] is None:
             continue
@@ -717,7 +731,7 @@ def test_switching_the_zone_rewrites_the_label_shown(run) -> None:
 
 
 def test_the_corner_readout_is_gone_and_leaving_hides_the_point(run) -> None:
-    found = []
+    found: list[tuple[object, ...]] = []
     for m, chart in readouts(run):
         where = (m["path"], m["zone"], m["width"])
         if chart["corner"]:
@@ -750,7 +764,8 @@ def test_the_label_lies_on_a_backing_inside_the_plot_over_no_other_text(run) -> 
     other text the chart shows (its ticks, the threshold's label, the
     decisions' words) and of its own dot: at every width, in every view,
     at an ordinary point, a decision's, the right edge and the top."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m, chart in readouts(run):
         for h in chart["hovers"]:
             where = (m["path"], m["zone"], m["width"], h["t"])
@@ -780,7 +795,8 @@ def test_a_point_with_no_decision_says_no_decision(run) -> None:
     that said the chart's first decision at every point stated a decision
     the point never had). Where each fits its line (from 1440 px, a short
     selector), that is exactly two lines."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m, chart in readouts(run):
         for h in chart["hovers"]:
             words = expected_words(run, m, chart, h["t"], zone_of(m["zone"]))
@@ -818,7 +834,8 @@ def test_a_window_within_one_day_says_no_day(run) -> None:
     in the zone chosen; within one day a label says the time alone (a label
     that always said the day passed every other test: `HH:MM:SS` reads on
     after it). Hovered, by keyboard and after a zone switch."""
-    found, within, across = [], 0, 0
+    found: list[tuple[object, ...]] = []
+    within, across = 0, 0
     for m, chart in readouts(run):
         zone = zone_of(m["zone"])
         shown = [(h, zone) for h in chart["hovers"]]
@@ -849,7 +866,8 @@ def test_the_label_wraps_between_words_never_inside_one(run) -> None:
     characters wrote `UTC+14:00 d` over `ata`. Only a word longer than a
     whole line (the 200-character selector) is cut, a line of its pieces
     each."""
-    found, wrapped = [], 0
+    found: list[tuple[object, ...]] = []
+    wrapped = 0
     for m, chart in readouts(run):
         for h in chart["hovers"]:
             if h["label"] is None:
@@ -877,7 +895,8 @@ def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run) -> None:
     at the point is its marker, in the colour it has at rest; on any other
     point it is the readout's dot, in the series' colour. At every width,
     in every view."""
-    found, decided, plain = [], 0, 0
+    found: list[tuple[object, ...]] = []
+    decided, plain = 0, 0
     for m, chart in readouts(run):
         decisions_at = set(decisions(run["evidence"][m["path"]]))
         for how, shown in (("hovered", chart["hovers"]), ("picked", chart["picked"])):
@@ -913,7 +932,8 @@ def test_a_text_the_label_hid_shows_again_at_the_next_point(run) -> None:
     under the current backing; and some text hidden at one point is seen
     again at a later one (a show that never restored them hid RESOLVED for
     good after one look at its neighbour)."""
-    found, again = [], 0
+    found: list[tuple[object, ...]] = []
+    again = 0
     for m, chart in readouts(run):
         rest = {_key(t): t for t in chart["restTexts"]}
         hidden_before: set[Any] = set()
@@ -939,7 +959,8 @@ def test_the_backing_hides_what_lies_under_it_yet_shows_it_is_a_layer(run) -> No
     """Opaque enough that a text under it does not read through (at 0 the
     backing hid nothing a reader sees), and not wholly (a hint of the chart
     under the label): 0.8 <= fill-opacity < 1."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m, chart in readouts(run):
         for h in chart["hovers"]:
             if h["backing"] is None:
@@ -966,7 +987,7 @@ def _places(box: list[float], dot: tuple[float, float], plot: list[float]) -> li
     return out
 
 
-def _cost(texts: list[Any], points: list):
+def _cost(texts: list[Any], points: list[tuple[float, float]]):
     """A place's cost: the texts it covers, then the line's points it does."""
 
     def cost(box: list[float]) -> tuple[int, int]:
@@ -983,7 +1004,8 @@ def test_the_label_takes_a_side_clear_of_texts_and_of_the_line_where_one_is(run)
     choice), and of those, one that covers no more points of the line than
     another (the side away from the line). A place is the backing as drawn,
     mirrored across the dot, kept in the plot, off the dot."""
-    found, chosen_free = [], 0
+    found: list[tuple[object, ...]] = []
+    chosen_free = 0
     for m, chart in readouts(run):
         cost = _cost([t["rect"] for t in chart["restTexts"]], chart["points"])
 
@@ -1021,7 +1043,8 @@ def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(run)
     two things: an LSN with its number and a time with its zone are never
     split, and where the value and its moment take two lines, they break
     at the ` · ` between them (the value ends its line)."""
-    found, units, wrapped = [], 0, 0
+    found: list[tuple[object, ...]] = []
+    units, wrapped = 0, 0
     for m, chart in readouts(run):
         for h in chart["hovers"]:
             if h["label"] is None:
@@ -1054,7 +1077,8 @@ def test_a_tap_shows_the_tapped_point_and_a_later_tap_still_shows_one(run) -> No
     (not the newest), and a later tap on another point shows that one: a
     touch pointer leaves the chart as the finger lifts, and the label it
     hid then was gone for every tap after the first."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in run["measured"]:
         if "touch" not in m:
             continue
@@ -1073,7 +1097,8 @@ def test_a_drag_along_the_line_shows_the_point_under_the_finger(run) -> None:
     """A finger dragged along the line reads it as a mouse does: while it
     moves and once it lifts, the point under it shows, not a page pan
     that drops the readout."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in run["measured"]:
         if "touch" not in m:
             continue
@@ -1095,7 +1120,7 @@ def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run) -> None:
     throws: a throw in a listener leaves the label as it was, so only the
     page's errors show it. Home, End and the arrows are prevented, so they
     move the point and not the page."""
-    found = []
+    found: list[tuple[object, ...]] = []
     for m, chart in readouts(run):
         where = (m["path"], m["zone"], m["width"])
         if chart["errors"]:
@@ -1109,7 +1134,7 @@ def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run) -> None:
 def test_focus_again_shows_the_point_last_picked(run) -> None:
     """Picked by keyboard (End, ArrowLeft), then blur and focus: the same
     point shows, not the newest (the keyboard test reads `refocused`)."""
-    found = []
+    found: list[tuple[object, ...]] = []
     for m, chart in readouts(run):
         shown = chart["keyboard"]["refocused"]
         want = moment(shown["t"], zone_of(m["zone"]), chart["start"], chart["end"])
@@ -1122,7 +1147,8 @@ def test_focus_again_shows_the_point_last_picked(run) -> None:
 def test_every_way_out_shows_again_what_the_label_hid(run) -> None:
     """From a point whose label hides a text: after the pointer leaves,
     after a blur and after Escape, no text is still hidden by the label."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m, chart in readouts(run):
         cleared = chart["cleared"]
         if cleared is None:
@@ -1145,7 +1171,9 @@ def zone_label(ms: int, zone) -> str:
     """A zone's label at a moment, as the page writes it."""
     if zone is UTC:
         return "UTC"
-    minutes = int(datetime.fromtimestamp(ms / 1000, zone).utcoffset().total_seconds() // 60)
+    utc_offset = datetime.fromtimestamp(ms / 1000, zone).utcoffset()
+    assert utc_offset is not None  # an aware datetime: `zone` is a tzinfo
+    minutes = int(utc_offset.total_seconds() // 60)
     sign = "+" if minutes >= 0 else "-"
     return f"UTC{sign}{abs(minutes) // 60:02}:{abs(minutes) % 60:02}"
 
@@ -1157,7 +1185,8 @@ def test_every_time_of_day_shown_carries_the_zone_chosen(run) -> None:
     says its zone once beneath them. The chart's "last sample" label said
     a UTC time, unlabelled, in a local view."""
     newest = max(at for samples in run["written"].values() for at, _ in samples)
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in run["measured"]:
         zone = zone_of(m["zone"])
         # Every moment the board shows lies where the zone's offset is the
@@ -1186,7 +1215,8 @@ def test_a_moment_off_the_day_of_the_pages_facts_says_its_day(run) -> None:
     newest_wall = max(
         mo["ms"] for m in run["measured"] for mo in m["moments"] if mo["text"].endswith("wall")
     )
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in run["measured"]:
         zone = zone_of(m["zone"])
         for mo in m["moments"]:
@@ -1210,7 +1240,8 @@ def test_every_check_pages_lists_have_a_pager_that_fits(laid_out) -> None:
     section and the screen, its content
     no wider than it, its parts side by side or wrapped, never over each
     other."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in laid_out:
         if not m["path"].startswith("/checks/"):
             continue
@@ -1240,7 +1271,8 @@ def test_a_scroll_that_starts_on_the_chart_leaves_no_label(run) -> None:
     """A finger that lands on the chart and moves up the screen scrolls the
     page (the browser cancels the pointer): no label is left on screen,
     where nothing a finger does would take it away."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in run["measured"]:
         if "touch" not in m:
             continue
@@ -1259,7 +1291,8 @@ def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run) -> None:
     """Said again in the reader's zone (`UTC+14:00` is the widest label) and
     with its day where it has one, at the plot's right edge (a series that
     stops just before the chart's end) and its left: inside the plot."""
-    found, seen, paths = [], 0, set()
+    found: list[tuple[object, ...]] = []
+    seen, paths = 0, set()
     for m in run["measured"]:
         for label in m["lastSamples"]:
             left, right = label["plot"]
@@ -1276,7 +1309,8 @@ def test_the_last_sample_label_says_its_day_off_the_pages_day(run) -> None:
     """The m1 rule, no exemption: a last sample on another day than the
     page's "as of" fact (the board's newest sample) says its day."""
     newest = max(at for samples in run["written"].values() for at, _ in samples)
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in run["measured"]:
         zone = zone_of(m["zone"])
         page_day = datetime.fromtimestamp(newest / 1000, zone).date()
@@ -1299,7 +1333,8 @@ def test_an_open_alert_with_a_short_name_is_two_lines_at_most_on_a_wide_screen(r
     """From 1440 px the status page has room: an open alert's row, its since
     included, takes at most two lines (it took five, its dated since
     wrapped to three, beside an empty half of the page)."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in run["measured"]:
         if m["path"] != "/" or m["width"] < 1440:
             continue
@@ -1322,7 +1357,8 @@ def test_a_shape_painted_with_a_hatch_finds_it_on_its_page(laid_out) -> None:
     has no more samples) finds a pattern of that id on its own page, at
     every width: a missing one draws the shape as nothing, and no error
     says so."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in laid_out:
         for paint in m["referenced"]:
             if paint["target"] not in PAINT_SERVERS:
@@ -1336,7 +1372,8 @@ def test_a_dated_last_sample_reads_on_two_lines_its_day_above(run) -> None:
     """A last sample off the page's day says its day on a line of its own,
     above its time: two lines that do not overlap (one line at one height,
     46 characters, ran past a phone's plot; two at one height overprint)."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in run["measured"]:
         for label in m["lastSamples"]:
             if len(label["lines"]) < 2:
@@ -1354,7 +1391,8 @@ def test_an_open_alerts_since_keeps_each_part_on_one_line_on_a_wide_screen(run) 
     since cell says its moment and how long it has fired, each on one line
     (two lines), a dated moment included (`2024-12-12 10:47:30 UTC+14:00
     data`, wider than 14em): the column takes its one-line width."""
-    found, seen = [], 0
+    found: list[tuple[object, ...]] = []
+    seen = 0
     for m in run["measured"]:
         if m["path"] != "/" or m["width"] < 1440:
             continue
@@ -1374,7 +1412,8 @@ def test_an_open_alerts_value_is_one_line_on_a_wide_screen(run) -> None:
     value takes its one-line width, a long one included (host d's
     `0.9876543210987654 > 0.9`, wider than 14em, which a cap of 14em broke
     onto two lines beside a since of two)."""
-    found, seen, widest = [], 0, 0
+    found: list[tuple[object, ...]] = []
+    seen, widest = 0, 0
     for m in run["measured"]:
         if m["path"] != "/" or m["width"] < 1440:
             continue
@@ -1451,7 +1490,7 @@ def stacking_found(
     close under the chart whose time axis it shares."""
     boxes = {s["id"]: s["rect"] for s in m["sections"]}
     judged = {s["id"] for s in m["sections"] if not headed or s["heading"] is not None}
-    found = []
+    found: list[tuple[object, ...]] = []
     if column is not None:
         drawn = sorted(boxes, key=lambda n: boxes[n][1])
         if drawn != column:
@@ -1543,7 +1582,7 @@ def test_a_quarantined_marker_stands_clear_of_its_checks_name(laid_out) -> None:
     MARKER_GAP right of the name's last letter, at every width, in every
     view, where both stand on one line (a marker wrapped to the next line
     has a line between them)."""
-    found = []
+    found: list[tuple[object, ...]] = []
     beside = {"name": 0, "crumb": 0}
     for m in laid_out:
         for marker in m["markers"]:
