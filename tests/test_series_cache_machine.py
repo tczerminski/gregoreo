@@ -37,13 +37,15 @@ from hypothesis.stateful import (
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_log
 from gregoreo.query.application.chart import Selector, series_window
 from gregoreo.query.application.series_cache import SeriesCache
+from gregoreo.query.application.series_state import Cold
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.hypothesis_profiles import examples
-from tests.stores import after_each_roll, compact_inline, open_disk_store
+from tests.stores import after_each_roll, compact_inline, open_disk_store, tenant_log
 from tests.test_retention import Clock
 
 SIZE = 200
@@ -86,7 +88,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.data = self.root / "data"
         self.data.mkdir()
         self.clock = Clock(1_000)
-        self.store = None
+        self.store: TimeSeriesStore | None = None
         self.lsns: list[int] = [0]
         # LSNs at which a series lived only briefly (defined, then dropped
         # right away): asked for at every step after, as its segment rolls,
@@ -113,7 +115,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.mid.close()
         shutil.rmtree(self.root)
 
-    def _open(self):
+    def _open(self) -> TimeSeriesStore:
         if self.store is None:
             self.store = open_disk_store(
                 self.data,
@@ -125,7 +127,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             )
             if self.poll_in_retention:
                 # Inside the writer: its roll is written, its retention not yet.
-                after_each_roll(self.store._log, lambda: self.live.cache.poll())
+                after_each_roll(tenant_log(self.store), lambda: self.live.cache.poll())
         return self.store
 
     @rule(
@@ -177,6 +179,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.store is not None)
     @rule()
     def restart(self) -> None:
+        assert self.store is not None  # the precondition
         self.store.close()
         self.store = None
         self._open()
@@ -186,7 +189,8 @@ class SeriesCacheMachine(RuleBasedStateMachine):
     def crash_with_a_torn_tail(self, garbage, catalog) -> None:
         # The writer stops mid-append: bytes of a record that never completed.
         # The next rule that writes restarts it, and its start cuts them.
-        log = self.store._log
+        assert self.store is not None  # the precondition
+        log = tenant_log(self.store)
         name = (
             next(n for n in sorted(self.data.iterdir()) if n.name.endswith(".catalog")).name
             if catalog
@@ -241,7 +245,8 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             # segments it holds in part, the next read asking for others.
             series_window(self.mid.cache, SELECTORS[0], *self.windows[0])
             held = self.mid.cache._state.cold.values()
-            event(f"part-read .seg held: {any(not e.whole for e in held)}")
+            part_read = any(isinstance(e, Cold.Seg) and not e.whole for e in held)
+            event(f"part-read .seg held: {part_read}")
             layout = self.live.cache.layout()
             assert restarted.cache.layout() == layout
             # What the history reached, for --hypothesis-show-statistics.
