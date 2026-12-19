@@ -146,15 +146,15 @@ def _points(cache: SeriesCache, host: str, start: int = 0, end: int = 100, as_of
 
 def test_a_closed_seg_is_read_once_then_answered_from_memory() -> None:
     script, cache = _scripted()
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
-    assert _points(cache, "b") == [[1, 9.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
+    assert _points(cache, "b") == [(1, 9.0)]
     assert script.calls == [("columns", 0)]
     assert cache.cold_bytes > 0
 
 
 def test_a_window_past_a_segments_newest_sample_skips_it() -> None:
     script, cache = _scripted()
-    assert _points(cache, "a", 3, 10) == [[3, 3.0]]
+    assert _points(cache, "a", 3, 10) == [(3, 3.0)]
     assert script.calls == []
 
 
@@ -165,7 +165,7 @@ def test_a_series_past_the_window_in_a_segment_stops_the_read() -> None:
     script.queued = [Rolled(300, (_entry(0, 100, 2), _entry(100, 200, 3), _entry(200, 300, 4)))]
     cache.poll()  # segment 100 leaves the hot tail for the LRU
     calls = len(script.calls)
-    assert _points(cache, "a", 0, 2) == [[1, 1.0]]
+    assert _points(cache, "a", 0, 2) == [(1, 1.0)]
     assert script.calls[calls:] == [("columns", 0)]
 
 
@@ -184,9 +184,9 @@ def test_a_window_ending_at_a_segments_newest_sample_reads_no_later_segment() ->
         Rolled(200, (_entry(0, 100, 2), _entry(100, 200, 3))),
     ]
     cache.poll()
-    assert _points(cache, "a", 0, 2) == [[1, 1.0]]
+    assert _points(cache, "a", 0, 2) == [(1, 1.0)]
     assert script.calls == [("columns", 0)]
-    assert _points(cache, "a", 0, 3) == [[1, 1.0], [2, 2.0]]
+    assert _points(cache, "a", 0, 3) == [(1, 1.0), (2, 2.0)]
     assert script.calls == [("columns", 0), ("columns", 100)]
 
 
@@ -197,7 +197,7 @@ def test_a_compaction_switches_the_source_and_no_answer() -> None:
     cache.poll()
     assert _points(cache, "a") == before
     assert script.calls[-3:] == [("blocks", 0), ("block", 0), ("block", 0)]
-    assert _points(cache, "a", 2, 3) == [[2, 2.0]]  # one block of the two overlaps
+    assert _points(cache, "a", 2, 3) == [(2, 2.0)]  # one block of the two overlaps
 
 
 def test_retention_drops_a_segment_and_says_so() -> None:
@@ -206,7 +206,7 @@ def test_retention_drops_a_segment_and_says_so() -> None:
     cache.poll()
     assert cache.layout() == Layout((), 100)
     answer = _cached(cache, A, 0, 100)
-    assert answer["points"] == [[3, 3.0]] and answer["beyond_retention"] is True
+    assert answer["points"] == [(3, 3.0)] and answer["beyond_retention"] is True
     assert _cached(cache, B, 0, 100)["beyond_retention"] is True
     assert ("head", 100) in script.calls
     calls = len(script.calls)
@@ -249,8 +249,8 @@ def test_drops_and_definitions_in_the_hot_tail_select_as_the_catalog_does() -> N
         _sample(150, 2, 5, 5.0),
     ]
     cache.poll()
-    assert _points(cache, "a", as_of=135) == [[1, 1.0], [2, 2.0], [3, 3.0]]
-    assert _points(cache, "a") == [[5, 5.0]]
+    assert _points(cache, "a", as_of=135) == [(1, 1.0), (2, 2.0), (3, 3.0)]
+    assert _points(cache, "a") == [(5, 5.0)]
 
 
 def test_a_roll_takes_the_old_hot_segment_out_of_the_hot_tail() -> None:
@@ -261,7 +261,7 @@ def test_a_roll_takes_the_old_hot_segment_out_of_the_hot_tail() -> None:
     script.queued = [Rolled(300, (_entry(0, 100, 2), _entry(100, 200, 3), _entry(200, 300, None)))]
     cache.poll()
     assert cache.hot_bytes < hot  # segment 100's samples now count as cold
-    assert _points(cache, "a", 3, 4) == [[3, 3.0]]
+    assert _points(cache, "a", 3, 4) == [(3, 3.0)]
     assert script.calls == []  # moved into the LRU as they were: not read again
     # Its definition left with it: what the catalog holds is what stays.
     assert _cached(cache, C, 0, 100)["note"].startswith("no series")
@@ -274,8 +274,8 @@ def test_a_fresh_catalog_replaces_and_an_appended_one_adds() -> None:
     assert _cached(cache, A, 0, 100)["note"] is not None  # 0 is no more defined
     script.queued = [Cataloged(((5, 0, Labels.of(A)),), ((8, (1,)),), fresh=False)]
     cache.poll()
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
-    assert _points(cache, "b", as_of=7) == [[1, 9.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
+    assert _points(cache, "b", as_of=7) == [(1, 9.0)]
 
 
 def test_a_reset_forgets_everything() -> None:
@@ -305,7 +305,7 @@ def test_a_problem_refuses_every_read() -> None:
 def test_a_cold_file_gone_is_a_moved_log_and_read_again() -> None:
     script, cache = _scripted()
     script.during["columns"] = LogMoved("wal/0.seg went")
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]  # the second pass
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]  # the second pass
     assert script.calls == [("columns", 0), ("columns", 0)]
 
 
@@ -317,16 +317,16 @@ def test_a_segment_retention_took_during_its_read_is_not_kept() -> None:
         cache.poll()  # between the plan and the read: the read's own answer stands
 
     script.during["columns"] = retention
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
     assert cache.cold_bytes == 0  # not kept for a segment no longer retained
-    assert _points(cache, "a") == [[3, 3.0]]
+    assert _points(cache, "a") == [(3, 3.0)]
 
 
 def test_a_block_decoded_for_an_evicted_segment_is_not_counted() -> None:
     script, cache = _scripted(cache_bytes=0)
     script.queued = [Recorded(120, SegmentCompacted(0, 100, bytes(32), 1))]
     cache.poll()
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
     assert cache.cold_bytes == 0
 
 
@@ -336,9 +336,9 @@ def test_blocks_decoded_stay_while_the_budget_allows() -> None:
     cache.poll()
     _points(cache, "a")
     calls = len(script.calls)
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
     assert script.calls[calls:] == []
-    assert _points(cache, "b") == [[1, 9.0]]  # another series: its block, once
+    assert _points(cache, "b") == [(1, 9.0)]  # another series: its block, once
     assert script.calls[calls:] == [("block", 0)]
 
 
@@ -413,10 +413,10 @@ def test_a_poll_streams_without_the_lock_and_applies_at_once() -> None:
     script, cache = _slow()
     script.queued = [_sample(120, 0, 4, 4.0), _sample(130, 0, 5, 5.0)]
     cache.poll()
-    whole = [[1, 1.0], [2, 2.0], [3, 3.0]]
+    whole = [(1, 1.0), (2, 2.0), (3, 3.0)]
     # Answered while the poll streamed, and from before it: never half a poll.
     assert script.meanwhile == [[whole], [whole]]
-    assert _points(cache, "a") == [*whole, [4, 4.0], [5, 5.0]]
+    assert _points(cache, "a") == [*whole, (4, 4.0), (5, 5.0)]
 
 
 def test_a_refold_is_built_aside_and_swapped_in() -> None:
@@ -429,9 +429,9 @@ def test_a_refold_is_built_aside_and_swapped_in() -> None:
         _sample(210, 0, 7, 7.0),
     ]
     cache.poll()
-    whole = [[1, 1.0], [2, 2.0], [3, 3.0]]
+    whole = [(1, 1.0), (2, 2.0), (3, 3.0)]
     assert script.meanwhile == [[whole]] * 4  # the old log, while the new one is built
-    assert _points(cache, "a") == [[7, 7.0]]
+    assert _points(cache, "a") == [(7, 7.0)]
     assert cache.layout() == Layout((), 200)
 
 
@@ -447,7 +447,7 @@ def test_concurrent_first_readers_wait_for_one_load() -> None:
     for thread in threads:
         thread.join()
     assert script.calls == [("columns", 0)]
-    assert answers == [[[1, 1.0], [2, 2.0], [3, 3.0]]] * 8
+    assert answers == [[(1, 1.0), (2, 2.0), (3, 3.0)]] * 8
 
 
 def test_a_failed_load_is_every_waiting_readers_failure() -> None:
@@ -469,17 +469,17 @@ def test_a_failed_load_is_every_waiting_readers_failure() -> None:
         thread.join()
     # One load failed for all four, each read once more (the rule's second
     # pass): the second load succeeds.
-    assert all(a["points"] == [[1, 1.0], [2, 2.0], [3, 3.0]] for a in answers)
+    assert all(a["points"] == [(1, 1.0), (2, 2.0), (3, 3.0)] for a in answers)
     assert script.calls.count(("columns", 0)) == 2
 
 
 def test_a_seg_bigger_than_the_budget_is_read_for_one_series_at_a_time() -> None:
     script, cache = _scripted(cache_bytes=50)  # below segment 0's 100 bytes
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
-    assert _points(cache, "b") == [[1, 9.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
+    assert _points(cache, "b") == [(1, 9.0)]
     assert script.wanted == [{0}, {1}]
     calls = len(script.calls)
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
     assert len(script.calls) - calls <= 1  # kept, if it fits; never the whole segment
 
 
@@ -497,12 +497,12 @@ def test_a_seg_read_in_part_grows_by_the_series_asked_for() -> None:
     big = ManifestEntry(0, 100, bytes(32), False, None, 2, 100)
     script.queued = [Rolled(100, (replace(big, size=10**6),)), _sample(110, 0, 3, 3.0)]
     cache.poll()
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
-    assert _points(cache, "b") == [[1, 9.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
+    assert _points(cache, "b") == [(1, 9.0)]
     assert _cached(cache, C, 0, 100)["note"] is not None  # no such series: not read
     calls = len(script.calls)
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
-    assert _points(cache, "b") == [[1, 9.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
+    assert _points(cache, "b") == [(1, 9.0)]
     assert script.calls[calls:] == []
     assert script.wanted == [{0}, {1}]
     assert 0 < cache.cold_bytes <= 10_000
@@ -574,7 +574,7 @@ def test_a_block_decoded_meanwhile_is_not_decoded_again() -> None:
         return once(key, load)
 
     cache._flights.once = after_another
-    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
     assert script.calls.count(("block", 0)) == 2  # series a's two blocks, each read once
     state = cache._state
     entry = state.cold[0]
@@ -606,8 +606,8 @@ def test_two_pollers_at_once_apply_each_change_once() -> None:
         thread.start()
     for thread in threads:
         thread.join()
-    assert _points(cache, "a") == [[t, float(t)] for t in range(1, 4)] + [
-        [t, float(t)] for t in range(4, 14)
+    assert _points(cache, "a") == [(t, float(t)) for t in range(1, 4)] + [
+        (t, float(t)) for t in range(4, 14)
     ]
 
 
@@ -666,10 +666,10 @@ def test_a_part_read_seg_loaded_across_its_compaction_is_not_kept() -> None:
         cache.poll()
 
     script.during["columns"] = compacted_meanwhile
-    assert _points(cache, "a", 0, 3) == [[1, 1.0], [2, 2.0]]
+    assert _points(cache, "a", 0, 3) == [(1, 1.0), (2, 2.0)]
     assert 0 not in cache._state.cold
     calls = len(script.calls)
-    assert _points(cache, "b", 0, 3) == [[1, 9.0]]
+    assert _points(cache, "b", 0, 3) == [(1, 9.0)]
     assert ("columns", 0) not in script.calls[calls:]
 
 

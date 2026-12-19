@@ -126,7 +126,8 @@ def test_each_route_serves_the_live_shards_answer_with_its_lsn(tmp_path: Path) -
         }
         for path, expected in answers.items():
             status, body = get_json(url, path)
-            assert (status, body) == (200, expected), path
+            # As JSON: an answer's tuples (a chart's points) are arrays on the wire.
+            assert (status, body) == (200, json.loads(json.dumps(expected))), path
             assert body["lsn"] == live.shard()["lsn"], path
 
 

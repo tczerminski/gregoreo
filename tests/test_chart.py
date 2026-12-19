@@ -324,7 +324,7 @@ def test_a_pass_nothing_moved_under_is_the_answer() -> None:
         "series": A,
         "start": 0,
         "end": 100,
-        "points": [[1, 1.5], [2, -3.0]],
+        "points": [(1, 1.5), (2, -3.0)],
         "beyond_retention": False,
         "note": None,
     }
@@ -334,7 +334,7 @@ def test_a_pass_nothing_moved_under_is_the_answer() -> None:
 
 def test_nan_and_the_infinities_are_strings() -> None:
     log = Scripted([_found(((1, math.nan), (2, math.inf), (3, -math.inf)))])
-    assert _window(log)["points"] == [[1, "NaN"], [2, "+Inf"], [3, "-Inf"]]
+    assert _window(log)["points"] == [(1, "NaN"), (2, "+Inf"), (3, "-Inf")]
 
 
 def test_an_unknown_series_has_no_points_and_says_so() -> None:
@@ -402,7 +402,7 @@ def test_a_file_gone_when_the_pass_opened_it_is_read_again() -> None:
     # log as it is now becomes that, and the pass is read again.
     log = Scripted([LogMoved("wal/0.seg"), _found()], [L2])
     answer = _window(log)
-    assert answer["note"] is None and answer["points"] == [[1, 1.0]]
+    assert answer["note"] is None and answer["points"] == [(1, 1.0)]
     assert (log.read_calls, log.layout_calls) == (2, 1)
 
 
@@ -453,7 +453,7 @@ def test_a_segment_retention_deleted_under_the_pass_is_accepted() -> None:
     # above it: a RetentionForced deleted it.
     log = Scripted([_found(gone={0: False})], [L2])
     answer = _window(log)
-    assert answer["note"] is None and answer["points"] == [[1, 1.0]]
+    assert answer["note"] is None and answer["points"] == [(1, 1.0)]
     assert (log.read_calls, log.layout_calls) == (1, 1)
 
 
@@ -482,7 +482,7 @@ def test_a_segment_gone_and_a_layout_that_refuses_is_a_note() -> None:
 def test_a_segment_gone_while_the_layout_moves_is_read_again() -> None:
     log = Scripted([_found(gone={0: False}), _found(((2, 2.0),))], [LogMoved("z")])
     answer = _window(log)
-    assert answer["points"] == [[2, 2.0]] and answer["note"] is None
+    assert answer["points"] == [(2, 2.0)] and answer["note"] is None
 
 
 def test_segments_gone_under_every_pass_end_in_a_note() -> None:

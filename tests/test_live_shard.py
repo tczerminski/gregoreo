@@ -188,7 +188,7 @@ def test_a_query_starts_with_no_audit_and_follows_the_first_ingest(tmp_path: Pat
         # A series appended after the cache's first fold is followed too.
         newest = live.check("hot")["episodes"][0]
         found = live.series("hot", newest["group_key"], newest["opened"]["lsn"])
-        assert found["points"] == [[3_000, 0.99]]
+        assert found["points"] == [(3_000, 0.99)]
 
 
 def test_a_query_runs_beside_an_ingest_holding_the_lock(tmp_path: Path) -> None:
@@ -202,7 +202,7 @@ def test_a_query_runs_beside_an_ingest_holding_the_lock(tmp_path: Path) -> None:
             opened = store.append(A, 1_000, 0.95)
             live.tick()
             assert [a["opened"]["lsn"] for a in live.shard()["open_alerts"]] == [opened]
-            assert live.series("hot", KEY_A, opened)["points"] == [[1_000, 0.95]]
+            assert live.series("hot", KEY_A, opened)["points"] == [(1_000, 0.95)]
         assert sorted(os.listdir(data)) == tree
         store.append(A, 2_000, 0.1)  # the store still writes: its lock was never touched
 
@@ -307,7 +307,7 @@ def test_infinite_and_nan_values_answer_as_json(tmp_path: Path) -> None:
     with live_of(data) as live:
         live.tick()
         chart = live.series("hot", KEY_A, opened)
-    assert chart["points"] == [[1_000, "+Inf"], [2_000, "NaN"]]
+    assert chart["points"] == [(1_000, "+Inf"), (2_000, "NaN")]
     json.dumps(chart, allow_nan=False)
 
 
@@ -357,7 +357,7 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
             store.append(B, 2_000, 0.99)
         live.tick()  # the hook: nothing open yet (the audit is folded after it)
         live.tick()  # the hook: hot{host="b"} open, its series polled a tick ago
-    assert [chart["points"] for chart in charts] == [[[2_000, 0.99]]]
+    assert [chart["points"] for chart in charts] == [[(2_000, 0.99)]]
 
 
 def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_series(
@@ -395,7 +395,7 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
                 charts.append(live.series("hot", alert["group_key"], alert["opened"]["lsn"]))
             live.tick()
     assert [chart["note"] for chart in charts] == [None]
-    assert [chart["points"] for chart in charts] == [[[2_000, 0.99]]]
+    assert [chart["points"] for chart in charts] == [[(2_000, 0.99)]]
 
 
 # A series poll that fails once: the chart says why it has no points.
@@ -474,7 +474,7 @@ def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks, error) ->
         expected = fresh(data, tenant(hot()))
         assert {k: v for k, v in live.shard().items() if k != "reader"} == shard(expected.view)
         chart = live.series("hot", KEY_B, opened)
-        assert (chart["points"], chart["note"]) == ([[2_000, 0.99]], None)
+        assert (chart["points"], chart["note"]) == ([(2_000, 0.99)], None)
 
 
 def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path: Path) -> None:
@@ -512,4 +512,4 @@ def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path:
         live.tick()  # a clean poll reads what the failed one missed
         chart = live.series("hot", KEY_B, opened)
         assert chart["note"] is None
-        assert chart["points"] == [[2_000, 0.99]]
+        assert chart["points"] == [(2_000, 0.99)]

@@ -14,6 +14,7 @@ import errno
 import math
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
 
@@ -23,6 +24,7 @@ from hypothesis import strategies as st
 
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.layout import Layout
+from gregoreo.facts.domain.status_json import number
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.layout_read import read_layout
@@ -35,11 +37,16 @@ from gregoreo.facts.infrastructure.tenant_log import (
 )
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.query import open_explorer, open_series_log
-from gregoreo.query.application.chart import DEFAULT_SPAN_MS, RETRIES, episode_chart, series_window
-from gregoreo.query.application.evidence import evidence
-from gregoreo.query.application.facts import number
+from gregoreo.query.application.chart import (
+    DEFAULT_SPAN_MS,
+    RETRIES,
+    ChartAnswer,
+    episode_chart,
+    series_window,
+)
+from gregoreo.query.application.evidence import EvidenceAnswer, evidence
 from gregoreo.query.infrastructure.series_log import LogSeries
 from gregoreo.verify import verify_log
 from tests.explain_store import WALL, Receipts, hot, tenant, warm
@@ -80,10 +87,10 @@ def _fill(store, clock: Clock, times, hosts: str = "ab") -> list[tuple[dict[str,
 
 
 def _expected(written, labels, start, end):
-    return [[t, v] for lab, t, v in written if lab == labels and start <= t < end]
+    return [(t, v) for lab, t, v in written if lab == labels and start <= t < end]
 
 
-def _read(data: Path, labels, start, end, as_of=None) -> dict[str, Any]:
+def _read(data: Path, labels, start, end, as_of=None) -> ChartAnswer:
     with open_series_log(data) as log:
         return series_window(log, Labels.of(labels), start, end, as_of_lsn=as_of)
 
@@ -108,7 +115,7 @@ def test_points_in_the_window_come_from_the_segs(data) -> None:
         "beyond_retention": False,
         "note": None,
     }
-    assert answer["points"][0] == [100, 10.0] and answer["points"][-1] == [290, 29.0]
+    assert answer["points"][0] == (100, 10.0) and answer["points"][-1] == (290, 29.0)
 
 
 def test_points_in_the_window_come_from_the_cols_after_compaction(data) -> None:
@@ -116,8 +123,11 @@ def test_points_in_the_window_come_from_the_cols_after_compaction(data) -> None:
     with _ingest(data, clock, retention=False) as store:
         written = _fill(store, clock, range(0, 400, 10))
         before = _read(data, B, 0, 1_000)
-        compacted_ = [compact_inline(store) for _ in range(2)]
-        assert None not in compacted_
+        compacted_: list[int] = []
+        for _ in range(2):
+            start = compact_inline(store)
+            assert start is not None
+            compacted_.append(start)
     names = set(os.listdir(data / "wal"))
     for start in compacted_:
         assert compacted_name(start)[4:] in names and segment_name(start)[4:] not in names
@@ -165,7 +175,7 @@ def test_a_nan_sample_is_the_string_nan(data) -> None:
     with _ingest(data, clock) as store:
         store.append(A, 10, 1.0)
         store.append(A, 20, math.nan)  # a Prometheus staleness marker
-    assert _read(data, A, 0, 100)["points"] == [[10, 1.0], [20, "NaN"]]
+    assert _read(data, A, 0, 100)["points"] == [(10, 1.0), (20, "NaN")]
 
 
 def test_a_series_dropped_and_written_again_is_read_as_the_facts_name_it(data) -> None:
@@ -177,9 +187,9 @@ def test_a_series_dropped_and_written_again_is_read_as_the_facts_name_it(data) -
         again = store.append(A, 30, 3.0)
         store.append(A, 40, 4.0)
     # The first life's LSN names the first series; a later one, the second.
-    assert _read(data, A, 0, 100, as_of=first)["points"] == [[10, 1.0], [20, 2.0]]
-    assert _read(data, A, 0, 100, as_of=again)["points"] == [[30, 3.0], [40, 4.0]]
-    assert _read(data, A, 0, 100)["points"] == [[30, 3.0], [40, 4.0]]
+    assert _read(data, A, 0, 100, as_of=first)["points"] == [(10, 1.0), (20, 2.0)]
+    assert _read(data, A, 0, 100, as_of=again)["points"] == [(30, 3.0), (40, 4.0)]
+    assert _read(data, A, 0, 100)["points"] == [(30, 3.0), (40, 4.0)]
     assert _read(data, A, 0, 100, as_of=0)["note"] is not None  # before its definition
 
 
@@ -192,7 +202,7 @@ def test_a_dropped_series_below_the_hot_tail_still_resolves(data) -> None:
         store.drop_series({"host": "a"}, "gone")
         _fill(store, clock, range(100, 600, 10), hosts="b")
         assert store._log.hot_tail_start() > first
-    assert _read(data, A, 0, 100, as_of=first)["points"] == [[10, 1.0]]
+    assert _read(data, A, 0, 100, as_of=first)["points"] == [(10, 1.0)]
 
 
 def test_a_col_being_written_beside_its_seg_is_not_read(data) -> None:
@@ -228,7 +238,8 @@ def test_a_col_its_fact_names_damaged_beside_its_seg_is_a_note(data) -> None:
     (data / compacted_name(start)).write_bytes(col)
     answer = _read(data, A, 0, 1_000)
     assert answer["points"] == []
-    assert answer["note"].startswith("the log refused the read: WAL corrupted at LSN ")
+    note = answer["note"]
+    assert note is not None and note.startswith("the log refused the read: WAL corrupted at LSN ")
 
 
 def test_a_log_not_created_yet_is_a_note(data) -> None:
@@ -261,11 +272,12 @@ class Hooked(DiskMedium):
         return super().open(name, base)
 
 
-def _retention_deletes_the_oldest(store, clock: Clock) -> int:
+def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
     """`ingest` rolls, and its retention deletes the oldest closed segment (its
     fact first, then the file); that segment's start."""
     log = store._log
     oldest = log.segments()[0]
+    assert oldest.newest_timestamp is not None  # a closed segment holds samples
     clock.now = max(clock.now, oldest.newest_timestamp + TTL + 1)
     active = log.segments()[-1].start
     while log.segments()[-1].start == active:
@@ -324,7 +336,9 @@ def test_a_log_that_moves_under_every_pass_is_a_note_never_an_exception(data) ->
             answer = series_window(Counting(medium), Labels.of(A), 0, 10**9)
         assert Counting.passes == RETRIES
         assert answer["points"] == []
-        assert answer["note"].startswith("the log changed under the read 3 times; ask again")
+        note = answer["note"]
+        assert note is not None
+        assert note.startswith("the log changed under the read 3 times; ask again")
     finally:
         store.close()
 
@@ -388,8 +402,10 @@ def test_an_rm_of_a_middle_segment_under_the_read_is_a_note(data) -> None:
     with Hooked(data, hook) as medium:
         answer = series_window(LogSeries(medium), Labels.of(A), 0, 10**9)
     assert answer["points"] == []
-    assert answer["note"].startswith("the log refused the read: segment ")
-    assert middle in answer["note"]
+    note = answer["note"]
+    assert note is not None
+    assert note.startswith("the log refused the read: segment ")
+    assert middle in note
 
 
 def test_an_rm_of_the_active_segment_after_it_was_read_is_a_note(data) -> None:
@@ -423,7 +439,8 @@ def test_a_disk_error_is_a_note(data) -> None:
     with DiskMedium(data, base_of, ops=Failing(), read_only=True) as medium:
         answer = series_window(LogSeries(medium), Labels.of(A), 0, 10**9)
     assert answer["points"] == []
-    assert answer["note"].startswith("the log refused the read: [Errno 13] denied")
+    note = answer["note"]
+    assert note is not None and note.startswith("the log refused the read: [Errno 13] denied")
 
 
 # --- read-only ------------------------------------------------------------------------
@@ -440,8 +457,11 @@ class Spying(FileOps):
         self.calls.append(("open", flags))
         return super().open(path, flags, mode)
 
-    def _note(name):  # noqa: N805 (a decorator factory, not a method)
-        def wrap(self, *args):
+    @staticmethod
+    def _note(name: str) -> Callable[..., Any]:
+        """The FileOps method `name`, noting each call (a factory for the members below)."""
+
+        def wrap(self: Spying, *args: object) -> object:
             self.calls.append((name, 0))
             return getattr(FileOps, name)(self, *args)
 
@@ -630,10 +650,10 @@ def _histories(draw):
     return hosts, rows, start, end
 
 
-def _json(written, labels, start, end) -> list[list[Any]]:
+def _json(written, labels, start, end) -> list[tuple[int, float | str]]:
     """The samples written in the window, as the answer spells them (NaN and the
     infinities as strings, whatever a NaN's payload)."""
-    return [[t, number(v)] for t, v in _expected(written, labels, start, end)]
+    return [(t, number(v)) for t, v in _expected(written, labels, start, end)]
 
 
 def _written_hosts(rows) -> list[str]:
@@ -684,7 +704,7 @@ def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(histor
 # --- an episode's chart, end to end ----------------------------------------------------
 
 
-def _explained(data: Path, config, name: str = "hot") -> dict[str, Any]:
+def _explained(data: Path, config: Config | None, name: str = "hot") -> EvidenceAnswer:
     with open_explorer(data, config) as explorer:
         explorer.refresh()
         [episode] = explorer.view.episodes(name)
@@ -706,7 +726,7 @@ def test_an_episodes_chart_is_its_series_around_its_decisions(data) -> None:
         "series": TEMP_A,
         "start": 2_000 - DEFAULT_SPAN_MS,
         "end": 4_000 + DEFAULT_SPAN_MS,
-        "points": [[1_000, 0.5], [2_000, 0.95], [3_000, 0.97], [4_000, 0.1]],
+        "points": [(1_000, 0.5), (2_000, 0.95), (3_000, 0.97), (4_000, 0.1)],
         "beyond_retention": False,
         "note": None,
     }
@@ -721,7 +741,7 @@ def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data) -> No
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
-    assert answer["series"] == TEMP_A and answer["points"] == [[1_000, 0.95]]
+    assert answer["series"] == TEMP_A and answer["points"] == [(1_000, 0.95)]
 
 
 NODE = {"__name__": "temp", "host": "a", "job": "node", "instance": "x:9100"}
@@ -739,7 +759,7 @@ def test_a_config_opened_episode_selects_its_series_by_subset(data) -> None:
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
-    assert answer["series"] == NODE and answer["points"] == [[1_000, 0.95]]
+    assert answer["series"] == NODE and answer["points"] == [(1_000, 0.95)]
     assert answer["note"] is None
 
 
@@ -768,17 +788,19 @@ def test_a_drop_closing_names_the_series_without_a_config(data) -> None:
         store.append(NODE, 2_000, 0.96)
         store.drop_series({"instance": "x:9100"}, "decommissioned")
     found = _explained(data, None, "warm")
-    assert found["closed"]["drop"]["series"] == NODE
+    closed = found["closed"]
+    assert closed is not None and closed["drop"] is not None
+    assert closed["drop"]["series"] == NODE
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
     assert answer["series"] == NODE
-    assert answer["points"] == [[1_000, 0.95], [2_000, 0.96]]
+    assert answer["points"] == [(1_000, 0.95), (2_000, 0.96)]
 
 
 SECOND = {**NODE, "instance": "y:9100"}
 
 
-def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[list[Any]]:
+def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[tuple[int, float]]:
     """`warm` opened by a config with NODE firing; SECOND, of the same group,
     defined after the opening, fires (no transition: the group fires
     already); NODE returns to OK; SECOND is dropped, which closes the alert
@@ -794,7 +816,7 @@ def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[list[Any]]:
         store.append(NODE, 3_000, 0.1)
         store.append(SECOND, 4_000, 0.8)
         store.drop_series({"instance": "y:9100"}, "decommissioned")
-    return [[2_000, 0.9], [4_000, 0.8]]
+    return [(2_000, 0.9), (4_000, 0.8)]
 
 
 @pytest.mark.parametrize("earlier_life", [False, True])
@@ -804,7 +826,9 @@ def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(
     expected = _joined_then_dropped(data, earlier_life=earlier_life)
     found = _explained(data, None, "warm")
     assert found["opened"]["inputs"] == []
-    assert found["closed"]["drop"]["series"] == SECOND
+    closed = found["closed"]
+    assert closed is not None and closed["drop"] is not None
+    assert closed["drop"]["series"] == SECOND
     assert all(not row["inputs"] for row in found["facts"] if row["kind"] == "transition")
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
