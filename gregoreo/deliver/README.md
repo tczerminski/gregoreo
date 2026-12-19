@@ -108,8 +108,9 @@ Exit codes:
 | 65 | damage in the audit | FAILED |
 | 65 | a journal whose last JSON line is no notification line (`Journal.Refused`), before the first poll; nothing in it changed | never built |
 | 70 | the journal failed while running (a write or a sync) | FAILED |
-| 70 | any other error opening `--data` (EIO), as for `query` | never built | The table:
-[docs/features.md](../../docs/features.md#handing-notifications-on-deliver).
+| 70 | any other error opening `--data` (EIO), as for `query` | never built |
+
+The table: [docs/features.md](../../docs/features.md#handing-notifications-on-deliver).
 
 Its tests run in the gates (AGENTS.md, "Gates"):
 `docker compose --profile dev run --rm gates`. The domain and the use case
