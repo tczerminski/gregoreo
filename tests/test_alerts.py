@@ -22,11 +22,11 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
     Cause,
     Check,
     CheckRemoved,
-    CheckState,
     Duration,
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
@@ -37,7 +37,7 @@ from gregoreo.ingest.application.config import load_config
 from tests.faults import for_each_failure
 from tests.test_snapshots import FullReplay, _fork
 
-OK, FIRING = CheckState.OK, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 API = {"job": "api"}
 ABOVE, BELOW = 95.0, 50.0
 

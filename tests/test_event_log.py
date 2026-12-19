@@ -32,7 +32,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import CheckState
+from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.event_log import (
@@ -81,7 +81,7 @@ def _delivery(**changes) -> Delivery:
         version="v1",
         group=Labels.of({"host": "a"}),
         lsn=100,
-        state=CheckState.FIRING,
+        state=Alert.State.FIRING,
         recipient="alice",
         channel="slack",
         target="#oncall",

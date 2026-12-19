@@ -20,7 +20,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Cause, Check, CheckState, Duration
+from gregoreo.facts.domain.checks import Alert, Cause, Check, Duration, SeriesPhase
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
@@ -51,7 +51,7 @@ LOG = bytes(16)
 # The first catalog generation (docs/adr/0030): what every log here keeps
 # unless a test says it compacted.
 CATALOG = catalog_name(0)
-OK, FIRING = CheckState.OK, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 # A note that leaves room for one series per record: a drop of n series is
 # then n records, each with its own catalog entry (event_log._split_drop).
 _ONE_PER_RECORD = "n" * (MAX_PAYLOAD_SIZE - 1 - 8 - 2 - 4 - 8)
@@ -183,7 +183,7 @@ def test_the_same_labels_after_a_drop_are_a_new_series():
         s.append(host("a"), 2, 99.0)
         assert _hosts(s) == {"a": SeriesId(2)}
         assert list(hot.states()) == [SeriesId(2)]
-        assert hot.state(SeriesId(2)).state is CheckState.PENDING
+        assert hot.state(SeriesId(2)).phase is SeriesPhase.PENDING
         s.append(host("a"), 4, 99.0)
     assert [(n.to_state, n.cause, n.series_id) for n in notifier.sent] == [
         (FIRING, Cause.SAMPLE, SeriesId(1)),

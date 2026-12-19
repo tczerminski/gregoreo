@@ -14,7 +14,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import Labels, SeriesDefined
-from gregoreo.facts.domain.checks import Check, CheckState
+from gregoreo.facts.domain.checks import Alert, Check
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import segment_name
@@ -124,7 +124,7 @@ def test_one_request_is_one_batch_and_checks_run_before_the_response(server):
     status, _ = _post(url, 'temp{job="api",host="a"} 0.5 1000\ntemp{job="api",host="b"} 0.95 1000')
     assert status == 204
     assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.decisions] == [
-        (CheckState.FIRING, "b")
+        (Alert.State.FIRING, "b")
     ]
 
 
@@ -239,7 +239,7 @@ def test_remote_write_is_written_and_answered_204(server, content_type):
     assert _rw(url, body, content_type=content_type) == (204, "")
     # Checks ran before the answer, as for the text endpoint (ADR 0015).
     assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.decisions] == [
-        (CheckState.FIRING, "b")
+        (Alert.State.FIRING, "b")
     ]
     assert _stored(store, {"__name__": "temp"}) == [
         ({"__name__": "temp", "job": "api", "host": "a"}, 1000, 0.5),
@@ -615,7 +615,7 @@ def test_vmagent_zstd_is_written_and_answered_204(server):
     )
     assert _rw(url, _zstd(body), encoding="zstd") == (204, "")
     assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.decisions] == [
-        (CheckState.FIRING, "b")
+        (Alert.State.FIRING, "b")
     ]
     assert _stored(store, {"__name__": "temp"}) == [
         ({"__name__": "temp", "job": "api", "host": "a"}, 1000, 0.5),

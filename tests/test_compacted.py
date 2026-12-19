@@ -33,10 +33,10 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     Cause,
     Check,
-    CheckState,
     SeriesPhase,
     SeriesPhaseChanged,
 )
@@ -191,7 +191,7 @@ _FACTS = st.one_of(
             lsn, (Delivery("a", "1", Labels.of({}), lsn, state, "r", "c", "t", "ref", 5),)
         ),
         st.integers(0, 99),
-        st.sampled_from([CheckState.OK, CheckState.FIRING]),
+        st.sampled_from([Alert.State.OK, Alert.State.FIRING]),
     ),
     st.builds(
         lambda ids: SeriesDropped(tuple(SeriesId(i) for i in sorted(ids)), DropReason.TTL, "", 7),
@@ -1125,7 +1125,7 @@ def _fired(series: int, check: str = "cpu_high", version: str = _V1) -> SeriesPh
 
 def _alert_fired(series: int, check: str = "cpu_high", version: str = _V1) -> AlertChanged:
     return AlertChanged(
-        check, version, Labels.of({"dc": "x"}), SeriesId(series), CheckState.OK, CheckState.FIRING
+        check, version, Labels.of({"dc": "x"}), SeriesId(series), Alert.State.OK, Alert.State.FIRING
     )
 
 
@@ -1335,8 +1335,8 @@ _SAMPLE_MOVES = [
 ]
 _OPENS = {PhaseEdge.PENDING_ENTERED, PhaseEdge.RESOLVING_ENTERED, PhaseEdge.WINDOW_RESTARTED}
 _CROSSES = {
-    PhaseEdge.FIRED: (CheckState.OK, CheckState.FIRING),
-    PhaseEdge.RESOLVED: (CheckState.FIRING, CheckState.OK),
+    PhaseEdge.FIRED: (Alert.State.OK, Alert.State.FIRING),
+    PhaseEdge.RESOLVED: (Alert.State.FIRING, Alert.State.OK),
 }
 _GROUP = st.dictionaries(
     st.sampled_from(["dc", "host"]), st.text(min_size=1, max_size=3), max_size=2

@@ -33,7 +33,7 @@ from gregoreo.facts.domain.audit import (
     SegmentCompactedEntry,
     TTLDropEntry,
 )
-from gregoreo.facts.domain.checks.base import Cause, CheckState
+from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.query.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
@@ -505,21 +505,21 @@ def test_deliveries_differing_in_any_part_of_their_identity_are_kept():
     base = delivery(7)
     others = (
         delivery(7, recipient="bob"),
-        Delivery("cpu", "v1", WEB, 7, CheckState.FIRING, "alice", "pager", "#ops", "", 1),
-        Delivery("cpu", "v1", WEB, 7, CheckState.FIRING, "alice", "slack", "#sre", "", 1),
+        Delivery("cpu", "v1", WEB, 7, Alert.State.FIRING, "alice", "pager", "#ops", "", 1),
+        Delivery("cpu", "v1", WEB, 7, Alert.State.FIRING, "alice", "slack", "#sre", "", 1),
     )
     view = fold(config(3, "cpu@v1"), firing(7), delivered(8, base, *others))
     assert len(view.episodes("cpu")[0].deliveries) == 4
 
 
 def test_a_delivery_of_the_closing_transition_lands_on_its_episode():
-    closing = delivery(12, state=CheckState.OK)
+    closing = delivery(12, state=Alert.State.OK)
     view = fold(config(3, "cpu@v1"), firing(7), resolved(12), delivered(13, closing))
     assert view.episodes("cpu")[0].deliveries == (delivered(13, closing, up_to=12),)
 
 
 def test_a_removal_delivery_lands_on_every_episode_it_closed():
-    closing = delivery(12, group=None, state=CheckState.OK)
+    closing = delivery(12, group=None, state=Alert.State.OK)
     view = fold(
         config(3, "cpu@v1"),
         firing(7),
@@ -535,7 +535,7 @@ def test_a_removal_delivery_lands_on_every_episode_it_closed():
 
 
 def test_a_removal_delivery_lands_on_the_episode_a_version_change_continued():
-    closing = delivery(12, group=None, state=CheckState.OK)
+    closing = delivery(12, group=None, state=Alert.State.OK)
     view = fold(
         config(3, "cpu@v1"),
         firing(7),
@@ -550,7 +550,7 @@ def test_a_removal_delivery_lands_on_the_episode_a_version_change_continued():
 def test_a_delivery_with_no_transition_shows_on_the_check():
     # A subscribed check's decisions are not audited; its deliveries are.
     orphan = delivery(7, check="probe")
-    removal = delivery(9, group=None, state=CheckState.OK)  # nothing was open
+    removal = delivery(9, group=None, state=Alert.State.OK)  # nothing was open
     view = fold(config(3, "cpu@v1"), config(9), removed(9), delivered(10, orphan, removal))
     assert view.check_facts("probe") == (delivered(10, orphan, up_to=9),)
     assert view.check_facts("cpu")[-1] == delivered(10, removal, up_to=9)
@@ -784,7 +784,7 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place():
     view.apply(config(12, "cpu@v2"), 60)
     view.apply(removed(12), 60)
     view.apply(firing(12, version="v2", cause=Cause.CONFIG), 60)
-    view.apply(delivered(13, delivery(12, group=None, state=CheckState.OK)), 64)
+    view.apply(delivered(13, delivery(12, group=None, state=Alert.State.OK)), 64)
     (episode,) = view.episodes("cpu")
     assert episode.facts == (
         firing(7),

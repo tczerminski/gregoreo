@@ -25,10 +25,10 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import CheckQuarantinedEntry
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
     Check,
     CheckRemoved,
-    CheckState,
     SeriesPhase,
     SeriesPhaseChanged,
 )
@@ -46,7 +46,7 @@ from gregoreo.ingest.application.config import Retention
 from tests.faults import for_each_failure
 from tests.stores import memory_events, open_disk_store
 
-OK, FIRING = CheckState.OK, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
 POISON = 666.0
 

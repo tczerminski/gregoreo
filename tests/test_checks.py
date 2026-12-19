@@ -14,10 +14,10 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
     Cause,
     Check,
-    CheckState,
     Duration,
     Samples,
     SeriesCheck,
@@ -25,7 +25,10 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 
-OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
+PENDING = SeriesPhase.PENDING  # a series' phase: an alert is never pending
+type Watched = Alert.State | SeriesPhase
+"""A series as these tests watch it (`outward`)."""
 CPU = {"__name__": "cpu"}
 
 
@@ -56,9 +59,17 @@ class Move:
     """
 
     series_id: SeriesId
-    from_state: CheckState
-    to_state: CheckState
+    from_state: Watched
+    to_state: Watched
     lsn: int
+
+
+def outward(state) -> Watched:
+    """A series as these tests watch it: PENDING while it waits out its
+    debounce, else whether it fires (a RESOLVING series still does)."""
+    if state.phase is SeriesPhase.PENDING:
+        return PENDING
+    return FIRING if state.firing else OK
 
 
 def feed(check, *entries: Recorded) -> list[Move]:
@@ -68,13 +79,13 @@ def feed(check, *entries: Recorded) -> list[Move]:
         before = check.state(series_id)
         check.apply(entry)
         after = check.state(series_id)
-        if before is not None and after.state is not before.state:
-            out.append(Move(series_id, before.state, after.state, entry.lsn))
+        if before is not None and outward(after) != outward(before):
+            out.append(Move(series_id, outward(before), outward(after), entry.lsn))
     check.drain()
     return out
 
 
-def moves(transitions: list[Move]) -> list[tuple[CheckState, CheckState]]:
+def moves(transitions: list[Move]) -> list[tuple[Watched, Watched]]:
     return [(t.from_state, t.to_state) for t in transitions]
 
 
@@ -195,7 +206,7 @@ def test_threshold_gap_never_changes_state_by_itself():
         (OK, FIRING)
     ]
     assert feed(check, log.sample(1, 1_000, 1.0)) == []  # FIRING stays FIRING
-    assert check.state(SeriesId(1)).state is FIRING
+    assert check.state(SeriesId(1)).firing
 
 
 def test_threshold_gap_is_per_series():
@@ -274,8 +285,8 @@ def test_threshold_automaton_edge(
 
 
 def test_threshold_resolving_is_still_firing_from_outside():
-    assert SeriesState(SeriesPhase.RESOLVING).state is FIRING
-    assert {SeriesState(p).state for p in SeriesPhase} == {OK, PENDING, FIRING}
+    assert SeriesState(SeriesPhase.RESOLVING).firing
+    assert {outward(SeriesState(p)) for p in SeriesPhase} == {OK, PENDING, FIRING}
 
 
 # --- What every check gets from SeriesCheck ---------------------------------
@@ -342,7 +353,11 @@ def test_check_state_is_plain_data():
 def test_new_check_type_needs_only_its_own_rule():
     @dataclasses.dataclass(frozen=True, slots=True)
     class FlagState:
-        state: CheckState = OK
+        phase: SeriesPhase = SeriesPhase.OK
+
+        @property
+        def firing(self) -> bool:
+            return self.phase is SeriesPhase.FIRING
 
     class FlagCheck(SeriesCheck[FlagState]):
         """Fires while the value is exactly 1."""
@@ -355,14 +370,14 @@ def test_new_check_type_needs_only_its_own_rule():
 
         @staticmethod
         def encode_state(state: FlagState) -> bytes:
-            return bytes([state.state is FIRING])
+            return bytes([state.firing])
 
         @staticmethod
         def decode_state(data: bytes) -> FlagState:
-            return FlagState(FIRING if data == b"\x01" else OK)
+            return FlagState(SeriesPhase.FIRING if data == b"\x01" else SeriesPhase.OK)
 
         def evaluate(self, current: FlagState, sample: Sample) -> FlagState:
-            return FlagState(FIRING if sample.value == 1.0 else OK)
+            return FlagState(SeriesPhase.FIRING if sample.value == 1.0 else SeriesPhase.OK)
 
     log = Log()
     check = FlagCheck("flag", CPU)
@@ -622,12 +637,12 @@ def _one_series(check) -> Log:
     return log
 
 
-def _phases(check, log: Log, *samples: tuple[int, float]) -> list[CheckState]:
+def _phases(check, log: Log, *samples: tuple[int, float]) -> list[Watched]:
     """The public state of series 1 after each (timestamp, value)."""
     out = []
     for ts, value in samples:
         feed(check, log.sample(1, ts, value))
-        out.append(check.state(SeriesId(1)).state)
+        out.append(outward(check.state(SeriesId(1))))
     return out
 
 
@@ -682,7 +697,7 @@ def test_count_is_per_series():
     for ts in (1, 2, 3):
         for series in (1, 2):
             feed(check, log.sample(series, ts, ABOVE))
-            seen.append((ts, series, check.state(SeriesId(series)).state))
+            seen.append((ts, series, outward(check.state(SeriesId(series)))))
     assert seen == [
         (1, 1, PENDING),
         (1, 2, PENDING),

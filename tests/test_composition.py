@@ -8,7 +8,7 @@ One write path: the same root over a `DiskMedium` (what `ingest` runs) and a
 import pytest
 
 from gregoreo.facts.domain import ConfigApplied, Delivered, DeliveryFailing, SampleAppended, TooOld
-from gregoreo.facts.domain.checks import AlertTransition, Check, CheckState
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
@@ -114,7 +114,7 @@ def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_pat
         store.append(CPU, 1, 0.95)  # fires
         [owed] = store.pending
         assert isinstance(owed, AlertTransition)
-        assert owed.to_state is CheckState.FIRING
+        assert owed.to_state is Alert.State.FIRING
         view = store.status_view()
         assert [(p.kind, p.cause) for p in view.problems] == [("delivery_failing", None)]
         assert view.problems[0].error.type == "NotifierUnavailable"

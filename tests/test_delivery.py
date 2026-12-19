@@ -12,7 +12,7 @@ from gregoreo.facts.domain import (
     Receipt,
     SampleAppended,
 )
-from gregoreo.facts.domain.checks import AlertTransition, Check, CheckRemoved, CheckState
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, CheckRemoved
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
@@ -22,7 +22,7 @@ from tests.stores import disk_events, memory_events, open_disk_store
 from tests.test_drop_series import _store as _tenant_store
 from tests.test_retention import Clock
 
-FIRING = CheckState.FIRING
+FIRING = Alert.State.FIRING
 CPU = {"__name__": "cpu"}
 ONCALL = Receipt("alice", "slack", "#oncall")
 

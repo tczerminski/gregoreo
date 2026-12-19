@@ -13,7 +13,7 @@ from gregoreo.facts.domain import (
     SampleConflict,
     SeriesDefined,
 )
-from gregoreo.facts.domain.checks import Check, CheckState, Duration, Samples
+from gregoreo.facts.domain.checks import Alert, Check, Duration, Samples, SeriesPhase
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
@@ -23,7 +23,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from tests import test_snapshots as snap
 from tests.stores import disk_events, fd_path, log_bytes, memory_events, open_disk_store
 
-FIRING = CheckState.FIRING
+FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
 CPU_B = {"__name__": "cpu", "host": "b"}
 
@@ -211,7 +211,7 @@ def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path):
             store.append_batch([d for d in data if d[1] == ts])
     for single, batch in zip(one_by_one, batched, strict=True):
         assert single.states() == batch.states()
-    assert batched[0].states()[1].state is not FIRING  # resolved again at t=4
+    assert not batched[0].states()[1].firing  # resolved again at t=4
 
 
 def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
@@ -351,7 +351,7 @@ def test_same_timestamp_other_value_is_a_conflict():
         assert name in str(e0)
     assert _written(medium) == before
     assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1)]
-    assert check.states()[1].state is CheckState.OK and transitions == []
+    assert check.states()[1].phase is SeriesPhase.OK and transitions == []
 
 
 def test_a_conflict_inside_one_batch_leaves_no_trace():
@@ -423,7 +423,7 @@ def test_checks_do_not_see_duplicates():
     for _ in range(2):  # two resends: accepted as duplicates, not refused
         result = store.append_batch(scrape)
         assert result.rejected == () and result.duplicates == (0,)
-    assert timed.states()[1].state is CheckState.PENDING
+    assert timed.states()[1].phase is SeriesPhase.PENDING
     # Three samples above the threshold would fire; the check saw one.
-    assert counted.states()[1].state is CheckState.PENDING
+    assert counted.states()[1].phase is SeriesPhase.PENDING
     assert counted.states()[1].count == 1

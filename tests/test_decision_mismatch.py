@@ -37,9 +37,9 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import CheckQuarantinedEntry, PhaseEntry, TransitionEntry
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     Check,
-    CheckState,
     Samples,
     SeriesPhase,
     SeriesPhaseChanged,
@@ -60,7 +60,7 @@ from tests.test_routing import IdentityCounting
 
 CPU = {"__name__": "cpu"}
 OK, PENDING, FIRING = SeriesPhase.OK, SeriesPhase.PENDING, SeriesPhase.FIRING
-ALERT_OK, ALERT_FIRING = CheckState.OK, CheckState.FIRING
+ALERT_OK, ALERT_FIRING = Alert.State.OK, Alert.State.FIRING
 AT = 1_000  # the stores' wall clock: a CheckQuarantined's `at`
 
 

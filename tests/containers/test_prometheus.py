@@ -8,7 +8,7 @@ counter, one more per scrape, is the oracle that needs no sender API.
 
 import pytest
 
-from gregoreo.facts.domain.checks import CheckState
+from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.delivery import Delivered
 from tests.containers.conftest import (
     JOB,
@@ -172,9 +172,9 @@ def test_a_check_fires_from_prometheus_samples(gregoreo_server, metrics_target, 
         return [n.to_state for n in gregoreo.notifier.sent if n.check == "hot"]
 
     metrics_target.gauge = 5.0
-    eventually(lambda: states() == [CheckState.FIRING], what="FIRING delivered")
+    eventually(lambda: states() == [Alert.State.FIRING], what="FIRING delivered")
     metrics_target.gauge = 0.0
-    eventually(lambda: states() == [CheckState.FIRING, CheckState.OK], what="OK delivered")
+    eventually(lambda: states() == [Alert.State.FIRING, Alert.State.OK], what="OK delivered")
 
     contents = gregoreo.read_back()
     assert_acked_are_in_the_wal(gregoreo, contents)
@@ -186,8 +186,8 @@ def test_a_check_fires_from_prometheus_samples(gregoreo_server, metrics_target, 
         {"ConfigApplied": 1, "SeriesPhaseChanged": 2, "AlertChanged": 2, "Delivered": 2},
     )
     [firing, resolved] = [d for e in contents.of(Delivered) for d in e.deliveries]
-    assert (firing.check, firing.state) == ("hot", CheckState.FIRING)
-    assert (resolved.check, resolved.state) == ("hot", CheckState.OK)
+    assert (firing.check, firing.state) == ("hot", Alert.State.FIRING)
+    assert (resolved.check, resolved.state) == ("hot", Alert.State.OK)
     # Each decided by a sample in the WAL, of the gauge, at the value that crossed.
     assert contents.sample_at[firing.lsn][2] == 5.0
     assert contents.sample_at[resolved.lsn][2] == 0.0

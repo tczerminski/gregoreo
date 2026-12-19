@@ -34,9 +34,9 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     Check,
-    CheckState,
     Debounce,
     Duration,
     Samples,
@@ -644,7 +644,7 @@ def _decided_unit(t: int) -> list:
         Window(t, 3),
     )
     alert = AlertChanged(
-        "cpu_high", "0123456789abcdef", Labels(()), series, CheckState.OK, CheckState.FIRING
+        "cpu_high", "0123456789abcdef", Labels(()), series, Alert.State.OK, Alert.State.FIRING
     )
     defined = [SeriesDefined(series, Labels.of({**CPU, "host": "z"}))] if t == 1 else []
     return [*defined, SampleAppended(series, Sample(t, 9.0)), fired, alert]

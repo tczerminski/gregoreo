@@ -21,12 +21,13 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
     Cause,
     Check,
     CheckRemoved,
-    CheckState,
     Notification,
+    SeriesPhase,
 )
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -36,7 +37,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from tests.faults import for_each_failure
 
-OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
 MEM = {"__name__": "mem"}
 ONCALL = Receipt("alice", "slack", "#oncall")
@@ -462,7 +463,8 @@ def test_open_alerts_keep_the_newest_decided_state_per_alert():
 
 
 def test_an_alert_goes_from_ok_to_firing_or_back():
-    for frm, to in ((OK, OK), (FIRING, FIRING), (OK, PENDING), (PENDING, FIRING)):
+    pending = SeriesPhase.PENDING  # a series' phase, never an alert's state
+    for frm, to in ((OK, OK), (FIRING, FIRING), (OK, pending), (pending, FIRING)):
         with pytest.raises(ValueError):
             _decided("a", "1", "x", frm, to, 1)
 

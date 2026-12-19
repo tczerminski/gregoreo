@@ -47,12 +47,12 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     AlertTransition,
     Cause,
     Check,
     CheckRemoved,
-    CheckState,
     Samples,
     SeriesPhase,
     SeriesPhaseChanged,
@@ -93,7 +93,7 @@ from tests.test_event_log import FAILING, QUARANTINED, RESTORED
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
-OK, FIRING = CheckState.OK, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 
 
 def _hot() -> Check:

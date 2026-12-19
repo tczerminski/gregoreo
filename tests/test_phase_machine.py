@@ -53,10 +53,10 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import (
     MAX_SAMPLES,
+    Alert,
     AlertChanged,
     Cause,
     Check,
-    CheckState,
     Debounce,
     Duration,
     Samples,
@@ -241,7 +241,7 @@ class PhaseMachine(RuleBasedStateMachine):
         ]
         firing = {P.FIRING, P.RESOLVING}
         if (was in firing) != (now in firing):
-            states = (CheckState.FIRING, CheckState.OK)
+            states = (Alert.State.FIRING, Alert.State.OK)
             from_state, to_state = states if was in firing else states[::-1]
             out.append(
                 AlertChanged(check.name, check.version, Labels.of({}), series, from_state, to_state)

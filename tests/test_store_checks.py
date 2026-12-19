@@ -5,12 +5,13 @@ import pytest
 
 from gregoreo.facts.domain import HALeaderChanged, Labels, SampleAppended, SeriesId
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
     Cause,
     Check,
-    CheckState,
     Duration,
     Samples,
+    SeriesPhase,
 )
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -20,7 +21,8 @@ from tests.stores import disk_events, open_disk_store
 from tests.test_quarantine import _copy
 from tests.test_tenant_log import _compact
 
-OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
+PENDING = SeriesPhase.PENDING  # a series' phase: an alert is never pending
 CPU = {"__name__": "cpu"}
 
 
@@ -108,7 +110,7 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
         store.subscribe(late)
         assert notifier.sent == []
         # Warmed up: the last sample (0.95 at t=50) left both hosts pending.
-        assert {s.state for s in late.states().values()} == {PENDING}
+        assert {s.phase for s in late.states().values()} == {PENDING}
 
         store.append({"__name__": "cpu", "host": "a"}, timestamp=80, value=0.95)
 
@@ -166,7 +168,7 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
         (OK, FIRING, 130),
         (FIRING, OK, 270),
     ]
-    assert live[0].state(SeriesId(1)).state is PENDING  # at 300, kept across the restart
+    assert live[0].state(SeriesId(1)).phase is PENDING  # at 300, kept across the restart
 
     rebuilt, restart_notifier = checks(), RecordingNotifier()
     with open_disk_store(path, projections=rebuilt, notifier=restart_notifier):
@@ -280,7 +282,7 @@ def test_subscribe_warms_up_from_hot_tail():
     # Tracked although defined in segment 0, long before the hot tail; and
     # above 0.9 only since the hot tail's first sample, not since t=100.
     [state] = late.states().values()
-    assert (state.state, state.since) == (PENDING, hot_samples[0][1])
+    assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
 
 
 def test_recovery_warms_up_new_check_from_hot_tail():
@@ -294,7 +296,7 @@ def test_recovery_warms_up_new_check_from_hot_tail():
         pass
     assert late.seen == [lsn for lsn, _ in hot_samples]
     [state] = late.states().values()
-    assert (state.state, state.since) == (PENDING, hot_samples[0][1])
+    assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
     assert notifier.sent == []  # PENDING announces nothing (docs/adr/0028)
 
 
@@ -318,7 +320,7 @@ def test_recovery_restores_a_check_with_a_snapshot_section_unchanged():
         snapshot = store._log.segments()[-1].start
     assert restarted.states() == live.states()
     [state] = restarted.states().values()
-    assert state.state is FIRING  # what a hot-tail warm-up could not say
+    assert state.firing  # what a hot-tail warm-up could not say
     # It replayed only what follows the newest snapshot: nothing here.
     assert [lsn for lsn in restarted.seen if lsn < snapshot] == []
     assert again.sent == []
@@ -383,7 +385,7 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh():
     assert _segments(m)[-1].start == newest  # no roll: X's old section is still there
     assert back.seen == [lsn for lsn, _ in hot_samples]
     [state] = back.states().values()
-    assert (state.state, state.since) == (PENDING, hot_samples[0][1])
+    assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
     # The old object was FIRING (above 0.9 since t=100); the new one tells
     # receivers nothing.
     assert [n for n in notifier.sent if n.check == back.name] == []

@@ -71,7 +71,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Check, CheckState, SeriesPhase
+from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase
 from gregoreo.facts.domain.checks.debounce import Debounce
 from gregoreo.ingest.application.config import _parse_debounce, _parse_duration
 
@@ -342,7 +342,7 @@ def run(m: Marble) -> Marble:
             _NOTHING
             if sent is None
             else _NOTIFY_FIRING
-            if sent.to_state is CheckState.FIRING
+            if sent.to_state is Alert.State.FIRING
             else _NOTIFY_RESOLVED
         )
     computed = {"count": tuple(counts), "phase": tuple(phases), "notify": tuple(notes)}

@@ -6,7 +6,7 @@ The axes and their values, read from the domain, never from the pages'
 tables:
 
 - series phase: `SeriesPhase`'s values (ok, pending, firing, resolving);
-- alert and episode: an alert is `CheckState` ok or firing (ADR 0028: never
+- alert and episode: an alert is `Alert.State` ok or firing (ADR 0028: never
   pending); an open episode shows its alert's state, a closed one `closed`
   and its cause;
 - check: the `ShardView` sections (live, quarantined, dead) and a removed
@@ -47,7 +47,7 @@ from typing import get_args
 import pytest
 
 from gregoreo.facts.domain.checks import SeriesPhase
-from gregoreo.facts.domain.checks.base import Cause, CheckState
+from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import respond
 from gregoreo.query.adapters.http.static_files import DIRECTORY
@@ -66,7 +66,7 @@ CSS = DIRECTORY / "shard.css"
 C = {"__name__": "temp", "host": "c"}
 
 PHASES = frozenset(p.value for p in SeriesPhase)
-ALERT_STATES = frozenset(s.value for s in CheckState) - {"pending"}
+ALERT_STATES = frozenset(s.value for s in Alert.State)
 """ADR 0028: an alert is ok or firing, never pending."""
 EPISODE_CLOSED = "closed"
 CHECK_AXIS = frozenset(get_args(Section.__value__)) | {"removed"}

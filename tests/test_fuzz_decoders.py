@@ -65,12 +65,12 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     AlertTransition,
     Cause,
     Check,
     CheckRemoved,
-    CheckState,
     Duration,
     MalformedState,
     Samples,
@@ -489,7 +489,7 @@ def test_a_damaged_closed_segment_builds_or_is_corruption(tmp_path_factory, data
     assert rebuilt == segment[: len(rebuilt)] and len(rebuilt) < len(segment)
 
 
-_OK, _FIRING = CheckState.OK, CheckState.FIRING
+_OK, _FIRING = Alert.State.OK, Alert.State.FIRING
 _WORD = st.text(max_size=4)
 _INT64 = st.integers(-(2**63), 2**63 - 1)
 # Label names from a small alphabet: Labels.of sorts them, so a group is
@@ -1369,7 +1369,7 @@ def test_any_check_snapshot_restores_exactly_or_is_refused(data):
 
 
 _TEXT = st.text(max_size=6)
-_ALERT_STATES = st.sampled_from([CheckState.OK, CheckState.FIRING])
+_ALERT_STATES = st.sampled_from([Alert.State.OK, Alert.State.FIRING])
 _LABELS = st.dictionaries(_TEXT, _TEXT, max_size=3).map(Labels.of)
 _IDENTITIES = st.lists(_TEXT, max_size=4, unique=True).map(sorted)
 
@@ -1380,7 +1380,7 @@ _ALERTS = _ALERT_STATES.flatmap(
             _TEXT,
             _TEXT,
             _LABELS,
-            st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+            st.just(Alert.State.FIRING if to is Alert.State.OK else Alert.State.OK),
             st.just(to),
             _I64,
             _U64,
@@ -1394,7 +1394,7 @@ _ALERTS = _ALERT_STATES.flatmap(
             _TEXT,
             _TEXT,
             _LABELS,
-            st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+            st.just(Alert.State.FIRING if to is Alert.State.OK else Alert.State.OK),
             st.just(to),
             _I64,
             _U64,
@@ -1408,8 +1408,8 @@ _ALERTS = _ALERT_STATES.flatmap(
             _TEXT,
             _TEXT,
             _LABELS,
-            st.just(CheckState.FIRING),
-            st.just(CheckState.OK),
+            st.just(Alert.State.FIRING),
+            st.just(Alert.State.OK),
             _I64,
             _U64,
             _U64.map(SeriesId),
@@ -1803,8 +1803,8 @@ _AUDIT_ENTRIES = st.one_of(
         _TEXT,
         _TEXT,
         _LABELS,
-        st.just(CheckState.OK),
-        st.just(CheckState.FIRING),
+        st.just(Alert.State.OK),
+        st.just(Alert.State.FIRING),
         _U64,
         st.just(Cause.SAMPLE),
         st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
@@ -1816,7 +1816,11 @@ _AUDIT_ENTRIES = st.one_of(
             t[1],
             t[2],
             t[3],
-            *((CheckState.OK, CheckState.FIRING) if t[4] else (CheckState.FIRING, CheckState.OK)),
+            *(
+                (Alert.State.OK, Alert.State.FIRING)
+                if t[4]
+                else (Alert.State.FIRING, Alert.State.OK)
+            ),
             t[5],
             Cause.CONFIG,
             None,
@@ -1829,8 +1833,8 @@ _AUDIT_ENTRIES = st.one_of(
         _TEXT,
         _TEXT,
         _LABELS,
-        st.just(CheckState.FIRING),
-        st.just(CheckState.OK),
+        st.just(Alert.State.FIRING),
+        st.just(Alert.State.OK),
         _U64,
         st.just(Cause.SERIES_DROPPED),
         st.none(),

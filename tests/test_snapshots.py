@@ -31,10 +31,10 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     Cause,
     Check,
     CheckRemoved,
-    CheckState,
     Duration,
     MalformedState,
     Samples,
@@ -274,7 +274,7 @@ def _rolled(log_id: bytes = LOG_A, values=(1.0, 2.0, 3.0)) -> MemoryMedium:
 def _key(n) -> tuple:
     """(check, version, group, LSN, state) of a notification or of a Delivery of one."""
     if isinstance(n, CheckRemoved):
-        return (n.check, n.version, None, n.lsn, CheckState.OK)
+        return (n.check, n.version, None, n.lsn, Alert.State.OK)
     if isinstance(n, Delivery):
         return (n.check, n.version, n.group, n.lsn, n.state)
     return (n.check, n.version, n.group, n.lsn, n.to_state)
@@ -411,7 +411,7 @@ def test_restart_mid_count_window_equals_live():
         assert (state.since, state.count) == (1, 2)
         s.append(CPU, 7, 60.0)
     assert [_plain(n) for n in restarted.sent] == [_plain(n) for n in live.sent]
-    assert [(n.check, n.to_state) for n in live.sent] == [("hot", CheckState.FIRING)]
+    assert [(n.check, n.to_state) for n in live.sent] == [("hot", Alert.State.FIRING)]
 
 
 # --- the frame ---------------------------------------------------------------
@@ -576,9 +576,9 @@ def test_quarantined_check_has_no_section_and_warms_up():
     with _open(m.crash(), checks) as s:
         # It warmed up from the log and met its bug at the same record.
         assert [(q.projection, q.lsn) for q in s.quarantined] == [(checks[0], bad)]
-        assert checks[1].state(SeriesId(1)).state.value == "firing"
+        assert checks[1].state(SeriesId(1)).firing
         s.append(CPU, 3, 10.0)  # the restored check is live again
-        assert checks[1].state(SeriesId(1)).state.value == "ok"
+        assert not checks[1].state(SeriesId(1)).firing
 
 
 class _DecidesNothing:
@@ -1206,7 +1206,7 @@ def test_a_subscribed_check_owes_nothing_across_a_restart():
     subject, replayed = _both(m, lambda: [Check("hot", CPU, 50.0)])
     assert subject == replayed
     # Not applied when it decided: nothing owed; configured now, it announces.
-    assert [(p[0], p[5]) for p in subject[0]] == [("AlertTransition", CheckState.FIRING)]
+    assert [(p[0], p[5]) for p in subject[0]] == [("AlertTransition", Alert.State.FIRING)]
 
 
 def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed():
@@ -1830,9 +1830,9 @@ def test_the_state_machine_splits_alerts_by_host_on_both_paths():
     for notifier in machine.notifiers:
         hot = [n for n in notifier.sent if not isinstance(n, CheckRemoved) and n.check == "hot"]
         assert [(dict(n.group.pairs), n.to_state) for n in hot] == [
-            ({"host": "h0"}, CheckState.FIRING),
-            ({"host": "h0"}, CheckState.OK),
-            ({"host": "h1"}, CheckState.FIRING),
+            ({"host": "h0"}, Alert.State.FIRING),
+            ({"host": "h0"}, Alert.State.OK),
+            ({"host": "h1"}, Alert.State.FIRING),
         ]
     machine.teardown()
 

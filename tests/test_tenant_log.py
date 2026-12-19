@@ -19,7 +19,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Check, CheckState
+from gregoreo.facts.domain.checks import Alert, Check
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -183,7 +183,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round():
 def test_delivered_records_go_to_the_active_segment():
     m = MemoryMedium()
     log = _recovered(m)
-    delivery = Delivery("hot", "v1", Labels(()), 17, CheckState.FIRING, "ops", "", "", "", 7)
+    delivery = Delivery("hot", "v1", Labels(()), 17, Alert.State.FIRING, "ops", "", "", "", 7)
     end = log.segments()[-1].end  # after the header and the snapshot
     written = log.append(Delivered(17, (delivery,)))
     assert written == [Recorded(end, Delivered(17, (delivery,)))]

@@ -46,10 +46,10 @@ from gregoreo.facts.domain.audit import (
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     Cause,
     Check,
-    CheckState,
     Duration,
     Samples,
     SeriesPhase,
@@ -78,7 +78,7 @@ OK, PENDING, FIRING, RESOLVING = (
     SeriesPhase.FIRING,
     SeriesPhase.RESOLVING,
 )
-ALERT_OK, ALERT_FIRING = CheckState.OK, CheckState.FIRING
+ALERT_OK, ALERT_FIRING = Alert.State.OK, Alert.State.FIRING
 NO_GROUP = Labels(())
 SEGMENT = segment_name(0)
 
@@ -308,7 +308,7 @@ def test_nothing_recorded_for_a_subscribed_check():
         check = _per_host()
         s.subscribe(check)
         s.append(host("a"), 1, 99.0)
-        assert check.state(SeriesId(1)).state is CheckState.FIRING  # it did decide
+        assert check.state(SeriesId(1)).firing  # it did decide
     assert _decisions(m) == []
 
 

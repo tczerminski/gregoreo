@@ -230,8 +230,8 @@ def test_series_cache_ignores_decisions(data):
     # answers, with exactly the samples written.
     from gregoreo.facts.domain import Sample, SampleAppended, SeriesDefined, SeriesId
     from gregoreo.facts.domain.checks import (
+        Alert,
         AlertChanged,
-        CheckState,
         SeriesPhase,
         SeriesPhaseChanged,
     )
@@ -248,7 +248,9 @@ def test_series_cache_ignores_decisions(data):
             *([SeriesDefined(series, Labels.of(C))] if t == 0 else []),
             SampleAppended(series, Sample(t, t / 10)),
             SeriesPhaseChanged("cpu_high", version, series, *edge),
-            AlertChanged("cpu_high", version, Labels(()), series, CheckState.OK, CheckState.FIRING),
+            AlertChanged(
+                "cpu_high", version, Labels(()), series, Alert.State.OK, Alert.State.FIRING
+            ),
             SeriesPhaseChanged("disk_full", version, series, *edge),
         ]
 

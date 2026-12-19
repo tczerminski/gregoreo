@@ -29,7 +29,7 @@ from gregoreo.facts.domain import (
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.facts.domain.checks import Cause, Check, CheckState
+from gregoreo.facts.domain.checks import Alert, Cause, Check
 from gregoreo.facts.domain.series import Series
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import (
@@ -592,8 +592,8 @@ def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns()
         clock.now = 1200
         s.append(_host("b"), 1200, 1.0)  # the last write: its roll drops a
         assert [(n.to_state, n.cause) for n in notifier.sent] == [
-            (CheckState.FIRING, Cause.SAMPLE),
-            (CheckState.OK, Cause.SERIES_DROPPED),
+            (Alert.State.FIRING, Cause.SAMPLE),
+            (Alert.State.OK, Cause.SERIES_DROPPED),
         ]
         assert s.pending == ()
 
@@ -609,8 +609,8 @@ def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause():
         s.deliver()
         [drop] = _drops_seen(recorder)
     assert [(n.to_state, n.cause) for n in notifier.sent] == [
-        (CheckState.FIRING, Cause.SAMPLE),
-        (CheckState.OK, Cause.SERIES_DROPPED),
+        (Alert.State.FIRING, Cause.SAMPLE),
+        (Alert.State.OK, Cause.SERIES_DROPPED),
     ]
     closed = notifier.sent[1]
     assert (closed.value, closed.timestamp, closed.series_id) == (None, drop.at, SeriesId(1))
@@ -722,15 +722,15 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing():
         ]
         drops = [r for r in records if isinstance(r.event, SeriesDropped)]
         assert {(state, cause) for state, cause, _ in owed} <= {
-            (CheckState.FIRING, Cause.SAMPLE),
-            (CheckState.OK, Cause.SERIES_DROPPED),
+            (Alert.State.FIRING, Cause.SAMPLE),
+            (Alert.State.OK, Cause.SERIES_DROPPED),
         }
         for lsn in fired:
-            assert lsn <= delivered or (CheckState.FIRING, Cause.SAMPLE, lsn) in owed
+            assert lsn <= delivered or (Alert.State.FIRING, Cause.SAMPLE, lsn) in owed
         for drop in drops:
             assert drop.event.reason is DropReason.TTL and drop.event.series_ids == (SeriesId(1),)
             assert Labels.of(_host("a")) not in alive
-            assert drop.lsn <= delivered or (CheckState.OK, Cause.SERIES_DROPPED, drop.lsn) in owed
+            assert drop.lsn <= delivered or (Alert.State.OK, Cause.SERIES_DROPPED, drop.lsn) in owed
         if not drops and fired:
             assert Labels.of(_host("a")) in alive
 
@@ -764,7 +764,7 @@ def test_an_alert_resolves_after_its_series_history_is_gone():
     notifier = snap.Notifier()
     with _store(m.crash(), clock, Retention(ttl_ms=100), hot(), notifier) as s:
         s.append(CPU, 2002, 1.0)
-    assert [(n.check, n.to_state) for n in notifier.sent] == [("hot", CheckState.OK)]
+    assert [(n.check, n.to_state) for n in notifier.sent] == [("hot", Alert.State.OK)]
 
 
 def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone():
@@ -775,8 +775,8 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone():
     # Never left open either way.
     sub = lambda: Check("sub", CPU, 50.0)  # noqa: E731
     for configured, expected in (
-        ([sub()], [("AlertTransition", CheckState.OK)]),
-        ([], [("CheckRemoved", CheckState.OK)]),
+        ([sub()], [("AlertTransition", Alert.State.OK)]),
+        ([], [("CheckRemoved", Alert.State.OK)]),
     ):
         m = MemoryMedium()
         clock = Clock(1000)
@@ -791,7 +791,7 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone():
         notifier = snap.Notifier()
         with _store(m.crash(), clock, Retention(ttl_ms=100), configured, notifier) as s:
             s.append(CPU, 2000, 1.0)
-        states = [(type(n).__name__, getattr(n, "to_state", CheckState.OK)) for n in notifier.sent]
+        states = [(type(n).__name__, getattr(n, "to_state", Alert.State.OK)) for n in notifier.sent]
         assert states == expected
 
 
@@ -1364,8 +1364,8 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():
             pass
         with _store(m.crash(), clock, retention, [fresh], snap._down()):
             pass
-        states.append([[x.state for x in c.states().values()] for c in (restored, fresh)])
-    assert states == [[[CheckState.FIRING], [CheckState.OK]]] * 2
+        states.append([[x.firing for x in c.states().values()] for c in (restored, fresh)])
+    assert states == [[[True], [False]]] * 2
 
 
 def test_the_composition_root_passes_retention_on():

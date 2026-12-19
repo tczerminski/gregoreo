@@ -24,7 +24,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
 )
 from gregoreo.facts.domain.audit import HAConfigEntry, HALeaderEntry
-from gregoreo.facts.domain.checks import Check, CheckState, Samples
+from gregoreo.facts.domain.checks import Alert, Check, Samples
 from gregoreo.facts.domain.ha import HAConfig, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_record
@@ -96,7 +96,7 @@ def test_ha_pair_gives_one_series_and_one_stream():
         assert [r.lsns[0] is None for r in results] == [r == "b" for _, r in scrapes]
         assert list(s._registry.labels().values()) == [_stored("prod-eu", instance="web-1")]
         [fired] = notifier.sent
-        assert (fired.to_state, fired.timestamp) == (CheckState.FIRING, 30_000)
+        assert (fired.to_state, fired.timestamp) == (Alert.State.FIRING, 30_000)
         assert _logged(s, HALeaderChanged) == [HALeaderChanged("prod-eu", None, "a", 0)]
 
 

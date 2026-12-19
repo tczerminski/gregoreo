@@ -22,11 +22,11 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertTransition,
     Cause,
     Check,
     CheckRemoved,
-    CheckState,
     Duration,
     Samples,
     SeriesPhase,
@@ -44,7 +44,7 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 
-OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 
 
 class AnyLabels(dict):

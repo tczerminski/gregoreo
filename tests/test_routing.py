@@ -10,16 +10,16 @@ from gregoreo.facts.domain import (
     SeriesDefined,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     Check,
-    CheckState,
     SeriesPhase,
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.checks.phases import Window
 from tests.stores import disk_events, open_disk_store
 
-FIRING = CheckState.FIRING
+FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
 CPU_B = {"__name__": "cpu", "host": "b"}
 MEM = {"__name__": "mem", "host": "a"}
@@ -115,7 +115,7 @@ def test_routes_are_rebuilt_on_restart(path):
         store.append(CPU_A, timestamp=1, value=1.0)
         store.append(MEM, timestamp=1, value=1.0)
     assert check.samples == 2  # one replayed, one live; never mem
-    assert check.state(1).state is FIRING
+    assert check.state(1).firing
 
 
 def test_a_subscribed_check_is_routed_for_old_and_new_series(path):
@@ -129,7 +129,7 @@ def test_a_subscribed_check_is_routed_for_old_and_new_series(path):
         store.append(CPU_B, timestamp=1, value=1.0)  # a series defined after subscribing
         store.append(MEM, timestamp=1, value=1.0)
     assert check.samples == 3
-    assert {sid for sid, s in check.states().items() if s.state is FIRING} == {1, 3}
+    assert {sid for sid, s in check.states().items() if s.firing} == {1, 3}
 
 
 class BrokenSelects(Counting):
@@ -373,9 +373,9 @@ def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(tmp_
     ok, firing = SeriesPhase.OK, SeriesPhase.FIRING
     assert recorded == [
         (0, SeriesPhaseChanged("cpu_a", version, a, ok, firing, Window(0, 1))),
-        (0, AlertChanged("cpu_a", version, group, a, CheckState.OK, FIRING)),
+        (0, AlertChanged("cpu_a", version, group, a, Alert.State.OK, FIRING)),
         (2, SeriesPhaseChanged("cpu_a", version, a, firing, ok, Window(2, 1))),
-        (2, AlertChanged("cpu_a", version, group, a, FIRING, CheckState.OK)),
+        (2, AlertChanged("cpu_a", version, group, a, FIRING, Alert.State.OK)),
         (4, SeriesPhaseChanged("cpu_a", version, a, ok, firing, Window(4, 1))),
-        (4, AlertChanged("cpu_a", version, group, a, CheckState.OK, FIRING)),
+        (4, AlertChanged("cpu_a", version, group, a, Alert.State.OK, FIRING)),
     ]

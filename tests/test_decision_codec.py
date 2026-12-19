@@ -29,9 +29,9 @@ from hypothesis.errors import NoSuchExample
 
 from gregoreo.facts.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.facts.domain.checks import (
+    Alert,
     AlertChanged,
     Cause,
-    CheckState,
     SeriesPhase,
     SeriesPhaseChanged,
 )
@@ -129,8 +129,8 @@ def _alert(series=7, check="cpu_high", version=VERSION, group=None, frm=None, to
         version,
         Labels.of({"dc": "x"}) if group is None else group,
         SeriesId(series),
-        CheckState.OK if frm is None else frm,
-        CheckState.FIRING if to is None else to,
+        Alert.State.OK if frm is None else frm,
+        Alert.State.FIRING if to is None else to,
     )
 
 
@@ -195,7 +195,7 @@ def test_an_empty_group_and_an_opened_window_by_hand():
     entered = SeriesPhaseChanged("c", VERSION, SeriesId(9), FIRING, RESOLVING, Window(2000, 1))
     resolved = SeriesPhaseChanged("d", VERSION, SeriesId(9), FIRING, OK, Window(2000, 1))
     closed = AlertChanged(
-        "d", VERSION, Labels.of({}), SeriesId(9), CheckState.FIRING, CheckState.OK
+        "d", VERSION, Labels.of({}), SeriesId(9), Alert.State.FIRING, Alert.State.OK
     )
     # Two checks move the one series, "c" then "d", ascending: "c" waits to
     # resolve, "d" resolves at once and closes its group's alert.
@@ -292,7 +292,7 @@ _D = SeriesDefined(SeriesId(8), Labels.of({"__name__": "cpu"}))
             id="an alert change after a phase change that does not cross FIRING",
         ),
         pytest.param(
-            [_sample(), _fired(), _alert(frm=CheckState.FIRING, to=CheckState.OK)],
+            [_sample(), _fired(), _alert(frm=Alert.State.FIRING, to=Alert.State.OK)],
             id="an alert change crossing FIRING the other way",
         ),
         pytest.param([_sample(), _fired(), _alert(), _alert()], id="two alert changes"),
@@ -368,10 +368,10 @@ LEGAL = [
 ]
 # Which moves an alert change may follow: the group's first in and last out.
 ALERT_AFTER = {
-    (OK, FIRING): (CheckState.OK, CheckState.FIRING),
-    (PENDING, FIRING): (CheckState.OK, CheckState.FIRING),
-    (FIRING, OK): (CheckState.FIRING, CheckState.OK),
-    (RESOLVING, OK): (CheckState.FIRING, CheckState.OK),
+    (OK, FIRING): (Alert.State.OK, Alert.State.FIRING),
+    (PENDING, FIRING): (Alert.State.OK, Alert.State.FIRING),
+    (FIRING, OK): (Alert.State.FIRING, Alert.State.OK),
+    (RESOLVING, OK): (Alert.State.FIRING, Alert.State.OK),
 }
 
 _TEXT = st.text(max_size=4)

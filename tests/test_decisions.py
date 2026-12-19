@@ -29,15 +29,15 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import (
+    Alert,
     Cause,
     Check,
-    CheckState,
     Samples,
     SeriesPhase,
 )
 
 P = SeriesPhase
-OK, FIRING = CheckState.OK, CheckState.FIRING
+OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
 NAN = float("nan")
 
@@ -330,9 +330,9 @@ def test_events_accept_the_windows_of_the_table():
     [
         (OK, OK),
         (FIRING, FIRING),
-        (OK, CheckState.PENDING),
-        (CheckState.PENDING, FIRING),
-        (CheckState.PENDING, OK),
+        (OK, P.PENDING),
+        (P.PENDING, FIRING),
+        (P.PENDING, OK),
     ],
 )
 def test_an_alert_changes_only_between_ok_and_firing(before, after):

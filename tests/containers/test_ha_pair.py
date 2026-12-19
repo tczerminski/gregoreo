@@ -14,7 +14,7 @@ election is known: `p0` leads until it stops.
 import pytest
 
 from gregoreo.facts.domain import HALeaderChanged
-from gregoreo.facts.domain.checks import CheckState
+from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.delivery import Delivered
 from tests.containers.conftest import (
     JOB,
@@ -165,7 +165,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
         return [n.to_state for n in gregoreo.notifier.sent if n.check == "hot"]
 
     metrics_target.gauge = 5.0
-    eventually(lambda: states() == [CheckState.FIRING], what="FIRING delivered")
+    eventually(lambda: states() == [Alert.State.FIRING], what="FIRING delivered")
     leader.stop()
     last = max(_acked_from(gregoreo, "p0"))
     eventually(
@@ -173,7 +173,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
         what="p1 writing past the failover timeout",
     )
     metrics_target.gauge = 0.0
-    eventually(lambda: states() == [CheckState.FIRING, CheckState.OK], what="OK delivered")
+    eventually(lambda: states() == [Alert.State.FIRING, Alert.State.OK], what="OK delivered")
 
     contents = gregoreo.read_back()
     # One series of the gauge (the pair's samples are one stream), and `hot`
@@ -193,7 +193,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     )
     assert _changes(contents) == [(None, "p0"), ("p0", "p1")]
     [firing, resolved] = [d for e in contents.of(Delivered) for d in e.deliveries]
-    assert (firing.state, resolved.state) == (CheckState.FIRING, CheckState.OK)
+    assert (firing.state, resolved.state) == (Alert.State.FIRING, Alert.State.OK)
     # The resolve was decided by p1's sample, after p1 took over.
     [_, takeover] = [r for r in contents.events if isinstance(r.event, HALeaderChanged)]
     assert resolved.lsn > takeover.lsn

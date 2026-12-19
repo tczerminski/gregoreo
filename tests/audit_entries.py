@@ -32,7 +32,7 @@ from gregoreo.facts.domain.audit import (
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.facts.domain.checks.base import Cause, CheckState
+from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.infrastructure.audit_log import AuditScanner
 from gregoreo.query.domain.shard_view import ShardView
@@ -55,7 +55,16 @@ def firing(
 ) -> TransitionEntry:
     sample = DecidingSample(group, 0.97) if cause is Cause.SAMPLE else None
     return TransitionEntry(
-        lsn, check, version, group, CheckState.OK, CheckState.FIRING, lsn * 10, cause, sample, None
+        lsn,
+        check,
+        version,
+        group,
+        Alert.State.OK,
+        Alert.State.FIRING,
+        lsn * 10,
+        cause,
+        sample,
+        None,
     )
 
 
@@ -65,7 +74,16 @@ def resolved(
     sample = DecidingSample(group, 0.12) if cause is Cause.SAMPLE else None
     drop = DropCause(DropReason.OPERATOR, "gone", group) if cause is Cause.SERIES_DROPPED else None
     return TransitionEntry(
-        lsn, check, version, group, CheckState.FIRING, CheckState.OK, lsn * 10, cause, sample, drop
+        lsn,
+        check,
+        version,
+        group,
+        Alert.State.FIRING,
+        Alert.State.OK,
+        lsn * 10,
+        cause,
+        sample,
+        drop,
     )
 
 
@@ -118,7 +136,7 @@ def delivery(
     version: str = "v1",
     group: Labels | None = WEB,
     recipient: str = "alice",
-    state: CheckState = CheckState.FIRING,
+    state: Alert.State = Alert.State.FIRING,
     reference: str = "",
 ) -> Delivery:
     return Delivery(
@@ -193,8 +211,8 @@ def _unphased(entry: AuditEntry, last: AuditEntry | None) -> bool:
 def _phase_of(transition: TransitionEntry) -> PhaseEntry:
     assert transition.sample is not None
     edge = {
-        (CheckState.OK, CheckState.FIRING): (SeriesPhase.OK, SeriesPhase.FIRING),
-        (CheckState.FIRING, CheckState.OK): (SeriesPhase.FIRING, SeriesPhase.OK),
+        (Alert.State.OK, Alert.State.FIRING): (SeriesPhase.OK, SeriesPhase.FIRING),
+        (Alert.State.FIRING, Alert.State.OK): (SeriesPhase.FIRING, SeriesPhase.OK),
     }[(transition.from_state, transition.to_state)]
     return PhaseEntry(
         transition.lsn,
