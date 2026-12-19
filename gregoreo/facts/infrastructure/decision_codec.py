@@ -207,24 +207,25 @@ class CanonicalOrder:
     def place(self, event: object, at: int) -> int | None:
         """Take the entry at payload offset `at`; a decision's BACK, or None
         for any other entry. Raises `refuse` for a decision out of place."""
-
-        def _check_order() -> None:
-            identity, last = f"{event.check}@{event.version}", self._last
-            if isinstance(event, SeriesPhaseChanged):
-                if last is not None and identity <= f"{last.check}@{last.version}":
-                    self._fail("decision identities not ascending")
-            elif not (
-                isinstance(last, SeriesPhaseChanged)
-                and f"{last.check}@{last.version}" == identity
-                and CROSSING.get(last.edge) == (event.from_state, event.to_state)
-            ):
-                self._fail("an alert change not after its phase change crossing FIRING")
-
         match event:
             case SampleAppended(series_id):
                 self._sample, self._last = (at, series_id), None
                 return None
             case SeriesPhaseChanged() | AlertChanged():
+                # Defined here, not above the match: only a decision pays for
+                # the closure, never a sample (one per sample, at sample rate).
+                def _check_order() -> None:
+                    identity, last = f"{event.check}@{event.version}", self._last
+                    if isinstance(event, SeriesPhaseChanged):
+                        if last is not None and identity <= f"{last.check}@{last.version}":
+                            self._fail("decision identities not ascending")
+                    elif not (
+                        isinstance(last, SeriesPhaseChanged)
+                        and f"{last.check}@{last.version}" == identity
+                        and CROSSING.get(last.edge) == (event.from_state, event.to_state)
+                    ):
+                        self._fail("an alert change not after its phase change crossing FIRING")
+
                 if self._sample is None:
                     self._fail("a decision not directly after its sample")
                 sample_at, series_id = self._sample

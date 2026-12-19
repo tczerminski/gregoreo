@@ -429,7 +429,7 @@ root [gotchas](../../../docs/gotchas.md).
   `HEADER_SIZE`) every decision, `BACK` 25 or more, would be refused.
 - **Why:** an item is read through `decode_entry`, the one reader of an
   entry alone, so `skim` and `expand` refuse the same items.
-- **Where:** `compacted._expand`, `compacted._non_sample`.
+- **Where:** `compacted.expand`'s `_expand`, `compacted._non_sample`.
 
 ### A `.col` being written counts toward the disk limit
 

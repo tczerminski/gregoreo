@@ -189,10 +189,9 @@ def episode_strip(
         _, _, version = identity.rpartition("@")
         return f"@{version[:8]}"
 
-    # `y` is passed, not read from the enclosing scope: the strip moves it down
-    # lane by lane after the bands, and a band is drawn at the version lane's.
-    # `of` is the strip's width, which the band's own `width` shadows here.
-    def _version_band(band: Span, y: float, of: int) -> tuple[str, str]:
+    # Reads the strip's `y` when called: the bands are drawn while it is the
+    # version lane's, before the strip moves it down lane by lane.
+    def _version_band(band: Span) -> tuple[str, str]:
         """A version's band, for the stretched plot, and its word (and its chip),
         at the page's size (`episode_strip`). A band whose definition was not
         recorded is hatched, so it is drawn whole at the page's size (svg_parts.py,
@@ -205,9 +204,9 @@ def episode_strip(
             else 0
         )
         x0, x1 = x(band.start), x(band.end)
-        width = max(x1 - x0, 1.0)
+        band_width = max(x1 - x0, 1.0)
         word = _short(identity) if known else f"{_short(identity)} definition not recorded"
-        text = word if label_fits(word, width) else ("@" if known else "?")
+        text = word if label_fits(word, band_width) else ("@" if known else "?")
         fill = NEUTRAL_HUES[index % len(NEUTRAL_HUES)] if known else "url(#hatch-unknown)"
         note = "" if known else " · definition not recorded"
         title = (
@@ -219,17 +218,17 @@ def episode_strip(
         if not known:
             ink = TEXT
             chip = (
-                f'<rect x="{share(x0 + 1, of)}" y="{px(y + 2)}" width="{px(len(text) * 7 + 4)}"'
+                f'<rect x="{share(x0 + 1, width)}" y="{px(y + 2)}" width="{px(len(text) * 7 + 4)}"'
                 f' height="{LANE - 4}" fill="{BACKGROUND}"/>'
             )
-        place = px if known else (lambda value: share(value, of))
+        place = px if known else (lambda value: share(value, width))
         drawn = (
             f'<g class="band"><title>{esc(title)}</title>'
-            f'<rect x="{place(x0)}" y="{px(y)}" width="{place(width)}" height="{LANE}"'
+            f'<rect x="{place(x0)}" y="{px(y)}" width="{place(band_width)}" height="{LANE}"'
             f' fill="{fill}"/></g>'
         )
         said = (
-            f'{chip}<text x="{share(x0 + 3, of)}" y="{px(y + LANE / 2 + 4)}" fill="{ink}">'
+            f'{chip}<text x="{share(x0 + 3, width)}" y="{px(y + LANE / 2 + 4)}" fill="{ink}">'
             f"{esc(text)}</text>"
         )
         return (drawn, said) if known else ("", drawn + said)
@@ -254,7 +253,7 @@ def episode_strip(
     ]
     y = GAP
     for band in version_spans(evidence, facts, end) if versions else ():
-        drawn, said = _version_band(band, y, width)
+        drawn, said = _version_band(band)
         plot.append(drawn)
         parts.append(said)
     for t, row in facts if versions else ():

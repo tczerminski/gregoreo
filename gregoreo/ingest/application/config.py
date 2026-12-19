@@ -74,6 +74,8 @@ class Config:
 def load_config(directory: str | Path) -> Config:
     directory = Path(directory)
 
+    # Read in two phases, the tenant's file, then each check's file; each
+    # closure sits right before the phase that calls it.
     def _read_object(path: Path) -> dict[str, object]:
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
@@ -114,8 +116,8 @@ def load_config(directory: str | Path) -> Config:
     segment_size = _optional_positive_int("segment_size") or DEFAULT_SEGMENT_SIZE
 
     def _build_check(path: Path) -> DecidingProjection:
-        values = _read_object(path)
-        kind = values.get("type")
+        check_values = _read_object(path)
+        kind = check_values.get("type")
         spec = _CHECK_TYPES.get(kind) if isinstance(kind, str) else None
         if kind == "n_of_m":
             # Options: refuse as any unknown type (the list of types alone does not
@@ -131,7 +133,7 @@ def load_config(directory: str | Path) -> Config:
             )
         build, required, optional = spec
         for old, new in _RENAMED_KEYS.items():
-            if old in values:
+            if old in check_values:
                 # The old keys held milliseconds as a bare integer; the new ones
                 # read a bare integer as a count. Said here because a rename by
                 # hand loads without an error (gregoreo/facts/docs/gotchas.md).
@@ -139,11 +141,11 @@ def load_config(directory: str | Path) -> Config:
                     f'{path}: {old!r} was renamed, use {new!r} (a count or e.g. "30s"); '
                     "an integer is now a count of samples, not milliseconds"
                 )
-        _only(values, {"type", "name", "matcher", *required, *optional}, path)
+        _only(check_values, {"type", "name", "matcher", *required, *optional}, path)
         for key in ("name", "matcher", *required):
-            if key not in values:
+            if key not in check_values:
                 raise ValueError(f"{path}: missing {key!r}")
-        name, matcher = values["name"], values["matcher"]
+        name, matcher = check_values["name"], check_values["matcher"]
         if not isinstance(name, str):
             raise ValueError(f"{path}: 'name' must be a string")
         if not isinstance(matcher, dict) or not all(
@@ -152,11 +154,13 @@ def load_config(directory: str | Path) -> Config:
             raise ValueError(f"{path}: 'matcher' must be an object of strings")
         params: dict[str, object] = {}
         for key, ok in {**required, **optional}.items():
-            if key in values:
-                if not ok(values[key]):
+            if key in check_values:
+                if not ok(check_values[key]):
                     raise ValueError(f"{path}: {key!r} has the wrong type")
                 params[key] = (
-                    _PARSERS[key](values[key], key, path) if key in _PARSERS else values[key]
+                    _PARSERS[key](check_values[key], key, path)
+                    if key in _PARSERS
+                    else check_values[key]
                 )
         try:
             return build(name, matcher, **params)

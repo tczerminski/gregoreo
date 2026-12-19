@@ -133,3 +133,47 @@ drifted apart:
   where the old names map to the new ones.
 - A wrong name found later is renamed everywhere in a change of its own,
   never documented as a synonym.
+
+## Amended 2026-12-19: the closure rule is held by a test
+
+Held by reviewers alone, the closure rule leaked: each single-use helper
+looked harmless on its own, and 169 had accumulated. Decided: a test holds
+it, `tests/test_code_style.py`, an AST scan of every `*.py` under
+`gregoreo/`; every helper it found was folded on the same branch, with no
+allow-list.
+
+- **The rule, exactly.** A candidate is a `def` or `async def` named with
+  one leading underscore (not a dunder), directly in a module body or a
+  class body. A reference is any `ast.Name` or `ast.Attribute` with that
+  name, or an import of it, anywhere in `gregoreo/`; recursion is not a
+  caller. A candidate whose every reference lies in the body of one and the
+  same function F of its own module (a function nested in F counts as F),
+  none at module or class level, in a decorator, a default value or an
+  annotation, is folded into F as a closure. A candidate with no reference
+  is dead code and is removed.
+- **Matching is by name, and conservative.** A same-named attribute
+  anywhere counts as a reference, so a collision exempts a helper rather
+  than flagging one wrongly.
+- **Exemptions by rule, never by name:** a decorated candidate; a name
+  defined as a method in more than one class of `gregoreo/` (an override,
+  a base or a Protocol hook); a method a class in `tests/` overrides,
+  directly or through other test classes, found by inheritance with each
+  base matched by its simple name (a seam a test hooks into); a candidate
+  referenced from more than one function, from module or class level, or
+  from another module.
+- **Chains** (a helper whose only caller is another single-use helper)
+  fold into the outermost caller as sibling closures at one level, ordered
+  as the phases the outer reads in, never nested deep; a long outer gets
+  phase comments.
+- **A closure reads the outer scope.** It takes as parameters only what
+  varies per call, not what the outer already holds; `nonlocal` only where
+  the outer truly accumulates; a value the outer rebinds after the
+  closure is defined (a loop variable, a later assignment) is passed, with
+  a comment.
+- **The cost: one function object per call of the outer**, about 55 ns
+  in CPython. Where the outer runs once per sample, that is paid at sample
+  rate: `Deciding.decide`'s two closures, `HABatch.decide`'s `_current`
+  when HA is on, and `CanonicalOrder.place`'s `_check_order`, defined in
+  the decision case only, so a sample pays nothing for it. Under 0.5% of
+  a sample's cost; ADR 0022 makes the Python reference readable first and
+  leaves speed to Rust, which this rule does not bind (ADR 0065).

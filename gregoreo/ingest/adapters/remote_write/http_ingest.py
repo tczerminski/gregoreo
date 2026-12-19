@@ -175,9 +175,9 @@ class TextParser:
             if brace:
                 if not rest.endswith("}"):
                     raise ValueError(f"unterminated labels: {head!r}")
-                body, pos = rest[:-1], 0
-                while pos < len(body):
-                    m = _PAIR.match(body, pos)
+                inside, pos = rest[:-1], 0
+                while pos < len(inside):
+                    m = _PAIR.match(inside, pos)
                     if m is None:
                         raise ValueError(f"bad labels: {head!r}")
                     pairs.append((m.group(1), _unescape(m.group(2))))
@@ -321,8 +321,9 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
     sample is accepted as a duplicate, not refused.
     """
 
-    def _unzstd(limit: int) -> bytes:
-        """One zstd frame -> its content, never more than `limit` bytes of it in memory.
+    def _unzstd() -> bytes:
+        """One zstd frame -> its content, never more than `limit` (MAX_DECOMPRESSED)
+        bytes of it in memory.
 
         The frame header may declare the content size; senders that compress a
         whole block at once (vmagent) do. Why both checks below, and not only one:
@@ -351,6 +352,7 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
         sender produces them, and a body with something after the frame is more
         likely damaged (or an attempt to hide content) than meant.
         """
+        limit = MAX_DECOMPRESSED
         try:
             info = zstd.get_frame_info(body)
         except zstd.ZstdError as e:
@@ -432,7 +434,7 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
         raise Refused(400, "remote write needs Content-Encoding: snappy or zstd")
     encoding = encoding.strip().lower()
     if encoding == "zstd":
-        raw = _unzstd(MAX_DECOMPRESSED)
+        raw = _unzstd()
     elif encoding == "snappy":
         try:
             raw = snappy.decompress(body, MAX_DECOMPRESSED)

@@ -214,6 +214,11 @@ def chart_svg(
     what the server wrote, and computes nothing but where to put it. It is
     focusable (`tabindex`), so the keyboard reaches it.
     """
+    # The phases: these closures, then the scale (the range and its ticks),
+    # then the picture, the plot's shapes and the marks' words in the order
+    # they are placed. The closures read what the scale and the picture set
+    # (`last`, `placed`, `skipped`, the edges); each is called only after it
+    # is set.
 
     def _labels_text(labels: dict) -> str:
         name = labels.get("__name__", "")

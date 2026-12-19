@@ -133,7 +133,7 @@ class RecordType(IntEnum):
     COL_BLOCK = 23
     # The segment's entries and records that are not samples, verbatim: a
     # stream, as one zstd frame cut every COL_RECORD_TARGET bytes, the last
-    # record shorter (compacted._stream_records).
+    # record shorter (`compacted.build`'s `_stream_records`).
     COL_RECORDS = 24
     # How to put the logical records back together from blocks and
     # COL_RECORDS: which entry comes next in each. A stream cut the same way.

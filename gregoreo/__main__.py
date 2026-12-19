@@ -194,11 +194,49 @@ def main(
             raise argparse.ArgumentTypeError(f"{text} is negative")
         return count
 
-    # `config_dir` is passed: this closure's own `config` shadows main's.
-    def _verify(data: Path, config_dir: Path | None) -> str:
+    parser = argparse.ArgumentParser(prog="python -m gregoreo")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("ingest", help="ingest remote write and run the checks")
+    run.add_argument("--config", required=True, help="the tenant's config directory")
+    run.add_argument("--data", required=True, help="the data directory; must exist")
+    run.add_argument("--host", default="127.0.0.1")
+    run.add_argument("--port", type=int, default=8428, help="0 for any free port")
+    check = commands.add_parser("verify", help="read the whole log and check it, read-only")
+    check.add_argument("--data", required=True, help="the data directory")
+    check.add_argument("--config", help="the tenant's config: its checks' sections are checked")
+    why = commands.add_parser("explain", help="explain a check's alerts from the audit, read-only")
+    why.add_argument("check", help="the check's name")
+    why.add_argument(
+        "--group", help='a group: its key, as the listing shows, or labels (host=a or {host="a"})'
+    )
+    why.add_argument("--opened", type=int, help="with --group: the LSN the episode opened at")
+    why.add_argument("--data", required=True, help="the data directory")
+    why.add_argument("--config", help="the tenant's config: definitions of what runs")
+    why.add_argument("--json", action="store_true", help="print the answer as JSON")
+    query = commands.add_parser("query", help="serve the shard explorer's API, read-only")
+    query.add_argument("--data", required=True, help="the data directory")
+    query.add_argument("--config", help="the tenant's config: definitions of what runs")
+    query.add_argument("--host", default="127.0.0.1")
+    query.add_argument("--port", type=int, default=DEFAULT_PORT, help="0 for any free port")
+    query.add_argument(
+        "--cache-bytes",
+        type=_byte_count,
+        default=DEFAULT_CACHE_BYTES,
+        help="decoded cold segments kept in memory, in bytes (default 256 MiB)",
+    )
+    deliver = commands.add_parser("deliver", help="journal the audit's notifications")
+    deliver.add_argument("--data", required=True, help="the data directory, read-only")
+    deliver.add_argument("--journal", required=True, help="the journal file, appended to")
+    args = parser.parse_args(argv)
+    if args.command == "deliver":
+        return compose.run(Path(args.data), Path(args.journal), on_signal)
+
+    # The commands, each a closure over `args`; the dispatch follows them.
+    def _verify() -> str:
         """What `verify` prints: its line, then one per quarantine its replay found;
         or a refusal (65 for a mismatch of the log's bytes)."""
-        config = None if config_dir is None else _config(config_dir)
+        config = None if args.config is None else _config(Path(args.config))
+        data = Path(args.data)
         try:
             medium = DiskMedium(data, base_of, read_only=True)
         except OSError as error:
@@ -322,7 +360,8 @@ def main(
                     f"cannot listen on {args.host}:{args.port}: {_reason(error)}"
                 ) from None
 
-    def _ingest(config_dir: Path, data: Path, host: str, port: int) -> None:
+    def _ingest() -> None:
+        config_dir, data, host, port = Path(args.config), Path(args.data), args.host, args.port
         # Data never lands in the config (ADR 0026: the config is a reviewed
         # repo). Resolved, so a symlink or a "config/../config/data" can't hide
         # it; checked before anything is opened. Options were refusing only an
@@ -386,52 +425,15 @@ def main(
                 # and keeps its traceback.
                 raise _Refused(f"cannot listen on {host}:{port}: {_reason(error)}") from None
 
-    parser = argparse.ArgumentParser(prog="python -m gregoreo")
-    commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("ingest", help="ingest remote write and run the checks")
-    run.add_argument("--config", required=True, help="the tenant's config directory")
-    run.add_argument("--data", required=True, help="the data directory; must exist")
-    run.add_argument("--host", default="127.0.0.1")
-    run.add_argument("--port", type=int, default=8428, help="0 for any free port")
-    check = commands.add_parser("verify", help="read the whole log and check it, read-only")
-    check.add_argument("--data", required=True, help="the data directory")
-    check.add_argument("--config", help="the tenant's config: its checks' sections are checked")
-    why = commands.add_parser("explain", help="explain a check's alerts from the audit, read-only")
-    why.add_argument("check", help="the check's name")
-    why.add_argument(
-        "--group", help='a group: its key, as the listing shows, or labels (host=a or {host="a"})'
-    )
-    why.add_argument("--opened", type=int, help="with --group: the LSN the episode opened at")
-    why.add_argument("--data", required=True, help="the data directory")
-    why.add_argument("--config", help="the tenant's config: definitions of what runs")
-    why.add_argument("--json", action="store_true", help="print the answer as JSON")
-    query = commands.add_parser("query", help="serve the shard explorer's API, read-only")
-    query.add_argument("--data", required=True, help="the data directory")
-    query.add_argument("--config", help="the tenant's config: definitions of what runs")
-    query.add_argument("--host", default="127.0.0.1")
-    query.add_argument("--port", type=int, default=DEFAULT_PORT, help="0 for any free port")
-    query.add_argument(
-        "--cache-bytes",
-        type=_byte_count,
-        default=DEFAULT_CACHE_BYTES,
-        help="decoded cold segments kept in memory, in bytes (default 256 MiB)",
-    )
-    deliver = commands.add_parser("deliver", help="journal the audit's notifications")
-    deliver.add_argument("--data", required=True, help="the data directory, read-only")
-    deliver.add_argument("--journal", required=True, help="the journal file, appended to")
-    args = parser.parse_args(argv)
-    if args.command == "deliver":
-        return compose.run(Path(args.data), Path(args.journal), on_signal)
     try:
         if args.command == "verify":
-            config = None if args.config is None else Path(args.config)
-            print(_verify(Path(args.data), config))
+            print(_verify())
         elif args.command == "explain":
             print(_explain())
         elif args.command == "query":
             _query()
         else:
-            _ingest(Path(args.config), Path(args.data), args.host, args.port)
+            _ingest()
     except _Refused as refusal:
         print(refusal, file=sys.stderr)
         return refusal.code

@@ -218,6 +218,8 @@ class ShardView:
 
     def apply(self, entry: AuditEntry, offset: int) -> None:
         """Fold one entry, read from the write at `offset` of audit.log."""
+        # The phases: the closures the entry's kinds call, then the entry's
+        # place (its LSN, offset and index), its problem, then its kind.
 
         def _problem_fact() -> Recorded | None:
             """The domain fact a problem entry wraps, as `Problems.apply` takes it; None for

@@ -294,7 +294,7 @@ def encode_block(timestamps: Sequence[int], values: Sequence[float]) -> bytes:
 def unzstd(payload: bytes, limit: int = MAX_BLOCK_STREAMS) -> bytes:
     """One zstd frame -> its content, at most `limit` bytes of it; WALCorrupted otherwise.
 
-    The same guards as remote write's zstd (`http_ingest._unzstd`, which
+    The same guards as remote write's zstd (`http_ingest.decode_write_request`'s `_unzstd`, which
     explains each): a window capped at the limit's log, output bounded while
     it is decoded, exactly one frame and nothing after it. Public for the
     `.col` format (compacted.py), whose other streams (RECORDS, FRAME,

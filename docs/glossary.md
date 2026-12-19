@@ -885,7 +885,7 @@ those are derived, not written. Every fact but raw data is also audited.
 audit's `position.index`). One record may hold several facts (a config
 change: the new version's `config_applied` and the old one's
 `check_removed`). A problem banner links to its fact's real place
-(`board._fact_place`: a quarantine may be index 1 or more); an alert
+(`board.board_model`'s `_fact_place`: a quarantine may be index 1 or more); an alert
 card's link to the shard timeline targets index 0; the live timeline's
 trim deletes by the full id. On an alert page a decision's row is `d-<lsn>`. →
 [ADR 0045](adr/0045-query-process-and-explain.md)
@@ -1189,7 +1189,7 @@ was rendered at, by `hx-trigger="sse:delta"`, which swaps nothing;
 page's episode: its check (`data-fact-check`, beside the indicator's
 `data-check`) and its group key (`data-fact-group`, beside `data-group`),
 or no group key for a fact of every episode of the check (a removal, a
-quarantine; `fragments._fact_marker`). Nothing else is swapped: the page
+quarantine; `fragments.delta_fragments`'s `_fact_marker`). Nothing else is swapped: the page
 stays the evidence as of the LSN its header names. A closed episode's
 page opens no stream. → `query/application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)

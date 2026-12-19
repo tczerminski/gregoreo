@@ -753,7 +753,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   then `f-<quarantine lsn>-1` (or more), and a banner linking to `-0`
   named an id the check page does not hold.
 - **The fix:** the board model reads each problem's fact's place from the
-  view (`board._fact_place`: a quarantine among its check's facts, a
+  view (`board.board_model`'s `_fact_place`: a quarantine among its check's facts, a
   failing delivery on the timeline), and the banner links to it.
 - **Where:** `gregoreo/query/application/board.py`, `fragments.problems_section`;
   `tests/test_fact_ids.py`.
@@ -768,7 +768,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **The fix:** the banner links to its row while the row is on the page,
   and to `/timeline?before=<its LSN + 1>#f-…` (the timeline's own page,
   which holds it however long the timeline grows) once it is not
-  (`page_parts.timeline_place`, through `board._fact_place`). An alert's
+  (`page_parts.timeline_place`, through `board.board_model`'s `_fact_place`). An alert's
   who knows card links to the same fact by the permalink alone
   (`/timeline?before=…#f-…`): its page is rendered once, nothing moves
   its link afterwards, and the status page's rule read at render time

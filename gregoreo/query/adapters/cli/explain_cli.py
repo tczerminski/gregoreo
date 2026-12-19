@@ -200,7 +200,7 @@ def _row(row: dict) -> str:
     """A fact of an episode as a line of its chronology.
 
     A removal is in an episode only as the effect of the config right above
-    it (ShardView._removed puts the two together, in the audit's order), so
+    it (ShardView.apply's `_removed` puts the two together, in the audit's order), so
     it reads as that step's indented sub-line, closing the alert under the
     step's `from`, rather than as a row of an old identity after the change.
     Options were moving it above the config (out of the audit's order, which

@@ -415,7 +415,7 @@ test here, and to the Rust port, which is tested against this version.
   one, so the test passed while no longer damaging what it was written for.
   A review caught it.
 - **Rule:** build damaged inputs with the builder's own code (here
-  `compacted._stream_records`), not with a second copy of its layout, and
+  `compacted.build`'s `_stream_records`), not with a second copy of its layout, and
   check that the damage actually reaches the decoder.
 - **Where:** `tests/test_fuzz_decoders.py`.
 
@@ -747,3 +747,23 @@ test here, and to the Rust port, which is tested against this version.
   `lazyfs-o0000000` and checks that the working directory plus the argument
   resolve to the config written.
 - **Where:** `tests/lazyfs/driver.py`; `tests/test_lazyfs_driver.py`.
+
+### The closure guard matches names, and follows a test class's base by its simple name
+
+- **You might expect:** `tests/test_code_style.py` knows which function
+  calls which, so a single-use helper is always found.
+- **What happens instead:** it matches by name alone. Any `ast.Name` or
+  `ast.Attribute` with the helper's name, anywhere in `gregoreo/`, counts
+  as a reference, so a same-named attribute elsewhere (`x._read` on an
+  unrelated object) exempts a helper the guard would otherwise flag. It
+  errs toward silence, never toward a wrong fold.
+- **And:** a method a class in `tests/` overrides is a hook, found by
+  inheritance with each base matched by its simple name. A base given by a
+  variable is followed only when the variable carries the class's name
+  (`def _logging(Handler, …): class Logged(Handler)` in
+  `tests/containers/conftest.py`); rename it and the override is unseen,
+  the hook reads as single-use, and the guard asks for a fold a test
+  would break.
+- **Where:** `tests/test_code_style.py`; ADR
+  [0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md)
+  ("Amended 2026-12-19").
