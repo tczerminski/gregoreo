@@ -131,6 +131,67 @@ def evidence(
     def _role(entry: AuditEntry) -> str:
         return "context" if isinstance(entry, HALeaderEntry) else "cause"
 
+    def _moved_to(episode: Episode, config: ConfigEntry) -> str | None:
+        """The identity of the episode's check that `config` runs, None if none."""
+        prefix = f"{episode.check}@"
+        return next((i for i in config.config.identities if i.startswith(prefix)), None)
+
+    def _change(config: ConfigEntry) -> JSON:
+        """What a config in the episode changed for it: a step of its chronology,
+        from the identity it removed to the one it runs, or to none.
+
+        A config is in an episode only with the removal it made at its LSN, right
+        after it (ShardView.apply's `_removed`), and the facts keep the audit's order,
+        which is the truth. So: rows before the change read under `from`; the
+        removal the change makes names `from` (it is the change's own effect,
+        closing the alert under the old identity); rows after it read under
+        `to`. The text shows that removal inside the step (explain_cli).
+
+        `difference` lists the definition's keys whose values differ, when both
+        definitions are known: `{key, before, after, absent}`, `absent` naming
+        the side ("before" or "after") that has no such key, whose value then
+        reads null, or null when both have it. An absent key is not an explicit
+        null (a check grouping by no label omits `independent_by`; the hashes
+        differ), and a bare null would say they are the same. Options were
+        leaving the absent side's key out (a key that is sometimes there) or a
+        marker string in the value (a string a definition could hold);
+        `absent` beside them keeps both values one shape. `note` says which
+        definition is not recorded when one isn't.
+        """
+        removal = next(
+            entry
+            for entry in episode.facts
+            if isinstance(entry, CheckRemovedEntry) and entry.lsn == config.lsn
+        )
+        before_id = identity_of(removal.check, removal.version)
+        after_id = _moved_to(episode, config)
+        difference = note = None
+        if after_id is not None:
+            before, after = definitions(before_id), definitions(after_id)
+            if before is not None and after is not None:
+                difference = [
+                    _differs(key, before.get(key, _ABSENT), after.get(key, _ABSENT))
+                    for key in sorted(before.keys() | after.keys())
+                    if before.get(key, _ABSENT) != after.get(key, _ABSENT)
+                ]
+            elif before is None and after is None:
+                note = f"definitions before and after: not recorded ({before_id}, {after_id})"
+            elif before is None:
+                note = f"definition before: not recorded ({before_id})"
+            else:
+                note = f"definition after: not recorded ({after_id})"
+        return {"from": before_id, "to": after_id, "difference": difference, "note": note}
+
+    def _differs(key: str, before: object, after: object) -> JSON:
+        # Both absent never differ, so at most one side is.
+        absent = "before" if before is _ABSENT else "after" if after is _ABSENT else None
+        return {
+            "key": key,
+            "before": None if before is _ABSENT else before,
+            "after": None if after is _ABSENT else after,
+            "absent": absent,
+        }
+
     episode = view.episode(check, group_key, opening_lsn)
     if episode is None:
         return None
@@ -140,7 +201,7 @@ def evidence(
     ]
     for entry, row in zip(episode.facts, rows, strict=True):
         if isinstance(entry, ConfigEntry):
-            row["change"] = _change(episode, entry, definitions)
+            row["change"] = _change(entry)
     return {
         "lsn": view.lsn,
         "check": episode.check,
@@ -192,72 +253,8 @@ def _definitions(identities: Iterable[str], definitions: Definitions) -> JSON:
     return answer
 
 
-def _moved_to(episode: Episode, config: ConfigEntry) -> str | None:
-    """The identity of the episode's check that `config` runs, None if none."""
-    prefix = f"{episode.check}@"
-    return next((i for i in config.config.identities if i.startswith(prefix)), None)
-
-
-def _change(episode: Episode, config: ConfigEntry, definitions: Definitions) -> JSON:
-    """What a config in the episode changed for it: a step of its chronology,
-    from the identity it removed to the one it runs, or to none.
-
-    A config is in an episode only with the removal it made at its LSN, right
-    after it (ShardView.apply's `_removed`), and the facts keep the audit's order,
-    which is the truth. So: rows before the change read under `from`; the
-    removal the change makes names `from` (it is the change's own effect,
-    closing the alert under the old identity); rows after it read under
-    `to`. The text shows that removal inside the step (explain_cli).
-
-    `difference` lists the definition's keys whose values differ, when both
-    definitions are known: `{key, before, after, absent}`, `absent` naming
-    the side ("before" or "after") that has no such key, whose value then
-    reads null, or null when both have it. An absent key is not an explicit
-    null (a check grouping by no label omits `independent_by`; the hashes
-    differ), and a bare null would say they are the same. Options were
-    leaving the absent side's key out (a key that is sometimes there) or a
-    marker string in the value (a string a definition could hold);
-    `absent` beside them keeps both values one shape. `note` says which
-    definition is not recorded when one isn't.
-    """
-    removal = next(
-        entry
-        for entry in episode.facts
-        if isinstance(entry, CheckRemovedEntry) and entry.lsn == config.lsn
-    )
-    before_id = identity_of(removal.check, removal.version)
-    after_id = _moved_to(episode, config)
-    difference = note = None
-    if after_id is not None:
-        before, after = definitions(before_id), definitions(after_id)
-        if before is not None and after is not None:
-            difference = [
-                _differs(key, before.get(key, _ABSENT), after.get(key, _ABSENT))
-                for key in sorted(before.keys() | after.keys())
-                if before.get(key, _ABSENT) != after.get(key, _ABSENT)
-            ]
-        elif before is None and after is None:
-            note = f"definitions before and after: not recorded ({before_id}, {after_id})"
-        elif before is None:
-            note = f"definition before: not recorded ({before_id})"
-        else:
-            note = f"definition after: not recorded ({after_id})"
-    return {"from": before_id, "to": after_id, "difference": difference, "note": note}
-
-
 _ABSENT = object()
 """A key a definition doesn't have: unequal to every value, null included."""
-
-
-def _differs(key: str, before: object, after: object) -> JSON:
-    # Both absent never differ, so at most one side is.
-    absent = "before" if before is _ABSENT else "after" if after is _ABSENT else None
-    return {
-        "key": key,
-        "before": None if before is _ABSENT else before,
-        "after": None if after is _ABSENT else after,
-        "absent": absent,
-    }
 
 
 def _opened(episode: Episode) -> JSON:
