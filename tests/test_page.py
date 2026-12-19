@@ -18,7 +18,14 @@ from gregoreo.query.adapters.http import static_files
 from gregoreo.query.adapters.http.query_http import ASSETS, Stream, respond
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, FILES, VENDORED
 from gregoreo.query.application.fragments import PAGE_ROWS, page_renderers
-from gregoreo.query.application.live_shard import START, UNKNOWN, Event, event_id, parse_event_id
+from gregoreo.query.application.live_shard import (
+    START,
+    UNKNOWN,
+    Event,
+    LiveShard,
+    event_id,
+    parse_event_id,
+)
 from tests.board_tools import charts, series_lines, tree, view_box
 from tests.explain_store import WALL, A, B, Receipts, hot
 from tests.page_tools import (
@@ -302,7 +309,7 @@ def test_a_page_and_its_stream_miss_nothing_written_between_them(tmp_path: Path)
         page = body.decode()
         audit.append(restored(2))  # lands before the stream connects
         wait_until(lambda: live.shard()["lsn"] == 2)
-        start = re.search(r'sse-connect="([^"]*)"', page)[1].replace("&amp;", "&")
+        start = _found(r'sse-connect="([^"]*)"', page).replace("&amp;", "&")
         client = SseClient(url, path=start)
         try:
             event = client.event()
@@ -406,6 +413,7 @@ def test_a_hot_alert_page_charts_through_the_cache(tmp_path: Path) -> None:
         evidence, chart = live.alert_chart("hot", KEY_A, opened)
         assert chart == live.series("hot", KEY_A, opened)
         assert evidence == live.alert("hot", KEY_A, opened)
+        assert opened is not None
         assert live.alert_chart("hot", KEY_A, opened + 1) is None
     assert [point[1] for point in chart["points"]] == [0.95, 0.97]
 
@@ -531,11 +539,27 @@ def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_i
 # Older pages in flight while the live list moves.
 
 
+def _found(pattern: str, text: str) -> str:
+    """The first group of `pattern` in `text`, which the test knows holds it."""
+    match = re.search(pattern, text)
+    assert match is not None, pattern
+    return match[1]
+
+
+def _change(live: LiveShard, after: tuple[int, int]) -> Event:
+    """The change after `after`, which the test knows there is."""
+    event = live.changes_after(after)
+    assert event is not None
+    return event
+
+
 def first_page(live) -> tuple[str, tuple[int, int]]:
     """The status page as served, and the position its stream starts at."""
     page = answered(live, "GET", "/").body.decode()
-    after = re.search(r'sse-connect="/events\?after=([^"]*)"', page)[1]
-    return page, START if after == "" else parse_event_id(after)
+    after = _found(r'sse-connect="/events\?after=([^"]*)"', page)
+    position = START if after == "" else parse_event_id(after)
+    assert position is not None
+    return page, position
 
 
 def ask_older(live, page: str) -> tuple[int, str] | None:
@@ -616,11 +640,13 @@ def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_p
         audit.append(restored(*range(1, PAGE_ROWS * 2 + 1)))
         live.tick()
         page, position = first_page(live)
-        before, answer = ask_older(live, page)
+        asked = ask_older(live, page)
+        assert asked is not None
+        before, answer = asked
         assert before == PAGE_ROWS + 1  # the live list's oldest
         audit.append(restored(PAGE_ROWS * 2 + 1, PAGE_ROWS * 2 + 2))
         live.tick()
-        event = live.changes_after(position)
+        event = _change(live, position)
         assert event.kind == "delta"
         page = apply_swaps(page, event.data)
         assert older_button(page) == PAGE_ROWS + 3  # the button moved
@@ -628,7 +654,9 @@ def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_p
         assert_timeline_whole(page, live)
         # And the button, asked again, brings the rows the stale answer would
         # have skipped.
-        _, again = ask_older(live, page)
+        asked = ask_older(live, page)
+        assert asked is not None
+        _, again = asked
         page = arrive_older(page, again)
         assert_timeline_whole(page, live)
         rows, older = timeline_lsns(page)
@@ -681,7 +709,7 @@ def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(
                     audit.append(restored(*range(lsn + 1, lsn + count + 1)))
                     lsn += count
                     live.tick()
-                    event = live.changes_after(position)
+                    event = _change(live, position)
                     assert event.kind == "delta"
                     page, position = apply_swaps(page, event.data), event.position
                 case ("ask",):
@@ -692,7 +720,9 @@ def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(
                     if in_flight:
                         page = arrive_older(page, in_flight.pop(index % len(in_flight)))
                 case ("reset",):
-                    event = live.changes_after(UNKNOWN)
+                    event = _change(live, UNKNOWN)
                     assert event.kind == "reset"
                     page, position = apply_swaps(page, event.data), event.position
+                case _:
+                    raise AssertionError(step)
             assert_timeline_whole(page, live)
