@@ -1419,7 +1419,7 @@ def hex_colour(computed: str) -> str:
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
-def stacking_found(m: dict, column: list[str] | None = None) -> list:
+def stacking_found(m: dict, column: list[str] | None = None, headed: bool = False) -> list:
     """What breaks a page's stacking in one measure `m` of the harness: an
     empty list when it holds.
 
@@ -1437,8 +1437,15 @@ def stacking_found(m: dict, column: list[str] | None = None) -> list:
     the rows themselves had no gap, so the facts touched the episodes; then
     two columns, which left half a wide screen empty beside the longer one.
     The status page spaced its open alerts and its checks 29 px apart with
-    no open alert where the others were 16."""
+    no open alert where the others were 16.
+
+    Given `headed`, only the headed sections (with an h2) are judged for
+    their gap and rule, each still against every section above it: the
+    stylesheet spaces and rules a headed section only (`main
+    section:has(> h2)`), and the alert page's `#strip`, unheaded, sits
+    close under the chart whose time axis it shares."""
     boxes = {s["id"]: s["rect"] for s in m["sections"]}
+    judged = {s["id"] for s in m["sections"] if not headed or s["heading"] is not None}
     found = []
     if column is not None:
         drawn = sorted(boxes, key=lambda n: boxes[n][1])
@@ -1450,6 +1457,8 @@ def stacking_found(m: dict, column: list[str] | None = None) -> list:
             if abs(left - first_left) > GAP_SLACK or abs(right - first_right) > GAP_SLACK:
                 found.append((m["path"], m["width"], name, "spans", (left, right)))
     for name, (left, top, right, _) in boxes.items():
+        if name not in judged:
+            continue
         above = [
             bottom
             for other, (x0, y0, x1, bottom) in boxes.items()
@@ -1459,6 +1468,8 @@ def stacking_found(m: dict, column: list[str] | None = None) -> list:
             found.append((m["path"], m["width"], name, f"{top - max(above):.0f} px below"))
     tokens = m["tokens"]
     for section in m["sections"][1:]:
+        if section["id"] not in judged:
+            continue
         rule = section["rule"]
         if (rule["width"], rule["style"], rule["colour"]) != (1, "solid", tokens["grid"]):
             found.append((m["path"], m["width"], section["id"], "rule", rule))
@@ -1504,15 +1515,15 @@ def test_the_status_pages_sections_stack_one_gap_apart(laid_out):
     assert not found, "\n".join(map(str, found[:40]))
 
 
-def test_an_alert_pages_sections_stack_one_gap_apart(laid_out):
-    """The board's alert pages at STACKED_AT, in every view: each section
-    one SECTION_GAP under the one above it, ruled and headed as on every
-    page (`stacking_found`). The gap was measured on the status and check
-    pages only."""
+def test_an_alert_pages_headed_sections_stack_one_gap_apart(laid_out):
+    """The board's alert pages at STACKED_AT, in every view: each headed
+    section one SECTION_GAP under the one above it, ruled and headed as on
+    every page (`stacking_found`, `headed`). The unheaded chart and strip
+    are not spaced: the strip shares the chart's time axis."""
     pages = [m for m in laid_out if m["path"].startswith("/alerts/") and m["width"] in STACKED_AT]
     assert pages
-    assert all(len(m["sections"]) > 1 for m in pages), [m["path"] for m in pages]
-    found = [f for m in pages for f in stacking_found(m)]
+    assert all(sum(s["heading"] is not None for s in m["sections"]) > 1 for m in pages)
+    found = [f for m in pages for f in stacking_found(m, headed=True)]
     assert not found, "\n".join(map(str, found[:40]))
 
 
