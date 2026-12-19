@@ -156,7 +156,7 @@ def _get(live, path: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def board(tmp_path_factory) -> Board:
+def board(tmp_path_factory: pytest.TempPathFactory) -> Board:
     data = tmp_path_factory.mktemp("board") / "data"
     status: list = []
     written = board_store(data, status)
@@ -218,7 +218,7 @@ def main_of(page: Node) -> Node:
 # The status page: is anything wrong, and does anyone know?
 
 
-def test_the_first_section_after_the_path_is_the_problem_banners(board):
+def test_the_first_section_after_the_path_is_the_problem_banners(board) -> None:
     """Under the page's path (its heading, "status"), impact first: the
     problem banners."""
     page = tree(board.status_html)
@@ -336,7 +336,7 @@ def contrast(a: str, b: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-def test_every_banner_text_meets_aa_contrast(board):
+def test_every_banner_text_meets_aa_contrast(board) -> None:
     """Lighthouse: the muted text (`time`, `.err`) on the frozen banner's
     background was 4.34:1. Every text inside a `[data-problem]` banner, in
     the colour its rules give it (or its parent's), against the nearest
@@ -383,7 +383,7 @@ def test_every_banner_text_meets_aa_contrast(board):
     assert checked
 
 
-def test_each_open_alert_row_says_sent_or_not_sent_as_its_evidence_does(board):
+def test_each_open_alert_row_says_sent_or_not_sent_as_its_evidence_does(board) -> None:
     page = tree(board.status_html)
     rows = page.by_id("open-alerts").having("data-notified")
     assert len(rows) == len(board.shard["open_alerts"])
@@ -412,7 +412,7 @@ TARGET = 24
 """WCAG 2.2's least target size, CSS px (Lighthouse's `target-size`)."""
 
 
-def test_every_summary_is_a_target_at_least_24_px_high(board, tmp_path):
+def test_every_summary_is_a_target_at_least_24_px_high(board, tmp_path: Path) -> None:
     """A version-change episode's two `<summary>` rows were 19.5 px high: under
     the 24 px a pointer target needs. Every `<summary>` on every page is
     picked by a rule that sets `min-height` to 24 px or more."""
@@ -437,7 +437,7 @@ def test_every_summary_is_a_target_at_least_24_px_high(board, tmp_path):
     assert found
 
 
-def _version_change_page(tmp_path) -> str:
+def _version_change_page(tmp_path: Path) -> str:
     """An alert page with two definitions (a version change): its definitions
     section is two `<summary>` rows."""
     from gregoreo.query.application.pages import episode_page
@@ -448,7 +448,7 @@ def _version_change_page(tmp_path) -> str:
     return episode_page(found, chart)
 
 
-def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board):
+def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board) -> None:
     """The banner counted the open alerts not notified: an alert that fired and
     resolved with nobody told dropped out of the count, and the board said
     "0 not notified" while ingest said "2 notifications pending". It counts
@@ -481,7 +481,7 @@ stores whose owed count ingest knows."""
 
 
 @pytest.mark.parametrize("name", list(KNOWN_TOTALS))
-def test_the_owed_count_is_ingests_pending_count(tmp_path, name):
+def test_the_owed_count_is_ingests_pending_count(tmp_path: Path, name) -> None:
     """Known totals: the board's owed count, from the audit alone, equals what
     ingest's own status view holds pending for the same writes."""
     from tests.board_store import Pager
@@ -556,7 +556,7 @@ for it, whatever was open."""
 
 
 @pytest.mark.parametrize("name", list(REMOVALS))
-def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path, name):
+def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path: Path, name) -> None:
     """The owed count after a removal is ingest's pending count: the closing
     notice supersedes every earlier decision of its identity, owed or not.
     The expected number is ingest's own status view, never the board's."""
@@ -574,7 +574,7 @@ def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path, name):
     assert _banner_owed(data, tenant(hot(), *checks)) == pending, name
 
 
-def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path):
+def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path: Path) -> None:
     """hot and warm fire on one sample: two decisions at one LSN. The round
     tells the first and fails on the second, and writes its Delivered before
     its DeliveryFailing; the owing that starts at that LSN must leave out the
@@ -587,7 +587,7 @@ def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path):
     assert _banner_owed(data, tenant(hot(), warm())) == pending
 
 
-def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path):
+def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path: Path) -> None:
     """hot v1, then v2, then v1 again, the pager down throughout. Each change
     closes the identity it removes. v2's closing supersedes v2's earlier
     decisions only: the v1 closing written before it stays owed, so a rule
@@ -604,7 +604,9 @@ def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path):
     assert _banner_owed(data, tenant(hot(), hot(0.8))) == pending
 
 
-def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_sent(tmp_path):
+def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_sent(
+    tmp_path: Path,
+) -> None:
     """hot and warm fire on one sample; the round tells the first and fails
     on the second. Which check was told is the notifier's record (ingest's
     side), not the view's: on that check's page its episode carries no ✗,
@@ -628,7 +630,9 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
             assert row.attrs.get("data-notified") == "no" and "✗" in row.text(), name
 
 
-def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(tmp_path):
+def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
+    tmp_path: Path,
+) -> None:
     """warm arrives with a config while hosts a and b are over its threshold:
     both its episodes open at the config's LSN. The first announcement is
     told, the second fails. On warm's page the told episode carries no ✗;
@@ -662,7 +666,7 @@ def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(tm
             assert row.attrs.get("data-notified") == "no" and "✗" in row.text(), href
 
 
-def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(board):
+def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(board) -> None:
     """A resolved episode whose decisions no one was told of carries ✗ on its
     check's page, as an open one does; a told one carries no ✗."""
     owed_closed = 0
@@ -678,7 +682,7 @@ def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(bo
     assert owed_closed >= 4  # host e's episodes, resolved with the pager down
 
 
-def test_the_quarantine_banner_counts_the_alerts_it_holds_as_the_rows_do(board):
+def test_the_quarantine_banner_counts_the_alerts_it_holds_as_the_rows_do(board) -> None:
     """An alert a quarantine holds is firing, with a quarantined marker
     beside it; the banner counts the rows with the marker."""
     page = tree(board.status_html)
@@ -694,7 +698,7 @@ def test_the_quarantine_banner_counts_the_alerts_it_holds_as_the_rows_do(board):
     assert re.search(r"\b4\b\D*quarantined", banner.text()), banner.text()
 
 
-def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board):
+def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board) -> None:
     page = tree(board.status_html)
     rows = page.by_id("checks").having("data-check")
     assert sorted(r.attrs["data-check"] for r in rows) == sorted(board.checks)
@@ -714,7 +718,7 @@ def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board):
         assert segment_states(strip)[-1] == state, (name, segment_states(strip))
 
 
-def test_each_open_alert_row_says_its_value_against_its_threshold(board):
+def test_each_open_alert_row_says_its_value_against_its_threshold(board) -> None:
     page = tree(board.status_html)
     rows = page.by_id("open-alerts").having("data-notified")
     for alert in board.shard["open_alerts"]:
@@ -729,7 +733,7 @@ def test_each_open_alert_row_says_its_value_against_its_threshold(board):
         assert first_badge(state).attrs["data-badge"] == row.attrs["data-state"]
 
 
-def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path):
+def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path: Path) -> None:
     from gregoreo.query.application.fragments import page_model, status_page
     from tests.explain_store import WALL, A, Receipts, hot, warm
     from tests.stores import open_disk_store
@@ -767,7 +771,7 @@ _READER = {
 # The check page: how is this check behaving?
 
 
-def test_a_check_headers_badge_is_its_state_with_its_count(board):
+def test_a_check_headers_badge_is_its_state_with_its_count(board) -> None:
     for name, (answer, html) in board.checks.items():
         page = tree(html)
         h1 = one(page.tagged("h1"), "h1")
@@ -782,7 +786,7 @@ def test_a_check_headers_badge_is_its_state_with_its_count(board):
             assert any(answer["live_identity"] in t for t in titles), name
 
 
-def test_a_check_page_has_a_row_per_series_whose_badge_and_strip_end_agree(board):
+def test_a_check_page_has_a_row_per_series_whose_badge_and_strip_end_agree(board) -> None:
     """A row's badge is the series' own state: firing while it has an open
     episode, else ok. On a quarantined check too: quarantined is the check's
     state (its h1), not a series'; there the strip ends in the quarantine's
@@ -807,7 +811,7 @@ def test_a_check_page_has_a_row_per_series_whose_badge_and_strip_end_agree(board
     assert seen == {"firing", "ok"}, seen  # nanny: a, b and c firing, d closed
 
 
-def test_a_closed_episode_is_never_badged_ok_and_open_ones_come_first(board):
+def test_a_closed_episode_is_never_badged_ok_and_open_ones_come_first(board) -> None:
     for name, (answer, html) in board.checks.items():
         section = tree(html).by_id("episodes")
         assert not section.having("data-badge", "ok"), name
@@ -833,7 +837,7 @@ def test_a_closed_episode_is_never_badged_ok_and_open_ones_come_first(board):
                 assert first_badge(item).text().startswith("closed · "), item.text()
 
 
-def test_a_run_of_resolved_episodes_of_one_series_is_collapsed_and_whole(board):
+def test_a_run_of_resolved_episodes_of_one_series_is_collapsed_and_whole(board) -> None:
     answer, html = board.checks["hot"]
     d = [e for e in answer["episodes"] if e["group"].get("host") == "d"]
     assert len(d) == FLAPS and all(e["closed"] is not None for e in d)
@@ -849,7 +853,7 @@ def test_a_run_of_resolved_episodes_of_one_series_is_collapsed_and_whole(board):
     assert "open" not in runs_[0].attrs
 
 
-def test_a_definition_is_collapsed(board):
+def test_a_definition_is_collapsed(board) -> None:
     for name, (_, html) in board.checks.items():
         pres = tree(html).tagged("pre")
         assert pres, name
@@ -861,7 +865,7 @@ def test_a_definition_is_collapsed(board):
 # The alert page: why did it happen, and who knows?
 
 
-def test_an_alert_headers_badge_is_its_state_never_ok_once_closed(board):
+def test_an_alert_headers_badge_is_its_state_never_ok_once_closed(board) -> None:
     for alert in board.alerts:
         h1 = one(tree(alert["html"]).tagged("h1"), "h1")
         states = [b.attrs["data-badge"] for b in badges(h1)]
@@ -869,7 +873,7 @@ def test_an_alert_headers_badge_is_its_state_never_ok_once_closed(board):
         assert states == (["firing"] if e["closed"] is None else ["closed"]), states
 
 
-def test_the_card_says_why_status_and_who_knows_each_with_its_clock(board):
+def test_the_card_says_why_status_and_who_knows_each_with_its_clock(board) -> None:
     """Three cards: why, status and who knows. The check's card is gone (the
     check is in the breadcrumb, its definition beside the episode
     timeline), and so is the since card: its one line was the opening's
@@ -908,7 +912,7 @@ def last_ok_before(samples, at: int, threshold: float) -> int:
     return max(before) if before else min(t for t, _ in samples)
 
 
-def test_the_chart_is_fitted_to_the_episode_with_a_bounded_lead_in(board):
+def test_the_chart_is_fitted_to_the_episode_with_a_bounded_lead_in(board) -> None:
     """Lead-in: more than nothing, and at most half the episode or back to the
     last OK sample before the opening (where its wait began), whichever is
     longer. Tail: past the closing by at most half the episode (1 s at
@@ -945,7 +949,7 @@ def is_round_step(step: Decimal) -> bool:
     return mantissa in (Decimal(1), Decimal(2), Decimal("2.5"), Decimal(5))
 
 
-def test_the_charts_y_ticks_are_round_numbers(board):
+def test_the_charts_y_ticks_are_round_numbers(board) -> None:
     from tests.test_chart_y_ticks import tick_value
 
     for alert in board.alerts:
@@ -963,7 +967,7 @@ def test_the_charts_y_ticks_are_round_numbers(board):
                 assert tick_value(tick.text()) == value, tick.text()
 
 
-def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board):
+def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board) -> None:
     """The opening's word (FIRED) is drawn; the threshold's value is said by its
     label, or, where the label would overprint a text placed before it (a
     decision's word: a decision is the fact), by its line's title."""
@@ -978,7 +982,7 @@ def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board):
             assert "fired" in text, text
 
 
-def test_no_version_lane_unless_the_version_changed(board):
+def test_no_version_lane_unless_the_version_changed(board) -> None:
     for alert in board.alerts:
         assert len(alert["evidence"]["definitions"]) == 1  # no change on the board
         bands = [g for g in tree(alert["html"]).tagged("g") if "band" in g.classes()]
@@ -1011,7 +1015,7 @@ def described(node: Node, what) -> str:
     return said
 
 
-def test_every_segment_of_the_strip_says_its_state_without_a_legend(board):
+def test_every_segment_of_the_strip_says_its_state_without_a_legend(board) -> None:
     """The legend under the strip went: each state segment describes itself,
     its title naming its state (FIRING, OK, …) and read by assistive
     technology as its name; its word, or its glyph, is on it
@@ -1087,7 +1091,7 @@ def fact_symbol(row: dict) -> str:
     return symbol or KIND_ICONS[row["kind"]]
 
 
-def test_every_event_mark_is_an_icon_at_the_strips_type_size(board):
+def test_every_event_mark_is_an_icon_at_the_strips_type_size(board) -> None:
     """Each event mark is the sprite's icon, as tall and as wide as the strip's
     text (what ◆ drew at), its symbol the one the facts list and the banners
     draw for its kind: one mark per thing ("delivery failing" was a
@@ -1148,7 +1152,7 @@ def assert_marks_name_their_facts(strip: Node, e: dict, what) -> int:
     return len(named)
 
 
-def test_every_event_icon_on_the_strip_names_its_fact_without_a_legend(board):
+def test_every_event_icon_on_the_strip_names_its_fact_without_a_legend(board) -> None:
     """A ◆ and an ✉ drew under the strip with nothing to say what they are,
     and then a legend said it once for all of them. The legend went: each
     icon says which fact it is, as its tooltip and its accessible name."""
@@ -1159,7 +1163,7 @@ def test_every_event_icon_on_the_strip_names_its_fact_without_a_legend(board):
     assert marks
 
 
-def test_no_two_event_marks_overprint(board):
+def test_no_two_event_marks_overprint(board) -> None:
     """A decision's mark and its delivery's share a time, and drew one over the
     other. In each strip, each mark's icon starts at or past the end of the
     one before it, and every event is a mark of its own (its title in it)."""
@@ -1205,7 +1209,7 @@ def a_decision_its_delivery_and_a_quarantine(board) -> tuple[dict, int, int]:
     return {**e, "facts": [decision, later]}, t1, t2
 
 
-def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board):
+def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board) -> None:
     """Away from the edges: each icon is centred on its time; of two at one
     time, the later in audit order (a delivery after its decision) is nudged
     right by an icon's width (gregoreo/query/docs/gotchas.md). So the decision's icon at
@@ -1228,7 +1232,7 @@ def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board):
         assert abs(at[symbol][0] - x) <= 0.05 and at[symbol][1] == w, (symbol, at[symbol], x)
 
 
-def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board):
+def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board) -> None:
     """A wall-clock fact's dashed tick is drawn at its icon's centre, x + w/2,
     at every scale the strip is shown at."""
     from gregoreo.query.application.pages import CHART_WIDTH
@@ -1248,7 +1252,7 @@ def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board):
         assert line.attrs["x1"] == line.attrs["x2"]
 
 
-def test_every_kind_of_event_has_an_icon_that_names_its_fact(board):
+def test_every_kind_of_event_has_an_icon_that_names_its_fact(board) -> None:
     """Every kind `strips.events` draws (a decision with and without inputs,
     a removal, a quarantine, a failing and a restored delivery, an HA
     leader change, a delivery) gets the facts list's symbol for it, and its
@@ -1280,7 +1284,7 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board):
     assert assert_marks_name_their_facts(strip, every, "every kind") == len(rows) + 1
 
 
-def test_no_event_mark_is_clipped(board):
+def test_no_event_mark_is_clipped(board) -> None:
     """Marks that would overprint are nudged right, an icon's width each: a
     run of them at the window's right edge must not be pushed past the
     strip's edge, where the SVG cuts it off. On the board's strips, and on
@@ -1302,7 +1306,7 @@ def test_no_event_mark_is_clipped(board):
         assert_no_event_mark_clipped(strip, f"right edge at {width}")
 
 
-def test_the_server_writes_every_plotted_points_time_and_value(board):
+def test_the_server_writes_every_plotted_points_time_and_value(board) -> None:
     """For the hover readout: each series line carries `data-t` and `data-v`,
     one per vertex, and each pair is a sample of the chart's answer."""
     for alert in board.alerts:
@@ -1316,7 +1320,7 @@ def test_the_server_writes_every_plotted_points_time_and_value(board):
             assert "tabindex" in svg.attrs, "the readout is keyboard-reachable"
 
 
-def test_the_alert_page_runs_only_the_chart_script_and_the_check_page_none(board):
+def test_the_alert_page_runs_only_the_chart_script_and_the_check_page_none(board) -> None:
     """A closed episode's page runs the chart's script and the zones' (every
     page does, tests/test_time_zones.py). An open one's also runs the
     stream's (htmx, its SSE extension, shard.js), for its newer facts
@@ -1396,7 +1400,7 @@ def engine(samples, spec_text: str) -> dict[int, dict[str, str]]:
     }
 
 
-def test_the_marble_rows_are_what_the_check_does(board):
+def test_the_marble_rows_are_what_the_check_does(board) -> None:
     """Differential: the rendered value, count, phase and notify rows equal
     the docs' marble engine over the same samples and definition; a decision
     not sent is ✗ where the engine says ● or ○."""
@@ -1431,7 +1435,7 @@ def test_the_marble_rows_are_what_the_check_does(board):
     assert seen >= 20
 
 
-def test_each_marble_diagram_holds_its_edge_and_counts_what_it_elides(board):
+def test_each_marble_diagram_holds_its_edge_and_counts_what_it_elides(board) -> None:
     for alert in board.alerts:
         e = alert["evidence"]
         samples = board.written[e["group"]["host"]]
@@ -1458,7 +1462,7 @@ def test_each_marble_diagram_holds_its_edge_and_counts_what_it_elides(board):
                 assert first["phase"] == "OK" or shown_t[0] == times[0], first
 
 
-def test_each_marble_has_a_tooltip_and_each_decision_a_link(board):
+def test_each_marble_has_a_tooltip_and_each_decision_a_link(board) -> None:
     for alert in board.alerts:
         marble_diagrams(alert)  # one per edge, in order
         for diagram in all_marble_diagrams(alert):
@@ -1490,14 +1494,14 @@ def test_each_marble_has_a_tooltip_and_each_decision_a_link(board):
 # Everywhere.
 
 
-def test_no_page_has_a_sentence_or_a_placeholder(board):
+def test_no_page_has_a_sentence_or_a_placeholder(board) -> None:
     for html in board.pages():
         assert PLACEHOLDER not in html
         assert "PENDING:" not in html
         assert sentences(tree(html)) == [], sentences(tree(html))[:5]
 
 
-def test_the_empty_shard_says_so_without_sentences(tmp_path):
+def test_the_empty_shard_says_so_without_sentences(tmp_path: Path) -> None:
     from gregoreo.query.application.fragments import page_model, status_page
     from gregoreo.query.domain.shard_view import ShardView
 
@@ -1533,13 +1537,13 @@ def test_every_time_carries_its_clock(board):
             assert any(re.search(r"\bdata\b", t) for t in text), "the axis says its clock"
 
 
-def test_no_full_hash_is_on_screen(board):
+def test_no_full_hash_is_on_screen(board) -> None:
     for html in board.pages():
         for run_ in runs(tree(html)):
             assert not HASH.search(run_), run_
 
 
-def test_svg_text_uses_the_pages_font(board):
+def test_svg_text_uses_the_pages_font(board) -> None:
     for html in board.pages():
         for node in tree(html).walk():
             if node.inside(lambda n: n.tag == "svg") or node.tag == "svg":
@@ -1553,7 +1557,7 @@ def sprite_symbols() -> set[str]:
     return set(re.findall(r'<symbol\b[^>]*\bid="([^"]+)"', sprite))
 
 
-def test_every_icon_is_a_symbol_of_the_sprite_and_has_words_beside_it(board):
+def test_every_icon_is_a_symbol_of_the_sprite_and_has_words_beside_it(board) -> None:
     symbols = sprite_symbols()
     assert symbols
     prefix = re.compile(r"^/static/icons\.svg(?:\?v=[^#]*)?#([\w-]+)$")
@@ -1573,7 +1577,7 @@ def test_every_icon_is_a_symbol_of_the_sprite_and_has_words_beside_it(board):
     assert used
 
 
-def test_states_problems_deliveries_clocks_and_facts_carry_icons(board):
+def test_states_problems_deliveries_clocks_and_facts_carry_icons(board) -> None:
     page = tree(board.status_html)
     holders = (
         page.having("data-problem")
@@ -1600,7 +1604,7 @@ def adr_rows() -> dict[str, str]:
 PERMISSIVE = ("MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Apache-2.0")
 
 
-def test_every_static_file_is_ours_copied_or_vendored_and_pinned_in_the_adr():
+def test_every_static_file_is_ours_copied_or_vendored_and_pinned_in_the_adr() -> None:
     """A file under static/ is the project's own (the stylesheet and the three
     scripts), a copy of the logo, or vendored: each vendored one is in ADR
     0045's table with its sha256 and licence, and the sha256 is the file's."""
@@ -1621,14 +1625,14 @@ def test_every_static_file_is_ours_copied_or_vendored_and_pinned_in_the_adr():
         assert v.sha256 in row and v.license.split()[0] in row and v.version in row, row
 
 
-def test_the_sprite_is_lucides_and_has_a_versioned_url():
+def test_the_sprite_is_lucides_and_has_a_versioned_url() -> None:
     lucide = one([v for v in VENDORED if v.name == "icons.svg"], "vendored sprites")
     assert lucide.license.split()[0] == "ISC"
     assert getattr(ASSETS, "icons", "").startswith("/static/icons.svg?v=")
     assert getattr(ASSETS, "chart", "").startswith("/static/chart.js?v=")
 
 
-def test_the_csp_still_allows_only_this_servers_scripts(tmp_path):
+def test_the_csp_still_allows_only_this_servers_scripts(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
@@ -1645,7 +1649,7 @@ def test_the_csp_still_allows_only_this_servers_scripts(tmp_path):
             assert forbidden not in code, forbidden
 
 
-def test_motion_is_off_under_reduced_motion_and_never_loops():
+def test_motion_is_off_under_reduced_motion_and_never_loops() -> None:
     rules = css_blocks(CSS.read_text())
     reduced = [
         (head, body)
@@ -1660,7 +1664,7 @@ def test_motion_is_off_under_reduced_motion_and_never_loops():
     assert "infinite" not in CSS.read_text()
 
 
-def test_nothing_animates_on_first_load(board):
+def test_nothing_animates_on_first_load(board) -> None:
     """A rule that animates applies to something a fresh page doesn't hold
     (a class htmx adds on a swap, a pseudo-class of the pointer or focus, a
     view transition): numbers are final on load."""
@@ -1684,7 +1688,7 @@ def test_nothing_animates_on_first_load(board):
             assert hooks - fresh, f"{selector.strip()} animates on a fresh page"
 
 
-def test_swaps_use_view_transitions(board):
+def test_swaps_use_view_transitions(board) -> None:
     meta = re.search(r'<meta name="htmx-config" content=\'([^\']*)\'>', board.status_html)
     assert meta is not None
     settings = json.loads(meta[1])
@@ -1695,7 +1699,7 @@ def test_swaps_use_view_transitions(board):
 # Phones.
 
 
-def test_a_phone_gets_a_chart_laid_out_for_its_width(board):
+def test_a_phone_gets_a_chart_laid_out_for_its_width(board) -> None:
     """Re-laid out, not scaled down: a chart variant whose own width is a
     phone's content width or less, its text at 11 px or more when shown at
     that width."""
@@ -1720,7 +1724,7 @@ def wide_marble(node: Node) -> bool:
     )
 
 
-def test_nothing_is_fixed_wider_than_a_phone(board):
+def test_nothing_is_fixed_wider_than_a_phone(board) -> None:
     """No fixed width past a phone's, but a wide marble diagram's: its `width`
     draws its FONT at the page's 13 px (552 px at twelve columns). It is
     never wider than its box (`max-width: 100%`), and a phone never shows
@@ -1830,7 +1834,7 @@ def board_numbers(html: str) -> dict:
         ),
     ],
 )
-def test_a_delta_moves_the_row_the_banner_and_the_counts_together(entries, expected):
+def test_a_delta_moves_the_row_the_banner_and_the_counts_together(entries, expected) -> None:
     before = page_of(folded(*entries[:-1])[0])
     view, rows = folded(*entries)
     patched = apply_swaps(before, delta_fragments(view, rows))
@@ -1838,7 +1842,7 @@ def test_a_delta_moves_the_row_the_banner_and_the_counts_together(entries, expec
     assert board_numbers(patched) == expected
 
 
-def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable():
+def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable() -> None:
     pairs = 10
     entries = [config(1, "cpu@v1"), firing(2)]
     lsn = 3
@@ -1889,7 +1893,7 @@ def lands_on_fact(board: Board, here: str, href: str, lsn: int) -> None:
     assert re.match(rf"LSN {lsn}\b", title_), (href, title_)
 
 
-def test_every_decision_a_diagram_links_lands_on_its_fact(board):
+def test_every_decision_a_diagram_links_lands_on_its_fact(board) -> None:
     """A marble of a neighbouring episode's decision links to that episode's
     page, where its fact is; the episode's own to this page. 69 of 174 links
     pointed to `#d-LSN` on a page that has no such row."""
@@ -1909,7 +1913,7 @@ def test_every_decision_a_diagram_links_lands_on_its_fact(board):
     assert links >= 40, links
 
 
-def test_each_banners_lsn_link_lands_on_the_fact_that_opened_it(board):
+def test_each_banners_lsn_link_lands_on_the_fact_that_opened_it(board) -> None:
     """The quarantine banner's `LSN N` linked to the check page's top, not to
     the quarantine; each banner's link lands on its fact."""
     page = tree(board.status_html)
@@ -1922,7 +1926,7 @@ def test_each_banners_lsn_link_lands_on_the_fact_that_opened_it(board):
 # The banners' counts: every row counted, none clamped.
 
 
-def test_a_failing_delivery_with_no_alert_open_still_counts_what_it_owes():
+def test_a_failing_delivery_with_no_alert_open_still_counts_what_it_owes() -> None:
     """A resolving decision whose delivery failed: the problem is open, its
     alert is closed, and no open alert waits behind it. What is owed is that
     decision: "1 notification owed" (the banner said 0, while ingest held
@@ -1949,7 +1953,7 @@ face). A swapped pair would label every data time with the wall clock's
 face: the words say it right and the icon says it wrong."""
 
 
-def test_each_times_icon_is_its_clocks(board):
+def test_each_times_icon_is_its_clocks(board) -> None:
     seen = set()
     for html in board.pages():
         for time in tree(html).tagged("time"):
@@ -1964,7 +1968,7 @@ def test_each_times_icon_is_its_clocks(board):
 # The open alerts: one mark for "told", not two.
 
 
-def test_a_row_says_sent_or_not_sent_with_one_mark(board):
+def test_a_row_says_sent_or_not_sent_with_one_mark(board) -> None:
     """`sent ✓` beside a check icon read as "✓ ✓": the glyph or the icon, once."""
     for row in tree(board.status_html).by_id("open-alerts").having("data-notified"):
         told = row.attrs["data-notified"] == "yes"
@@ -1982,7 +1986,7 @@ def wide_diagram(board: Board, check: str, host: str, edge: str) -> tuple[dict, 
     return alert, diagram
 
 
-def test_a_long_wait_is_cut_to_twelve_columns_its_counts_rising_to_the_edge(board):
+def test_a_long_wait_is_cut_to_twelve_columns_its_counts_rising_to_the_edge(board) -> None:
     """`patient` (debounce 10) on host e: the wait from its last OK sample to
     its opening is 12 samples and a NaN, then two after: 14 columns, cut to
     12 with one marble counting the rest. The counts shown rise to the edge,
@@ -2004,7 +2008,7 @@ def test_a_long_wait_is_cut_to_twelve_columns_its_counts_rising_to_the_edge(boar
     assert columns[0].attrs["data-phase"] == "OK"
 
 
-def test_a_nan_inside_the_elided_middle_is_counted_with_it(board):
+def test_a_nan_inside_the_elided_middle_is_counted_with_it(board) -> None:
     """The NaN of host e is a sample the series holds (and no sample to the
     check): skipped, it is one of the elided marble's count; shown, it is a
     column of its own whose value is NaN."""
@@ -2019,7 +2023,7 @@ def test_a_nan_inside_the_elided_middle_is_counted_with_it(board):
     assert int(elided.attrs["data-elided"]) == len(skipped) and nan_at in skipped
 
 
-def test_a_duration_debounce_reads_in_ms_and_starts_where_its_wait_began(board):
+def test_a_duration_debounce_reads_in_ms_and_starts_where_its_wait_began(board) -> None:
     """`minute` (debounce 60000ms, samples 15 s apart): its words are the check
     file's, and its opening's diagram starts at the last sample at or below
     the threshold, as a samples debounce's does. The chart answer reaches
@@ -2049,7 +2053,7 @@ def column_x(column: Node) -> float:
     return cx  # type: ignore[return-value]
 
 
-def test_a_gap_past_max_gap_breaks_the_input_line(board):
+def test_a_gap_past_max_gap_breaks_the_input_line(board) -> None:
     """`patient`'s resolving on host e: its last sample comes 75 s after the one
     before (max_gap 30 s). The stream is two lines, the break between those
     two columns; every other diagram's stream is one line."""
@@ -2077,7 +2081,7 @@ def test_a_gap_past_max_gap_breaks_the_input_line(board):
     assert len(stream_lines(broken)) == 2
 
 
-def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board):
+def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board) -> None:
     """The machine forgets its window only past max_gap (`>`, facts/domain/checks/
     check.py): with max_gap exactly host e's 75 s gap, `patient`'s
     resolving stream is one line."""
@@ -2101,7 +2105,7 @@ def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board):
     assert len(stream_lines(resolve)) == 1, stream_lines(resolve)
 
 
-def test_a_phone_gets_each_diagram_at_five_columns_its_text_11px(board):
+def test_a_phone_gets_each_diagram_at_five_columns_its_text_11px(board) -> None:
     """Twelve columns at 18 units drawn into a phone's 343 px is 8 px text: a
     phone gets its own layout of each diagram (`data-phone`), of at most 5
     value columns, its text 11 px or more at 343 px."""
@@ -2123,7 +2127,7 @@ EM = 0.6
 """A character of the page's monospace, in em: the operator text's room."""
 
 
-def test_a_wide_marble_diagram_is_drawn_at_the_page_type_size(board):
+def test_a_wide_marble_diagram_is_drawn_at_the_page_type_size(board) -> None:
     """A wide diagram stretched to its container drew its 18-unit text at 26 to
     30 px beside the page's 13, its line mostly empty after four columns.
     Its viewBox is as wide as its columns (or its operator's text), and
@@ -2146,7 +2150,7 @@ def test_a_wide_marble_diagram_is_drawn_at_the_page_type_size(board):
             assert right <= bound and line_end <= bound, (alert["check"], right, line_end, bound)
 
 
-def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board):
+def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board) -> None:
     """`slow` on host a, given a max_gap too: a few columns, and an operator
     of about fifty characters. The operator's box holds its text (its x
     plus its length at 0.6 em of FONT), and the viewBox holds the box."""
@@ -2181,7 +2185,7 @@ def _check_spec_words(diagram: Node) -> list[str]:
     return diagram.attrs["data-check"].split(", ")
 
 
-def test_a_held_series_read_in_doubt_says_on_its_chart_that_it_may_end_short(board):
+def test_a_held_series_read_in_doubt_says_on_its_chart_that_it_may_end_short(board) -> None:
     """A page is a snapshot: a chart built while the series log could not be
     read stays on screen until a reload. Its points come with the cache's
     note, and each layout of the chart shows it."""
@@ -2200,7 +2204,7 @@ def test_a_held_series_read_in_doubt_says_on_its_chart_that_it_may_end_short(boa
         assert plotted(series_lines(svg)[0]), "the points are drawn as well"
 
 
-def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board):
+def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board) -> None:
     """The fold starts where its state is known without history; when the
     samples it is given can't reach the edge (a chart that holds the opening
     sample only), its edge column would say PEND where the audit says
@@ -2219,7 +2223,7 @@ def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board):
 # Motion: none on load, none for the reader, banners in and out.
 
 
-def test_the_page_itself_never_cross_fades(board):
+def test_the_page_itself_never_cross_fades(board) -> None:
     """htmx's view transitions cross-fade the whole page (the root) unless told
     not to: on every delta, and on the first load. Only keyed rows move."""
     rules = css_blocks(CSS.read_text())
@@ -2234,7 +2238,7 @@ def test_the_page_itself_never_cross_fades(board):
         assert pinned, f"no rule sets {pseudo} to animation: none"
 
 
-def test_a_reader_event_swaps_without_a_view_transition(board):
+def test_a_reader_event_swaps_without_a_view_transition(board) -> None:
     """The reader's state comes every few seconds while catching up: swapped by
     an element of its own whose swap says `transition:false`, never by the
     one that swaps the board's deltas with a transition."""
@@ -2250,7 +2254,7 @@ def test_a_reader_event_swaps_without_a_view_transition(board):
         assert "transition:false" not in by_event[event].attrs.get("hx-swap", "")
 
 
-def test_a_new_banner_slides_in_and_a_closed_one_collapses_out():
+def test_a_new_banner_slides_in_and_a_closed_one_collapses_out() -> None:
     """A banner arriving and a banner leaving each have an animation, on a hook
     a fresh page doesn't hold: an inserted element (`htmx-added`, a view
     transition's new image, `@starting-style`), and a leaving one
@@ -2276,7 +2280,7 @@ def test_a_new_banner_slides_in_and_a_closed_one_collapses_out():
 # The status page: an unreadable log is a problem like the others.
 
 
-def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
+def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries() -> None:
     """The reader's trouble was a line in the header. It is a banner
     (`data-problem="log_unreadable"`) with its words and an icon, above the
     checks, and it comes in the reader's own fragment, so the `reader` event
@@ -2300,7 +2304,7 @@ def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
 # The check page: the threshold, each series' age and flapping, a run's length.
 
 
-def test_a_check_page_says_its_threshold_metric_and_grouping_under_its_path(board):
+def test_a_check_page_says_its_threshold_metric_and_grouping_under_its_path(board) -> None:
     """The check's summary sits right under the path, the page's heading
     (the h1 is the path's last crumb, the check's name; the summary is
     in it or in `main`'s next element)."""
@@ -2319,7 +2323,7 @@ minutes of data time up to its last opening."""
 FLAP_MIN = 3
 
 
-def test_each_series_row_says_its_age_and_marks_flapping(board):
+def test_each_series_row_says_its_age_and_marks_flapping(board) -> None:
     flapped = 0
     for _, (answer, html) in board.checks.items():
         for row in tree(html).having("data-group"):
@@ -2340,7 +2344,7 @@ def test_each_series_row_says_its_age_and_marks_flapping(board):
     assert flapped >= 2  # host d of hot and of warm
 
 
-def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board):
+def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board) -> None:
     """Given `newest` past the check's last edge, each series' age is
     measured to it, not to the check's own last edge."""
     from gregoreo.query.application.pages import check_page
@@ -2363,7 +2367,7 @@ def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board):
         assert age.attrs["datetime"] == f"PT{(newest - last) / 1000:g}S", (key, age.attrs)
 
 
-def test_three_openings_in_eleven_minutes_are_not_flapping(board):
+def test_three_openings_in_eleven_minutes_are_not_flapping(board) -> None:
     """Flapping is FLAP_MIN openings within ten minutes of data time: three
     spread over eleven are not; the same three within nine are."""
     from gregoreo.query.application.pages import check_page
@@ -2396,7 +2400,7 @@ def test_a_collapsed_run_says_how_long_each_lasted(board):
 # The alert page: the version lane when the version changed in the window only.
 
 
-def test_no_version_lane_when_no_change_falls_inside_the_window(board):
+def test_no_version_lane_when_no_change_falls_inside_the_window(board) -> None:
     """Two definitions known (an identity before this one, say) but no config
     change among the episode's facts: one version held the whole window,
     and the header names it. The lane was drawn whenever two were known."""
@@ -2412,7 +2416,7 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board):
     assert [g for g in page.tagged("g") if "band" in g.classes()] == []
 
 
-def two_versions(tmp_path) -> dict:
+def two_versions(tmp_path: Path) -> dict:
     """An episode of hot whose version changed after its opening: hot at 0.9
     opens it at 1 s, hot at 0.8 takes over with a sample at 2 s."""
     from gregoreo.query.application.evidence import evidence
@@ -2431,7 +2435,7 @@ def two_versions(tmp_path) -> dict:
         return evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
 
 
-def test_a_version_change_inside_the_window_draws_the_lane(tmp_path):
+def test_a_version_change_inside_the_window_draws_the_lane(tmp_path: Path) -> None:
     from gregoreo.query.application.pages import episode_page
 
     found = two_versions(tmp_path)
@@ -2441,7 +2445,7 @@ def test_a_version_change_inside_the_window_draws_the_lane(tmp_path):
     assert [g for g in page.tagged("g") if "band" in g.classes()]
 
 
-def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path):
+def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path: Path) -> None:
     """The window is [start, end): a change placed exactly at its end falls
     after it, and draws no lane; one unit later, the window holds it. The
     page's window ends at the chart's end, which the test places."""
@@ -2467,7 +2471,7 @@ def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path):
 # The page's code: names and signatures the fixes settle.
 
 
-def test_episode_page_takes_its_neighbours_and_newest_by_keyword_only():
+def test_episode_page_takes_its_neighbours_and_newest_by_keyword_only() -> None:
     """`(evidence, chart, assets)` stays the contract; `decisions` and `newest`
     are named at every call, so a caller can't pass one for the other."""
     import inspect
@@ -2481,7 +2485,7 @@ def test_episode_page_takes_its_neighbours_and_newest_by_keyword_only():
     assert {p.name for p in parameters[3:]} >= {"decisions", "newest"}
 
 
-def test_each_collapsed_run_has_its_own_name():
+def test_each_collapsed_run_has_its_own_name() -> None:
     """Two constants named MIN_RUN (3 episodes, 4 timeline rows) read as one."""
     from gregoreo.query.application import pages, timeline_html
 
@@ -2489,7 +2493,7 @@ def test_each_collapsed_run_has_its_own_name():
     assert timeline_html.TIMELINE_RUN == 4 and not hasattr(timeline_html, "MIN_RUN")
 
 
-def test_the_icons_url_is_the_one_query_serves(board):
+def test_the_icons_url_is_the_one_query_serves(board) -> None:
     """One source for the sprite's version: the constant the fragments use is
     the URL `query` serves the vendored file under."""
     from gregoreo.query.adapters.http.static_files import url
@@ -2512,7 +2516,7 @@ def _main_rule_matches(selector: str, page_class: str) -> bool:
     return classes <= {page_class}
 
 
-def test_the_three_pages_share_one_max_width_at_most_and_row_strips_fill_their_cell(board):
+def test_the_three_pages_share_one_max_width_at_most_and_row_strips_fill_their_cell(board) -> None:
     """No page has a max-width of its own: one rule covers all three, or none
     does (the pages are fluid; tests/test_page_layout.py)."""
     pages_ = {"board": board.status_html}
@@ -2541,7 +2545,7 @@ def test_the_three_pages_share_one_max_width_at_most_and_row_strips_fill_their_c
             assert not re.search(r"(?<![-\w])max-width\s*:\s*\d+px", body), (head, body)
 
 
-def test_no_rows_rule_reaches_a_row_strip(board):
+def test_no_rows_rule_reaches_a_row_strip(board) -> None:
     """`.rows .row` (a row's padding and its bottom border) matched the strip's
     own class `row` too: padded and bordered, the strip's 16 px drew its
     picture 3 px tall. The strip's class is not `row`, and no rule whose
@@ -2565,7 +2569,7 @@ def test_no_rows_rule_reaches_a_row_strip(board):
             assert compound[1] not in (None, "*", "svg") or not asked <= classes, selector
 
 
-def test_a_diagrams_width_in_view_box_units_is_not_called_columns():
+def test_a_diagrams_width_in_view_box_units_is_not_called_columns() -> None:
     """In marbles.py "columns" are folded samples; the diagram's width that its
     columns take, in view-box units, is `stream_width` in `_svg`."""
     import ast
@@ -2625,7 +2629,7 @@ def status_card(alert: dict) -> Node:
     return one(tree(alert["html"]).having("data-card", "status"), "status cards")
 
 
-def test_the_status_card_says_how_long_the_alert_fired_or_has_fired_so_far(board):
+def test_the_status_card_says_how_long_the_alert_fired_or_has_fired_so_far(board) -> None:
     """A resolved episode: resolved − opened, no "so far". An open one:
     newest − opened, and its span says it still runs (`data-running`, the
     words "so far")."""
@@ -2645,7 +2649,7 @@ def test_the_status_card_says_how_long_the_alert_fired_or_has_fired_so_far(board
     assert all(seen.values()), seen
 
 
-def test_firing_is_what_the_fixtures_timestamps_say(board):
+def test_firing_is_what_the_fixtures_timestamps_say(board) -> None:
     """Values from tests/board_store.py's steps, not from gregoreo: host d's
     outages each fire for one step; `minute` on host e fires from its opening
     to its resolving sample; an open `hot` on host b runs to the newest sample."""
@@ -2671,7 +2675,7 @@ def test_firing_is_what_the_fixtures_timestamps_say(board):
     assert firing("hot", "b") == [board.newest - next(t for t, v in b if v > 0.9)]
 
 
-def test_a_firing_span_says_its_phase_its_length_and_its_clock(board):
+def test_a_firing_span_says_its_phase_its_length_and_its_clock(board) -> None:
     """`firing 9m 45s data`, `firing 6m 30s data so far`: the phase word, then
     a data `<time>` as every age is (its icon, its length, `data`)."""
     pages = [tree(a["html"]) for a in board.alerts if data_clocked(a["evidence"])]
@@ -2695,7 +2699,7 @@ def test_a_firing_span_says_its_phase_its_length_and_its_clock(board):
     assert seen > 0
 
 
-def test_an_open_alert_row_says_how_long_it_has_been_firing(board):
+def test_an_open_alert_row_says_how_long_it_has_been_firing(board) -> None:
     page = tree(board.status_html)
     rows = page.by_id("open-alerts").having("data-key")
     assert len(rows) == len(board.shard["open_alerts"]) > 0
@@ -2710,7 +2714,7 @@ def test_an_open_alert_row_says_how_long_it_has_been_firing(board):
         assert "data-running" in node.attrs and "so far" in node.text()
 
 
-def test_every_episode_row_of_a_check_page_says_how_long_it_fired(board):
+def test_every_episode_row_of_a_check_page_says_how_long_it_fired(board) -> None:
     """The "lasted" of a closed episode, generalised: an open one's runs to
     the newest sample, and says so."""
     seen = {True: 0, False: 0}
@@ -2745,7 +2749,7 @@ def _declared(node: Node, prop: str) -> set[str]:
     }
 
 
-def test_a_firing_duration_is_one_line_of_its_own(board):
+def test_a_firing_duration_is_one_line_of_its_own(board) -> None:
     """At 1440 px an open alert's since cell wrapped into four lines: its time,
     "firing", the duration, "so far". The firing span is a line of its own
     (`display: block`) that never wraps (`white-space: nowrap`), as is each
@@ -2794,7 +2798,7 @@ def _token_values() -> dict[str, str]:
     return dict(re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", root))
 
 
-def test_every_event_mark_is_stroked_in_a_page_colour_not_filled_black(board):
+def test_every_event_mark_is_stroked_in_a_page_colour_not_filled_black(board) -> None:
     """The sprite's symbols are bare paths: drawn as the page's icons are
     (`svg.i`: no fill, a stroke in currentColor) or not at all. In the
     event strip they inherited nothing, so each mark was a black shape on the
@@ -2824,7 +2828,7 @@ CROSS_GLYPHS = "✗✕✖×"
 CROSS_ICONS = ("#x", "#circle-x", "#square-x", "#x-circle")
 
 
-def test_each_not_sent_says_its_cross_once(board):
+def test_each_not_sent_says_its_cross_once(board) -> None:
     """The alert page's "who knows" card read "✕ not sent ✗": the x icon and
     the ✗ glyph, two crosses for one fact. Every element whose own words say
     "not sent" (the who-knows card, a check page's episode row, an open
@@ -2855,7 +2859,7 @@ def expected_badges(e: dict) -> list[str]:
     return ["firing"] if e["closed"] is None else ["closed"]
 
 
-def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board):
+def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board) -> None:
     """The check's card went; in its place a status card says the episode's
     state now (its badges, as the title chip), while FIRING how long so far,
     and once closed when it closed and how long it lasted (`lasted 5s
@@ -2936,7 +2940,7 @@ def evidence_lsns(e: dict) -> dict[str, int | None]:
     }
 
 
-def test_every_card_that_states_a_fact_ends_with_its_lsn_on_a_line_of_its_own(board):
+def test_every_card_that_states_a_fact_ends_with_its_lsn_on_a_line_of_its_own(board) -> None:
     """Why put "LSN 485" on a line of its own under the data, who knows put it
     inline ("… · LSN 510"), and its link led to the decision, LSN 485. Each
     card that states a fact ends with that fact's evidence line, the same
@@ -2969,7 +2973,7 @@ def test_every_card_that_states_a_fact_ends_with_its_lsn_on_a_line_of_its_own(bo
     assert all(seen.values()), seen
 
 
-def test_every_badge_says_its_state_in_its_title(board):
+def test_every_badge_says_its_state_in_its_title(board) -> None:
     """A badge describes itself as an icon does: its word on screen (its
     accessible name; its icon is hidden), and a `title` (its tooltip)
     naming its state, on every page."""
@@ -2983,7 +2987,7 @@ def test_every_badge_says_its_state_in_its_title(board):
     assert {"firing", "ok", "closed", "quarantined"} <= seen, seen
 
 
-def test_the_status_page_is_titled_status(board):
+def test_the_status_page_is_titled_status(board) -> None:
     """The landing page is the status page (glossary): its `<title>` says
     so, as the tab and a bookmark show it. Its word, not its separator."""
     head = one(tree(board.status_html).tagged("head"), "head")

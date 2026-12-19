@@ -80,7 +80,7 @@ def episodes(draw):
 @settings(max_examples=examples(15), deadline=None)
 @given(episodes())
 @example((2000, 15000, 1000, [0.5 + 0.4 * ((k * 7919) % 101 - 50) / 50 for k in range(2000)]))
-def test_every_decision_is_a_point_of_the_line_at_both_layouts(episode):
+def test_every_decision_is_a_point_of_the_line_at_both_layouts(episode) -> None:
     n, step, at, values = episode
     points = [[k * step, v] for k, v in enumerate(values)]
     t = at * step
@@ -113,7 +113,7 @@ def structure(svg: str) -> list[tuple[str, tuple[str, ...]]]:
 )
 @example('"><x y="', "decision")
 @example("</svg><script>x</script>", "note")
-def test_hostile_text_in_any_argument_parses_as_the_same_elements(text, where):
+def test_hostile_text_in_any_argument_parses_as_the_same_elements(text, where) -> None:
     """Hostile text in one argument, against plain text of the same length
     there (so nothing is laid out differently): the same elements, with the
     same attribute names."""

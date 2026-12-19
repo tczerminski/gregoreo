@@ -17,6 +17,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
+from pathlib import Path
 
 import cramjam
 import pytest
@@ -80,7 +81,7 @@ def month_start_ms(year: int, month: int) -> int:
     return int(datetime(year, month, 1, tzinfo=UTC).timestamp() * 1000)
 
 
-def test_shift_keeps_every_delta_and_every_bit():
+def test_shift_keeps_every_delta_and_every_bit() -> None:
     corpus = synthetic(3, 50)
     now = month_start_ms(2026, 12) + 10 * 24 * 3600 * 1000  # mid-month: no boundary near
     shifted = shift(corpus, now)
@@ -100,7 +101,7 @@ def test_shift_keeps_every_delta_and_every_bit():
     assert max(s.timestamps[-1] for s in shifted.series) == now - MINUTE
 
 
-def test_shift_moves_a_window_that_would_cross_a_month_into_one_month():
+def test_shift_moves_a_window_that_would_cross_a_month_into_one_month() -> None:
     two_hours = 2 * 60 * MINUTE
     corpus = Corpus(
         {},
@@ -116,7 +117,7 @@ def test_shift_moves_a_window_that_would_cross_a_month_into_one_month():
     assert shifted.series[1].timestamps == (month - MINUTE - two_hours + MINUTE,)
 
 
-def test_shift_refuses_a_window_longer_than_any_month_and_an_empty_corpus():
+def test_shift_refuses_a_window_longer_than_any_month_and_an_empty_corpus() -> None:
     forty_days = 40 * 24 * 60 * MINUTE
     long = Corpus({}, (CorpusSeries(labels("a"), (0, forty_days), (1, 2)),))
     with pytest.raises(ValueError, match="month"):
@@ -135,7 +136,7 @@ def decode(body: bytes) -> list[tuple[tuple[tuple[str, str], ...], int, int]]:
     ]
 
 
-def test_requests_carry_every_sample_once_in_time_order():
+def test_requests_carry_every_sample_once_in_time_order() -> None:
     # b is absent from the scrape at 2000 (it went stale at 1000 and came
     # back), c starts late; two scrapes of three series and a cap of 2 split
     # a scrape over two requests.
@@ -161,12 +162,12 @@ def test_requests_carry_every_sample_once_in_time_order():
     assert all(len({t for _, t, _ in d}) == 1 for d in decoded)
 
 
-def test_requests_refuse_a_cap_below_one():
+def test_requests_refuse_a_cap_below_one() -> None:
     with pytest.raises(ValueError, match="max_samples"):
         list(requests(synthetic(1, 1), max_samples=0))
 
 
-def test_segment_size_for_scales_with_target_and_series():
+def test_segment_size_for_scales_with_target_and_series() -> None:
     corpus = synthetic(20, 10)
     assert segment_size_for(corpus, 128) == 2 * segment_size_for(corpus, 64)
     assert segment_size_for(synthetic(40, 10), 64) == 2 * segment_size_for(corpus, 64)
@@ -175,14 +176,14 @@ def test_segment_size_for_scales_with_target_and_series():
 
 
 @pytest.fixture
-def no_fsync(monkeypatch):
+def no_fsync(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skip the syncs: what is measured is bytes on disk, not durability, and a
     sync per append would only slow the replay."""
     monkeypatch.setattr(wal_module, "sync", lambda fd: None)
     monkeypatch.setattr(wal_module.os, "fsync", lambda fd: None)  # a directory's sync
 
 
-def test_measure_gregoreo_holds_every_corpus_sample(tmp_path, no_fsync):
+def test_measure_gregoreo_holds_every_corpus_sample(tmp_path: Path, no_fsync) -> None:
     corpus = synthetic(20, 600)
     row = measure_gregoreo(corpus, 64, tmp_path)
     assert isinstance(row, GregoreoRow)
@@ -201,7 +202,7 @@ def test_measure_gregoreo_holds_every_corpus_sample(tmp_path, no_fsync):
     assert row.full_col_b_per_sample == row.full_col_bytes / row.full_samples
 
 
-def test_measure_gregoreo_of_one_segment_has_no_full_segment(tmp_path, no_fsync):
+def test_measure_gregoreo_of_one_segment_has_no_full_segment(tmp_path: Path, no_fsync) -> None:
     corpus = synthetic(4, 40)
     row = measure_gregoreo(corpus, 4096, tmp_path)
     assert row.segments == 1 and row.samples == corpus.samples()
@@ -210,7 +211,7 @@ def test_measure_gregoreo_of_one_segment_has_no_full_segment(tmp_path, no_fsync)
     assert row.full_block_b_per_sample is None and row.full_col_b_per_sample is None
 
 
-def test_gregoreo_row_of_one_segment_presents_no_remainder_as_full():
+def test_gregoreo_row_of_one_segment_presents_no_remainder_as_full() -> None:
     row = gregoreo_row(4096, 100, [SegmentTotals(400, 4, 300, 500)])
     assert (row.segments, row.samples, row.measured_samples_per_series) == (1, 400, 100.0)
     assert (row.block_bytes, row.col_bytes) == (300, 500)
@@ -219,7 +220,7 @@ def test_gregoreo_row_of_one_segment_presents_no_remainder_as_full():
     assert row.full_block_b_per_sample is None and row.full_col_b_per_sample is None
 
 
-def test_gregoreo_row_leaves_the_last_of_several_segments_out_of_the_full_figure():
+def test_gregoreo_row_leaves_the_last_of_several_segments_out_of_the_full_figure() -> None:
     full = [SegmentTotals(4000, 10, 1000, 1100), SegmentTotals(4000, 10, 1200, 1300)]
     remainder = SegmentTotals(100, 10, 400, 600)
     row = gregoreo_row(512, 7, [*full, remainder])
@@ -236,7 +237,7 @@ def test_gregoreo_row_leaves_the_last_of_several_segments_out_of_the_full_figure
     assert row.full_col_b_per_sample < row.col_b_per_sample  # the remainder costs more
 
 
-def test_gregoreo_row_of_an_exact_multiple_still_leaves_the_last_segment_out():
+def test_gregoreo_row_of_an_exact_multiple_still_leaves_the_last_segment_out() -> None:
     # A corpus that ends exactly where a segment fills: the last segment is
     # as full as the others, and still left out (nothing tells it apart cheaply).
     same = SegmentTotals(40960, 10, 1000, 1100)  # 4,096 a series
@@ -250,16 +251,18 @@ def test_gregoreo_row_of_an_exact_multiple_still_leaves_the_last_segment_out():
     assert row.measured_samples_per_series == 4096.0  # the empty one holds no series
 
 
-def test_gregoreo_row_of_no_segment_is_empty():
+def test_gregoreo_row_of_no_segment_is_empty() -> None:
     row = gregoreo_row(26, 7, [])
     assert (row.segments, row.samples, row.measured_samples_per_series) == (0, 0, 0.0)
     assert row.full_segments == 0 and row.full_measured_samples_per_series is None
 
 
-def test_measure_gregoreo_fails_when_a_sample_is_missing(tmp_path, no_fsync, monkeypatch):
+def test_measure_gregoreo_fails_when_a_sample_is_missing(
+    tmp_path: Path, no_fsync, monkeypatch: pytest.MonkeyPatch
+) -> None:
     real = corpus_compare.requests
 
-    def one_request_short(corpus, max_samples=2000):
+    def one_request_short(corpus, max_samples: int = 2000):
         bodies = real(corpus, max_samples)
         next(bodies)  # the first scrape never arrives
         yield from bodies
@@ -288,14 +291,14 @@ vm_data_size_bytes_other 5
 """
 
 
-def test_parse_vm_metrics_sums_storage_types_and_keeps_indexdb_apart():
+def test_parse_vm_metrics_sums_storage_types_and_keeps_indexdb_apart() -> None:
     # (rows of storage, storage bytes, indexdb bytes): the index rows are
     # not samples (the sizing guide's `type!~"indexdb.*"`), and the index's
     # bytes are reported beside the storage's, not inside them.
     assert parse_vm_metrics(METRICS) == (100, 1234, 57)
 
 
-def test_parse_vm_metrics_counts_the_inmemory_storage_type_as_storage():
+def test_parse_vm_metrics_counts_the_inmemory_storage_type_as_storage() -> None:
     # `storage/inmemory` is a real type in v1.158.0: samples not yet in a
     # file part. The prefix rule is `storage/*` for bytes and `not indexdb/*`
     # for rows, so a type that is added later is not silently dropped.
@@ -309,7 +312,7 @@ def test_parse_vm_metrics_counts_the_inmemory_storage_type_as_storage():
     assert parse_vm_metrics(text) == (11, 7, 3)
 
 
-def test_parse_vm_activity_sums_merges_and_pending_rows_over_every_type():
+def test_parse_vm_activity_sums_merges_and_pending_rows_over_every_type() -> None:
     text = (
         'vm_active_merges{type="storage/small"} 1\n'
         'vm_active_merges{type="indexdb/file"} 2\n'
@@ -322,7 +325,7 @@ def test_parse_vm_activity_sums_merges_and_pending_rows_over_every_type():
     assert parse_vm_activity(text) == (3, 15, 10)
 
 
-def test_parse_vm_parts_keeps_each_type_apart():
+def test_parse_vm_parts_keeps_each_type_apart() -> None:
     text = (
         'vm_parts{type="storage/small"} 3\n'
         'vm_parts{type="storage/big"} 1\n'
@@ -333,11 +336,11 @@ def test_parse_vm_parts_keeps_each_type_apart():
     assert parse_vm_parts("") == {}
 
 
-def test_parse_vm_metrics_of_an_empty_scrape_is_zero():
+def test_parse_vm_metrics_of_an_empty_scrape_is_zero() -> None:
     assert parse_vm_metrics("") == (0, 0, 0)
 
 
-def test_vm_row_divides_by_the_samples_sent_not_by_the_rows_stored():
+def test_vm_row_divides_by_the_samples_sent_not_by_the_rows_stored() -> None:
     row = VmRow(samples_sent=200, rows=190, storage_bytes=400, indexdb_bytes=100)
     assert row.b_per_sample == 2.0
     assert row.b_per_sample_with_index == 2.5
@@ -366,7 +369,7 @@ class StubVictoriaMetrics:
         fail_write: bool = False,
         fail_scrape_after: int | None = None,
         exported: Callable[[float], float] = lambda value: value,
-    ):
+    ) -> None:
         self.calls: list[str] = []
         self.samples: dict[tuple, dict[int, float]] = {}
         self.exported = exported
@@ -385,7 +388,7 @@ class StubVictoriaMetrics:
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
+            def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 if self.path == "/api/v1/write":
                     samples = decode(body)
@@ -406,7 +409,7 @@ class StubVictoriaMetrics:
                 self.send_response(204)
                 self.end_headers()
 
-            def do_GET(self):
+            def do_GET(self) -> None:
                 if self.path.startswith("/api/v1/export?"):
                     # What VictoriaMetrics' JSON export writes: NaN as null,
                     # floats as the shortest round-trip decimal (Python's
@@ -451,13 +454,13 @@ class StubVictoriaMetrics:
                 self.end_headers()
                 self.wfile.write(text.encode())
 
-            def log_message(self, *args):
+            def log_message(self, *args) -> None:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def close(self):
+    def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
 
@@ -465,7 +468,7 @@ class StubVictoriaMetrics:
 class StubRuntime:
     """The container runtime seam, started with a stub in place of VictoriaMetrics."""
 
-    def __init__(self, stub: StubVictoriaMetrics):
+    def __init__(self, stub: StubVictoriaMetrics) -> None:
         self.stub = stub
         self.started: list[tuple[str, int, str | None]] = []
         self.removed = False
@@ -477,26 +480,26 @@ class StubRuntime:
         self.started.append((image, exposed, command))
         return self
 
-    def url(self, exposed):
+    def url(self, exposed) -> str:
         return f"http://127.0.0.1:{self.stub.server.server_address[1]}"
 
-    def wait_ready(self, exposed, path, what):
+    def wait_ready(self, exposed, path, what) -> None:
         self.started.append((path, exposed, what))
 
-    def remove(self):
+    def remove(self) -> None:
         self.removed = True
 
 
 class FakeTime:
     """A clock that sleep advances, so a 5 s quiet period costs no real time."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.now = 0.0
 
     def clock(self):
         return self.now
 
-    def sleep(self, seconds):
+    def sleep(self, seconds) -> None:
         self.now += seconds
 
 
@@ -520,7 +523,7 @@ def run_vm(corpus, stub, **kwargs):
     return row, runtime
 
 
-def test_measure_vm_sends_everything_flushes_then_merges_then_reads(stub):
+def test_measure_vm_sends_everything_flushes_then_merges_then_reads(stub) -> None:
     s = stub(sizes=[100, 300, 300])
     corpus = synthetic(3, 20)
     row, runtime = run_vm(corpus, s)
@@ -552,19 +555,19 @@ def test_measure_vm_sends_everything_flushes_then_merges_then_reads(stub):
     assert s.calls.index("/internal/force_flush") < s.calls.index("/internal/force_merge")
 
 
-def test_measure_vm_reports_fewer_rows_than_sent_and_does_not_fail(stub):
+def test_measure_vm_reports_fewer_rows_than_sent_and_does_not_fail(stub) -> None:
     row, _ = run_vm(synthetic(3, 20), stub(drop=3))
     assert (row.samples_sent, row.rows) == (60, 57)
     assert row.b_per_sample == row.storage_bytes / 60
 
 
-def test_measure_vm_waits_until_the_size_stops_changing(stub):
+def test_measure_vm_waits_until_the_size_stops_changing(stub) -> None:
     s = stub(sizes=[100, 200, 300, 400, 500])
     row, _ = run_vm(synthetic(2, 5), s)
     assert row.storage_bytes == 500
 
 
-def test_measure_vm_takes_the_size_after_a_merge_that_kept_it_flat(stub):
+def test_measure_vm_takes_the_size_after_a_merge_that_kept_it_flat(stub) -> None:
     # force_merge returns at once and the merge writes to a temporary part:
     # the size stays at 300 for 15 s (30 polls) while a merge is active, then
     # drops to 100 when it ends. A wait on a flat size alone returns 300.
@@ -573,7 +576,7 @@ def test_measure_vm_takes_the_size_after_a_merge_that_kept_it_flat(stub):
     assert row.storage_bytes == 100
 
 
-def test_measure_vm_with_nothing_to_merge_takes_the_size_after_the_grace(stub):
+def test_measure_vm_with_nothing_to_merge_takes_the_size_after_the_grace(stub) -> None:
     # No merge ever shows (the counter does not rise, none runs): after the
     # grace the size is taken as final.
     s = stub(sizes=[300], merges=False)
@@ -581,7 +584,7 @@ def test_measure_vm_with_nothing_to_merge_takes_the_size_after_the_grace(stub):
     assert row.storage_bytes == 300
 
 
-def test_measure_vm_records_the_merge_it_saw(stub):
+def test_measure_vm_records_the_merge_it_saw(stub) -> None:
     # Evidence that the size is a merged one: the counter before and after
     # force_merge, which condition ended the wait, and the parts left.
     row, _ = run_vm(synthetic(2, 5), stub())
@@ -589,27 +592,27 @@ def test_measure_vm_records_the_merge_it_saw(stub):
     assert row.parts == {"indexdb/file": 1, "storage/small": 1}
 
 
-def test_measure_vm_records_a_wait_that_ended_on_the_grace_with_no_merge(stub):
+def test_measure_vm_records_a_wait_that_ended_on_the_grace_with_no_merge(stub) -> None:
     row, _ = run_vm(synthetic(2, 5), stub(merges=False))
     assert (row.merges_before, row.merges_after) == (0, 0)
     assert row.merge_wait_ended == "grace with none"
     assert row.parts == {"indexdb/file": 1, "storage/small": 3}
 
 
-def test_measure_vm_times_out_with_the_last_metrics_attached(stub):
+def test_measure_vm_times_out_with_the_last_metrics_attached(stub) -> None:
     # A size that never settles (it grows on every scrape).
     s = stub(sizes=list(range(1, 1000)))
     with pytest.raises(TimeoutError, match=r"vm_data_size_bytes\{type=\"storage/small\"\} \d+"):
         run_vm(synthetic(2, 5), s)
 
 
-def test_measure_vm_times_out_when_a_merge_never_ends(stub):
+def test_measure_vm_times_out_when_a_merge_never_ends(stub) -> None:
     s = stub(sizes=[300], actives=[1])
     with pytest.raises(TimeoutError, match=r"(?s)the merge did not settle.*vm_active_merges"):
         run_vm(synthetic(2, 5), s)
 
 
-def test_measure_vm_refuses_an_empty_corpus_before_starting_a_container(stub):
+def test_measure_vm_refuses_an_empty_corpus_before_starting_a_container(stub) -> None:
     s = stub()
     runtime = StubRuntime(s)
     with pytest.raises(ValueError, match="no samples"):
@@ -617,7 +620,7 @@ def test_measure_vm_refuses_an_empty_corpus_before_starting_a_container(stub):
     assert runtime.started == []
 
 
-def test_measure_vm_carries_the_last_metrics_when_a_scrape_fails_in_a_wait(stub):
+def test_measure_vm_carries_the_last_metrics_when_a_scrape_fails_in_a_wait(stub) -> None:
     # The first scrapes work (the flush wait), later ones answer 500.
     s = stub(fail_scrape_after=2)
     with pytest.raises(OSError, match=r"500.*last /metrics:\nvm_rows") as error:
@@ -625,7 +628,7 @@ def test_measure_vm_carries_the_last_metrics_when_a_scrape_fails_in_a_wait(stub)
     assert not isinstance(error.value, TimeoutError)
 
 
-def test_measure_vm_says_so_when_a_write_fails_before_any_metrics_were_read(stub):
+def test_measure_vm_says_so_when_a_write_fails_before_any_metrics_were_read(stub) -> None:
     s = stub(fail_write=True)
     runtime = StubRuntime(s)
     time_ = FakeTime()
@@ -634,7 +637,7 @@ def test_measure_vm_says_so_when_a_write_fails_before_any_metrics_were_read(stub
     assert runtime.removed
 
 
-def test_measure_vm_removes_its_container_when_a_write_is_refused(stub):
+def test_measure_vm_removes_its_container_when_a_write_is_refused(stub) -> None:
     s = stub()
     runtime = StubRuntime(s)
     time_ = FakeTime()
@@ -644,7 +647,7 @@ def test_measure_vm_removes_its_container_when_a_write_is_refused(stub):
     assert runtime.removed
 
 
-def test_measure_vm_reports_values_the_export_gives_back_rounded(stub):
+def test_measure_vm_reports_values_the_export_gives_back_rounded(stub) -> None:
     s = stub(exported=lambda v: v if math.isnan(v) or v == int(v) else float(f"{v:.1f}"))
     corpus = synthetic(3, 20)  # gauges of quarters: 0.25 and 0.75 come back changed
     row, _ = run_vm(corpus, s)
@@ -667,7 +670,7 @@ def lines(*objects):
     return iter(json.dumps(o).encode() + b"\n" for o in objects)
 
 
-def test_read_back_of_an_exact_export_finds_nothing():
+def test_read_back_of_an_exact_export_finds_nothing() -> None:
     a = CorpusSeries(labels("a", job="node"), (1000, 2000), (bits_of(0.1), bits_of(1e300)))
     back = read_back(
         corpus_of(a),
@@ -682,7 +685,7 @@ def test_read_back_of_an_exact_export_finds_nothing():
     assert back == ReadBack(compared=2)
 
 
-def test_read_back_compares_bits_not_closeness():
+def test_read_back_compares_bits_not_closeness() -> None:
     near = 0.1 + 2**-56  # the next float64 above 0.1: equal under any tolerance
     a = CorpusSeries(labels("a", job="node"), (1000, 2000), (bits_of(0.1), bits_of(-2.0)))
     back = read_back(
@@ -709,7 +712,7 @@ def test_read_back_compares_bits_not_closeness():
     }
 
 
-def test_read_back_counts_missing_extra_and_moved_samples():
+def test_read_back_counts_missing_extra_and_moved_samples() -> None:
     a = CorpusSeries(labels("a", job="node"), (1000, 2000, 3000), (bits_of(1.0),) * 3)
     b = CorpusSeries(labels("b", job="node"), (1000,), (bits_of(1.0),))  # never exported
     back = read_back(
@@ -728,7 +731,7 @@ def test_read_back_counts_missing_extra_and_moved_samples():
     assert back.values_differ == 0
 
 
-def test_read_back_leaves_what_the_export_cannot_show_unchecked():
+def test_read_back_leaves_what_the_export_cannot_show_unchecked() -> None:
     values = (STALE, bits_of(-0.0), bits_of(math.inf), bits_of(-math.inf), bits_of(1.0))
     a = CorpusSeries(labels("a", job="node"), (1, 2, 3, 4, 5), values)
     exported = {
@@ -744,7 +747,7 @@ def test_read_back_leaves_what_the_export_cannot_show_unchecked():
     assert back.examples[0]["vm"] == "nan"
 
 
-def test_read_back_sizes_an_infinite_difference_and_one_between_zeros():
+def test_read_back_sizes_an_infinite_difference_and_one_between_zeros() -> None:
     a = CorpusSeries(labels("a", job="node"), (1, 2), (bits_of(1.0), bits_of(0.0)))
     exported = {"metric": {"__name__": "a", "job": "node"}, "values": ["Infinity", -0.0]}
     back = read_back(corpus_of(a), lines(exported | {"timestamps": [1, 2]}))
@@ -754,7 +757,7 @@ def test_read_back_sizes_an_infinite_difference_and_one_between_zeros():
     assert (back.values_differ, back.max_abs_diff, back.max_rel_diff) == (1, 0.0, 0.0)
 
 
-def test_read_back_counts_differences_in_the_shifted_wall_clock_series_apart():
+def test_read_back_counts_differences_in_the_shifted_wall_clock_series_apart() -> None:
     clock = CorpusSeries(labels("process_start_time_seconds", job="node"), (1,), (bits_of(1.5),))
     other = CorpusSeries(labels("node_load1", job="node"), (1,), (bits_of(1.5),))
     back = read_back(
@@ -773,7 +776,7 @@ def differing(name: str) -> tuple[CorpusSeries, dict]:
     return series, {"metric": dict(series.labels), "values": [1.25, 1.25], "timestamps": [1, 2]}
 
 
-def test_read_back_gives_one_example_per_metric_with_unshifted_metrics_first():
+def test_read_back_gives_one_example_per_metric_with_unshifted_metrics_first() -> None:
     # The shifted series sorts first, but a shift may have put digits in its
     # values: what the database itself does shows in the others, so they lead.
     pairs = [differing(n) for n in ("go_memstats_last_gc_time_seconds", "node_a", "node_b")]
@@ -786,7 +789,9 @@ def test_read_back_gives_one_example_per_metric_with_unshifted_metrics_first():
     assert all(e["t"] == 1 for e in back.examples)  # each metric's first difference
 
 
-def test_read_back_examples_stop_at_the_cap_and_drop_the_shifted_ones_first(monkeypatch):
+def test_read_back_examples_stop_at_the_cap_and_drop_the_shifted_ones_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(corpus_compare, "_EXAMPLES", 2)
     pairs = [differing(n) for n in ("go_memstats_last_gc_time_seconds", "node_a", "node_b")]
     back = read_back(corpus_of(*(s for s, _ in pairs)), lines(*(e for _, e in pairs)))
@@ -797,13 +802,13 @@ def test_read_back_examples_stop_at_the_cap_and_drop_the_shifted_ones_first(monk
     assert back.values_differ == 6  # the cap limits the examples, not the counts
 
 
-def test_read_back_examples_cover_every_metric_of_a_node_exporter_corpus():
+def test_read_back_examples_cover_every_metric_of_a_node_exporter_corpus() -> None:
     # 16 metrics differed on a node_exporter corpus; the cap must not hide
     # the ones with the most differences behind the ones that sort first.
     assert corpus_compare._EXAMPLES >= 20
 
 
-def test_read_back_keeps_the_sample_with_the_largest_relative_difference():
+def test_read_back_keeps_the_sample_with_the_largest_relative_difference() -> None:
     a = CorpusSeries(
         labels("a", job="node"), (1, 2, 3), (bits_of(1.5), bits_of(100.0), bits_of(7.0))
     )
@@ -823,7 +828,7 @@ def test_read_back_keeps_the_sample_with_the_largest_relative_difference():
     )
 
 
-def test_read_back_counts_a_timestamp_the_export_repeats():
+def test_read_back_counts_a_timestamp_the_export_repeats() -> None:
     # Two values at one timestamp of one series: the last is compared, and
     # the repeat is counted rather than silently overwritten.
     a = CorpusSeries(labels("a", job="node"), (1000,), (bits_of(1.0),))
@@ -844,7 +849,7 @@ def test_read_back_counts_a_timestamp_the_export_repeats():
 
 
 @pytest.mark.parametrize("raw", ["1.5", True, [1]])
-def test_read_back_refuses_a_value_that_is_not_a_number(raw):
+def test_read_back_refuses_a_value_that_is_not_a_number(raw) -> None:
     a = CorpusSeries(labels("a", job="node"), (1,), (bits_of(1.5),))
     with pytest.raises(ValueError, match="not a number"):
         read_back(
@@ -858,14 +863,14 @@ def test_read_back_refuses_a_value_that_is_not_a_number(raw):
 NAN = 0x7FF8000000000000  # a plain quiet NaN, not Prometheus' stale marker
 
 
-def written(tmp_path, corpus):
+def written(tmp_path: Path, corpus):
     path = tmp_path / "c.jsonl.zst"
     write_corpus(path, corpus)
     return path
 
 
 @pytest.fixture
-def stubbed(monkeypatch):
+def stubbed(monkeypatch: pytest.MonkeyPatch):
     """`compare` with both measurements replaced; `seen` records what each was given."""
     seen = {"gregoreo": [], "vm": []}
 
@@ -882,7 +887,9 @@ def stubbed(monkeypatch):
     return seen
 
 
-def test_compare_gives_both_sides_one_hour_floored_now_and_records_it(tmp_path, stubbed):
+def test_compare_gives_both_sides_one_hour_floored_now_and_records_it(
+    tmp_path: Path, stubbed
+) -> None:
     path = written(tmp_path, synthetic(3, 10))
     result = compare(path, (26, 64), work=tmp_path / "w")
     now_ms = result["now_ms"]
@@ -896,19 +903,19 @@ def test_compare_gives_both_sides_one_hour_floored_now_and_records_it(tmp_path, 
     assert result["now"] == datetime.fromtimestamp(now_ms / 1000, UTC).isoformat()
 
 
-def test_compare_gives_each_target_its_own_work_directory(tmp_path, stubbed):
+def test_compare_gives_each_target_its_own_work_directory(tmp_path: Path, stubbed) -> None:
     compare(written(tmp_path, synthetic(3, 10)), (26, 64), work=tmp_path / "w")
     works = [w for _, w, _ in stubbed["gregoreo"]]
     assert len(set(works)) == 2 and all(w.parent == tmp_path / "w" for w in works)
 
 
-def test_compare_without_a_work_directory_makes_a_temporary_one(tmp_path, stubbed):
+def test_compare_without_a_work_directory_makes_a_temporary_one(tmp_path: Path, stubbed) -> None:
     compare(written(tmp_path, synthetic(3, 10)), (26,))
     ((_, work, _),) = stubbed["gregoreo"]
     assert not work.exists()  # removed again: the caller kept no handle on it
 
 
-def test_compare_describes_the_corpus_and_both_sides(tmp_path, stubbed):
+def test_compare_describes_the_corpus_and_both_sides(tmp_path: Path, stubbed) -> None:
     corpus = synthetic(3, 10)
     result = compare(written(tmp_path, corpus), (26, 64), work=tmp_path / "w")
     assert result["corpus"]["file"] == "c.jsonl.zst"
@@ -928,7 +935,7 @@ def test_compare_describes_the_corpus_and_both_sides(tmp_path, stubbed):
     json.dumps(result)  # the CLI writes it as JSON
 
 
-def test_compare_counts_nans_apart_from_stale_markers(tmp_path, stubbed):
+def test_compare_counts_nans_apart_from_stale_markers(tmp_path: Path, stubbed) -> None:
     base = synthetic(1, 4)
     series = base.series[0]
     bits = (series.bits[0], NAN, series.bits[2], STALE)
@@ -937,7 +944,7 @@ def test_compare_counts_nans_apart_from_stale_markers(tmp_path, stubbed):
     assert (result["corpus"]["nans"], result["corpus"]["stale_markers"]) == (1, 1)
 
 
-def test_compare_refuses_a_target_below_one_before_measuring(tmp_path, stubbed):
+def test_compare_refuses_a_target_below_one_before_measuring(tmp_path: Path, stubbed) -> None:
     with pytest.raises(ValueError, match="at least 1"):
         compare(written(tmp_path, synthetic(3, 10)), (26, 0), work=tmp_path / "w")
     assert stubbed == {"gregoreo": [], "vm": []}
@@ -1030,7 +1037,7 @@ def result_for_render(**corpus_changes):
     }
 
 
-def test_render_has_one_row_per_target_and_one_for_victoria_metrics():
+def test_render_has_one_row_per_target_and_one_for_victoria_metrics() -> None:
     text = render(result_for_render()).split("## Read back")[0]  # not the examples' table
     table = [line for line in text.splitlines() if line.startswith("|")]
     header, rule, *body = table
@@ -1056,7 +1063,7 @@ def test_render_has_one_row_per_target_and_one_for_victoria_metrics():
     assert "none: one segment, cut by the corpus' end" in body[1]  # never a remainder as full
 
 
-def test_render_states_the_corpus_nan_and_stale_marker_counts():
+def test_render_states_the_corpus_nan_and_stale_marker_counts() -> None:
     text = render(result_for_render())
     assert "4080000 samples" in text and "1000 series" in text
     assert "12 NaN" in text and "345 stale" in text
@@ -1064,7 +1071,7 @@ def test_render_states_the_corpus_nan_and_stale_marker_counts():
     assert "2023-11-14T22:13:20+00:00" in text
 
 
-def test_render_says_the_whole_col_figure_carries_per_segment_overhead():
+def test_render_says_the_whole_col_figure_carries_per_segment_overhead() -> None:
     text = render(result_for_render())
     assert "per-segment overhead" in text
     assert "headline" in text and "storage bytes divided by the samples sent" in text
@@ -1073,15 +1080,15 @@ def test_render_says_the_whole_col_figure_carries_per_segment_overhead():
     assert "does not measure" in text
 
 
-def test_render_of_a_corpus_with_no_vm_rows_difference_says_all_rows_stored():
+def test_render_of_a_corpus_with_no_vm_rows_difference_says_all_rows_stored() -> None:
     result = result_for_render()
     result["victoria_metrics"]["rows"] = result["victoria_metrics"]["samples_sent"]
     assert "all 4080000" in render(result)
 
 
 def test_the_cli_writes_corpus_md_and_json_in_a_timestamped_directory(
-    tmp_path, stubbed, monkeypatch
-):
+    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import bench.__main__ as cli
     import bench.corpus_compare as cc
 
@@ -1098,7 +1105,9 @@ def test_the_cli_writes_corpus_md_and_json_in_a_timestamped_directory(
     assert (out / "CORPUS.md").read_text() == render(data)
 
 
-def test_the_cli_sweeps_the_default_targets_when_none_is_given(tmp_path, stubbed, monkeypatch):
+def test_the_cli_sweeps_the_default_targets_when_none_is_given(
+    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import bench.__main__ as cli
     import bench.corpus_compare as cc
 
@@ -1110,7 +1119,7 @@ def test_the_cli_sweeps_the_default_targets_when_none_is_given(tmp_path, stubbed
     assert [t for t, _, _ in stubbed["gregoreo"]] == [26, 64, 512, 4096]
 
 
-def at(monkeypatch, iso):
+def at(monkeypatch: pytest.MonkeyPatch, iso) -> None:
     moment = datetime.fromisoformat(iso).timestamp()
     monkeypatch.setattr(time, "time", lambda: moment)
 
@@ -1125,14 +1134,14 @@ def at(monkeypatch, iso):
         ("2026-12-31T23:59:59.999+00:00", "2026-12-31T23:00:00+00:00"),
     ],
 )
-def test_the_hour_floor_at_its_boundaries(monkeypatch, iso, floor):
+def test_the_hour_floor_at_its_boundaries(monkeypatch: pytest.MonkeyPatch, iso, floor) -> None:
     at(monkeypatch, iso)
     assert _wall_clock_hour_ms() == int(datetime.fromisoformat(floor).timestamp() * 1000)
 
 
 def test_compare_records_where_the_window_really_ends_near_a_month_start(
-    tmp_path, stubbed, monkeypatch
-):
+    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch
+) -> None:
     at(monkeypatch, "2026-12-01T05:30:00+00:00")  # floor 05:00; a 16 h corpus would cross
     result = compare(written(tmp_path, synthetic(3, 4000)), (26,), work=tmp_path / "w")
     assert result["now"] == "2026-12-01T05:00:00+00:00"
@@ -1140,13 +1149,15 @@ def test_compare_records_where_the_window_really_ends_near_a_month_start(
     assert "lands at 2026-11-30T23:59:00+00:00" in render(result)
 
 
-def test_compare_ends_a_minute_before_now_away_from_a_month_start(tmp_path, stubbed, monkeypatch):
+def test_compare_ends_a_minute_before_now_away_from_a_month_start(
+    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch
+) -> None:
     at(monkeypatch, "2026-12-12T21:30:00+00:00")
     result = compare(written(tmp_path, synthetic(3, 10)), (26,), work=tmp_path / "w")
     assert result["shifted_end"] == "2026-12-12T20:59:00+00:00"
 
 
-def test_render_says_unknown_for_a_missing_scrape_interval():
+def test_render_says_unknown_for_a_missing_scrape_interval() -> None:
     text = render(result_for_render(interval_s=None))
     assert "scrape interval unknown," in text and "None" not in text
 
@@ -1196,7 +1207,7 @@ The largest relative difference: `{__name__="node_load1"}` at 1767225600000 ms, 
 """.replace("ABABAB", "ab" * 32)
 
 
-def test_render_says_plainly_when_every_sample_came_back_bit_identical():
+def test_render_says_plainly_when_every_sample_came_back_bit_identical() -> None:
     result = result_for_render()
     back = result["victoria_metrics"]["read_back"]
     back.update(values_differ=0, values_differ_in_shifted=0, missing=0, by_metric={}, examples=[])
@@ -1205,7 +1216,7 @@ def test_render_says_plainly_when_every_sample_came_back_bit_identical():
     assert "lossy" not in text and "Largest difference" not in text
 
 
-def test_render_does_not_call_differences_only_in_shifted_series_lossy():
+def test_render_does_not_call_differences_only_in_shifted_series_lossy() -> None:
     result = result_for_render()
     back = result["victoria_metrics"]["read_back"]
     back.update(values_differ=4, values_differ_in_shifted=4, missing=0)
@@ -1215,13 +1226,13 @@ def test_render_does_not_call_differences_only_in_shifted_series_lossy():
     assert "(0 in series no anonymization shifts, 4 in the shifted" in text
 
 
-def test_render_of_a_read_back_from_before_the_split_counts_nothing_as_shifted():
+def test_render_of_a_read_back_from_before_the_split_counts_nothing_as_shifted() -> None:
     result = result_for_render()
     del result["victoria_metrics"]["read_back"]["values_differ_in_shifted"]
     assert "3 values differ (3 in series no anonymization shifts, 0 in" in render(result)
 
 
-def test_render_of_a_result_from_before_the_merge_evidence_says_it_was_not_recorded():
+def test_render_of_a_result_from_before_the_merge_evidence_says_it_was_not_recorded() -> None:
     result = result_for_render()
     for key in ("merges_before", "merges_after", "merge_wait_ended", "parts"):
         del result["victoria_metrics"][key]
@@ -1233,25 +1244,25 @@ def test_render_of_a_result_from_before_the_merge_evidence_says_it_was_not_recor
     assert "0 timestamps the export repeated" in text
 
 
-def test_render_says_when_victoria_metrics_reported_no_parts():
+def test_render_says_when_victoria_metrics_reported_no_parts() -> None:
     result = result_for_render()
     result["victoria_metrics"]["parts"] = {}
     assert "Parts after it (`vm_parts`): none reported." in render(result)
 
 
-def test_render_of_a_result_without_a_read_back_says_so():
+def test_render_of_a_result_without_a_read_back_says_so() -> None:
     result = result_for_render()
     result["victoria_metrics"]["read_back"] = None
     assert "## Read back from VictoriaMetrics\n\nNot read back.\n" in render(result)
 
 
-def test_render_matches_the_golden_report():
+def test_render_matches_the_golden_report() -> None:
     assert render(result_for_render()) == GOLDEN
 
 
 def test_write_report_gives_a_second_run_in_the_same_second_its_own_directory(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     at(monkeypatch, "2026-12-12T21:30:00+00:00")
     first = write_report(result_for_render(), tmp_path)
     second = write_report(result_for_render(), tmp_path)
@@ -1266,7 +1277,7 @@ def test_write_report_gives_a_second_run_in_the_same_second_its_own_directory(
     )
 
 
-def test_load_refuses_bad_inputs_with_the_exception_types_the_cli_catches(tmp_path):
+def test_load_refuses_bad_inputs_with_the_exception_types_the_cli_catches(tmp_path: Path) -> None:
     from bench.corpus import CorpusError
 
     good = written(tmp_path, synthetic(3, 10))
@@ -1283,7 +1294,7 @@ def test_load_refuses_bad_inputs_with_the_exception_types_the_cli_catches(tmp_pa
         load(written(tmp_path, long), (26,))
 
 
-def run_cli(monkeypatch, capsys, *argv):
+def run_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], *argv):
     import bench.__main__ as cli
 
     monkeypatch.setattr(sys, "argv", ["bench", "corpus", "compare", *map(str, argv)])
@@ -1292,20 +1303,26 @@ def run_cli(monkeypatch, capsys, *argv):
     return exit_.value.code, capsys.readouterr().err
 
 
-def test_the_cli_refuses_a_target_below_one_in_one_line(tmp_path, stubbed, monkeypatch, capsys):
+def test_the_cli_refuses_a_target_below_one_in_one_line(
+    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     path = written(tmp_path, synthetic(3, 10))
     code, err = run_cli(monkeypatch, capsys, path, "--target", 0)
     assert code == 2 and "at least 1" in err and "Traceback" not in err
     assert stubbed == {"gregoreo": [], "vm": []}
 
 
-def test_the_cli_refuses_a_missing_file_in_one_line(tmp_path, stubbed, monkeypatch, capsys):
+def test_the_cli_refuses_a_missing_file_in_one_line(
+    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     code, err = run_cli(monkeypatch, capsys, tmp_path / "nope.jsonl.zst")
     assert code == 2 and "nope.jsonl.zst" in err and "No such file" in err
     assert "Traceback" not in err
 
 
-def test_the_cli_refuses_a_garbage_file_in_one_line(tmp_path, stubbed, monkeypatch, capsys):
+def test_the_cli_refuses_a_garbage_file_in_one_line(
+    tmp_path: Path, stubbed, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     garbage = tmp_path / "garbage.jsonl.zst"
     garbage.write_bytes(b"this is not zstd")
     code, err = run_cli(monkeypatch, capsys, garbage)
@@ -1313,8 +1330,8 @@ def test_the_cli_refuses_a_garbage_file_in_one_line(tmp_path, stubbed, monkeypat
 
 
 def test_the_cli_does_not_report_a_value_error_from_a_replay_as_a_usage_error(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import bench.__main__ as cli
 
     def broken(*args, **kwargs):

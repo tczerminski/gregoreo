@@ -98,7 +98,7 @@ def link_colour() -> str:
     return css_palette()[name]
 
 
-def test_the_stylesheets_tokens_are_the_python_palettes_one_to_one():
+def test_the_stylesheets_tokens_are_the_python_palettes_one_to_one() -> None:
     python = {css_name(name): value for name, value in python_palette().items()}
     css = css_palette()
     assert set(python) == set(css), {
@@ -109,7 +109,7 @@ def test_the_stylesheets_tokens_are_the_python_palettes_one_to_one():
     assert differing == {}, differing
 
 
-def test_no_two_tokens_name_one_colour():
+def test_no_two_tokens_name_one_colour() -> None:
     """A value with two names is a synonym; the glossary allows none."""
     by_value: dict[str, list[str]] = {}
     for name, value in python_palette().items():
@@ -140,7 +140,7 @@ def oklch(colour: str) -> tuple[float, float, float]:
     return lightness, math.hypot(a, b_), math.degrees(math.atan2(b_, a)) % 360
 
 
-def test_oklch_is_ottossons():
+def test_oklch_is_ottossons() -> None:
     """Reference points: white and black, and sRGB red, green and blue as
     Ottosson's post and CSS Color 4 give them."""
     white, black = oklch("#ffffff"), oklch("#000000")
@@ -191,14 +191,14 @@ def neutrals() -> dict[str, str]:
     return {n: v for n, v in python_palette().items() if v not in hues | tinted}
 
 
-def test_the_neutrals_share_one_hue():
+def test_the_neutrals_share_one_hue() -> None:
     found = {name: oklch(value) for name, value in neutrals().items()}
     assert set(RAMP) <= set(found), sorted(found)
     spread = hue_spread([h for _, _, h in found.values()])
     assert spread <= NEUTRAL_HUE_DEGREES, {n: round(h, 1) for n, (_, _, h) in found.items()}
 
 
-def test_the_neutrals_lightness_rises_along_the_ramp():
+def test_the_neutrals_lightness_rises_along_the_ramp() -> None:
     ramp = [BACKGROUND, PANEL, GRID, MUTED, TEXT]
     lightness = [oklch(c.lower())[0] for c in ramp]
     steps = [b - a for a, b in zip(lightness, lightness[1:], strict=False)]
@@ -216,11 +216,11 @@ def assert_one_lightness_and_chroma(colours: dict[str, str]) -> None:
     assert max(chroma) - min(chroma) <= SAME_C, ("chroma", said)
 
 
-def test_the_semantic_hues_share_one_lightness_and_one_chroma():
+def test_the_semantic_hues_share_one_lightness_and_one_chroma() -> None:
     assert_one_lightness_and_chroma(semantic())
 
 
-def test_the_definition_versions_hues_share_one_lightness_and_one_chroma():
+def test_the_definition_versions_hues_share_one_lightness_and_one_chroma() -> None:
     assert_one_lightness_and_chroma({f"version {i}": c for i, c in enumerate(NEUTRAL_HUES)})
 
 
@@ -236,7 +236,7 @@ dark ground carrying a hint of its state), where ten degrees move it by
 under one JND."""
 
 
-def test_no_colour_is_written_outside_the_palette():
+def test_no_colour_is_written_outside_the_palette() -> None:
     """Every colour of the stylesheet is a `:root` token, so every one is the
     Python palette's (one source) and derived by its rules: no literal (a
     hex value, `rgb(…)`, `oklch(…)` and the like) in any other rule."""
@@ -284,7 +284,7 @@ def banner_tints() -> list[tuple[str, str, str, str]]:
     return out
 
 
-def test_each_banners_ground_and_border_are_its_states_hue_on_the_neutral_ramp():
+def test_each_banners_ground_and_border_are_its_states_hue_on_the_neutral_ramp() -> None:
     """A banner's tints are derived, not picked: each has its state's hue
     (within TINT_HUE_DEGREES) and a lightness inside the neutral ramp's range
     (the page's background to its text), so a banner is a neutral surface
@@ -336,7 +336,7 @@ def _colour(value: str) -> str:
     return css_palette()[name]
 
 
-def test_every_badges_word_meets_aa_on_its_fill():
+def test_every_badges_word_meets_aa_on_its_fill() -> None:
     """Each `.badge.st-*` rule's word (its colour, else `.badge`'s) on its
     fill: a solid one's colour; an outline's (no fill) the page's and a
     panel's; a hatched one's the dark chip its word sits on, the page's."""

@@ -57,12 +57,12 @@ def _sources() -> dict[str, str]:
     }
 
 
-def test_no_type_check_is_switched_off_unlisted():
+def test_no_type_check_is_switched_off_unlisted() -> None:
     found = exceptions(_sources())
     assert found == [], f"{len(found)} ignores and casts:\n" + "\n".join(found)
 
 
-def test_an_ignore_and_a_cast_are_found_and_prose_is_not():
+def test_an_ignore_and_a_cast_are_found_and_prose_is_not() -> None:
     source = (
         "import typing\n"
         "from typing import cast as as_\n"

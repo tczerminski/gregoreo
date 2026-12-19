@@ -12,7 +12,7 @@ from gregoreo.facts.domain.checks.base import Alert
 from tests.deliver_fakes import removal, transition, unowed
 
 
-def test_owed_keeps_only_transitions_and_removals_in_order():
+def test_owed_keeps_only_transitions_and_removals_in_order() -> None:
     fired, removed, resolved = transition(10), removal(20), transition(30, Alert.State.OK)
     entries = [
         ((34, 0), unowed(5)),
@@ -25,7 +25,7 @@ def test_owed_keeps_only_transitions_and_removals_in_order():
     assert owed(entries, None) == [((101, 0), fired), ((200, 0), removed), ((300, 1), resolved)]
 
 
-def test_owed_skips_entries_at_or_before_after():
+def test_owed_skips_entries_at_or_before_after() -> None:
     a, b, c, d = transition(1), removal(2), transition(3, Alert.State.OK), removal(4)
     entries = [((100, 0), a), ((100, 1), b), ((100, 2), c), ((250, 0), d)]
     # At `after` itself: already notified. A later entry of the same write: owed.
@@ -36,6 +36,6 @@ def test_owed_skips_entries_at_or_before_after():
     assert owed(entries, (99, 99)) == entries
 
 
-def test_nothing_is_owed_from_an_empty_poll():
+def test_nothing_is_owed_from_an_empty_poll() -> None:
     assert owed([], None) == []
     assert owed([], (40, 3)) == []

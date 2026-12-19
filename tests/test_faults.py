@@ -6,17 +6,17 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from tests.faults import for_each_failure
 
 
-def _three_appends(m):
+def _three_appends(m) -> None:
     f = m.open("x")
     list(f.recover())
     for i in range(3):
         f.append(1, bytes([i]))
 
 
-def test_for_each_failure_visits_every_write():
+def test_for_each_failure_visits_every_write() -> None:
     seen = []
 
-    def check(m):
+    def check(m) -> None:
         f = m.open("x")
         seen.append([p for _, _, p in f.recover()])
 
@@ -24,10 +24,10 @@ def test_for_each_failure_visits_every_write():
     assert seen == [[], [b"\x00"], [b"\x00", b"\x01"], [b"\x00", b"\x01", b"\x02"]]
 
 
-def test_torn_failures_run_after_each_clean_one():
+def test_torn_failures_run_after_each_clean_one() -> None:
     seen = []
 
-    def check(m):
+    def check(m) -> None:
         seen.append((m.size("x"), [p for _, _, p in m.open("x").recover()]))
 
     assert for_each_failure(_three_appends, check) == 3
@@ -39,10 +39,10 @@ def test_torn_failures_run_after_each_clean_one():
     assert all(clean < torn for (clean, _), (torn, _) in zip(seen[0:6:2], seen[1:6:2], strict=True))
 
 
-def test_each_run_gets_a_fresh_medium():
+def test_each_run_gets_a_fresh_medium() -> None:
     media = []
 
-    def scenario(m):
+    def scenario(m) -> None:
         media.append(m)
         _three_appends(m)
 
@@ -50,8 +50,8 @@ def test_each_run_gets_a_fresh_medium():
     assert len({id(m) for m in media}) == len(media) == 4
 
 
-def test_failures_count_writes_across_files():
-    def scenario(m):
+def test_failures_count_writes_across_files() -> None:
+    def scenario(m) -> None:
         a, b = m.open("a"), m.open("b")
         list(a.recover())
         list(b.recover())
@@ -61,16 +61,16 @@ def test_failures_count_writes_across_files():
     assert for_each_failure(scenario, lambda m: None, torn=False) == 2
 
 
-def test_a_failing_check_names_the_write():
-    def check(m):
+def test_a_failing_check_names_the_write() -> None:
+    def check(m) -> None:
         assert len(list(m.open("x").recover())) != 1
 
     with pytest.raises(AssertionError, match="write 2"):
         for_each_failure(_three_appends, check, torn=False)
 
 
-def test_a_scenario_that_swallows_the_crash_is_refused():
-    def scenario(m):
+def test_a_scenario_that_swallows_the_crash_is_refused() -> None:
+    def scenario(m) -> None:
         f = m.open("x")
         list(f.recover())
         with contextlib.suppress(SimulatedCrash):  # the bug under test
@@ -80,18 +80,18 @@ def test_a_scenario_that_swallows_the_crash_is_refused():
         for_each_failure(scenario, lambda m: None)
 
 
-def test_a_scenario_without_writes_is_checked_once():
+def test_a_scenario_without_writes_is_checked_once() -> None:
     checked = []
     assert for_each_failure(lambda m: None, checked.append) == 0
     assert len(checked) == 1
     assert isinstance(checked[0], MemoryMedium)
 
 
-def test_writes_after_the_crash_are_refused():
+def test_writes_after_the_crash_are_refused() -> None:
     # A scenario that lets the crash propagate but writes on the way out
     # (here in a finally, as a store's __exit__ might) must not make that
     # write durable: the medium refuses it, so the bug surfaces.
-    def scenario(m):
+    def scenario(m) -> None:
         f = m.open("x")
         list(f.recover())
         try:
@@ -103,14 +103,14 @@ def test_writes_after_the_crash_are_refused():
         for_each_failure(scenario, lambda m: None)
 
 
-def _two_deletes(m):
+def _two_deletes(m) -> None:
     for name in ("a", "b"):
         list(m.open(name).recover())
     m.delete("a")
     m.delete("b")
 
 
-def test_deletes_count_as_writes_only_when_asked():
+def test_deletes_count_as_writes_only_when_asked() -> None:
     seen = []
     assert for_each_failure(_two_deletes, lambda m: seen.append(m.names())) == 0
     seen.clear()
@@ -120,7 +120,7 @@ def test_deletes_count_as_writes_only_when_asked():
     assert seen == [["a", "b"], ["b"], ["b"], [], []]
 
 
-def test_a_failing_delete_kills_the_medium():
+def test_a_failing_delete_kills_the_medium() -> None:
     m = MemoryMedium()
     list(m.open("a").recover())
     m.fail_after(1, deletes=True)

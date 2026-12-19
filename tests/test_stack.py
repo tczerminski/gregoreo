@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from bench.rules import Rule, make_rules
@@ -14,7 +16,7 @@ from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Check, Duration, Samples
 
 
-def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds():
+def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds() -> None:
     check = Check(
         "c1", {"job": "j01"}, threshold=0.9, debounce=Duration(3), resolve_debounce=Duration(5)
     )
@@ -27,36 +29,36 @@ def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds():
     }
 
 
-def test_promql_rule_translates_a_count_debounce():
+def test_promql_rule_translates_a_count_debounce() -> None:
     # The third sample fires, so vmalert waits for two more scrapes after the first true one.
     check = Check("c2", {}, threshold=0.9, debounce=Samples(3))
     rule = promql_rule(Rule(check, {}), scrape_s=10)
     assert rule == {"alert": "c2", "expr": "bench_value{} > 0.9", "for": "20s"}
 
 
-def test_promql_rule_omits_for_when_one_sample_is_enough():
+def test_promql_rule_omits_for_when_one_sample_is_enough() -> None:
     check = Check("c2", {}, threshold=0.9, debounce=Samples(1))
     assert "for" not in promql_rule(Rule(check, {}), scrape_s=10)
 
 
-def test_promql_rule_omits_keep_firing_for_when_one_sample_is_enough():
+def test_promql_rule_omits_keep_firing_for_when_one_sample_is_enough() -> None:
     check = Check("c2", {}, threshold=0.9, resolve_debounce=Samples(1))
     assert "keep_firing_for" not in promql_rule(Rule(check, {}), scrape_s=10)
 
 
-def test_promql_rule_counts_a_resolve_count_debounce_in_scrapes():
+def test_promql_rule_counts_a_resolve_count_debounce_in_scrapes() -> None:
     check = Check("c2", {}, threshold=0.9, resolve_debounce=Samples(3))
     assert promql_rule(Rule(check, {}), scrape_s=10)["keep_firing_for"] == "20s"
 
 
-def test_rules_yaml_has_one_rule_per_check():
+def test_rules_yaml_has_one_rule_per_check() -> None:
     workload = Workload.generate("mixed", 1000, 30, 7)
     text = rules_yaml(make_rules(workload, 100), interval=15)
     assert text.count("- alert:") == 100
     assert "interval: 15s" in text
 
 
-def test_parse_time_accepts_go_nanoseconds():
+def test_parse_time_accepts_go_nanoseconds() -> None:
     assert parse_time("1970-01-01T00:00:01.123456789Z") == 1.123456
     assert parse_time("1970-01-01T00:00:02Z") == 2.0
 
@@ -65,7 +67,7 @@ def _workload(*anomalies: Anomaly) -> Workload:
     return Workload("mixed", 10, 100, 0, tuple(anomalies))
 
 
-def test_detection_needs_a_new_alert_after_the_anomaly_started():
+def test_detection_needs_a_new_alert_after_the_anomaly_started() -> None:
     w = _workload(Anomaly(1, 5, 2), Anomaly(1, 20, 2))
     t0, scrape = 1000.0, 10.0
     # First anomaly due at 1050: an alert starting at 1060, received at 1095.
@@ -74,14 +76,14 @@ def test_detection_needs_a_new_alert_after_the_anomaly_started():
     assert match_detections(w, t0, scrape, alerts) == [45.0, None]
 
 
-def test_detection_takes_the_first_receipt_of_a_matching_alert():
+def test_detection_takes_the_first_receipt_of_a_matching_alert() -> None:
     w = _workload(Anomaly(2, 5, 2))
     alerts = {2: [(1040.0, 1041.0), (1050.0, 1070.0), (1060.0, 1065.0)]}
     # The alert from before the anomaly (1040) does not count.
     assert match_detections(w, 1000.0, 10.0, alerts) == [15.0]
 
 
-def test_plans_measure_a_baseline_for_every_n():
+def test_plans_measure_a_baseline_for_every_n() -> None:
     for preset in STACK_PRESETS.values():
         plan = preset.plan()
         for n in preset.ns:
@@ -89,7 +91,7 @@ def test_plans_measure_a_baseline_for_every_n():
             assert StackConfig("gregoreo", n, 0) in plan
 
 
-def test_gregoreo_node_scales_durations_to_milliseconds():
+def test_gregoreo_node_scales_durations_to_milliseconds() -> None:
     from bench.stack_node import scaled
 
     check = Check(
@@ -106,14 +108,16 @@ def test_gregoreo_node_scales_durations_to_milliseconds():
     assert scaled(Rule(counted, {}), 10_000).debounce == Samples(3)  # samples, not time
 
 
-def test_gregoreo_node_scales_every_rule_of_the_mixed_set():
+def test_gregoreo_node_scales_every_rule_of_the_mixed_set() -> None:
     from bench.stack_node import scaled
 
     workload = Workload.generate("mixed", 1000, 30, 7)
     assert len([scaled(r, 10_000) for r in make_rules(workload, 100)]) == 100
 
 
-def test_gregoreo_node_serves_with_the_compactor_as_production_does(tmp_path, monkeypatch):
+def test_gregoreo_node_serves_with_the_compactor_as_production_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # "Performance = total footprint": the stack benchmark compares the whole
     # gregoreo process with VictoriaMetrics + vmalert, so its node must run
     # what `python -m gregoreo ingest` runs, compaction included (ADR 0014,
@@ -126,7 +130,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(tmp_path, mo
 
     served = {}
 
-    def serve(store, **options):
+    def serve(store, **options) -> None:
         served.update(options)
         store.close()
 
@@ -151,7 +155,9 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(tmp_path, mo
 
 
 class _TreeTimes:
-    def __init__(self, user, system, children_user=0.0, children_system=0.0):
+    def __init__(
+        self, user, system, children_user: float = 0.0, children_system: float = 0.0
+    ) -> None:
         self.user, self.system = user, system
         self.children_user, self.children_system = children_user, children_system
 
@@ -159,7 +165,7 @@ class _TreeTimes:
 class _TreeProc:
     """A psutil.Process stand-in: its CPU times, RSS and live descendants."""
 
-    def __init__(self, times, rss, children=()):
+    def __init__(self, times, rss, children=()) -> None:
         self.times, self.rss, self._children = times, rss, list(children)
 
     def cpu_times(self):
@@ -168,12 +174,12 @@ class _TreeProc:
     def memory_info(self):
         return type("Mem", (), {"rss": self.rss})()
 
-    def children(self, recursive=False):
+    def children(self, recursive: bool = False):
         assert recursive
         return self._children
 
 
-def test_the_meter_counts_a_process_and_its_children():
+def test_the_meter_counts_a_process_and_its_children() -> None:
     # gregoreo's compaction builds in a spawned child (and multiprocessing's
     # resource tracker is one more): the footprint compared with
     # VictoriaMetrics + vmalert is the whole process tree's. Live children
@@ -206,7 +212,7 @@ def test_the_meter_counts_a_process_and_its_children():
 # the bodies checked are the ones VictoriaMetrics and gregoreo would get.
 
 
-def test_bench_encoder_matches_the_reference_byte_for_byte():
+def test_bench_encoder_matches_the_reference_byte_for_byte() -> None:
     from bench import remote_write_client
     from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
     from tests import rw_reference
@@ -226,7 +232,7 @@ def test_bench_encoder_matches_the_reference_byte_for_byte():
 class _Recorder:
     """A local HTTP server that answers 204 and keeps (path, headers, body) of every POST."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -235,21 +241,21 @@ class _Recorder:
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):  # noqa: N802
+            def do_POST(self) -> None:  # noqa: N802
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 with lock:
                     recorder.requests.append((self.path, self.headers, body))
                 self.send_response(204)
                 self.end_headers()
 
-            def log_message(self, *args):
+            def log_message(self, *args) -> None:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def close(self):
+    def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
 
@@ -259,7 +265,7 @@ class _Proc:
 
     started: list[list[str]] = []
 
-    def __init__(self, args, **_):
+    def __init__(self, args, **_) -> None:
         import os
 
         self.args = [str(a) for a in args]
@@ -270,21 +276,21 @@ class _Proc:
     def poll(self):
         return 0 if self._stopped else None
 
-    def terminate(self):
+    def terminate(self) -> None:
         self._stopped = True
 
-    def wait(self, timeout=None):
+    def wait(self, timeout=None) -> int:
         return 0
 
-    def kill(self):  # pragma: no cover (wait never times out here)
+    def kill(self) -> None:  # pragma: no cover (wait never times out here)
         self._stopped = True
 
 
 class _Meter:
-    def __init__(self, procs):
+    def __init__(self, procs) -> None:
         pass
 
-    def start(self):
+    def start(self) -> None:
         pass
 
     def stop(self):
@@ -292,7 +298,7 @@ class _Meter:
 
 
 @pytest.fixture
-def recorder(monkeypatch, tmp_path):
+def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """Both runners wired to a _Recorder: no binaries, no processes, 10 ms scrapes."""
     import bench.stack as stack
 
@@ -310,7 +316,7 @@ def recorder(monkeypatch, tmp_path):
     rec.close()
 
 
-def _run_both(tmp_path, workload, ticks, **cfg):
+def _run_both(tmp_path: Path, workload, ticks, **cfg) -> None:
     import bench.stack as stack
 
     for system in ("vm", "gregoreo"):
@@ -323,7 +329,7 @@ def _run_both(tmp_path, workload, ticks, **cfg):
             stack._run_gregoreo(config, workload, d, ticks)
 
 
-def _decoded(request):
+def _decoded(request: pytest.FixtureRequest):
     from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request
 
     _, headers, body = request
@@ -332,7 +338,7 @@ def _decoded(request):
     return samples
 
 
-def test_stack_drives_both_through_api_v1_write(recorder, tmp_path):
+def test_stack_drives_both_through_api_v1_write(recorder, tmp_path: Path) -> None:
     import bench.stack as stack
 
     workload = Workload.generate("mixed", 2500, 30, 7)  # more than one request's worth
@@ -370,7 +376,7 @@ def test_stack_drives_both_through_api_v1_write(recorder, tmp_path):
     assert "--ha" not in node_args
 
 
-def test_ha_run_sends_two_replicas(recorder, tmp_path):
+def test_ha_run_sends_two_replicas(recorder, tmp_path: Path) -> None:
     import bench.stack as stack
 
     workload = Workload.generate("mixed", 100, 30, 7)
@@ -398,7 +404,7 @@ def test_ha_run_sends_two_replicas(recorder, tmp_path):
     assert "--ha" in node_args
 
 
-def test_text_protocol_still_available(recorder, tmp_path):
+def test_text_protocol_still_available(recorder, tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 50, 30, 7)
     _run_both(tmp_path, workload, ticks=2, protocol="text")
 
@@ -410,7 +416,7 @@ def test_text_protocol_still_available(recorder, tmp_path):
         assert lines[0].startswith('bench_value{instance="i0",job="j00",metric="m0",series="0"} ')
 
 
-def test_text_protocol_carries_the_replica_label_too(recorder, tmp_path):
+def test_text_protocol_carries_the_replica_label_too(recorder, tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 5, 30, 7)
     _run_both(tmp_path, workload, ticks=1, protocol="text", ha=True)
 
@@ -420,7 +426,7 @@ def test_text_protocol_carries_the_replica_label_too(recorder, tmp_path):
     assert all(b.count('gregoreo_cluster="bench"') == 5 for b in bodies)
 
 
-def test_small_segments_and_ttl_reach_gregoreo_only(recorder, tmp_path):
+def test_small_segments_and_ttl_reach_gregoreo_only(recorder, tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 5, 30, 7)
     _run_both(tmp_path, workload, ticks=1, segment_size=65536, ttl_ms=60_000)
 
@@ -430,7 +436,7 @@ def test_small_segments_and_ttl_reach_gregoreo_only(recorder, tmp_path):
     assert not any(a.startswith(("--segment-size", "--ttl-ms")) for a in vm_args)
 
 
-def test_the_plan_gives_the_log_sizes_to_gregoreo_only():
+def test_the_plan_gives_the_log_sizes_to_gregoreo_only() -> None:
     plan = run_plan(STACK_PRESETS["quick"], segment_size=65536, ttl_ms=60_000)
     assert {c.system for c in plan} == {"vm", "gregoreo"}
     for c in plan:
@@ -439,7 +445,7 @@ def test_the_plan_gives_the_log_sizes_to_gregoreo_only():
     assert all((c.segment_size, c.ttl_ms) == (None, None) for c in run_plan(STACK_PRESETS["quick"]))
 
 
-def test_config_names_say_how_the_stack_was_fed():
+def test_config_names_say_how_the_stack_was_fed() -> None:
     assert StackConfig("vm", 10, 0).name == "vm-n10-k0"
     assert (
         StackConfig("gregoreo", 10, 0, segment_size=65536, ttl_ms=60_000).name

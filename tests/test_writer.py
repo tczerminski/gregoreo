@@ -22,6 +22,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections import Counter
+from pathlib import Path
 
 import pytest
 from hypothesis import settings
@@ -67,7 +68,7 @@ def _checks():
 class _Recorder:
     """A notifier that records what it was given; refuses everything while `down`."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.sent = []
         self.down = False
 
@@ -85,7 +86,7 @@ class _Gated:
     sent meanwhile wait in the queue, so the next batch merges them.
     """
 
-    def __init__(self, store, then=lambda: None):
+    def __init__(self, store, then=lambda: None) -> None:
         self.store = store
         self.entered = threading.Event()
         self.release = threading.Event()
@@ -105,15 +106,15 @@ class _Gated:
     def status_view(self):
         return self.store.status_view()
 
-    def on_durable(self, callback):
+    def on_durable(self, callback) -> None:
         self.store.on_durable(callback)
 
-    def close(self):
+    def close(self) -> None:
         self.store.close()
 
 
 @pytest.fixture
-def submitted(monkeypatch):
+def submitted(monkeypatch: pytest.MonkeyPatch):
     """A semaphore released once per request the server has queued for the writer."""
     queued = threading.Semaphore(0)
     original = Writer.submit
@@ -127,7 +128,7 @@ def submitted(monkeypatch):
     return queued
 
 
-def _wait_for(semaphore, n):
+def _wait_for(semaphore, n) -> None:
     for _ in range(n):
         assert semaphore.acquire(timeout=WAIT), "a request never reached the writer"
 
@@ -142,7 +143,7 @@ def _serving(store, **options):
     started = threading.Event()
     box = {}
 
-    def ready(server):
+    def ready(server) -> None:
         box["server"] = server
         started.set()
 
@@ -178,7 +179,7 @@ def _in_thread(target, *args):
     return thread, box
 
 
-def _join(thread):
+def _join(thread) -> None:
     thread.join(WAIT)
     assert not thread.is_alive(), "a request was never answered"
 
@@ -265,7 +266,7 @@ class MergedEqualsSequential(RuleBasedStateMachine):
     decides from or a sender is told.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.recorders = [_Recorder(), _Recorder()]
         self.a, self.b = (
@@ -275,7 +276,7 @@ class MergedEqualsSequential(RuleBasedStateMachine):
         self.t = 0
 
     @rule(group=st.lists(_REQUEST, min_size=1, max_size=4))
-    def send(self, group):
+    def send(self, group) -> None:
         self.t += 2
         requests = [
             [(_labels(h, sender), self.t + dt, value) for h, dt, value, sender in request]
@@ -288,16 +289,16 @@ class MergedEqualsSequential(RuleBasedStateMachine):
         assert [_outcome(f.result()) for f in futures] == alone
 
     @rule()
-    def notifier_goes_down_or_up(self):
+    def notifier_goes_down_or_up(self) -> None:
         for recorder in self.recorders:
             recorder.down = not recorder.down
 
     @invariant()
-    def the_same_data_and_decisions(self):
+    def the_same_data_and_decisions(self) -> None:
         assert _data(self.b) == _data(self.a)
         assert _decided(self.b, self.recorders[1]) == _decided(self.a, self.recorders[0])
 
-    def teardown(self):
+    def teardown(self) -> None:
         for recorder, store in zip(self.recorders, (self.a, self.b), strict=True):
             recorder.down = False
             store.deliver()
@@ -313,7 +314,7 @@ test_merged_requests_equal_sequential_requests.settings = settings(
 )
 
 
-def test_a_request_is_answered_with_its_own_part_of_the_batch():
+def test_a_request_is_answered_with_its_own_part_of_the_batch() -> None:
     store = open_memory_store(MemoryMedium())
     writer = Writer(store)
     first = writer.submit([(CPU, 5, 1.0), (CPU, 4, 1.0)])  # the second is out of order
@@ -327,7 +328,7 @@ def test_a_request_is_answered_with_its_own_part_of_the_batch():
     writer.stop()
 
 
-def test_a_request_hears_of_its_own_non_leader_samples():
+def test_a_request_hears_of_its_own_non_leader_samples() -> None:
     store = open_memory_store(MemoryMedium(), ha=_HA)
     writer = Writer(store)
     first = writer.submit([(_labels(0, "a"), 1, 1.0), (_labels(0, "b"), 2, 1.0)])
@@ -338,7 +339,7 @@ def test_a_request_hears_of_its_own_non_leader_samples():
     writer.stop()
 
 
-def test_a_batch_takes_what_waits_up_to_the_cap():
+def test_a_batch_takes_what_waits_up_to_the_cap() -> None:
     calls = []
     store = open_memory_store(MemoryMedium())
 
@@ -350,10 +351,10 @@ def test_a_batch_takes_what_waits_up_to_the_cap():
         def status_view(self):
             return store.status_view()
 
-        def on_durable(self, callback):
+        def on_durable(self, callback) -> None:
             store.on_durable(callback)
 
-        def close(self):
+        def close(self) -> None:
             store.close()
 
     writer = Writer(Counting(), max_batch_samples=3)
@@ -367,14 +368,14 @@ def test_a_batch_takes_what_waits_up_to_the_cap():
     writer.stop()
 
 
-def test_the_defaults():
+def test_the_defaults() -> None:
     writer = Writer(open_memory_store(MemoryMedium()))
     assert (writer.max_queue, writer.max_batch_samples) == (MAX_QUEUE, MAX_BATCH_SAMPLES)
     assert (MAX_QUEUE, MAX_BATCH_SAMPLES) == (64, 50_000)  # the values writer.py argues for
     writer.stop()
 
 
-def test_the_status_view_is_published_after_every_batch():
+def test_the_status_view_is_published_after_every_batch() -> None:
     store = open_memory_store(MemoryMedium())
     writer = Writer(store)
     assert writer.status is None  # not started, nothing pumped: nothing published
@@ -391,7 +392,7 @@ def test_the_status_view_is_published_after_every_batch():
     writer.stop()
 
 
-def test_start_publishes_a_view_before_it_returns():
+def test_start_publishes_a_view_before_it_returns() -> None:
     medium = MemoryMedium()
     with open_memory_store(medium) as store:
         [lsn] = store.append_batch([(CPU, 1, 1.0)]).lsns
@@ -405,17 +406,17 @@ def test_start_publishes_a_view_before_it_returns():
         writer.stop()
 
 
-def test_a_first_view_that_fails_fails_start():
+def test_a_first_view_that_fails_fails_start() -> None:
     closed = threading.Event()
 
     class Store:
-        def on_durable(self, callback):
+        def on_durable(self, callback) -> None:
             pass
 
         def status_view(self):
             raise RuntimeError("a bug in the view")
 
-        def close(self):
+        def close(self) -> None:
             closed.set()
 
     writer = Writer(Store())
@@ -428,20 +429,20 @@ def test_a_first_view_that_fails_fails_start():
     writer.stop()
 
 
-def test_a_view_that_fails_after_a_batch_is_fail_stop():
+def test_a_view_that_fails_after_a_batch_is_fail_stop() -> None:
     store = open_memory_store(MemoryMedium())
 
     class Store:
         def append_batch(self, samples):
             return store.append_batch(samples)
 
-        def on_durable(self, callback):
+        def on_durable(self, callback) -> None:
             store.on_durable(callback)
 
         def status_view(self):
             raise RuntimeError("a bug in the view")
 
-        def close(self):
+        def close(self) -> None:
             store.close()
 
     fatal = []
@@ -454,7 +455,7 @@ def test_a_view_that_fails_after_a_batch_is_fail_stop():
     writer.stop()
 
 
-def test_pumping_an_empty_queue_does_nothing():
+def test_pumping_an_empty_queue_does_nothing() -> None:
     writer = Writer(open_memory_store(MemoryMedium()))
     assert not writer.pump_once()
     writer.stop()
@@ -463,7 +464,9 @@ def test_pumping_an_empty_queue_does_nothing():
 # --- real threads -------------------------------------------------------------------
 
 
-def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
+def test_many_concurrent_clients_each_answered_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """16 clients x 50 requests. Each gets one answer, and when it does, its sample
     is in a record that was synced already.
 
@@ -477,7 +480,7 @@ def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
     synced: list[int] = []
     sync = wal_module.sync
 
-    def noting(fd):
+    def noting(fd) -> None:
         sync(fd)
         if fd_path(fd).endswith(".seg"):
             synced.append(os.fstat(fd).st_size)
@@ -488,7 +491,7 @@ def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
     answers: list[tuple[int, int, int, int]] = []  # client, request, status, synced then
     start = threading.Barrier(clients)
 
-    def client(url, c):
+    def client(url, c) -> None:
         start.wait(WAIT)
         for r in range(requests):
             status, _ = _post(url, f'load{{client="{c}"}} {r} {r + 1}\n')
@@ -522,7 +525,7 @@ def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
         assert written[c, r] < durable, f"client {c} request {r} answered before its sync"
 
 
-def test_full_queue_is_503(submitted):
+def test_full_queue_is_503(submitted) -> None:
     store = open_memory_store(MemoryMedium())
     gated = _Gated(store)
     with _serving(gated, max_queue=1) as (url, _, _):
@@ -538,7 +541,7 @@ def test_full_queue_is_503(submitted):
     assert held_answer[0][0] == queued_answer[0][0] == 204
 
 
-def test_a_full_queue_refuses_at_once():
+def test_a_full_queue_refuses_at_once() -> None:
     writer = Writer(open_memory_store(MemoryMedium()), max_queue=1)
     writer.submit([(CPU, 1, 1.0)])
     with pytest.raises(QueueFull):
@@ -546,7 +549,7 @@ def test_a_full_queue_refuses_at_once():
     writer.stop()
 
 
-def test_before_submit_refuses_a_request_without_queueing_it():
+def test_before_submit_refuses_a_request_without_queueing_it() -> None:
     # The test hook the container tests use to make gregoreo answer 503 for a
     # while (tests/containers): what it raises is the request's answer, and
     # nothing of the request reaches the queue.
@@ -568,7 +571,7 @@ def test_before_submit_refuses_a_request_without_queueing_it():
     writer.stop()
 
 
-def test_serve_answers_503_while_before_submit_refuses():
+def test_serve_answers_503_while_before_submit_refuses() -> None:
     refusing = threading.Event()
     refusing.set()
 
@@ -583,7 +586,7 @@ def test_serve_answers_503_while_before_submit_refuses():
         assert _post(url, "m 1 1") == (204, "")
 
 
-def test_serve_answers_503_after_the_write_while_after_write_refuses(tmp_path):
+def test_serve_answers_503_after_the_write_while_after_write_refuses(tmp_path: Path) -> None:
     # The other test hook: the batch is durable, then the answer is a 503, so
     # the sender resends what is written already, which is a duplicate.
     refusing = threading.Event()
@@ -611,7 +614,7 @@ def _load(request: int, samples: int) -> str:
     return "".join(f'load{{req="{request}"}} {t} {t}\n' for t in range(1, samples + 1))
 
 
-def test_log_failure_answers_503_to_all_waiting_and_exits(submitted):
+def test_log_failure_answers_503_to_all_waiting_and_exits(submitted) -> None:
     """Fail-stop. A merged batch of four requests, 4,000 samples, needs a few
     64 KiB records. The second write fails: some of the batch is durable, and
     the store's memory is half applied. Every waiting request gets 503, the
@@ -654,7 +657,7 @@ def test_log_failure_answers_503_to_all_waiting_and_exits(submitted):
     writer.stop()
 
 
-def test_after_a_log_failure_nothing_more_is_taken():
+def test_after_a_log_failure_nothing_more_is_taken() -> None:
     medium = MemoryMedium()
     fatal = []
     # A cap of one sample: the second request waits behind the first.
@@ -675,7 +678,7 @@ def test_after_a_log_failure_nothing_more_is_taken():
     writer.stop()
 
 
-def test_a_vanished_client_does_not_stop_the_writer(submitted):
+def test_a_vanished_client_does_not_stop_the_writer(submitted) -> None:
     """A client that disconnects while its request waits for the writer. The
     batch is still written, and failing to send that reply neither stops the
     writer nor fails anyone else's request."""
@@ -702,7 +705,7 @@ def test_a_vanished_client_does_not_stop_the_writer(submitted):
     assert held_answer[0][0] == 204
 
 
-def test_stop_drains_with_503():
+def test_stop_drains_with_503() -> None:
     """What waits when the writer stops gets 503; the batch being written finishes."""
     store = open_memory_store(MemoryMedium())
     gated = _Gated(store)
@@ -723,7 +726,7 @@ def test_stop_drains_with_503():
     assert [s.timestamp for _, _, s in store.latest(CPU)] == [1]
 
 
-def _stalled(server, declared=100, sent=10):
+def _stalled(server, declared: int = 100, sent: int = 10):
     """A connection that sends its headers and part of its body, then nothing more."""
     client = socket.create_connection(server.server_address[:2], timeout=WAIT)
     client.sendall(
@@ -733,7 +736,7 @@ def _stalled(server, declared=100, sent=10):
     return client
 
 
-def test_a_stalled_connection_does_not_hold_off_fail_stop():
+def test_a_stalled_connection_does_not_hold_off_fail_stop() -> None:
     """A client that stops partway through its body (a slowloris, or a network
     partition) must not keep the process from exiting after a log failure:
     its handler gives up after the request timeout, and on_fatal follows."""
@@ -753,7 +756,7 @@ def test_a_stalled_connection_does_not_hold_off_fail_stop():
             stalled.close()
 
 
-def test_closing_the_server_waits_for_handlers_only_until_the_deadline():
+def test_closing_the_server_waits_for_handlers_only_until_the_deadline() -> None:
     """Even a handler stuck where no socket timeout reaches (here: waiting for a
     writer that never answers) cannot hold the close past its deadline."""
     store = open_memory_store(MemoryMedium())
@@ -778,7 +781,9 @@ def test_closing_the_server_waits_for_handlers_only_until_the_deadline():
     serving.join(WAIT)
 
 
-def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(caplog, capsys):
+def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(
+    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+):
     server = _Server(("127.0.0.1", 0), handler(Writer(open_memory_store(MemoryMedium())), 1), 1)
     try:
         for gone in (ConnectionResetError("reset"), BrokenPipeError("pipe"), TimeoutError("slow")):
@@ -801,7 +806,7 @@ def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(caplog, c
         server.server_close()
 
 
-def test_an_error_outside_the_store_call_is_fail_stop_too():
+def test_an_error_outside_the_store_call_is_fail_stop_too() -> None:
     """Splitting the result, answering a request: anything the writer raises is
     fail-stop, never a writer thread that dies and leaves every later request
     waiting for ever."""
@@ -810,7 +815,7 @@ def test_an_error_outside_the_store_call_is_fail_stop_too():
     class Broken:
         """A result whose rejections can be read once: the second request's split raises."""
 
-        def __init__(self, result):
+        def __init__(self, result) -> None:
             self.lsns, self.duplicates, self._rejected = result.lsns, result.duplicates, result
             self.not_leader = result.not_leader
             self.reads = 0
@@ -829,10 +834,10 @@ def test_an_error_outside_the_store_call_is_fail_stop_too():
         def status_view(self):
             return store.status_view()
 
-        def on_durable(self, callback):
+        def on_durable(self, callback) -> None:
             store.on_durable(callback)
 
-        def close(self):
+        def close(self) -> None:
             store.close()
 
     exited = threading.Event()
@@ -851,18 +856,18 @@ def test_an_error_outside_the_store_call_is_fail_stop_too():
 
 
 @pytest.mark.parametrize("max_queue", [0, -1])
-def test_a_queue_must_hold_at_least_one_request(max_queue):
+def test_a_queue_must_hold_at_least_one_request(max_queue) -> None:
     # queue.Queue(0) is unbounded: the bound on memory would silently be gone.
     with pytest.raises(ValueError, match="max_queue"):
         Writer(open_memory_store(MemoryMedium()), max_queue=max_queue)
 
 
-def test_stop_twice_is_once():
+def test_stop_twice_is_once() -> None:
     closed = []
     store = open_memory_store(MemoryMedium())
 
     class Closing:
-        def close(self):
+        def close(self) -> None:
             closed.append(True)
             store.close()
 
@@ -872,7 +877,7 @@ def test_stop_twice_is_once():
     assert closed == [True]
 
 
-def test_no_store_call_off_the_writer_thread():
+def test_no_store_call_off_the_writer_thread() -> None:
     store = open_memory_store(MemoryMedium(), _checks(), _Recorder())
     calls: list[tuple[str, threading.Thread]] = []
 
@@ -910,7 +915,7 @@ def test_no_store_call_off_the_writer_thread():
         (HAConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
     ],
 )
-def test_cached_label_sets_are_not_changed_by_writing(ha, line):
+def test_cached_label_sets_are_not_changed_by_writing(ha, line) -> None:
     """The text parser's cache is shared by every HTTP thread, and its label dicts
     go to the store as they are: nothing on the way may change them, or the
     next request with that label set would get other labels."""
@@ -931,14 +936,14 @@ def test_cached_label_sets_are_not_changed_by_writing(ha, line):
     writer.stop()
 
 
-def test_concurrent_parses_share_the_cache_safely():
+def test_concurrent_parses_share_the_cache_safely() -> None:
     """Threads parsing different label sets with one parser each get their own."""
     parser = TextParser(max_cached=4)
     threads = 8
     start = threading.Barrier(threads)
     results: dict[int, list] = {}
 
-    def parse(i):
+    def parse(i) -> None:
         start.wait(WAIT)
         results[i] = [parser.parse(f'm{{t="{i}",n="{n}"}} {n} 1', 0)[0] for n in range(50)]
 
@@ -964,7 +969,7 @@ class _Calls:
     """A store that records each append_batch's size in `calls`, beside what the
     test's posted items record there."""
 
-    def __init__(self, store):
+    def __init__(self, store) -> None:
         self.store = store
         self.calls: list = []
 
@@ -975,14 +980,14 @@ class _Calls:
     def status_view(self):
         return self.store.status_view()
 
-    def on_durable(self, callback):
+    def on_durable(self, callback) -> None:
         self.store.on_durable(callback)
 
-    def close(self):
+    def close(self) -> None:
         self.store.close()
 
 
-def test_a_posted_item_runs_in_order_with_batches():
+def test_a_posted_item_runs_in_order_with_batches() -> None:
     # A cap high enough to merge both requests: the item between them splits
     # the batch, so what was posted runs after the first and before the second.
     store = _Calls(open_memory_store(MemoryMedium()))
@@ -1000,7 +1005,7 @@ def test_a_posted_item_runs_in_order_with_batches():
     writer.stop()
 
 
-def test_a_posted_item_alone_is_one_pump():
+def test_a_posted_item_alone_is_one_pump() -> None:
     store = _Calls(open_memory_store(MemoryMedium()))
     writer = Writer(store)
     ran = []
@@ -1011,7 +1016,7 @@ def test_a_posted_item_alone_is_one_pump():
     writer.stop()
 
 
-def test_posted_items_run_one_after_another():
+def test_posted_items_run_one_after_another() -> None:
     writer = Writer(open_memory_store(MemoryMedium()))
     ran = []
     for i in range(3):
@@ -1022,13 +1027,13 @@ def test_posted_items_run_one_after_another():
     writer.stop()
 
 
-def test_an_item_may_post_the_next_which_runs_after_what_waits():
+def test_an_item_may_post_the_next_which_runs_after_what_waits() -> None:
     # How a compaction writes slice after slice: each item posts the next, so
     # a request that came meanwhile is written between them.
     store = _Calls(open_memory_store(MemoryMedium()))
     writer = Writer(store)
 
-    def first():
+    def first() -> None:
         store.calls.append("slice 1")
         writer.submit([(CPU, 1, 1.0)])  # a request arrives while the slice is written
         writer.post(lambda: store.calls.append("slice 2"))
@@ -1040,7 +1045,7 @@ def test_an_item_may_post_the_next_which_runs_after_what_waits():
     writer.stop()
 
 
-def test_posted_items_do_not_count_against_the_queue():
+def test_posted_items_do_not_count_against_the_queue() -> None:
     # The bound is on requests (the memory their samples hold). An item is
     # one closure, and a compaction has one waiting at a time; refusing it
     # would drop a job's slice, and blocking would deadlock the writer
@@ -1057,7 +1062,7 @@ def test_posted_items_do_not_count_against_the_queue():
     writer.stop()
 
 
-def test_a_posted_item_that_raises_is_fail_stop():
+def test_a_posted_item_that_raises_is_fail_stop() -> None:
     fatal = []
     store = open_memory_store(MemoryMedium())
     writer = Writer(store, on_fatal=lambda: fatal.append(True))
@@ -1078,7 +1083,7 @@ def test_a_posted_item_that_raises_is_fail_stop():
     writer.stop()
 
 
-def test_an_item_after_a_batch_that_raises_is_fail_stop_with_the_batch_answered():
+def test_an_item_after_a_batch_that_raises_is_fail_stop_with_the_batch_answered() -> None:
     fatal = []
     writer = Writer(open_memory_store(MemoryMedium()), on_fatal=lambda: fatal.append(True))
     answered = writer.submit([(CPU, 1, 1.0)])
@@ -1096,7 +1101,7 @@ def test_an_item_after_a_batch_that_raises_is_fail_stop_with_the_batch_answered(
     writer.stop()
 
 
-def test_a_posted_item_publishes_a_view():
+def test_a_posted_item_publishes_a_view() -> None:
     # A compaction's commit writes a fact: /status's view moves with it, so
     # `as_of_lsn` and `durable_lsn` stay equal while the writer is idle.
     store = open_memory_store(MemoryMedium())
@@ -1111,7 +1116,7 @@ def test_a_posted_item_publishes_a_view():
     writer.stop()
 
 
-def test_an_item_posted_after_stop_is_dropped():
+def test_an_item_posted_after_stop_is_dropped() -> None:
     store = _Calls(open_memory_store(MemoryMedium()))
     writer = Writer(store)
     writer.stop()
@@ -1121,7 +1126,7 @@ def test_an_item_posted_after_stop_is_dropped():
     assert "work" not in store.calls
 
 
-def test_stop_drops_a_waiting_item():
+def test_stop_drops_a_waiting_item() -> None:
     store = _Calls(open_memory_store(MemoryMedium()))
     writer = Writer(store)
     writer.post(lambda: store.calls.append("work"))
@@ -1129,13 +1134,13 @@ def test_stop_drops_a_waiting_item():
     assert store.calls == []
 
 
-def test_a_posted_item_runs_on_the_writer_thread_and_wakes_it():
+def test_a_posted_item_runs_on_the_writer_thread_and_wakes_it() -> None:
     writer = Writer(open_memory_store(MemoryMedium()))
     writer.start()
     ran = threading.Event()
     names = []
 
-    def work():
+    def work() -> None:
         names.append(threading.current_thread().name)
         ran.set()
 
@@ -1147,12 +1152,12 @@ def test_a_posted_item_runs_on_the_writer_thread_and_wakes_it():
         writer.stop()
 
 
-def test_after_batch_runs_on_the_writer_after_every_batch_once_answered():
+def test_after_batch_runs_on_the_writer_after_every_batch_once_answered() -> None:
     store = open_memory_store(MemoryMedium())
     seen = []
     futures = []
 
-    def after_batch():
+    def after_batch() -> None:
         seen.append([f.done() for f in futures])
 
     writer = Writer(store, after_batch=after_batch)
@@ -1166,7 +1171,7 @@ def test_after_batch_runs_on_the_writer_after_every_batch_once_answered():
     writer.stop()
 
 
-def test_after_batch_that_raises_is_fail_stop():
+def test_after_batch_that_raises_is_fail_stop() -> None:
     fatal = []
 
     def after_batch():

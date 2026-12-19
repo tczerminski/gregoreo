@@ -51,7 +51,9 @@ DELIVERY_REMEDY = (
 )
 
 
-def _view(problems=(), quarantined=None, pending=0, oldest=None, lsn=918273) -> StatusView:
+def _view(
+    problems=(), quarantined=None, pending: int = 0, oldest=None, lsn: int = 918273
+) -> StatusView:
     return StatusView(
         durable_lsn=lsn,
         as_of_lsn=lsn,
@@ -69,7 +71,7 @@ def _quarantine(cause=CAUSE):
     return Problem(917005, "check_quarantined", "high_latency@3f9a1c", 917005, AT, BOOM, cause)
 
 
-def _failing(lsn=917100):
+def _failing(lsn: int = 917100):
     return Problem(lsn, "delivery_failing", "notifier", lsn, AT + 5_000, DOWN, None)
 
 
@@ -82,14 +84,14 @@ def _rendered(view: StatusView) -> tuple[int, dict]:
 # ---------------------------------------------------------------- render_status
 
 
-def test_no_problem_is_200_ok():
+def test_no_problem_is_200_ok() -> None:
     assert render_status(_view()) == (
         200,
         b'{"status": "ok", "durable_lsn": 918273, "as_of_lsn": 918273, "problems": []}\n',
     )
 
 
-def test_a_quarantine_is_503_with_the_adr_s_fields_in_the_adr_s_order():
+def test_a_quarantine_is_503_with_the_adr_s_fields_in_the_adr_s_order() -> None:
     status, body = _rendered(_view([_quarantine()], {"high_latency@3f9a1c": 2}))
     assert status == 503
     assert list(body) == ["status", "durable_lsn", "as_of_lsn", "problems"]
@@ -141,7 +143,7 @@ def test_a_quarantine_is_503_with_the_adr_s_fields_in_the_adr_s_order():
     assert list(problem["remedy"]["actions"][0]) == ["action", "check", "available"]
 
 
-def test_delivery_failing_is_503_with_cause_null_and_no_action():
+def test_delivery_failing_is_503_with_cause_null_and_no_action() -> None:
     status, body = _rendered(_view([_failing()], pending=3, oldest=916000))
     assert status == 503
     assert body["problems"] == [
@@ -158,7 +160,7 @@ def test_delivery_failing_is_503_with_cause_null_and_no_action():
     ]
 
 
-def test_a_quarantine_without_a_cause_has_cause_null_too():
+def test_a_quarantine_without_a_cause_has_cause_null_too() -> None:
     # The key is there, null: one shape per problem, whatever the kind.
     _, body = _rendered(_view([_quarantine(cause=None)], {"high_latency@3f9a1c": 0}))
     [problem] = body["problems"]
@@ -166,7 +168,7 @@ def test_a_quarantine_without_a_cause_has_cause_null_too():
     assert problem["impact"] == "the check is blind; 0 open alerts quarantined"
 
 
-def test_the_answer_says_quarantined_never_frozen():
+def test_the_answer_says_quarantined_never_frozen() -> None:
     """One word for a quarantine's alerts in every answer (AGENTS.md, one
     language): the page, the evidence and `explain` say quarantined, and so
     does /status, in its words and its keys."""
@@ -183,13 +185,13 @@ def test_the_answer_says_quarantined_never_frozen():
         (2, 2, "the check is blind; 2 open alerts quarantined", "2 notifications pending"),
     ],
 )
-def test_impact_counts_in_english(held, pending, quarantine, delivery):
+def test_impact_counts_in_english(held, pending, quarantine, delivery) -> None:
     view = _view([_quarantine(), _failing()], {"high_latency@3f9a1c": held}, pending, 7)
     _, body = _rendered(view)
     assert [p["impact"] for p in body["problems"]] == [quarantine, f"{delivery}, oldest from LSN 7"]
 
 
-def test_problems_keep_the_view_s_order():
+def test_problems_keep_the_view_s_order() -> None:
     # The store's view is sorted by since (Problems.open); the render keeps it.
     view = _view([_quarantine(), _failing()], {"high_latency@3f9a1c": 1}, pending=1, oldest=1)
     _, body = _rendered(view)
@@ -200,7 +202,7 @@ def test_problems_keep_the_view_s_order():
     ("value", "shown"),
     [(math.nan, "NaN"), (math.inf, "+Inf"), (-math.inf, "-Inf"), (-0.5, -0.5), (3.0, 3.0)],
 )
-def test_a_value_that_is_no_json_number_is_prometheus_s_string(value, shown):
+def test_a_value_that_is_no_json_number_is_prometheus_s_string(value, shown) -> None:
     def refuse(name):
         raise ValueError(f"not JSON: {name}")
 
@@ -211,21 +213,21 @@ def test_a_value_that_is_no_json_number_is_prometheus_s_string(value, shown):
     assert parsed["problems"][0]["cause"]["value"] == shown
 
 
-def test_a_delivery_problem_with_nothing_pending_says_so():
+def test_a_delivery_problem_with_nothing_pending_says_so() -> None:
     # The store writes DeliveryRestored in the round that finds nothing
     # pending, so its view never shows this; a view built by hand can.
     _, body = _rendered(_view([_failing()]))
     assert body["problems"][0]["impact"] == "0 notifications pending"
 
 
-def test_an_error_without_a_message_is_its_type():
+def test_an_error_without_a_message_is_its_type() -> None:
     problem = Problem(1, "delivery_failing", "notifier", 1, 0, ErrorValue("TimeoutError", ""), None)
     _, body = _rendered(_view([problem]))
     assert body["problems"][0]["error"] == "TimeoutError"
     assert body["problems"][0]["since"]["at"] == "1970-01-01T00:00:00Z"
 
 
-def test_since_at_is_second_precision_cut_not_rounded():
+def test_since_at_is_second_precision_cut_not_rounded() -> None:
     problem = _failing()
     problem = Problem(1, problem.kind, problem.subject, 1, AT + 999, problem.error, None)
     _, body = _rendered(_view([problem]))
@@ -233,7 +235,7 @@ def test_since_at_is_second_precision_cut_not_rounded():
 
 
 @pytest.mark.parametrize("at", [2**62, -(2**62), 253_402_300_800_000, 2**80])
-def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at):
+def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at) -> None:
     # From a broken clock, kept by the log as given: /status still answers,
     # with the value the fact holds, which no ISO parser takes for a date.
     # 253402300800000 is 10000-01-01T00:00:00Z, the first second past year
@@ -254,7 +256,7 @@ def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at):
         ({"__name__": "m", "v": 'a"b\\c\nd'}, 'm{v="a\\"b\\\\c\\nd"}'),
     ],
 )
-def test_series_text_is_prometheus_s_form(labels, text):
+def test_series_text_is_prometheus_s_form(labels, text) -> None:
     assert series_text(Labels.of(labels)) == text
 
 
@@ -264,7 +266,7 @@ def test_series_text_is_prometheus_s_form(labels, text):
 class BuggyCheck(Check):
     """Fires above 0.9; raises on POISON."""
 
-    def __init__(self, name="high_latency"):
+    def __init__(self, name: str = "high_latency") -> None:
         super().__init__(name, {"job": "api"}, threshold=0.9, independent_by=["instance"])
 
     def evaluate(self, current, sample):
@@ -274,7 +276,7 @@ class BuggyCheck(Check):
 
 
 class Notifier:
-    def __init__(self):
+    def __init__(self) -> None:
         self.down = False
         self.sent = []
 
@@ -293,7 +295,7 @@ def _sample(instance: str, timestamp: int, value: float):
     return ({**LATENCY, "instance": instance}, timestamp, value)
 
 
-def test_an_empty_store_s_view():
+def test_an_empty_store_s_view() -> None:
     # No checks, so not even a ConfigApplied: the log holds its first
     # segment's snapshot only, at LSN 0, the newest durable thing it knows.
     view = _store(MemoryMedium(), [], Notifier()).status_view()
@@ -301,14 +303,14 @@ def test_an_empty_store_s_view():
     assert render_status(view)[0] == 200
 
 
-def test_a_new_store_with_checks_is_at_its_config():
+def test_a_new_store_with_checks_is_at_its_config() -> None:
     medium = MemoryMedium()
     view = _store(medium, [BuggyCheck()], Notifier()).status_view()
     [config] = [r.lsn for r in _events(medium)]
     assert (view.durable_lsn, view.as_of_lsn) == (config, config)
 
 
-def test_the_view_counts_quarantined_alerts_and_pending():
+def test_the_view_counts_quarantined_alerts_and_pending() -> None:
     notifier, check = Notifier(), BuggyCheck()
     store = _store(MemoryMedium(), [check], notifier)
     store.append_batch([_sample("a", 1, 1.0), _sample("b", 1, 1.0), _sample("c", 1, 0.1)])
@@ -326,7 +328,7 @@ def test_the_view_counts_quarantined_alerts_and_pending():
         view.quarantined_alerts[check.identity] = 0  # type: ignore[index]
 
 
-def test_durable_lsn_is_the_newest_applied_and_never_moves_back():
+def test_durable_lsn_is_the_newest_applied_and_never_moves_back() -> None:
     medium = MemoryMedium()
     store = _store(medium, [BuggyCheck()], Notifier())
     [first] = store.append_batch([_sample("a", 1, 0.1)]).lsns
@@ -338,7 +340,7 @@ def test_durable_lsn_is_the_newest_applied_and_never_moves_back():
     assert again.status_view().durable_lsn == second
 
 
-def test_a_restart_from_a_snapshot_with_nothing_after_it_is_at_the_snapshot():
+def test_a_restart_from_a_snapshot_with_nothing_after_it_is_at_the_snapshot() -> None:
     # Retention may have deleted every event before the snapshot: the newest
     # durable thing the store knows of is the snapshot, at its segment's start.
     medium = MemoryMedium()
@@ -350,7 +352,7 @@ def test_a_restart_from_a_snapshot_with_nothing_after_it_is_at_the_snapshot():
     assert again.status_view().durable_lsn == segment.start
 
 
-def test_a_roll_is_durable_live_as_after_a_restart():
+def test_a_roll_is_durable_live_as_after_a_restart() -> None:
     # Live equals restart (ADR 0029): the last write before the read is a roll. Its snapshot record is
     # synced at the new segment's start, so the live store says durable_lsn
     # is there, as a store restarted now does (_restore), and tells the
@@ -375,7 +377,7 @@ def _serving(store):
     started = threading.Event()
     box = {}
 
-    def ready(server):
+    def ready(server) -> None:
         box["server"] = server
         started.set()
 
@@ -428,7 +430,7 @@ def _events(medium: MemoryMedium) -> list:
     return memory_events(medium)
 
 
-def test_a_server_with_no_problem_answers_200():
+def test_a_server_with_no_problem_answers_200() -> None:
     medium = MemoryMedium()
     with _serving(_store(medium, [BuggyCheck()], Notifier())) as url:
         assert _post(url, 'latency{job="api",instance="a"} 0.1 1\n') == 204
@@ -438,7 +440,7 @@ def test_a_server_with_no_problem_answers_200():
     assert body == {"status": "ok", "durable_lsn": sample, "as_of_lsn": sample, "problems": []}
 
 
-def test_a_server_with_both_kinds_answers_503_every_field_pinned():
+def test_a_server_with_both_kinds_answers_503_every_field_pinned() -> None:
     medium, notifier, check = MemoryMedium(), Notifier(), BuggyCheck()
     with _serving(_store(medium, [check], notifier)) as url:
         assert _post(url, 'latency{job="api",instance="a"} 1 1765461730000\n') == 204
@@ -495,7 +497,7 @@ def test_a_server_with_both_kinds_answers_503_every_field_pinned():
 class Stuck:
     """A notifier that blocks in notify() until released."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.entered = threading.Event()
         self.release = threading.Event()
 
@@ -505,7 +507,7 @@ class Stuck:
         return ()
 
 
-def test_status_answers_while_the_writer_is_stuck_in_notify_and_as_of_lsn_stops():
+def test_status_answers_while_the_writer_is_stuck_in_notify_and_as_of_lsn_stops() -> None:
     # /status reads the last published view, never the store nor the
     # writer's queue, so a writer held in notify() can't hold it up.
     notifier = Stuck()
@@ -539,7 +541,7 @@ def test_status_answers_while_the_writer_is_stuck_in_notify_and_as_of_lsn_stops(
     assert after["durable_lsn"] == after["as_of_lsn"] >= stuck["durable_lsn"]
 
 
-def test_head_is_get_without_a_body_and_a_query_is_ignored():
+def test_head_is_get_without_a_body_and_a_query_is_ignored() -> None:
     medium = MemoryMedium()
     with _serving(_store(medium, [BuggyCheck()], Notifier())) as url:
         get = _get(url, path="/status?x=1")
@@ -555,7 +557,7 @@ def test_head_is_get_without_a_body_and_a_query_is_ignored():
     assert get[0:2] == (200, "application/json")
 
 
-def test_the_store_says_a_batch_is_durable_before_its_round():
+def test_the_store_says_a_batch_is_durable_before_its_round() -> None:
     told = []
 
     class Watching(Notifier):

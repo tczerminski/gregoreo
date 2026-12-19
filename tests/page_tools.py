@@ -63,18 +63,18 @@ class Structure(HTMLParser):
         self.texts: list[str] = []
         self.values: list[str] = []
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag, attrs) -> None:
         self.tags.append((tag, tuple(name for name, _ in attrs)))
         self.values += [value or "" for _, value in attrs]
 
-    def handle_startendtag(self, tag, attrs):
+    def handle_startendtag(self, tag, attrs) -> None:
         self.handle_starttag(tag, attrs)
         self.tags.append(("/" + tag, ()))
 
-    def handle_endtag(self, tag):
+    def handle_endtag(self, tag) -> None:
         self.tags.append(("/" + tag, ()))
 
-    def handle_data(self, data):
+    def handle_data(self, data) -> None:
         self.texts.append(data)
 
 
@@ -102,7 +102,7 @@ class Segments(HTMLParser):
         self.layout: float | None = None
         """The first viewBox's width seen: what a width in % is a share of."""
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag, attrs) -> None:
         values = dict(attrs)
         if tag == "svg" and self.layout is None and "viewbox" in values:
             self.layout = float(values["viewbox"].split()[2])
@@ -125,10 +125,10 @@ class Segments(HTMLParser):
                 self._in["width"] = values.get("width")
                 self._in["x"] = values.get("x")
 
-    def handle_startendtag(self, tag, attrs):
+    def handle_startendtag(self, tag, attrs) -> None:
         self.handle_starttag(tag, attrs)
 
-    def handle_endtag(self, tag):
+    def handle_endtag(self, tag) -> None:
         if tag == "text":
             self._word = None
         if self._in is None:
@@ -142,7 +142,7 @@ class Segments(HTMLParser):
             else:
                 self._depth -= 1
 
-    def handle_data(self, data):
+    def handle_data(self, data) -> None:
         if self._word is not None:
             self.words[self._word] += data
         if self._in is not None and self._field is not None:

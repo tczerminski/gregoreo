@@ -18,6 +18,7 @@ the cards' `.cards`, and the rules that pick them.
 import functools
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -197,7 +198,7 @@ def _uncapped(value: str) -> bool:
     return True
 
 
-def test_no_page_is_capped_narrower_than_a_very_wide_screen(board):  # noqa: F811
+def test_no_page_is_capped_narrower_than_a_very_wide_screen(board) -> None:  # noqa: F811
     """At 1920 px `main` was 1200 px wide (`max-width: 1200px`) and the rest of
     the screen empty. No rule that applies below VERY_WIDE gives a page's
     `main` or its `body` a width or a max-width short of the screen."""
@@ -228,7 +229,7 @@ def _gutters(node: Node) -> list[tuple[int, str, list[str]]]:
     return out
 
 
-def test_the_side_gutter_grows_to_48_px_and_a_phone_keeps_16(board):  # noqa: F811
+def test_the_side_gutter_grows_to_48_px_and_a_phone_keeps_16(board) -> None:  # noqa: F811
     """The gutter grows with the screen up to GUTTER (a `clamp()` or a wider
     screen's own rule), on `body` or `main`. A phone's stays PHONE_GUTTER: a
     wider one would leave less than PHONE_CONTENT, the width its chart and
@@ -271,7 +272,7 @@ def _outside_groups(node: Node) -> bool:
 
 def test_the_board_puts_problems_then_open_alerts_then_checks_beside_the_timeline(
     board,  # noqa: F811
-):
+) -> None:
     """Impact first: the problem banners, then the open alerts, each the
     whole width (an open alert's row has room for its name and since on
     one line), then one group of two columns: the checks, then the shard
@@ -295,7 +296,7 @@ def _caption(figure: Node) -> str:
 
 def test_an_alert_page_sets_its_marble_diagrams_side_by_side_under_a_full_width_chart(
     board,  # noqa: F811
-):
+) -> None:
     """In `#marbles` one group, a column per diagram drawn ("opening", then
     "resolving"), each holding that diagram's wide and phone figures. The
     chart, the state strip and the cards are outside any group: the whole
@@ -333,7 +334,7 @@ def _containers(board) -> list[tuple[str, Node]]:  # noqa: F811
     ]
 
 
-def test_groups_and_cards_flow_into_as_many_columns_as_fit(board):  # noqa: F811
+def test_groups_and_cards_flow_into_as_many_columns_as_fit(board) -> None:  # noqa: F811
     """Each `.columns` group and each `.cards` row is a grid of
     `repeat(auto-fit | auto-fill, minmax(<min>, 1fr))`, at every width: no
     rule picking it fixes a count of columns (the alert page's cards were
@@ -364,7 +365,7 @@ def test_groups_and_cards_flow_into_as_many_columns_as_fit(board):  # noqa: F811
 # No cramping.
 
 
-def test_an_lsn_link_and_a_time_never_wrap_inside_themselves(board):  # noqa: F811
+def test_an_lsn_link_and_a_time_never_wrap_inside_themselves(board) -> None:  # noqa: F811
     """The who-knows card wrapped "LSN 510" onto two lines. Every link that
     reads "LSN n", and every `<time>`, is picked by a rule giving it
     `white-space: nowrap`, and by none saying otherwise."""
@@ -429,7 +430,7 @@ def _stretched(svg: Node) -> bool:
     )
 
 
-def test_a_wide_chart_and_its_strip_draw_their_text_and_marks_at_the_pages_size(board):  # noqa: F811
+def test_a_wide_chart_and_its_strip_draw_their_text_and_marks_at_the_pages_size(board) -> None:  # noqa: F811
     """At 2560 px the chart's axis labels and the strip's "OK" and "FIRING"
     were 32 px: the picture (a viewBox 800 wide, at 100 % of its box)
     scaled its text with the screen. No word, icon or dot of a wide chart
@@ -455,7 +456,7 @@ def test_a_wide_chart_and_its_strip_draw_their_text_and_marks_at_the_pages_size(
         assert sizes and min(sizes) >= MIN_FONT and max(sizes) <= MAX_FONT, (what, sizes)
 
 
-def test_a_wide_chart_and_its_strip_get_wider_not_taller(board):  # noqa: F811
+def test_a_wide_chart_and_its_strip_get_wider_not_taller(board) -> None:  # noqa: F811
     """At 1920 px the chart was 500 px tall, at 2560 px 650: its height
     followed its width. A wide picture fills its box's width (`100%`), has
     no viewBox of its own and a height in px of at most MAX_HEIGHT (an
@@ -529,7 +530,7 @@ def _edge(node: Node) -> set[tuple[int, str, str]]:
     }
 
 
-def test_the_header_and_the_page_share_one_left_edge_at_every_width(board):  # noqa: F811
+def test_the_header_and_the_page_share_one_left_edge_at_every_width(board) -> None:  # noqa: F811
     """At 2560 px `main` was capped at 2400 px and centred, starting at
     x = 80, while the header (the logo, "← shard", the LSN) started at
     x = 48. The header and `main` are siblings, and the stylesheet gives
@@ -600,7 +601,7 @@ def _heading_crumb(page: Node, items: list[Node], what) -> Node:
     return h1
 
 
-def test_the_status_page_is_headed_status_alone(board):  # noqa: F811
+def test_the_status_page_is_headed_status_alone(board) -> None:  # noqa: F811
     """The path is the page's heading: on the status page, one crumb,
     "status", the h1 and the current page. Lowercase, as everything else on
     the path is (check names, a group's labels, the wordmark): one case."""
@@ -611,7 +612,7 @@ def test_the_status_page_is_headed_status_alone(board):  # noqa: F811
     assert h1.text() == FIRST_CRUMB, h1.text()
 
 
-def test_a_check_page_is_headed_status_then_the_check(board):  # noqa: F811
+def test_a_check_page_is_headed_status_then_the_check(board) -> None:  # noqa: F811
     """ "status › <check>": status a link to the board, the check the current
     page, its h1 (its name first, its state's badge beside it)."""
     for name, (_, html) in board.checks.items():
@@ -648,7 +649,7 @@ def _alert_path(alert) -> tuple[list[Node], list[tuple[str, str | None, bool]]]:
 
 def test_a_grouped_checks_alert_page_is_headed_status_the_check_the_group_then_the_episode(
     board,  # noqa: F811
-):
+) -> None:
     """The breadcrumb and the h1 were two lines, and the opening's time
     stood in both. One line, the full path, is the heading: "status ›
     <check> › <group> › <opened> <state>". The group names the episode's
@@ -665,7 +666,7 @@ def test_a_grouped_checks_alert_page_is_headed_status_the_check_the_group_then_t
 
 
 @pytest.fixture(scope="module")
-def one_group(tmp_path_factory) -> list[dict]:
+def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[dict]:
     """The alert pages of `solo`, a check that groups nothing (no
     `independent_by`), as `query` serves them: an episode it resolved and
     one still open. The board's checks all group by host."""
@@ -697,7 +698,9 @@ def one_group(tmp_path_factory) -> list[dict]:
     return alerts
 
 
-def test_a_one_group_checks_alert_page_is_headed_status_the_check_then_the_episode(one_group):
+def test_a_one_group_checks_alert_page_is_headed_status_the_check_then_the_episode(
+    one_group,
+) -> None:
     """A check that groups nothing has one group, and its crumb,
     "(one group)", took a whole phone line to say nothing. Its alert page's
     path is "status › <check> › <opened> <state>": no crumb between the
@@ -709,7 +712,7 @@ def test_a_one_group_checks_alert_page_is_headed_status_the_check_then_the_episo
         assert not any("group" in n.classes() for li in items for n in li.walk()), trail
 
 
-def test_the_path_heads_every_page_above_its_content(board):  # noqa: F811
+def test_the_path_heads_every_page_above_its_content(board) -> None:  # noqa: F811
     """The path, the page's heading, is `main`'s first child on every page,
     the status page included; there is no second heading line."""
     for html in board.pages():
@@ -726,7 +729,7 @@ QUIET = {"var(--muted)"}
 on the background (5.45:1, query/application/svg.py), quieter than the heading."""
 
 
-def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board):  # noqa: F811
+def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board) -> None:  # noqa: F811
     """Each crumb above the current page is drawn in the quieter tone, its
     link still underlined (a link is never told by colour alone), at the
     body's size or larger, and a target of at least 24 × 24 px: a box
@@ -851,7 +854,7 @@ def least_width(node: Node, screen: int, room: float) -> float:
     return width
 
 
-def test_the_path_wraps_between_crumbs_never_inside_one(board):  # noqa: F811
+def test_the_path_wraps_between_crumbs_never_inside_one(board) -> None:  # noqa: F811
     """The path may take more than one line on a phone, but a crumb is never
     broken: the list wraps (`display: flex`, `flex-wrap: wrap`) and each
     crumb stays whole (`white-space: nowrap`, its own or inherited)."""
@@ -869,7 +872,7 @@ def test_the_path_wraps_between_crumbs_never_inside_one(board):  # noqa: F811
                 assert _nowrap(li, screen), (screen, li.text())
 
 
-def test_every_crumb_fits_the_screen_separator_gaps_and_badges_included(board):  # noqa: F811
+def test_every_crumb_fits_the_screen_separator_gaps_and_badges_included(board) -> None:  # noqa: F811
     """Every alert page scrolled sideways on a phone (395 px of a 375 px
     screen, and of a 320 px one). The check counted a crumb's text and
     icons only: not the separator the stylesheet draws before it ("›" and
@@ -898,7 +901,7 @@ WIDE_PATH = 22.0
 """The path's size from 1440 px, CSS px."""
 
 
-def test_the_paths_size_is_fluid_smaller_on_a_phone_and_22_px_from_1440(board):  # noqa: F811
+def test_the_paths_size_is_fluid_smaller_on_a_phone_and_22_px_from_1440(board) -> None:  # noqa: F811
     """At 22 px on a 375 px phone the path took three lines and 99 px, the
     cards starting 196 px down a 667 px screen, much of it muted crumbs.
     Its size is fluid (`clamp()`, no step at a breakpoint): at least 16 px
@@ -930,7 +933,7 @@ CENTRED = 1.0
 """How far an icon's centre may stand from where it belongs, CSS px."""
 
 
-def test_an_event_icon_is_centred_on_its_fact_at_every_width(board):  # noqa: F811
+def test_an_event_icon_is_centred_on_its_fact_at_every_width(board) -> None:  # noqa: F811
     """At 2560 px the ✓ at the FIRING → OK boundary stood about 10 px left of
     it, and the bell right of the flame: each icon was placed by its left
     edge, a share of the strip's width (`x - w/2` in its units), so its
@@ -980,7 +983,7 @@ def _pattern_fills(svg: Node) -> list[Node]:
     ]
 
 
-def test_no_hatch_is_stretched_with_the_plot(board):  # noqa: F811
+def test_no_hatch_is_stretched_with_the_plot(board) -> None:  # noqa: F811
     """PENDING's and RESOLVING's hatches and the no-samples band's were filled
     in the stretched plot (`preserveAspectRatio="none"`): on a wide screen
     their 45° lines leaned flat and their spacing grew. On every page no
@@ -1098,7 +1101,7 @@ def _anchor_targets(board) -> list[tuple[str, Node]]:  # noqa: F811
     return out
 
 
-def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(board):  # noqa: F811
+def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(board) -> None:  # noqa: F811
     """A banner's `LSN 510` scrolled the status page to its fact, and the
     fact looked like every row around it: the reader had to guess which one
     the link meant. Every element an in-page link lands on (`#problems`,
@@ -1159,7 +1162,7 @@ def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(
 # The alert page under its chart: no legend; its timeline beside its definition.
 
 
-def test_an_alert_pages_strip_has_no_legend(board):  # noqa: F811
+def test_an_alert_pages_strip_has_no_legend(board) -> None:  # noqa: F811
     """The legend under the strip said again what each icon's and each
     segment's own title says (tests/test_status_board.py pins those), and
     pushed the page down by two rows. No alert page has one outside its
@@ -1187,7 +1190,7 @@ timeline holds the shard's), and the hook `#episode-timeline` keeps it;
 on the episode's own page "episode" says nothing the page does not."""
 
 
-def _alert_pages(board, tmp_path) -> list[tuple[dict, str]]:  # noqa: F811
+def _alert_pages(board, tmp_path: Path) -> list[tuple[dict, str]]:  # noqa: F811
     """Each alert page of the board, and one whose version changed inside
     the episode (hot at 0.9 opens it, hot at 0.8 takes over), with its
     evidence."""
@@ -1200,7 +1203,10 @@ def _alert_pages(board, tmp_path) -> list[tuple[dict, str]]:  # noqa: F811
     return [(a["evidence"], a["html"]) for a in board.alerts] + [(two, episode_page(two, chart))]
 
 
-def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(board, tmp_path):  # noqa: F811
+def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(
+    board,  # noqa: F811
+    tmp_path: Path,
+) -> None:
     """Under the chart and the strip, after the marble diagrams (full width
     until the replay's stepper takes their place), one group of two
     columns: `section#episode-timeline` (its heading TIMELINE_HEADING, the
@@ -1265,7 +1271,7 @@ def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(bo
     assert changed, "no version change inside an episode"
 
 
-def test_the_episode_timeline_is_a_glossary_term():
+def test_the_episode_timeline_is_a_glossary_term() -> None:
     """The page's names are the glossary's (one language): the episode
     timeline is defined there, beside the shard timeline."""
     from tests.test_status_board import ROOT
@@ -1274,7 +1280,7 @@ def test_the_episode_timeline_is_a_glossary_term():
     assert re.search(r"^\*\*Episode timeline\b", glossary, flags=re.M), "no glossary entry"
 
 
-def test_a_stretched_plot_is_no_image_of_its_own(board):  # noqa: F811
+def test_a_stretched_plot_is_no_image_of_its_own(board) -> None:  # noqa: F811
     """The stretched inner `<svg>` of a chart and of a strip was exposed as an
     unnamed image wrapping the strip's segments (`group > img: > img "OK
     before LSN …"`): a picture with no name, whose named parts an image's

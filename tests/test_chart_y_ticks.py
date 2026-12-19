@@ -148,7 +148,7 @@ LAYOUTS = ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT))
 # The generated episode that ran out of the phone's picture, whole.
 
 
-def test_the_fired_at_0_8984375_episodes_y_ticks_stay_in_the_gutter():
+def test_the_fired_at_0_8984375_episodes_y_ticks_stay_in_the_gutter() -> None:
     markers = [(0, 0.8984375, "firing", "LSN 1 · decision to firing")]
     window = {"start": 0, "end": 1000, "points": [[0, 0.8984375]], "note": None}
     for width, height in LAYOUTS:
@@ -186,7 +186,7 @@ WIDE = {
 
 
 @pytest.mark.parametrize("name", list(WIDE))
-def test_the_widest_numbers_a_round_step_makes_stay_in_the_gutter(name):
+def test_the_widest_numbers_a_round_step_makes_stay_in_the_gutter(name) -> None:
     values, threshold = WIDE[name]
     for width, height in LAYOUTS:
         svg = _chart(values, width, height, threshold)
@@ -195,7 +195,7 @@ def test_the_widest_numbers_a_round_step_makes_stay_in_the_gutter(name):
 
 
 @pytest.mark.parametrize("values", [[1e300, 1.1e300], [-1e300, -1.1e300], [5e-324, 1e-323]])
-def test_values_beyond_the_contracts_range_still_keep_every_tick_in_the_gutter(values):
+def test_values_beyond_the_contracts_range_still_keep_every_tick_in_the_gutter(values) -> None:
     for width, height in LAYOUTS:
         svg = _chart(values, width, height)
         assert_y_ticks_in_the_gutter(svg, (values, width))
@@ -220,7 +220,7 @@ def _ranges(draw) -> list[float]:
 @example([0.8984375, 0.9])
 @example([-0.0025, -0.0015])
 @example([123456.7, 123456.71])
-def test_every_ranges_y_ticks_stay_in_the_gutter_and_say_their_values(values):
+def test_every_ranges_y_ticks_stay_in_the_gutter_and_say_their_values(values) -> None:
     assert all(math.isfinite(v) for v in values), values
     for width, height in LAYOUTS:
         svg = _chart(values, width, height)
@@ -236,7 +236,7 @@ def test_every_ranges_y_ticks_stay_in_the_gutter_and_say_their_values(values):
 @settings(deadline=None, max_examples=examples(60))
 @given(_episodes())
 @example(([(0, 0.8984375, "firing", "LSN 1 · decision to firing")], True, 0))
-def test_every_generated_episodes_y_ticks_stay_in_the_gutter(episode):
+def test_every_generated_episodes_y_ticks_stay_in_the_gutter(episode) -> None:
     """The generated episodes of tests/test_chart_words.py, at the contract's
     scales (that test measures the pages' widths)."""
     markers, open_end, last = episode
@@ -260,7 +260,7 @@ def test_every_generated_episodes_y_ticks_stay_in_the_gutter(episode):
         event(f"widest tick text {max(len(t.text()) for t in y_ticks(svg))} characters")
 
 
-def test_every_alert_pages_y_ticks_stay_in_the_gutter(board):  # noqa: F811
+def test_every_alert_pages_y_ticks_stay_in_the_gutter(board) -> None:  # noqa: F811
     for alert in board.alerts:
         for svg in charts(tree(alert["html"])):
             said = (alert["check"], view_box(svg)[2])
@@ -284,7 +284,7 @@ ticks all fit four characters in one form, whole tried first."""
 
 
 @pytest.mark.parametrize("name", list(ONE_FORM))
-def test_one_axis_writes_its_ticks_in_one_form(name):
+def test_one_axis_writes_its_ticks_in_one_form(name) -> None:
     values, threshold, texts = ONE_FORM[name]
     for width, height in LAYOUTS:
         svg = _chart(values, width, height, threshold)
@@ -304,5 +304,5 @@ def test_one_axis_writes_its_ticks_in_one_form(name):
         ("1µ", "0.000001"),
     ],
 )
-def test_the_oracle_reads_a_ticks_text(text, value):
+def test_the_oracle_reads_a_ticks_text(text, value) -> None:
     assert tick_value(text) == Decimal(value)

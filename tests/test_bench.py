@@ -14,7 +14,7 @@ def decisions(result):
 
 
 @pytest.mark.parametrize("scenario", ["steady", "spike", "storm", "mixed"])
-def test_poll_every_scrape_makes_exactly_the_decisions_push_makes(scenario):
+def test_poll_every_scrape_makes_exactly_the_decisions_push_makes(scenario) -> None:
     workload = Workload.generate(scenario, n=30, duration=120, seed=7)
     assert workload.anomalies, "the workload must have something to detect"
 
@@ -25,7 +25,7 @@ def test_poll_every_scrape_makes_exactly_the_decisions_push_makes(scenario):
     assert decisions(poll) == decisions(push)
 
 
-def test_the_same_seed_gives_the_same_workload_and_the_same_decisions():
+def test_the_same_seed_gives_the_same_workload_and_the_same_decisions() -> None:
     a = Workload.generate("storm", n=40, duration=90, seed=3)
     b = Workload.generate("storm", n=40, duration=90, seed=3)
 
@@ -35,7 +35,7 @@ def test_the_same_seed_gives_the_same_workload_and_the_same_decisions():
     assert Workload.generate("storm", n=40, duration=90, seed=4).anomalies != a.anomalies
 
 
-def test_anomalies_are_the_only_samples_above_the_threshold():
+def test_anomalies_are_the_only_samples_above_the_threshold() -> None:
     workload = Workload.generate("spike", n=20, duration=100, seed=1)
     for t in range(workload.duration):
         above = {i for i, v in enumerate(workload.scrape(t)) if v > THRESHOLD}
@@ -43,7 +43,7 @@ def test_anomalies_are_the_only_samples_above_the_threshold():
         assert above == expected
 
 
-def test_storm_crosses_half_of_the_series_in_one_scrape():
+def test_storm_crosses_half_of_the_series_in_one_scrape() -> None:
     workload = Workload.generate("storm", n=100, duration=120, seed=5)
     storm = [a for a in workload.anomalies if a.kind == "storm"]
     assert len(storm) == 50
@@ -51,7 +51,7 @@ def test_storm_crosses_half_of_the_series_in_one_scrape():
     assert workload.storm_start % 15 != 0, "the storm must not start on a poll tick"
 
 
-def test_spike_multiplies_the_series_for_its_window():
+def test_spike_multiplies_the_series_for_its_window() -> None:
     workload = Workload.generate("spike", n=10, duration=100, seed=1)
     window = workload.spike_window
     assert len(window) == 30
@@ -63,7 +63,7 @@ def tiny(*anomalies):
     return Workload("steady", n=1, duration=50, seed=0, anomalies=anomalies)
 
 
-def test_poll_latency_is_tick_time_minus_anomaly_start_plus_that_ticks_cost():
+def test_poll_latency_is_tick_time_minus_anomaly_start_plus_that_ticks_cost() -> None:
     workload = tiny(Anomaly(series=0, start=7, duration=20))
     [poll] = run_poll(workload, "memory", ks=(1,), intervals=(15,))
 
@@ -75,7 +75,7 @@ def test_poll_latency_is_tick_time_minus_anomaly_start_plus_that_ticks_cost():
     assert detection.latency_ns == 8 * 1_000_000_000 + tick_cost
 
 
-def test_push_latency_is_the_cost_of_the_append_that_fired():
+def test_push_latency_is_the_cost_of_the_append_that_fired() -> None:
     workload = tiny(Anomaly(series=0, start=7, duration=20))
     push = run_push(workload, "memory", k=1)
 
@@ -85,7 +85,7 @@ def test_push_latency_is_the_cost_of_the_append_that_fired():
     assert detection.latency_ns == detection.fired.processing_ns > 0
 
 
-def test_an_anomaly_between_two_ticks_is_missed_by_poll_but_not_by_push():
+def test_an_anomaly_between_two_ticks_is_missed_by_poll_but_not_by_push() -> None:
     workload = tiny(Anomaly(series=0, start=31, duration=5))  # ticks at 30 and 45
 
     [poll] = run_poll(workload, "memory", ks=(1,), intervals=(15,))
@@ -95,7 +95,9 @@ def test_an_anomaly_between_two_ticks_is_missed_by_poll_but_not_by_push():
     assert [d.fired is not None for d in push.detections()] == [True]
 
 
-def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(monkeypatch):
+def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import gregoreo.facts.infrastructure.wal as wal_module
 
     workload = Workload.generate("steady", n=50, duration=60, seed=3)
@@ -122,14 +124,14 @@ def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(monkeypatch)
     assert latencies and all(lat >= 0 for lat in latencies)
 
 
-def test_wal_mode_measures_its_syncs():
+def test_wal_mode_measures_its_syncs() -> None:
     workload = Workload("steady", n=1, duration=6, seed=0, anomalies=(Anomaly(0, 3, 2),))
     push = run_push(workload, "wal", k=1)
     assert 0 < push.sync_ns <= push.write_ns
     assert [d.fired is not None for d in push.detections()] == [True]
 
 
-def test_an_anomaly_seen_while_the_alert_still_fires_is_merged():
+def test_an_anomaly_seen_while_the_alert_still_fires_is_merged() -> None:
     # Ticks at 0, 15, 30, 45: the tick at 15 fires for the first anomaly, the
     # tick at 30 falls in the second one, and no tick sees the gap between.
     workload = tiny(Anomaly(0, start=14, duration=5), Anomaly(0, start=22, duration=10))
@@ -142,14 +144,14 @@ def test_an_anomaly_seen_while_the_alert_still_fires_is_merged():
     ]
 
 
-def test_an_anomaly_no_tick_falls_into_is_unseen():
+def test_an_anomaly_no_tick_falls_into_is_unseen() -> None:
     workload = tiny(Anomaly(0, start=14, duration=5), Anomaly(0, start=31, duration=5))
     [poll] = run_poll(workload, "memory", ks=(1,), intervals=(15,))
 
     assert [d.status for d in poll.detections()] == ["detected", "unseen"]
 
 
-def test_every_merged_anomaly_started_while_its_alert_was_firing():
+def test_every_merged_anomaly_started_while_its_alert_was_firing() -> None:
     """Merged is derived from the tick schedule; the transitions must agree."""
     workload = Workload.generate("steady", n=100, duration=300, seed=9)
     polls = run_poll(workload, "memory", ks=(1,), intervals=(15, 60))
@@ -158,7 +160,7 @@ def test_every_merged_anomaly_started_while_its_alert_was_firing():
     assert all(p.firing_at(d.anomaly.series, d.anomaly.start) for p, d in merged)
 
 
-def test_mixed_checks_select_parts_of_the_series():
+def test_mixed_checks_select_parts_of_the_series() -> None:
     from bench.rules import REFERENCE_CHECK, checks_per_series, make_rules
 
     workload = Workload.generate("mixed", n=400, duration=10, seed=2)

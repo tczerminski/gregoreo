@@ -75,7 +75,7 @@ def _one_line(tmp_path: Path, notification, position) -> bytes:
     return path.read_bytes()
 
 
-def test_a_sample_transition_is_one_line_with_every_key(tmp_path):
+def test_a_sample_transition_is_one_line_with_every_key(tmp_path: Path) -> None:
     entry = TransitionEntry(
         812,
         "hot",
@@ -124,7 +124,7 @@ def test_a_sample_transition_is_one_line_with_every_key(tmp_path):
     assert raw.decode() == line_of(entry, (40960, 0))
 
 
-def test_a_config_announcement_has_no_series_and_no_value(tmp_path):
+def test_a_config_announcement_has_no_series_and_no_value(tmp_path: Path) -> None:
     entry = TransitionEntry(
         170, "hot", VERSION, Labels.of({}), Alert.State.OK, Alert.State.FIRING, 5_000,
         Cause.CONFIG, None, None,
@@ -135,7 +135,7 @@ def test_a_config_announcement_has_no_series_and_no_value(tmp_path):
     assert raw.decode() == line_of(entry, (34, 2))
 
 
-def test_a_dropped_series_closing_names_the_dropped_series(tmp_path):
+def test_a_dropped_series_closing_names_the_dropped_series(tmp_path: Path) -> None:
     dropped = Labels.of({"__name__": "temp", "host": "b"})
     entry = TransitionEntry(
         640, "hot", VERSION, Labels.of({"host": "b"}), Alert.State.FIRING, Alert.State.OK,
@@ -149,7 +149,7 @@ def test_a_dropped_series_closing_names_the_dropped_series(tmp_path):
     assert raw.decode() == line_of(entry, (2048, 1))
 
 
-def test_a_check_removal_is_its_own_shape(tmp_path):
+def test_a_check_removal_is_its_own_shape(tmp_path: Path) -> None:
     entry = CheckRemovedEntry(900, "hot", VERSION)
     raw = _one_line(tmp_path, entry, (45056, 1))
     assert json.loads(raw) == {
@@ -164,7 +164,9 @@ def test_a_check_removal_is_its_own_shape(tmp_path):
 
 
 @pytest.mark.parametrize(("value", "spelled"), [(math.inf, "+Inf"), (-math.inf, "-Inf")])
-def test_a_non_finite_value_is_written_as_prometheus_spells_it(tmp_path, value, spelled):
+def test_a_non_finite_value_is_written_as_prometheus_spells_it(
+    tmp_path: Path, value, spelled
+) -> None:
     entry = transition(7, value=value)
     raw = _one_line(tmp_path, entry, (100, 0))
     assert json.loads(raw)["value"] == spelled
@@ -172,7 +174,7 @@ def test_a_non_finite_value_is_written_as_prometheus_spells_it(tmp_path, value, 
     assert raw.decode() == line_of(entry, (100, 0))
 
 
-def test_labels_keep_their_unicode(tmp_path):
+def test_labels_keep_their_unicode(tmp_path: Path) -> None:
     entry = transition(7, series=UNICODE, group=Labels.of({"rack": "東京"}))
     raw = _one_line(tmp_path, entry, (100, 0))
     assert "zażółć-🔥".encode() in raw and "東京".encode() in raw
@@ -181,11 +183,11 @@ def test_labels_keep_their_unicode(tmp_path):
     assert raw.decode() == line_of(entry, (100, 0))
 
 
-def test_each_notification_is_synced_once(tmp_path, monkeypatch):
+def test_each_notification_is_synced_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     synced = []
     real = os.fsync
 
-    def counting(fd):
+    def counting(fd) -> None:
         synced.append(fd)
         real(fd)
 
@@ -198,7 +200,7 @@ def test_each_notification_is_synced_once(tmp_path, monkeypatch):
     journal.close()
 
 
-def test_a_torn_last_line_is_closed_before_the_next(tmp_path):
+def test_a_torn_last_line_is_closed_before_the_next(tmp_path: Path) -> None:
     path = tmp_path / "journal"
     whole = line_of(transition(1), (10, 0)).encode()
     torn = line_of(transition(2), (20, 0)).encode()[:17]
@@ -211,7 +213,7 @@ def test_a_torn_last_line_is_closed_before_the_next(tmp_path):
     assert path.read_bytes() == whole + torn + b"\n" + line_of(removal(3), (30, 0)).encode()
 
 
-def test_a_new_or_whole_journal_gets_no_extra_newline(tmp_path):
+def test_a_new_or_whole_journal_gets_no_extra_newline(tmp_path: Path) -> None:
     path = tmp_path / "journal"
     journal = Journal(path)
     assert journal.tail is Journal.Tail.EMPTY
@@ -231,7 +233,7 @@ def test_a_new_or_whole_journal_gets_no_extra_newline(tmp_path):
     assert path.read_bytes() == b""
 
 
-def test_lines_are_appended_never_rewritten(tmp_path):
+def test_lines_are_appended_never_rewritten(tmp_path: Path) -> None:
     path = tmp_path / "journal"
     written = b""
     for opening in range(3):
@@ -251,7 +253,7 @@ def test_lines_are_appended_never_rewritten(tmp_path):
     [1, 30, -2, "mid-character"],
     ids=["first byte", "inside", "all but the closing brace", "inside a character"],
 )
-def test_a_torn_last_line_is_not_the_last_position(tmp_path, cut):
+def test_a_torn_last_line_is_not_the_last_position(tmp_path: Path, cut) -> None:
     path = tmp_path / "journal"
     whole = line_of(transition(1), (10, 0)).encode()
     full = line_of(transition(2, series=UNICODE), (20, 3)).encode()
@@ -274,7 +276,9 @@ def test_a_torn_last_line_is_not_the_last_position(tmp_path, cut):
     journal.close()
 
 
-def test_a_whole_object_missing_only_its_newline_is_the_last_position_on_every_open(tmp_path):
+def test_a_whole_object_missing_only_its_newline_is_the_last_position_on_every_open(
+    tmp_path: Path,
+) -> None:
     # A line is a notification when its bytes parse as a JSON object; "\n"
     # ends a line, it does not commit one. Killed between the object and its
     # newline, the object is whole: it is the last position, before the seal
@@ -297,7 +301,9 @@ def test_a_whole_object_missing_only_its_newline_is_the_last_position_on_every_o
     journal.close()
 
 
-def test_a_write_that_fails_partway_refuses_the_next_line(tmp_path, monkeypatch):
+def test_a_write_that_fails_partway_refuses_the_next_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     hook = WriteFailure()
     monkeypatch.setattr(JOURNAL_OPEN, hook.open, raising=False)
     path = tmp_path / "journal"
@@ -398,7 +404,9 @@ HOSTILE = [
 
 @pytest.mark.parametrize("hostile", HOSTILE, ids=range(len(HOSTILE)))
 @pytest.mark.parametrize("before", [b"", VALID], ids=["alone", "after a valid line"])
-def test_a_journal_line_not_written_by_this_writer_is_refused_or_skipped(tmp_path, before, hostile):
+def test_a_journal_line_not_written_by_this_writer_is_refused_or_skipped(
+    tmp_path: Path, before, hostile
+) -> None:
     """The open gives the reference's position, or refuses with its exact
     reason, and a refused open changes no byte (it seals no torn tail
     either)."""
@@ -418,7 +426,7 @@ def test_a_journal_line_not_written_by_this_writer_is_refused_or_skipped(tmp_pat
         journal.close()
 
 
-def test_the_refusal_names_the_last_json_line(tmp_path):
+def test_the_refusal_names_the_last_json_line(tmp_path: Path) -> None:
     path = tmp_path / "journal"
     raw = VALID + b"{}\n" + b'{"audit_off\n'  # a torn line after the bad one
     path.write_bytes(raw)
@@ -428,7 +436,7 @@ def test_the_refusal_names_the_last_json_line(tmp_path):
     assert issubclass(Journal.Refused, ValueError)
 
 
-def test_a_utf16_object_is_no_line(tmp_path):
+def test_a_utf16_object_is_no_line(tmp_path: Path) -> None:
     # json.loads on bytes guesses UTF-16 and UTF-32 from the byte pattern;
     # the journal is UTF-8 only, so these bytes are no JSON and no position.
     path = tmp_path / "journal"
@@ -438,7 +446,7 @@ def test_a_utf16_object_is_no_line(tmp_path):
     journal.close()
 
 
-def test_the_largest_position_is_a_position(tmp_path):
+def test_the_largest_position_is_a_position(tmp_path: Path) -> None:
     path = tmp_path / "journal"
     path.write_bytes(b'{"audit_offset":18446744073709551615,"audit_index":0}\n')
     journal = Journal(path)
@@ -446,7 +454,7 @@ def test_the_largest_position_is_a_position(tmp_path):
     journal.close()
 
 
-def test_a_refused_open_closes_its_file(tmp_path):
+def test_a_refused_open_closes_its_file(tmp_path: Path) -> None:
     from tests.test_deliver_main import open_files
 
     path = tmp_path / "journal"

@@ -330,7 +330,7 @@ def _logo_box(logo: Node, screen: int) -> tuple[float, float]:
     return width, height
 
 
-def test_the_header_bar_carries_a_logo_about_28_px_and_a_16_px_wordmark(board):  # noqa: F811
+def test_the_header_bar_carries_a_logo_about_28_px_and_a_16_px_wordmark(board) -> None:  # noqa: F811
     """The logo was 22 × 20 px and the wordmark the body's 13 px, the same
     size as the breadcrumb under them. On every page, at every width: the
     logo at least LOGO px high, its shape kept, and the wordmark (`<b>` in
@@ -372,7 +372,7 @@ AS_OF = re.compile(r"(?:· )?as of LSN \d+")
 separator the markup or the stylesheet draws."""
 
 
-def test_the_header_says_as_of_which_lsn_right_after_the_wordmark(board):  # noqa: F811
+def test_the_header_says_as_of_which_lsn_right_after_the_wordmark(board) -> None:  # noqa: F811
     """`[logo] gregoreo · as of LSN 767`. On the check and alert pages
     the element right after the home link says "as of LSN n"; on every
     page, at every width, the header is a flex row and nothing from the
@@ -408,7 +408,7 @@ def test_the_header_says_as_of_which_lsn_right_after_the_wordmark(board):  # noq
             assert colour == "var(--muted)", (kind, screen, colour)
 
 
-def test_the_header_bar_is_padded_and_ruled_off_from_the_page(board):  # noqa: F811
+def test_the_header_bar_is_padded_and_ruled_off_from_the_page(board) -> None:  # noqa: F811
     """The header had no padding and no line under it: the breadcrumb sat
     right under the logo. At every width: at least BAR_PADDING px above
     and below its content (`padding-block`, so its left edge stays the
@@ -442,7 +442,7 @@ def _own_text(node: Node) -> str:
     return " ".join(c for c in node.children if isinstance(c, str)).strip()
 
 
-def test_an_alert_pages_h1_names_the_episode_by_its_opening_and_state(board):  # noqa: F811
+def test_an_alert_pages_h1_names_the_episode_by_its_opening_and_state(board) -> None:  # noqa: F811
     """The h1 said "cpu_high · (one group)", the check the breadcrumb had
     just named. It names the episode: its opening time (a `<time>` of the
     opening's moment) and its state chip, never the check. Above the chart
@@ -462,7 +462,7 @@ def test_an_alert_pages_h1_names_the_episode_by_its_opening_and_state(board):  #
         assert said == 1 == _check_mentions(crumbs.text(), e["check"]), (e["check"], said)
 
 
-def test_a_check_pages_h1_still_names_the_check(board):  # noqa: F811
+def test_a_check_pages_h1_still_names_the_check(board) -> None:  # noqa: F811
     for name, (_, html) in board.checks.items():
         h1 = one(main_of(tree(html)).tagged("h1"), "h1")
         assert _check_mentions(h1.text(), name) == 1, (name, h1.text())
@@ -485,7 +485,7 @@ def _layers(page: Node) -> tuple[Node, Node, Node, Node]:
     return header, nav, h1, cards
 
 
-def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board):  # noqa: F811
+def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board) -> None:  # noqa: F811
     """At 16 px the h1 was the size of the wordmark and barely above the
     cards' 13. At every width the path is one heading: the h1 and every
     crumb's text H1 px (from PHONE_H1 on a phone), no crumb larger than
@@ -522,7 +522,7 @@ def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board):  # noqa
             assert _logo_box(logo, screen)[1] > largest_card, (i, screen, largest_card)
 
 
-def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(board):  # noqa: F811
+def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(board) -> None:  # noqa: F811
     """At every width the layers come in order (header, path, cards) in the
     flow (none taken out of it, none moved), with no negative gap, and at
     least TO_CONTENT px from the path to the cards."""
@@ -543,7 +543,7 @@ def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(boar
             assert to_cards >= TO_CONTENT, (i, screen, to_cards)
 
 
-def test_an_alert_pages_status_card_says_current_status_only_while_open(board):  # noqa: F811
+def test_an_alert_pages_status_card_says_current_status_only_while_open(board) -> None:  # noqa: F811
     """ "status" alone did not say whether it was the state now or the state
     the episode ended in. While the episode is open the card is headed
     "current status"; once it is resolved or removed, "status": its state
@@ -560,7 +560,7 @@ def test_an_alert_pages_status_card_says_current_status_only_while_open(board): 
     assert seen >= {"open", "sample"}, seen
 
 
-def test_a_definitions_source_is_in_its_tooltip_not_a_line_under_it(board):  # noqa: F811
+def test_a_definitions_source_is_in_its_tooltip_not_a_line_under_it(board) -> None:  # noqa: F811
     """Under each definition's JSON stood a line "config": the audit records
     no definitions yet, so every one came from the config, and the line said
     nothing. The source moves into the identity line's tooltip ("<identity>
@@ -598,7 +598,7 @@ def _colour(node: Node, screen: int) -> str | None:
     return None
 
 
-def test_an_alert_pages_h1_says_its_time_in_the_texts_colour(board):  # noqa: F811
+def test_an_alert_pages_h1_says_its_time_in_the_texts_colour(board) -> None:  # noqa: F811
     """The h1's time was muted (`time { color: var(--muted) }`): the largest
     text above the chart was the least emphasised, and only its state chip
     read strongly. Its `<time>` is drawn in the text's colour, at every

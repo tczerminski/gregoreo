@@ -130,7 +130,7 @@ def crumb_line(li: Node, screen: int, room: float) -> float:
     return line
 
 
-def test_no_crumbs_line_runs_past_the_screen_in_any_zone(board):  # noqa: F811
+def test_no_crumbs_line_runs_past_the_screen_in_any_zone(board) -> None:  # noqa: F811
     seen = 0
     for html in board.pages():
         for label in LABELS:
@@ -148,7 +148,7 @@ PHONES = {320: ROOM[320], 375: ROOM[375]}
 times a phone's, the fonts at most 22 / 16 as large."""
 
 
-def test_nothing_kept_on_one_line_with_a_time_outgrows_a_phone_in_any_zone(board):  # noqa: F811
+def test_nothing_kept_on_one_line_with_a_time_outgrows_a_phone_in_any_zone(board) -> None:  # noqa: F811
     """Every element a stylesheet rule keeps on one line (`white-space:
     nowrap`: a time, a crumb, a firing span) that holds a moment needs no
     more than a phone leaves, with the widest zone label in each time. No
@@ -177,7 +177,7 @@ def test_nothing_kept_on_one_line_with_a_time_outgrows_a_phone_in_any_zone(board
     assert seen
 
 
-def test_the_widest_label_is_written_into_every_moment_and_the_axis(board):  # noqa: F811
+def test_the_widest_label_is_written_into_every_moment_and_the_axis(board) -> None:  # noqa: F811
     """The measuring above sees the script's labels: every moment and the
     axis' zone say `UTC+14:00` once written."""
     alert = tree(board.alerts[0]["html"])
@@ -188,7 +188,7 @@ def test_the_widest_label_is_written_into_every_moment_and_the_axis(board):  # n
     assert page.having("data-zone-at")
 
 
-def _fed(monkeypatch, *rules: tuple[str, str]) -> None:
+def _fed(monkeypatch: pytest.MonkeyPatch, *rules: tuple[str, str]) -> None:
     """The cascade reads `rules` (selector, declarations) instead of shard.css."""
     from tests import test_page_layout
 
@@ -202,7 +202,9 @@ PATH = '<ol class="crumbs"><li><a href="/">status</a></li><li><h1>cpu</h1></li><
 
 
 @pytest.mark.parametrize("selector", [".crumbs > li h1", ".crumbs li ~ li h1", "li>h1"])
-def test_a_rule_the_cascade_cannot_read_is_refused_not_skipped(monkeypatch, selector):
+def test_a_rule_the_cascade_cannot_read_is_refused_not_skipped(
+    monkeypatch: pytest.MonkeyPatch, selector
+) -> None:
     """Skipped, a rule through `>` or `~` would leave the geometry blind to
     what the browser applies, and the tests would pass while the page runs
     past the screen."""
@@ -215,7 +217,9 @@ def test_a_rule_the_cascade_cannot_read_is_refused_not_skipped(monkeypatch, sele
         _cascaded(h1, "max-width", 320)
 
 
-def test_an_adjacent_sibling_rule_picks_only_what_follows_its_sibling(monkeypatch):
+def test_an_adjacent_sibling_rule_picks_only_what_follows_its_sibling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """`+` is read: the h1 of a crumb after another crumb, not a lone one."""
     from tests.test_page_top import _cascaded
 

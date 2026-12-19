@@ -89,7 +89,7 @@ def _status_stream(board) -> str:  # noqa: F811
     return _body(board.status_html).attrs["sse-connect"]
 
 
-def test_an_open_episodes_page_listens_to_the_stream_from_where_it_was_rendered(board):  # noqa: F811
+def test_an_open_episodes_page_listens_to_the_stream_from_where_it_was_rendered(board) -> None:  # noqa: F811
     """Its body connects to `/events` at the position the status page, rendered
     at the same moment, connects at. One element listens to the `delta`
     event by `hx-trigger="sse:delta"`, and asks for nothing (no `hx-get` or
@@ -120,7 +120,7 @@ def _triggers(node: Node) -> list[str]:
     return [part.split()[0] for part in node.attrs["hx-trigger"].split(",") if part.strip()]
 
 
-def test_an_open_episodes_page_has_a_hidden_newer_facts_link_to_itself(board):  # noqa: F811
+def test_an_open_episodes_page_has_a_hidden_newer_facts_link_to_itself(board) -> None:  # noqa: F811
     """In the header, beside "as of LSN n" (the truth it amends): hidden until
     the script shows it, naming the episode whose facts it waits for (its
     check and its group key), and one link, "newer facts · reload", to the
@@ -139,7 +139,7 @@ def test_an_open_episodes_page_has_a_hidden_newer_facts_link_to_itself(board):  
         assert link.text() == WORDS, link.text()
 
 
-def test_the_newer_facts_indicator_is_a_polite_live_region(board):  # noqa: F811
+def test_the_newer_facts_indicator_is_a_polite_live_region(board) -> None:  # noqa: F811
     """It turned visible without a word to a screen reader: a reader who
     cannot see it was never told the page went out of date. It is a status
     message (`role="status"`), announced when the reader is idle
@@ -152,7 +152,7 @@ def test_the_newer_facts_indicator_is_a_polite_live_region(board):  # noqa: F811
         assert indicator.attrs.get("aria-live") == "polite", indicator.attrs
 
 
-def test_a_closed_episodes_page_opens_no_stream_and_has_no_indicator(board):  # noqa: F811
+def test_a_closed_episodes_page_opens_no_stream_and_has_no_indicator(board) -> None:  # noqa: F811
     closed = [a for a in board.alerts if a["evidence"]["closed"] is not None]
     assert closed
     for alert in closed:
@@ -173,7 +173,7 @@ CPU = config(1, "cpu@v1")
 FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
 
 
-def test_a_delta_names_the_check_of_each_fact_it_carries():
+def test_a_delta_names_the_check_of_each_fact_it_carries() -> None:
     """A decision (opening or closing), a removal, a quarantine and a delivery
     are facts of their check: the delta names it, once per fact. A fact of no
     check (an HA leader's change) is named by none."""
@@ -204,7 +204,7 @@ WEB_KEY = group_key(WEB)
 DB_KEY = group_key(DB)
 
 
-def test_a_delta_names_the_episode_of_each_fact_of_one_episode():
+def test_a_delta_names_the_episode_of_each_fact_of_one_episode() -> None:
     """The indicator lit for any episode of the check: on a per-host check, a
     fact of host b put "newer facts" on host a's page, and on a check with
     many series it lit within seconds. A fact of one episode names its
@@ -239,7 +239,7 @@ def test_a_delta_names_the_episode_of_each_fact_of_one_episode():
         assert _facts(delta_fragments(view, rows)) == want, (entries[-1], want)
 
 
-def test_a_hostile_group_key_never_breaks_out_of_its_marker():
+def test_a_hostile_group_key_never_breaks_out_of_its_marker() -> None:
     """A group key is hex today; the marker escapes it as it escapes a name,
     so a group key reads back whole wherever it comes from."""
     view, rows = folded(CPU, firing(2))
@@ -248,7 +248,7 @@ def test_a_hostile_group_key_never_breaks_out_of_its_marker():
     assert re.fullmatch(r"[0-9a-f]{16}", WEB_KEY)
 
 
-def test_a_hostile_check_name_is_named_whole_and_escaped():
+def test_a_hostile_check_name_is_named_whole_and_escaped() -> None:
     """The name is an attribute's value, escaped as the server escapes text:
     it reads back whole, and breaks nothing out of its element."""
     name = "a\"b<c>&d'e"
@@ -258,6 +258,6 @@ def test_a_hostile_check_name_is_named_whole_and_escaped():
     assert not re.search(r'data-fact-check="[^"]*[<>]', fragments), fragments
 
 
-def test_the_newer_facts_indicator_is_a_glossary_term():
+def test_the_newer_facts_indicator_is_a_glossary_term() -> None:
     glossary = (ROOT / "docs" / "glossary.md").read_text()
     assert re.search(r"^\*\*Newer facts indicator\b", glossary, flags=re.M), "no glossary entry"

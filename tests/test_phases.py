@@ -48,7 +48,7 @@ def _expected() -> dict:
     # fmt: on
 
 
-def test_edges_are_named_as_the_diagram_names_them():
+def test_edges_are_named_as_the_diagram_names_them() -> None:
     E = _phases().PhaseEdge
     assert {e.name: e.value for e in E} == {
         "PENDING_ENTERED": "pending_entered",
@@ -62,11 +62,11 @@ def test_edges_are_named_as_the_diagram_names_them():
     }
 
 
-def test_table_is_exactly_the_diagram():
+def test_table_is_exactly_the_diagram() -> None:
     assert dict(_phases().TRANSITIONS) == _expected()
 
 
-def test_edge_of_names_every_row_and_a_sample_is_the_default_cause():
+def test_edge_of_names_every_row_and_a_sample_is_the_default_cause() -> None:
     phases = _phases()
     for (before, after, cause), edge in _expected().items():
         assert phases.edge_of(before, after, cause) is edge
@@ -74,7 +74,7 @@ def test_edge_of_names_every_row_and_a_sample_is_the_default_cause():
     assert phases.edge_of(P.FIRING, P.OK) is phases.PhaseEdge.RESOLVED
 
 
-def test_every_other_pair_is_refused():
+def test_every_other_pair_is_refused() -> None:
     phases = _phases()
     assert issubclass(phases.IllegalTransition, ValueError)
     expected = _expected()
@@ -97,13 +97,13 @@ def test_every_other_pair_is_refused():
         (P.FIRING, P.FIRING),
     ],
 )
-def test_the_named_illegal_moves_are_refused_for_a_sample(before, after):
+def test_the_named_illegal_moves_are_refused_for_a_sample(before, after) -> None:
     phases = _phases()
     with pytest.raises(phases.IllegalTransition):
         phases.edge_of(before, after)
 
 
-def test_edge_of_a_state_pair():
+def test_edge_of_a_state_pair() -> None:
     E = _phases().PhaseEdge
     edge = Check.edge
     ok, firing = SeriesState(P.OK, last_seen=10), SeriesState(P.FIRING, last_seen=10)
@@ -145,7 +145,7 @@ class SkipsToResolving(Check):
         return super()._step(current, sample)
 
 
-def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks():
+def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks() -> None:
     check = SkipsToResolving()
     # A legal move still goes through: the table is asked, not a blanket refusal.
     assert check.evaluate(SeriesState(), Sample(1, 0.1)) == SeriesState(last_seen=1)
@@ -153,7 +153,7 @@ def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks():
         check.evaluate(SeriesState(), Sample(2, 1.0))
 
 
-def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact():
+def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact() -> None:
     medium, check = MemoryMedium(), SkipsToResolving()
     store = open_memory_store(medium, [check], None, lambda: 1_234)
     store.append({"__name__": "cpu"}, timestamp=1, value=0.1)
@@ -164,7 +164,7 @@ def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact():
     assert "OK" in fact.error.message and "RESOLVING" in fact.error.message
 
 
-def test_a_window_holds_at_least_one_sample():
+def test_a_window_holds_at_least_one_sample() -> None:
     Window = _phases().Window
     window = Window(since=0, count=1)
     assert (window.since, window.count) == (0, 1)
@@ -176,13 +176,13 @@ def test_a_window_holds_at_least_one_sample():
         window.count = 2  # frozen
 
 
-def test_phase_codes_are_pinned():
+def test_phase_codes_are_pinned() -> None:
     phases = _phases()
     assert phases.PHASE_CODE == {P.OK: 0, P.PENDING: 1, P.FIRING: 2, P.RESOLVING: 3}
     assert phases.CODE_PHASE == {0: P.OK, 1: P.PENDING, 2: P.FIRING, 3: P.RESOLVING}
 
 
-def test_the_phase_is_one_enum_wherever_it_is_imported_from():
+def test_the_phase_is_one_enum_wherever_it_is_imported_from() -> None:
     from gregoreo.facts.domain.checks import check
 
     assert _phases().SeriesPhase is P
@@ -206,7 +206,7 @@ STATES_WRITTEN_BEFORE = [
 
 
 @pytest.mark.parametrize("hex_bytes, state", STATES_WRITTEN_BEFORE)
-def test_a_state_written_before_the_move_still_decodes(hex_bytes, state):
+def test_a_state_written_before_the_move_still_decodes(hex_bytes, state) -> None:
     data = bytes.fromhex(hex_bytes)
     assert Check.decode_state(data) == state
     assert Check.encode_state(state) == data

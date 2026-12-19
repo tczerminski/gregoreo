@@ -198,7 +198,7 @@ def classify(
     return why, sorted(one), sorted(unused)
 
 
-def test_the_guard_agrees_with_a_second_checker_on_the_package():
+def test_the_guard_agrees_with_a_second_checker_on_the_package() -> None:
     # The second checker matches by name and receiver, the guard by mypy's
     # resolved targets. Where a name collides (`self._run` beside another
     # module's `_run`), only the guard tells them apart; once every helper
@@ -208,7 +208,7 @@ def test_the_guard_agrees_with_a_second_checker_on_the_package():
     assert violations(sources, hooks) == (one, unused)
 
 
-def test_the_exemptions_are_counted():
+def test_the_exemptions_are_counted() -> None:
     # How many private module and class functions each rule keeps out of
     # the guard once every single-use helper is folded (the fixpoint: a fold
     # can leave a helper whose callers were both folded into one outer, so
@@ -366,7 +366,7 @@ _SHAPES = {
 # a pure-Python fuzz, every shape still reached in a run (event counts).
 @settings(max_examples=examples(25), deadline=None)
 @given(st.lists(st.sampled_from(sorted(_SHAPES)), min_size=1, max_size=8))
-def test_the_guard_answers_generated_modules(shapes):
+def test_the_guard_answers_generated_modules(shapes) -> None:
     a, b, t, expected = [], [], [], set()
     for n, shape in enumerate(shapes):
         event(shape)
@@ -431,7 +431,7 @@ def _closures(function: ast.FunctionDef) -> tuple[int, int]:
     return every, total
 
 
-def test_the_write_path_builds_only_the_closures_it_lists():
+def test_the_write_path_builds_only_the_closures_it_lists() -> None:
     root = Path(__file__).resolve().parent.parent
     found = {}
     for path, qualname in _WRITE_PATH:

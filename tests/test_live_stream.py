@@ -6,6 +6,7 @@ by hand.
 
 import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -28,7 +29,7 @@ from tests.test_live_shard import audit_writer, fresh, live_of, lsns_of, restore
 # The live stream: deltas, resume, reset.
 
 
-def test_an_event_id_is_the_position_and_parses_back():
+def test_an_event_id_is_the_position_and_parses_back() -> None:
     assert event_id((120, 3)) == "120-3"
     assert parse_event_id("120-3") == (120, 3)
     assert event_id((-1, -1)) == ""  # nothing folded: no position
@@ -39,7 +40,7 @@ def test_an_event_id_is_the_position_and_parses_back():
     assert parse_event_id("１-2") is None  # digits are ASCII digits
 
 
-def test_a_new_write_is_one_delta_named_by_its_last_entrys_position(tmp_path):
+def test_a_new_write_is_one_delta_named_by_its_last_entrys_position(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         audit.append(restored(1))
@@ -54,7 +55,7 @@ def test_a_new_write_is_one_delta_named_by_its_last_entrys_position(tmp_path):
         assert lsns_of(event.data.split("\n")) == [2, 3]
 
 
-def test_a_delta_is_the_folded_entries_as_fact_rows_one_per_line(tmp_path):
+def test_a_delta_is_the_folded_entries_as_fact_rows_one_per_line(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         live.tick()  # caught up on the empty audit: what follows is live
@@ -71,7 +72,7 @@ def test_a_delta_is_the_folded_entries_as_fact_rows_one_per_line(tmp_path):
     ]
 
 
-def test_a_write_of_a_lifecycle_edge_alone_is_a_delta_of_no_rows(tmp_path):
+def test_a_write_of_a_lifecycle_edge_alone_is_a_delta_of_no_rows(tmp_path: Path) -> None:
     """slow fires after three samples over its threshold, so its first such
     sample moves the series from OK to PENDING and does nothing else: that
     sample's audit write holds one entry, the lifecycle edge (PhaseEntry).
@@ -103,7 +104,7 @@ def test_a_write_of_a_lifecycle_edge_alone_is_a_delta_of_no_rows(tmp_path):
     assert rows == []
 
 
-def test_a_resume_gets_exactly_the_missed_changes(tmp_path):
+def test_a_resume_gets_exactly_the_missed_changes(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         positions = []
@@ -116,7 +117,7 @@ def test_a_resume_gets_exactly_the_missed_changes(tmp_path):
         assert live.changes_after(positions[3]) is None
 
 
-def test_a_resume_inside_a_chunk_gets_the_rest_of_it(tmp_path):
+def test_a_resume_inside_a_chunk_gets_the_rest_of_it(tmp_path: Path) -> None:
     """A position names an entry, not a poll: an id from another `query` process
     (which chunked the audit otherwise) resumes exactly too."""
     data = tmp_path / "data"
@@ -131,7 +132,7 @@ def test_a_resume_inside_a_chunk_gets_the_rest_of_it(tmp_path):
         assert len(rows) == 3
 
 
-def test_an_id_older_than_the_deltas_kept_gets_a_reset(tmp_path):
+def test_an_id_older_than_the_deltas_kept_gets_a_reset(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data, kept_deltas=2) as live:
         positions = []
@@ -147,7 +148,7 @@ def test_an_id_older_than_the_deltas_kept_gets_a_reset(tmp_path):
         assert live.changes_after((-1, -1)).kind == "reset"
 
 
-def test_a_resume_from_inside_a_dropped_delta_is_a_reset(tmp_path):
+def test_a_resume_from_inside_a_dropped_delta_is_a_reset(tmp_path: Path) -> None:
     """A client at the first row of a delta no longer kept lacks that delta's
     other rows: a reset, never a delta of what is kept, which would skip
     them silently. The bound is the dropped delta's last row."""
@@ -163,7 +164,7 @@ def test_a_resume_from_inside_a_dropped_delta_is_a_reset(tmp_path):
         assert lsns_of(live.changes_after(second).data.split("\n")) == [3]
 
 
-def test_the_deltas_kept_are_bounded(tmp_path):
+def test_the_deltas_kept_are_bounded(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data, kept_deltas=3) as live:
         for lsn in range(1, 11):
@@ -173,7 +174,7 @@ def test_the_deltas_kept_are_bounded(tmp_path):
 
 
 @pytest.mark.parametrize("position", [(10**12, 0), UNKNOWN])
-def test_an_id_from_the_future_or_unreadable_gets_a_reset(tmp_path, position):
+def test_an_id_from_the_future_or_unreadable_gets_a_reset(tmp_path: Path, position) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         audit.append(restored(1))
@@ -182,7 +183,7 @@ def test_an_id_from_the_future_or_unreadable_gets_a_reset(tmp_path, position):
     assert event.kind == "reset" and event.position == live.position
 
 
-def test_a_reset_of_an_empty_view_has_no_id(tmp_path):
+def test_a_reset_of_an_empty_view_has_no_id(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with live_of(data) as live:
@@ -192,7 +193,7 @@ def test_a_reset_of_an_empty_view_has_no_id(tmp_path):
     assert json.loads(event.data)["lsn"] == -1
 
 
-def test_the_renderers_are_the_live_shards_to_choose(tmp_path):
+def test_the_renderers_are_the_live_shards_to_choose(tmp_path: Path) -> None:
     """The page's fragments replace the text renderers; the stream only frames."""
     data = tmp_path / "data"
     with (
@@ -223,7 +224,7 @@ def follow_in_thread(live, after=None, **options):
     return events, thread
 
 
-def test_a_follower_gets_a_catch_up_then_each_change(tmp_path):
+def test_a_follower_gets_a_catch_up_then_each_change(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         audit.append(restored(1))
@@ -247,7 +248,7 @@ def test_a_follower_gets_a_catch_up_then_each_change(tmp_path):
     assert live.followers == 0
 
 
-def test_a_follower_without_an_id_starts_from_now(tmp_path):
+def test_a_follower_without_an_id_starts_from_now(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         audit.append(restored(1))
@@ -281,7 +282,7 @@ class Parked(threading.Condition):
         return super().wait_for(predicate, timeout)
 
 
-def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path):
+def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path: Path) -> None:
     """A burst of 50 writes, each folded by its own tick, all inside one
     coalescing window: one event, holding every entry once, in order. The
     window is held open by a gate until the 50th tick, and the burst starts
@@ -307,7 +308,7 @@ def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path):
     assert lsns_of(event.data.split("\n")) == list(range(1, 51))
 
 
-def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path):
+def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path: Path) -> None:
     """A client that went away is found by the next write to it: the keepalive.
     Its send raises, and the follower is gone."""
     data = tmp_path / "data"
@@ -327,7 +328,7 @@ def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path
         assert live.followers == 0
 
 
-def test_stop_ends_the_poller_and_every_follower(tmp_path):
+def test_stop_ends_the_poller_and_every_follower(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with live_of(data) as live:
@@ -374,7 +375,7 @@ class Gated(Watched):
         self.release.set()
 
 
-def test_stop_cuts_a_coalescing_wait_short(tmp_path):
+def test_stop_cuts_a_coalescing_wait_short(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         live.tick()
@@ -393,7 +394,7 @@ def test_stop_cuts_a_coalescing_wait_short(tmp_path):
 # Bounds on the stream's memory and on a resume's work.
 
 
-def test_the_first_catch_up_is_not_kept_as_deltas(tmp_path):
+def test_the_first_catch_up_is_not_kept_as_deltas(tmp_path: Path) -> None:
     """A catch-up's chunks are the audit's history, not live changes: a client
     older than where the catch-up ended gets a reset, and the deltas kept are
     live traffic only, however long the audit."""
@@ -414,7 +415,7 @@ def test_the_first_catch_up_is_not_kept_as_deltas(tmp_path):
             assert lsns_of(live.changes_after(caught).data.split("\n")) == [6]
 
 
-def test_a_burst_past_one_polls_bound_moves_the_base_too(tmp_path):
+def test_a_burst_past_one_polls_bound_moves_the_base_too(tmp_path: Path) -> None:
     """Live traffic of more writes than a tick folds is a catch-up again: its
     chunks are not kept either."""
     data = tmp_path / "data"
@@ -434,7 +435,7 @@ def test_a_burst_past_one_polls_bound_moves_the_base_too(tmp_path):
         assert live.kept == 1
 
 
-def test_the_rows_kept_are_bounded_and_an_older_resume_is_a_reset(tmp_path):
+def test_the_rows_kept_are_bounded_and_an_older_resume_is_a_reset(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data, kept_rows=3) as live:
         live.tick()
@@ -472,7 +473,7 @@ def _rows_rendered_for_an_old_resume(data, writes: int) -> list[int]:
         return rendered
 
 
-def test_the_rows_a_resume_renders_stay_flat_as_the_audit_grows(tmp_path):
+def test_the_rows_a_resume_renders_stay_flat_as_the_audit_grows(tmp_path: Path) -> None:
     """`?after=0-0` on a long audit: at most the rows kept (here 100) rendered
     under the lock, at 50 writes as at 1000, past which it is a reset and
     renders none: never the audit's history."""
@@ -480,7 +481,7 @@ def test_the_rows_a_resume_renders_stay_flat_as_the_audit_grows(tmp_path):
     assert _rows_rendered_for_an_old_resume(tmp_path / "large", 1000) == []
 
 
-def test_a_fold_that_raises_resets_its_followers(tmp_path):
+def test_a_fold_that_raises_resets_its_followers(tmp_path: Path) -> None:
     """A fold cut by a bug leaves the view moved by the entries it applied, with
     no delta of them: a client must get a reset, never a silent gap."""
     data = tmp_path / "data"
@@ -504,7 +505,7 @@ def test_a_fold_that_raises_resets_its_followers(tmp_path):
     assert event.kind == "reset" and json.loads(event.data)["lsn"] == 1
 
 
-def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path):
+def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path: Path) -> None:
     """A waiting follower is woken by the failed fold, not by its keepalive (a
     minute here): its reset comes at once."""
     data = tmp_path / "data"

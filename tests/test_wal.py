@@ -1,6 +1,7 @@
 import errno
 import os
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +10,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, WriteAh
 
 
 @pytest.fixture
-def path(tmp_path):
+def path(tmp_path: Path):
     return tmp_path / "wal.bin"
 
 
@@ -21,7 +22,7 @@ def wal(path):
     log.close()
 
 
-def test_append_and_read_before_recover_are_refused(path):
+def test_append_and_read_before_recover_are_refused(path) -> None:
     log = WriteAheadLog(path)
     with pytest.raises(RuntimeError):
         log.append(0, b"x")
@@ -30,14 +31,14 @@ def test_append_and_read_before_recover_are_refused(path):
     log.close()
 
 
-def test_records_carry_their_lsn(wal):
+def test_records_carry_their_lsn(wal) -> None:
     first = wal.append(1, b"abc")
     second = wal.append(0, b"")
     assert list(wal.read()) == [(first, 1, b"abc"), (second, 0, b"")]
     assert list(wal.read(start=second)) == [(second, 0, b"")]
 
 
-def test_recover_truncates_torn_tail(path, wal):
+def test_recover_truncates_torn_tail(path, wal) -> None:
     first = wal.append(0, b"first")
     good_end = wal.end
     wal.append(0, b"second")
@@ -48,7 +49,7 @@ def test_recover_truncates_torn_tail(path, wal):
     assert os.path.getsize(path) == good_end
 
 
-def test_read_never_modifies_the_file(path, wal):
+def test_read_never_modifies_the_file(path, wal) -> None:
     wal.append(0, b"first")
     end = wal.end
     with open(path, "ab") as f:
@@ -59,7 +60,7 @@ def test_read_never_modifies_the_file(path, wal):
     assert os.path.getsize(path) > end
 
 
-def test_recover_rejects_corruption_before_tail(path, wal):
+def test_recover_rejects_corruption_before_tail(path, wal) -> None:
     wal.append(0, b"first")
     wal.append(0, b"y" * 60_000)
     wal.append(0, b"z" * 60_000)
@@ -71,7 +72,7 @@ def test_recover_rejects_corruption_before_tail(path, wal):
         list(wal.recover())
 
 
-def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path, wal):
+def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path, wal) -> None:
     # Small records: the corrupted one sits well within the last 64 KiB,
     # where a byte-window heuristic would have mistaken it for a torn write.
     lsns = [wal.append(0, b"sample") for _ in range(100)]
@@ -83,7 +84,7 @@ def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path,
         list(wal.recover())
 
 
-def test_recover_truncates_garbage_after_last_record(path, wal):
+def test_recover_truncates_garbage_after_last_record(path, wal) -> None:
     first = wal.append(0, b"first")
     good_end = wal.end
     with open(path, "ab") as f:
@@ -101,7 +102,7 @@ def test_recover_truncates_garbage_after_last_record(path, wal):
 # in for the real ones only for the test; monkeypatch puts the real ones back.
 
 
-def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch):
+def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch: pytest.MonkeyPatch):
     """`wal` and `disk_medium` as an import loads them where fcntl.F_FULLFSYNC exists."""
     import fcntl
     import importlib.util
@@ -122,7 +123,7 @@ def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch):
     return loaded
 
 
-def _recording_syncs(monkeypatch) -> list:
+def _recording_syncs(monkeypatch: pytest.MonkeyPatch) -> list:
     """Every open, fsync, fdatasync and fcntl from now on, by the path its fd names.
 
     fcntl.fcntl is recorded and not made: F_FULLFSYNC is no command on Linux.
@@ -146,7 +147,7 @@ def _recording_syncs(monkeypatch) -> list:
         calls.append(("fdatasync", fd_path(fd)))
         return real_fdatasync(fd)
 
-    def controlling(fd, command, *rest):
+    def controlling(fd, command, *rest) -> int:
         calls.append(("fcntl", command))
         return 0
 
@@ -157,7 +158,9 @@ def _recording_syncs(monkeypatch) -> list:
     return calls
 
 
-def test_the_wal_syncs_with_fdatasync_even_where_fcntl_offers_f_fullfsync(tmp_path, monkeypatch):
+def test_the_wal_syncs_with_fdatasync_even_where_fcntl_offers_f_fullfsync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     wal_module, disk_medium = _loaded_where_fcntl_offers_f_fullfsync(monkeypatch)
     assert wal_module.SYNC_METHOD == "fdatasync"
     log = wal_module.WriteAheadLog(tmp_path / "wal.bin", ops=disk_medium.FileOps())
@@ -174,8 +177,8 @@ def test_the_wal_syncs_with_fdatasync_even_where_fcntl_offers_f_fullfsync(tmp_pa
 
 
 def test_a_directory_is_synced_with_fsync_even_where_fcntl_offers_f_fullfsync(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _, disk_medium = _loaded_where_fcntl_offers_f_fullfsync(monkeypatch)
     calls = _recording_syncs(monkeypatch)
     disk_medium.FileOps().sync_directory(tmp_path)
@@ -187,13 +190,15 @@ def test_a_directory_is_synced_with_fsync_even_where_fcntl_offers_f_fullfsync(
     assert rest == [("fsync", str(tmp_path))]
 
 
-def test_sync_directory_accepts_a_directory(tmp_path):
+def test_sync_directory_accepts_a_directory(tmp_path: Path) -> None:
     from gregoreo.facts.infrastructure.wal import sync_directory
 
     sync_directory(tmp_path)  # must not raise
 
 
-def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(tmp_path, monkeypatch):
+def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Retention's unlinks and a catalog generation's delete are durable only
     # through the directory's sync, or a power cut could bring a deleted
     # segment back beside a newer catalog generation. The directory gets an
@@ -229,7 +234,7 @@ def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(tmp_p
     assert calls[1:] == [("fsync", None)]
 
 
-def test_a_file_is_not_synced_as_a_directory(tmp_path):
+def test_a_file_is_not_synced_as_a_directory(tmp_path: Path) -> None:
     from gregoreo.facts.infrastructure.wal import sync_directory
 
     (tmp_path / "f").write_bytes(b"x")
@@ -243,7 +248,7 @@ def test_a_file_is_not_synced_as_a_directory(tmp_path):
 class _Ops(FileOps):
     """The real calls, with directory syncs noted and chosen calls failing."""
 
-    def __init__(self, *, fail_sync_directory=False, write=None, fsync=None):
+    def __init__(self, *, fail_sync_directory: bool = False, write=None, fsync=None) -> None:
         self.synced = []
         self._fail_sync_directory = fail_sync_directory
         self._write = write
@@ -259,13 +264,13 @@ class _Ops(FileOps):
             return self._write(fd, data)
         return super().write(fd, data)
 
-    def fsync(self, fd):
+    def fsync(self, fd) -> None:
         if self._fsync is not None:
             self._fsync(fd)
         super().fsync(fd)
 
 
-def test_creating_the_log_syncs_its_directory_once(tmp_path):
+def test_creating_the_log_syncs_its_directory_once(tmp_path: Path) -> None:
     ops = _Ops()
     path = tmp_path / "wal.bin"
     WriteAheadLog(path, ops=ops).close()
@@ -277,7 +282,7 @@ def _open_fds() -> int:
     return len(os.listdir("/dev/fd"))
 
 
-def test_a_log_whose_directory_cannot_be_synced_is_not_opened(tmp_path):
+def test_a_log_whose_directory_cannot_be_synced_is_not_opened(tmp_path: Path) -> None:
     before = _open_fds()
     with pytest.raises(OSError, match="sync failed"):
         WriteAheadLog(tmp_path / "wal.bin", ops=_Ops(fail_sync_directory=True))
@@ -290,7 +295,7 @@ def _wal_with(path, ops):
     return log
 
 
-def test_a_short_write_is_an_error_and_the_end_stays(path):
+def test_a_short_write_is_an_error_and_the_end_stays(path) -> None:
     def short(fd, data):
         return os.write(fd, data[:3])
 
@@ -306,7 +311,7 @@ def _fail(fd):
     raise OSError("fsync failed")
 
 
-def test_after_a_short_write_the_log_refuses_until_recovered(path):
+def test_after_a_short_write_the_log_refuses_until_recovered(path) -> None:
     # A short write's bytes are in the file, so it no longer ends at the
     # log's end. Appending after them would put a record at an offset its
     # LSN doesn't name, read back as a torn tail and cut: an acknowledged
@@ -330,7 +335,7 @@ def test_after_a_short_write_the_log_refuses_until_recovered(path):
 
 
 @pytest.mark.parametrize("where", ["append", "truncate"])
-def test_after_a_failed_sync_the_handle_refuses_everything(path, where):
+def test_after_a_failed_sync_the_handle_refuses_everything(path, where) -> None:
     # fsyncgate: after a failed fsync, Linux may mark the pages clean
     # without writing them, so this handle's page cache can hold what the
     # disk doesn't. Recovering in place would read it back as durable;
@@ -365,7 +370,7 @@ def test_after_a_failed_sync_the_handle_refuses_everything(path, where):
     fresh.close()
 
 
-def test_an_append_to_a_file_that_grew_under_the_log_is_refused(path, wal):
+def test_an_append_to_a_file_that_grew_under_the_log_is_refused(path, wal) -> None:
     wal.append(0, b"first")
     with open(path, "ab") as f:
         f.write(b"garbage past the durable end")
@@ -375,7 +380,7 @@ def test_an_append_to_a_file_that_grew_under_the_log_is_refused(path, wal):
     assert os.path.getsize(path) == size
 
 
-def test_records_carry_their_lsn_from_the_base(path):
+def test_records_carry_their_lsn_from_the_base(path) -> None:
     log = WriteAheadLog(path, 4096)
     list(log.recover())
     first = log.append(1, b"abc")
@@ -397,7 +402,7 @@ def test_records_carry_their_lsn_from_the_base(path):
 
 
 @pytest.mark.parametrize("wrong", ["length past the end", "checksum"])
-def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path, wal, wrong):
+def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path, wal, wrong) -> None:
     # Recovery tells a torn tail from corruption by searching the rest of the
     # file for a valid record. A header that names its own position is not
     # enough to count as one: its length must fit and its checksum match.
@@ -414,7 +419,7 @@ def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path, wal, wrong):
     assert os.path.getsize(path) == end
 
 
-def test_recovery_makes_what_it_read_durable(tmp_path):
+def test_recovery_makes_what_it_read_durable(tmp_path: Path) -> None:
     # A record can be in the page cache and not on disk when a new process
     # opens the file: its writer was killed between write and fsync (kill
     # -9, no power cut), or its fsync failed and the store fail-stopped
@@ -448,7 +453,7 @@ def test_recovery_makes_what_it_read_durable(tmp_path):
     survivor.close()
 
 
-def test_a_sync_that_fails_in_recovery_poisons_the_handle(path):
+def test_a_sync_that_fails_in_recovery_poisons_the_handle(path) -> None:
     # recover() syncs what it read (above); if that sync fails, the handle
     # is as poisoned as after a failed append's: nothing more through it.
     ops = _Ops(fsync=_fail)
@@ -467,7 +472,9 @@ def test_a_sync_that_fails_in_recovery_poisons_the_handle(path):
 
 
 @pytest.mark.parametrize("where", ["append", "truncate"])
-def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(path, monkeypatch, where):
+def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(
+    path, monkeypatch: pytest.MonkeyPatch, where
+) -> None:
     # The poison tests above fail `FileOps.fsync`, the seam. This one fails
     # the system call underneath it, `os.fdatasync`, the only sync a file
     # gets on Linux (ADR 0052), with the errno a failing disk gives (EIO),
@@ -529,19 +536,19 @@ class _Calls(FileOps):
         self.calls: list[str] = []
         self.flags: list[int] = []
 
-    def open(self, path, flags, mode=0o644):
+    def open(self, path, flags, mode: int = 0o644):
         self.flags.append(flags)
         return super().open(path, flags, mode)
 
-    def fsync(self, fd):
+    def fsync(self, fd) -> None:
         self.calls.append("fsync")
         super().fsync(fd)
 
-    def truncate(self, fd, size):
+    def truncate(self, fd, size) -> None:
         self.calls.append("truncate")
         super().truncate(fd, size)
 
-    def sync_directory(self, path):
+    def sync_directory(self, path) -> None:
         self.calls.append("sync_directory")
         super().sync_directory(path)
 
@@ -554,7 +561,7 @@ def _written(path, *payloads: bytes) -> None:
     log.close()
 
 
-def test_a_read_only_log_opens_without_writing_and_never_creates(path):
+def test_a_read_only_log_opens_without_writing_and_never_creates(path) -> None:
     with pytest.raises(FileNotFoundError):
         WriteAheadLog(path, read_only=True)
     assert not path.exists()
@@ -573,7 +580,7 @@ def test_a_read_only_log_opens_without_writing_and_never_creates(path):
     assert ops.calls == []
 
 
-def test_a_read_only_log_refuses_append_and_cut_tail(path):
+def test_a_read_only_log_refuses_append_and_cut_tail(path) -> None:
     _written(path, b"a")
     with open(path, "ab") as raw:
         raw.write(b"torn")
@@ -595,7 +602,7 @@ def test_a_read_only_log_refuses_append_and_cut_tail(path):
     assert path.read_bytes() == before
 
 
-def test_a_read_only_log_refuses_a_cut_with_no_tail(path):
+def test_a_read_only_log_refuses_a_cut_with_no_tail(path) -> None:
     # Nothing to cut: still refused, so a caller never takes a read-only
     # handle for one it may write through.
     _written(path, b"a")

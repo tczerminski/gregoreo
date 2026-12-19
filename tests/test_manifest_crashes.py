@@ -26,6 +26,7 @@ import shutil
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 import pytest
 
@@ -416,7 +417,7 @@ def _memory_check(state: State, restart: str):
 
 
 @pytest.mark.parametrize(("name", "restart"), _sweep_cases())
-def test_manifest_sweep_memory(name, restart):
+def test_manifest_sweep_memory(name, restart) -> None:
     state = State(SCENARIOS[name])
     _models(name)
     writes = for_each_failure(lambda m: _run(m, state), _memory_check(state, restart), deletes=True)
@@ -453,14 +454,14 @@ _CALLS = {"fsync", "sync_directory", "unlink"}
 
 
 @pytest.mark.parametrize(("name", "restart"), _sweep_cases())
-def test_manifest_sweep_syscalls(name, restart):
+def test_manifest_sweep_syscalls(name, restart) -> None:
     state = State(SCENARIOS[name])
     _models(name)
     calls = for_each_syscall_failure(_on_disk(state), _disk_check(state, restart))
     assert calls > 0
 
 
-def test_every_deleting_sweep_cuts_the_durability_calls(tmp_path):
+def test_every_deleting_sweep_cuts_the_durability_calls(tmp_path: Path) -> None:
     # The kinds of call the sweeps above must cut, on every scenario that
     # deletes: a fact's fsync, a delete's unlink and its directory's sync.
     for name in ("ttl_delete", "forced_delete", "compaction_commit"):
@@ -472,7 +473,7 @@ def test_every_deleting_sweep_cuts_the_durability_calls(tmp_path):
 # --- the mutant: the sweep must fail on the bug it exists for --------------------------
 
 
-def test_the_sweep_catches_a_delete_before_its_fact(monkeypatch):
+def test_the_sweep_catches_a_delete_before_its_fact(monkeypatch: pytest.MonkeyPatch) -> None:
     # The file deleted through the medium directly, past the log's guard
     # (delete_segment refuses a segment still in the manifest, which would
     # test the guard, not the sweep), and the fact appended after: a crash
@@ -513,7 +514,7 @@ def _leftovers() -> MemoryMedium:
     return m.crash()
 
 
-def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next():
+def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() -> None:
     # The sweeps above restart once, unfaulted. Here the restart itself is
     # cut, at each of its writes and deletes: the repair of leftovers
     # (_delete_up_to) deletes one segment at a time, each delete a crash

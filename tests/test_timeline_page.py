@@ -37,7 +37,7 @@ DROPS = PAGE_ROWS + 15
 
 
 @pytest.fixture(scope="module")
-def dropped(tmp_path_factory):
+def dropped(tmp_path_factory: pytest.TempPathFactory):
     """DROPS series written and dropped, each drop a timeline fact: the
     data directory and the drops' LSNs, oldest first."""
     data = tmp_path_factory.mktemp("timeline") / "data"
@@ -73,7 +73,7 @@ def rows(doc) -> list[tuple[int, int]]:
 
 
 @pytest.mark.parametrize("where", ["past the newest", "inside", "at a drop", "near the oldest"])
-def test_the_rows_are_strictly_below_before_newest_first_a_page_at_most(dropped, where):
+def test_the_rows_are_strictly_below_before_newest_first_a_page_at_most(dropped, where) -> None:
     data, lsns = dropped
     before = {
         "past the newest": lsns[-1] + 1,
@@ -86,7 +86,7 @@ def test_the_rows_are_strictly_below_before_newest_first_a_page_at_most(dropped,
     assert [lsn for lsn, _ in shown] == want, (where, before, shown[:5], want[:5])
 
 
-def test_each_row_id_is_its_lsn_and_its_place_in_its_write(dropped):
+def test_each_row_id_is_its_lsn_and_its_place_in_its_write(dropped) -> None:
     data, lsns = dropped
     doc = page(data, lsns[-1] + 1)
     ids = [
@@ -100,7 +100,7 @@ def test_each_row_id_is_its_lsn_and_its_place_in_its_write(dropped):
         assert said and int(said[1]) == int(FACT_ID.fullmatch(row.attrs["id"])[1]), row.attrs
 
 
-def test_the_older_facts_button_shows_while_older_facts_remain(dropped):
+def test_the_older_facts_button_shows_while_older_facts_remain(dropped) -> None:
     """From the newest down, PAGE_ROWS rows and the button for the rest; it
     asks for the rows below the page's oldest. From near the oldest, every
     row fits, and no button is left to press."""
@@ -114,7 +114,7 @@ def test_the_older_facts_button_shows_while_older_facts_remain(dropped):
     assert not page(data, lsns[3]).by_id("timeline-more").tagged("button")
 
 
-def test_the_page_leads_back_to_the_status_page_and_says_its_lsn(dropped):
+def test_the_page_leads_back_to_the_status_page_and_says_its_lsn(dropped) -> None:
     data, lsns = dropped
     doc = page(data, lsns[-1] + 1)
     crumbs = doc.all(lambda n: n.tag == "nav" and n.attrs.get("aria-label") == "breadcrumb")
@@ -125,7 +125,7 @@ def test_the_page_leads_back_to_the_status_page_and_says_its_lsn(dropped):
 
 
 @pytest.mark.parametrize("value", ["abc", "", "-1", "01", "1.5", "+2", "9" * 30])
-def test_a_malformed_before_is_the_bad_address_page(dropped, value):
+def test_a_malformed_before_is_the_bad_address_page(dropped, value) -> None:
     data, _ = dropped
     reply = get(data, f"/timeline?before={urllib.parse.quote(value)}")
     assert reply.status == 400, (value, reply.status)
@@ -133,7 +133,7 @@ def test_a_malformed_before_is_the_bad_address_page(dropped, value):
     assert re.search(r'<a\s[^>]*href="/', reply.body.decode()), value
 
 
-def test_the_page_carries_the_logs_newest_sample_as_its_day(dropped):
+def test_the_page_carries_the_logs_newest_sample_as_its_day(dropped) -> None:
     """The status page's `data-newest` (the log's newest sample time) is the
     day zone.js dates each moment against; the timeline's own page, the
     same rows, carries the same: the drops' samples' newest time."""
@@ -143,7 +143,7 @@ def test_the_page_carries_the_logs_newest_sample_as_its_day(dropped):
 
 
 @pytest.mark.parametrize("where", ["1", "the oldest drop"])
-def test_an_empty_page_says_there_are_no_facts_below_its_lsn(dropped, where):
+def test_an_empty_page_says_there_are_no_facts_below_its_lsn(dropped, where) -> None:
     """No timeline fact lies below the first drop (the board's only other
     facts are hot's config and samples, which are not on it): the page
     says so, in words."""

@@ -66,7 +66,7 @@ def _times(registry: SeriesRegistry, series_id: int) -> list[int]:
     return [s.timestamp for s in series.samples]
 
 
-def test_roll_keeps_the_hot_tail_and_each_newest():
+def test_roll_keeps_the_hot_tail_and_each_newest() -> None:
     # Segments start at 0, 100, 200 and 300. Series 1 has samples in the
     # first three, series 2 in the first only.
     registry = SeriesRegistry()
@@ -119,7 +119,7 @@ def _three_segments() -> SeriesRegistry:
     return registry
 
 
-def test_deletion_fact_trims_by_lsn():
+def test_deletion_fact_trims_by_lsn() -> None:
     # A deletion ending at or before the hot tail's start: only an old
     # newest written before its end goes.
     registry = _three_segments()
@@ -136,7 +136,7 @@ def test_deletion_fact_trims_by_lsn():
     assert registry.last_timestamps() == {SeriesId(1): 1, SeriesId(2): 2, SeriesId(3): 4}
 
 
-def test_deleting_the_newest_closed_drops_an_old_newest_too():
+def test_deleting_the_newest_closed_drops_an_old_newest_too() -> None:
     # Straight to the newest closed segment (the older ones went before,
     # their facts long applied): series 1 and 2's newest go with it.
     registry = _three_segments()
@@ -144,7 +144,7 @@ def test_deleting_the_newest_closed_drops_an_old_newest_too():
     assert (_times(registry, 1), _times(registry, 2), _times(registry, 3)) == ([], [], [4])
 
 
-def test_evict_before_moves_the_marks():
+def test_evict_before_moves_the_marks() -> None:
     # Time eviction drops samples from the front; the marks move with them,
     # or the next roll or deletion would count from the wrong sample.
     registry = SeriesRegistry()
@@ -170,7 +170,7 @@ def test_evict_before_moves_the_marks():
     assert _times(registry, 2) == []  # by time, at 4
 
 
-def test_restore_newest_seeds_each_series_and_refuses_an_undefined_one():
+def test_restore_newest_seeds_each_series_and_refuses_an_undefined_one() -> None:
     registry = SeriesRegistry()
     with pytest.raises(UnknownSeries):
         registry.restore_newest({SeriesId(1): (Sample(5, 1.0), 3)}, 100)
@@ -185,7 +185,7 @@ def test_restore_newest_seeds_each_series_and_refuses_an_undefined_one():
     assert registry.held() == 0
 
 
-def test_restore_newest_after_a_sample_or_a_roll_is_refused():
+def test_restore_newest_after_a_sample_or_a_roll_is_refused() -> None:
     # Its rule, "before any sample is applied", guarded: a seed would
     # silently replace what a series holds, and the marks would count from
     # a hot tail that already moved. A caller's bug, not damage in the log.
@@ -226,7 +226,7 @@ def _decide(registry: SeriesRegistry, labels: Labels, sample: Sample) -> str:
 
 @given(ops=_OPS, pick=st.integers(0, 2**16))
 @settings(max_examples=300)
-def test_restore_newest_then_replay_equals_live(ops, pick):
+def test_restore_newest_then_replay_equals_live(ops, pick) -> None:
     # The history: events at increasing LSNs, rolls at fresh starts (a
     # segment's snapshot takes room, so a start is always past the last
     # LSN), and deletions of the oldest closed segment, the newest closed
@@ -340,7 +340,7 @@ def _sample_lsns(store: TimeSeriesStore) -> list[tuple[int, SampleAppended]]:
     return [(r.lsn, r.event) for r in store._log.replay(0) if isinstance(r.event, SampleAppended)]
 
 
-def test_resend_at_the_hot_tail_boundary_live_equals_restart():
+def test_resend_at_the_hot_tail_boundary_live_equals_restart() -> None:
     m = MemoryMedium()
     store = _store(m, segment_size=96)
     written: list[tuple[int, int]] = []  # (time, LSN) of cpu's samples
@@ -364,7 +364,7 @@ def test_resend_at_the_hot_tail_boundary_live_equals_restart():
     restarted.close()
 
 
-def test_forced_delete_of_the_newest_closed_live_equals_restart():
+def test_forced_delete_of_the_newest_closed_live_equals_restart() -> None:
     # A disk limit below any segment: each roll deletes every closed
     # segment, so the newest closed goes too and the hot tail is the active
     # segment alone. The registry drops what the deleted segments held.
@@ -389,7 +389,7 @@ def test_forced_delete_of_the_newest_closed_live_equals_restart():
 
 
 @pytest.mark.parametrize("deleted", [1, 2])
-def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted):
+def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted) -> None:
     # cpu's newest lies in the first segment, older than the hot tail; cpu
     # gets a new sample; before the next roll, deletion facts remove the
     # first segment (1), or it and the newest closed one (2). Retention
@@ -419,7 +419,7 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted):
     restarted.close()
 
 
-def test_memory_is_the_hot_tail():
+def test_memory_is_the_hot_tail() -> None:
     m = MemoryMedium()
     store = _store(m, segment_size=256)
     hosts = [{**CPU, "host": str(h)} for h in range(4)]
@@ -460,7 +460,7 @@ class _Counting(MemoryMedium):
 
 
 @pytest.mark.parametrize("retention", [None, Retention(ttl_ms=10**9)])
-def test_a_roll_reads_no_segment(retention):
+def test_a_roll_reads_no_segment(retention) -> None:
     # With retention too, as in production: a pass with nothing to delete
     # reads nothing either.
     m = _Counting()
@@ -485,7 +485,7 @@ def test_a_roll_reads_no_segment(retention):
     store.close()
 
 
-def test_snapshot_carries_newest_samples():
+def test_snapshot_carries_newest_samples() -> None:
     m = MemoryMedium()
     store = _store(m, segment_size=128)
     newest: dict = {}
@@ -506,7 +506,7 @@ def test_snapshot_carries_newest_samples():
     store.close()
 
 
-def test_restart_right_after_a_roll_equals_live():
+def test_restart_right_after_a_roll_equals_live() -> None:
     # The last write rolled: the active segment holds no event, so the
     # replay never meets an entry at or past its start. It rolls there all
     # the same, after the replay, or it keeps the old hot tail's samples.
@@ -549,7 +549,7 @@ def _undefined_newest() -> MemoryMedium:
     return m.crash()
 
 
-def test_a_newest_sample_of_an_undefined_series_is_corruption():
+def test_a_newest_sample_of_an_undefined_series_is_corruption() -> None:
     m = _undefined_newest()
     # The domain says what is wrong with the section...
     with pytest.raises(MalformedState, match="newest samples: .*undefined series 99"):
@@ -562,7 +562,7 @@ def test_a_newest_sample_of_an_undefined_series_is_corruption():
 
 
 @pytest.mark.parametrize("full_read", [True, False])
-def test_replay_starts_are_the_replayed_segments_once_recovered(full_read):
+def test_replay_starts_are_the_replayed_segments_once_recovered(full_read) -> None:
     # Every retained segment with a full read; the hot tail, H and A, in a
     # local start (docs/adr/0042, "The local start, step by step").
     m = MemoryMedium()

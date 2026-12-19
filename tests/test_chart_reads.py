@@ -56,7 +56,7 @@ B = {**CPU, "host": "b"}
 # --- the read, on real stores --------------------------------------------------------
 
 
-def _ingest(data: Path, clock: Clock, *, retention=True, segment_size=SIZE):
+def _ingest(data: Path, clock: Clock, *, retention: bool = True, segment_size=SIZE):
     return open_disk_store(
         data,
         [],
@@ -67,7 +67,7 @@ def _ingest(data: Path, clock: Clock, *, retention=True, segment_size=SIZE):
     )
 
 
-def _fill(store, clock: Clock, times, hosts="ab") -> list[tuple[dict, int, float]]:
+def _fill(store, clock: Clock, times, hosts: str = "ab") -> list[tuple[dict, int, float]]:
     """A batch per time, a sample of each host at it, the clock at it; what was written."""
     written = []
     for t in times:
@@ -88,11 +88,11 @@ def _read(data: Path, labels, start, end, as_of=None) -> dict:
 
 
 @pytest.fixture
-def data(tmp_path) -> Path:
+def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def test_points_in_the_window_come_from_the_segs(data):
+def test_points_in_the_window_come_from_the_segs(data) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         written = _fill(store, clock, range(0, 400, 10))
@@ -110,7 +110,7 @@ def test_points_in_the_window_come_from_the_segs(data):
     assert answer["points"][0] == [100, 10.0] and answer["points"][-1] == [290, 29.0]
 
 
-def test_points_in_the_window_come_from_the_cols_after_compaction(data):
+def test_points_in_the_window_come_from_the_cols_after_compaction(data) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         written = _fill(store, clock, range(0, 400, 10))
@@ -125,7 +125,7 @@ def test_points_in_the_window_come_from_the_cols_after_compaction(data):
     assert after["points"] == _expected(written, B, 0, 1_000)
 
 
-def test_a_window_before_retention_is_beyond_it(data):
+def test_a_window_before_retention_is_beyond_it(data) -> None:
     clock = Clock()
     with _ingest(data, clock) as store:
         written = _fill(store, clock, range(0, 3_000, 10))
@@ -142,7 +142,7 @@ def test_a_window_before_retention_is_beyond_it(data):
     assert _read(data, A, retained[0] - 10, 3_000)["beyond_retention"] is True
 
 
-def test_a_series_born_after_the_deletions_lost_nothing(data):
+def test_a_series_born_after_the_deletions_lost_nothing(data) -> None:
     clock = Clock()
     with _ingest(data, clock) as store:
         _fill(store, clock, range(0, 3_000, 10))
@@ -150,7 +150,7 @@ def test_a_series_born_after_the_deletions_lost_nothing(data):
     assert _read(data, {**CPU, "host": "c"}, 0, 9_000)["beyond_retention"] is False
 
 
-def test_unknown_labels_have_no_points_and_a_note(data):
+def test_unknown_labels_have_no_points_and_a_note(data) -> None:
     clock = Clock()
     with _ingest(data, clock) as store:
         _fill(store, clock, range(0, 100, 10))
@@ -159,7 +159,7 @@ def test_unknown_labels_have_no_points_and_a_note(data):
     assert answer["note"] == 'no series {"__name__": "cpu", "host": "zz"} in the retained log'
 
 
-def test_a_nan_sample_is_the_string_nan(data):
+def test_a_nan_sample_is_the_string_nan(data) -> None:
     clock = Clock()
     with _ingest(data, clock) as store:
         store.append(A, 10, 1.0)
@@ -167,7 +167,7 @@ def test_a_nan_sample_is_the_string_nan(data):
     assert _read(data, A, 0, 100)["points"] == [[10, 1.0], [20, "NaN"]]
 
 
-def test_a_series_dropped_and_written_again_is_read_as_the_facts_name_it(data):
+def test_a_series_dropped_and_written_again_is_read_as_the_facts_name_it(data) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         first = store.append(A, 10, 1.0)
@@ -182,7 +182,7 @@ def test_a_series_dropped_and_written_again_is_read_as_the_facts_name_it(data):
     assert _read(data, A, 0, 100, as_of=0)["note"] is not None  # before its definition
 
 
-def test_a_dropped_series_below_the_hot_tail_still_resolves(data):
+def test_a_dropped_series_below_the_hot_tail_still_resolves(data) -> None:
     # Its definition and its drop both older than the hot tail: the replay
     # leaves it out (_below), the catalog still holds it.
     clock = Clock()
@@ -194,7 +194,7 @@ def test_a_dropped_series_below_the_hot_tail_still_resolves(data):
     assert _read(data, A, 0, 100, as_of=first)["points"] == [[10, 1.0]]
 
 
-def test_a_col_being_written_beside_its_seg_is_not_read(data):
+def test_a_col_being_written_beside_its_seg_is_not_read(data) -> None:
     # A compaction under way: its `.col` partial, no fact names it. The `.seg`
     # holds the segment, and is what the read reads.
     clock = Clock()
@@ -210,7 +210,7 @@ def test_a_col_being_written_beside_its_seg_is_not_read(data):
         assert answer["points"] == _expected(written, A, 0, 1_000)
 
 
-def test_a_col_its_fact_names_damaged_beside_its_seg_is_a_note(data):
+def test_a_col_its_fact_names_damaged_beside_its_seg_is_a_note(data) -> None:
     # The `.seg` kept beside a committed `.col` (a crash before its retire),
     # and the `.col` damaged: the log's rule holds the `.col` to its fact,
     # and refuses it, as a start would. The `.seg` is not read in its place:
@@ -230,7 +230,7 @@ def test_a_col_its_fact_names_damaged_beside_its_seg_is_a_note(data):
     assert answer["note"].startswith("the log refused the read: WAL corrupted at LSN ")
 
 
-def test_a_log_not_created_yet_is_a_note(data):
+def test_a_log_not_created_yet_is_a_note(data) -> None:
     data.mkdir()
     answer = _read(data, A, 0, 100)
     assert answer["points"] == []
@@ -239,7 +239,7 @@ def test_a_log_not_created_yet_is_a_note(data):
     )
 
 
-def test_a_missing_directory_is_refused_as_a_start_refuses_it(tmp_path):
+def test_a_missing_directory_is_refused_as_a_start_refuses_it(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError), open_series_log(tmp_path / "nope"):
         pass  # pragma: no cover (never entered)
 
@@ -254,7 +254,7 @@ class Hooked(DiskMedium):
         super().__init__(directory, base_of, read_only=True)
         self._hook = hook
 
-    def open(self, name, base=0):
+    def open(self, name, base: int = 0):
         self._hook(name)
         return super().open(name, base)
 
@@ -288,7 +288,7 @@ class Counting(LogSeries):
         return super().read(*args)
 
 
-def test_a_segment_deleted_between_list_and_read_is_read_again(data):
+def test_a_segment_deleted_between_list_and_read_is_read_again(data) -> None:
     store, clock = _busy(data)
     try:
         victim = store._log.segments()[0].name
@@ -308,7 +308,7 @@ def test_a_segment_deleted_between_list_and_read_is_read_again(data):
         store.close()
 
 
-def test_a_log_that_moves_under_every_pass_is_a_note_never_an_exception(data):
+def test_a_log_that_moves_under_every_pass_is_a_note_never_an_exception(data) -> None:
     store, clock = _busy(data)
     try:
         # Each time the oldest segment is opened, ingest deletes it first.
@@ -326,7 +326,7 @@ def test_a_log_that_moves_under_every_pass_is_a_note_never_an_exception(data):
         store.close()
 
 
-def test_a_segment_retention_deletes_after_it_was_read_is_accepted(data):
+def test_a_segment_retention_deletes_after_it_was_read_is_accepted(data) -> None:
     # Opened, so read whole whatever its name does after; its fact lies in a
     # segment the pass never listed (the roll's new active one). The log as
     # it is now explains it: it is below every retained segment.
@@ -350,7 +350,7 @@ def test_a_segment_retention_deletes_after_it_was_read_is_accepted(data):
         store.close()
 
 
-def test_a_segment_retention_deletes_as_the_active_one_is_opened_is_read_again(data):
+def test_a_segment_retention_deletes_as_the_active_one_is_opened_is_read_again(data) -> None:
     # The roll and the deletion land between the listing and the open of the
     # active segment: the pass reads the old active segment, not the one the
     # fact went into, and misses the oldest file. Read again, it is whole.
@@ -372,7 +372,7 @@ def test_a_segment_retention_deletes_as_the_active_one_is_opened_is_read_again(d
         store.close()
 
 
-def test_an_rm_of_a_middle_segment_under_the_read_is_a_note(data):
+def test_an_rm_of_a_middle_segment_under_the_read_is_a_note(data) -> None:
     store, clock = _busy(data)
     middle = store._log.segments()[2].name
     store.close()
@@ -388,7 +388,7 @@ def test_an_rm_of_a_middle_segment_under_the_read_is_a_note(data):
     assert middle in answer["note"]
 
 
-def test_an_rm_of_the_active_segment_after_it_was_read_is_a_note(data):
+def test_an_rm_of_the_active_segment_after_it_was_read_is_a_note(data) -> None:
     store, clock = _busy(data)
     active = store._log.segments()[-1].name
     store.close()
@@ -404,12 +404,12 @@ def test_an_rm_of_the_active_segment_after_it_was_read_is_a_note(data):
     assert answer["note"] == f"segment {start}: read, then gone, and no fact says it went"
 
 
-def test_a_disk_error_is_a_note(data):
+def test_a_disk_error_is_a_note(data) -> None:
     store, clock = _busy(data)
     store.close()
 
     class Failing(FileOps):
-        def open(self, path, flags, mode=0o644):
+        def open(self, path, flags, mode: int = 0o644):
             if path.endswith(".seg"):
                 raise PermissionError(errno.EACCES, "denied", path)
             return super().open(path, flags, mode)
@@ -429,7 +429,7 @@ class Spying(FileOps):
     def __init__(self) -> None:
         self.calls: list[tuple[str, int]] = []
 
-    def open(self, path, flags, mode=0o644):
+    def open(self, path, flags, mode: int = 0o644):
         self.calls.append(("open", flags))
         return super().open(path, flags, mode)
 
@@ -457,7 +457,7 @@ def _tree(root: Path) -> dict[str, tuple[bytes, int]]:
     }
 
 
-def test_the_read_writes_nothing_and_takes_no_lock_beside_the_writer(data):
+def test_the_read_writes_nothing_and_takes_no_lock_beside_the_writer(data) -> None:
     clock = Clock()
     with _ingest(data, clock) as store:
         _fill(store, clock, range(0, 3_000, 10))
@@ -481,7 +481,7 @@ def test_the_read_writes_nothing_and_takes_no_lock_beside_the_writer(data):
         assert opens and all(not f & (os.O_CREAT | os.O_RDWR | os.O_WRONLY) for f in opens)
 
 
-def test_the_layout_is_the_manifest_a_local_start_reads(data):
+def test_the_layout_is_the_manifest_a_local_start_reads(data) -> None:
     # The read verify compares before and after a pass, and the chart after one.
     store, clock = _busy(data)
     entries = tuple((e.start, e.compacted) for e in store._log.manifest())
@@ -496,7 +496,7 @@ def test_the_layout_is_the_manifest_a_local_start_reads(data):
 
 
 @pytest.fixture
-def segment_reads(monkeypatch) -> list[int]:
+def segment_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """The segments read for a series, by start, as `segment_series` is asked."""
     asked: list[int] = []
     real = TenantLog.segment_series
@@ -509,7 +509,7 @@ def segment_reads(monkeypatch) -> list[int]:
     return asked
 
 
-def test_the_hot_tail_is_read_once_by_the_replay_not_again(data, segment_reads):
+def test_the_hot_tail_is_read_once_by_the_replay_not_again(data, segment_reads) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         written = _fill(store, clock, range(0, 400, 10))
@@ -519,7 +519,7 @@ def test_the_hot_tail_is_read_once_by_the_replay_not_again(data, segment_reads):
     assert segment_reads and not set(segment_reads) & set(hot_tail)
 
 
-def test_segments_the_series_is_past_the_window_in_are_not_read(data, segment_reads):
+def test_segments_the_series_is_past_the_window_in_are_not_read(data, segment_reads) -> None:
     # A segment's snapshot holds each series' newest time before it: at or
     # past the window's end, every sample of it there and after is too.
     clock = Clock()
@@ -535,7 +535,7 @@ def test_segments_the_series_is_past_the_window_in_are_not_read(data, segment_re
     assert segment_reads == [s.start for s in segments[: last + 1]]
 
 
-def test_a_segment_retention_deleted_is_not_read_while_its_file_waits(data):
+def test_a_segment_retention_deleted_is_not_read_while_its_file_waits(data) -> None:
     # Its RetentionForced durable, its file still there (a crash between the
     # fact and the delete, which the next start completes): deleted for the
     # chart too. Its samples are not points, and the window is beyond
@@ -566,7 +566,7 @@ def _memory_log(times=range(0, 400, 10)) -> MemoryMedium:
     return m
 
 
-def test_the_log_refuses_its_reads_before_recovery():
+def test_the_log_refuses_its_reads_before_recovery() -> None:
     log = TenantLog(_memory_log(), SIZE)
     with pytest.raises(RuntimeError, match="recover first"):
         log.catalog_entries()
@@ -575,7 +575,7 @@ def test_the_log_refuses_its_reads_before_recovery():
     log.close()
 
 
-def test_a_segments_snapshot_is_read_whatever_its_form_and_reading_state():
+def test_a_segments_snapshot_is_read_whatever_its_form_and_reading_state() -> None:
     m = _memory_log()
     log = TenantLog(m, SIZE, read_only=True)
     for _ in log.recover()[1]:
@@ -590,7 +590,7 @@ def test_a_segments_snapshot_is_read_whatever_its_form_and_reading_state():
     log.close()
 
 
-def test_a_segment_without_a_whole_snapshot_is_refused_when_its_snapshot_is_asked():
+def test_a_segment_without_a_whole_snapshot_is_refused_when_its_snapshot_is_asked() -> None:
     m = _memory_log()
     log = TenantLog(m, SIZE, read_only=True)
     for _ in log.recover()[1]:
@@ -635,7 +635,7 @@ def _written_hosts(rows) -> list[str]:
 
 @settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(_histories())
-def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(history):
+def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(history) -> None:
     _, rows, start, end = history
     hosts = _written_hosts(rows)
     with tempfile.TemporaryDirectory() as root:
@@ -677,7 +677,7 @@ def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(histor
 # --- an episode's chart, end to end ----------------------------------------------------
 
 
-def _explained(data: Path, config, name="hot") -> dict:
+def _explained(data: Path, config, name: str = "hot") -> dict:
     with open_explorer(data, config) as explorer:
         explorer.refresh()
         [episode] = explorer.view.episodes(name)
@@ -688,7 +688,7 @@ def _explained(data: Path, config, name="hot") -> dict:
     return found
 
 
-def test_an_episodes_chart_is_its_series_around_its_decisions(data):
+def test_an_episodes_chart_is_its_series_around_its_decisions(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         for t, v in [(1_000, 0.5), (2_000, 0.95), (3_000, 0.97), (4_000, 0.1), (900_000, 0.2)]:
             store.append(TEMP_A, t, v)
@@ -705,7 +705,7 @@ def test_an_episodes_chart_is_its_series_around_its_decisions(data):
     }
 
 
-def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data):
+def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(TEMP_A, 1_000, 0.95)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
@@ -720,7 +720,7 @@ def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data):
 NODE = {"__name__": "temp", "host": "a", "job": "node", "instance": "x:9100"}
 
 
-def test_a_config_opened_episode_selects_its_series_by_subset(data):
+def test_a_config_opened_episode_selects_its_series_by_subset(data) -> None:
     # The matcher {__name__="temp"} is a subset of the series' labels, and the
     # group is host="a": the one series of the group is charted.
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -736,7 +736,7 @@ def test_a_config_opened_episode_selects_its_series_by_subset(data):
     assert answer["note"] is None
 
 
-def test_a_group_of_two_series_is_not_guessed(data):
+def test_a_group_of_two_series_is_not_guessed(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(NODE, 1_000, 0.95)
         store.append({**NODE, "instance": "y:9100"}, 1_000, 0.97)
@@ -752,7 +752,7 @@ def test_a_group_of_two_series_is_not_guessed(data):
     )
 
 
-def test_a_drop_closing_names_the_series_without_a_config(data):
+def test_a_drop_closing_names_the_series_without_a_config(data) -> None:
     # Config-opened, then dropped: the closing names the series it dropped,
     # which is charted even with no definition recorded to select by.
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -791,7 +791,9 @@ def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[list]:
 
 
 @pytest.mark.parametrize("earlier_life", [False, True])
-def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(data, earlier_life):
+def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(
+    data, earlier_life
+) -> None:
     expected = _joined_then_dropped(data, earlier_life=earlier_life)
     found = _explained(data, None, "warm")
     assert found["opened"]["inputs"] == []
@@ -803,7 +805,7 @@ def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(
     assert answer["points"] == expected  # its last life, never the one before
 
 
-def test_an_episode_whose_facts_name_no_series_has_a_note(data):
+def test_an_episode_whose_facts_name_no_series_has_a_note(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(TEMP_A, 1_000, 0.95)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):

@@ -98,23 +98,23 @@ class _Builder(HTMLParser):
         self.root = Node("#document", {})
         self.at = self.root
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag, attrs) -> None:
         node = Node(tag, {k: v or "" for k, v in attrs}, parent=self.at)
         self.at.children.append(node)
         if tag not in VOID:
             self.at = node
 
-    def handle_startendtag(self, tag, attrs):
+    def handle_startendtag(self, tag, attrs) -> None:
         self.at.children.append(Node(tag, {k: v or "" for k, v in attrs}, parent=self.at))
 
-    def handle_endtag(self, tag):
+    def handle_endtag(self, tag) -> None:
         node = self.at
         while node is not None and node.tag != tag:
             node = node.parent
         assert node is not None, f"</{tag}> closes nothing"
         self.at = node.parent or self.root
 
-    def handle_data(self, data):
+    def handle_data(self, data) -> None:
         self.at.children.append(data)
 
 

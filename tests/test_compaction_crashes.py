@@ -28,6 +28,7 @@ import functools
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import pytest
 
@@ -392,7 +393,7 @@ def _expected(name: str, step_counts: dict[str, int], delete_counts: dict[str, i
     )
 
 
-def _rolls_calls(tmp_path) -> int:
+def _rolls_calls(tmp_path: Path) -> int:
     """The rolls' calls, the store's close included: a scenario of no steps."""
     probe = CachingOps(tmp_path / "rolls")
     with DiskMedium(probe.root, base_of, ops=probe) as m:
@@ -411,7 +412,7 @@ def _memory_check(state: State):
 
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
-def test_compaction_sweep_memory(name):
+def test_compaction_sweep_memory(name) -> None:
     state = State(_plan(name))
     writes = for_each_failure(lambda m: _run(m, state), _memory_check(state), deletes=True)
     assert writes == _ROLLS_WRITES + _expected(name, _STEP_WRITES, _DELETE_WRITES)
@@ -460,7 +461,7 @@ _CALLS = {"open", "create", "write", "pread", "fsync", "sync_directory"} | {
 
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
-def test_compaction_sweep_syscalls(tmp_path, name):
+def test_compaction_sweep_syscalls(tmp_path: Path, name) -> None:
     state = State(_plan(name))
     calls = for_each_syscall_failure(_on_disk(state), _disk_check(state), calls=_CALLS)
     assert calls == _rolls_calls(tmp_path) + _expected(name, _STEP_CALLS, _DELETE_CALLS)
@@ -470,7 +471,7 @@ def _is_col(path: str) -> bool:
     return path.endswith(".col")
 
 
-def test_the_protocol_makes_its_durability_calls_in_order(tmp_path):
+def test_the_protocol_makes_its_durability_calls_in_order(tmp_path: Path) -> None:
     # What the sweep cuts between, call by call: the `.col` created and its
     # entry synced at once; each of its records written and synced before
     # the next; the fact's write and sync after the last; then the `.seg`'s
@@ -514,7 +515,7 @@ class ForgetsColFsync(CachingOps):
         super().__init__(root, **kwargs)
         self._col_fds: set[int] = set()
 
-    def open(self, path, flags, mode=0o644):
+    def open(self, path, flags, mode: int = 0o644):
         fd = super().open(path, flags, mode)
         if _is_col(os.fspath(path)):
             self._col_fds.add(fd)
@@ -535,12 +536,12 @@ class ForgetsColCreateSync(CachingOps):
     strict = False  # it breaks the model's rule on purpose
     _created = False
 
-    def open(self, path, flags, mode=0o644):
+    def open(self, path, flags, mode: int = 0o644):
         fd = super().open(path, flags, mode)
         self._created = bool(flags & os.O_CREAT) and _is_col(os.fspath(path))
         return fd
 
-    def sync_directory(self, path):
+    def sync_directory(self, path) -> None:
         if self._created:
             self._created = False
             return
@@ -548,7 +549,7 @@ class ForgetsColCreateSync(CachingOps):
 
 
 @pytest.mark.parametrize("mutant", [ForgetsColFsync, ForgetsColCreateSync])
-def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant):
+def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant) -> None:
     # A fact durable before its `.col` is: a cut between them leaves a fact
     # whose `.col` is empty, torn or gone, a log recovery refuses.
     state = State(_plan("compact"))
@@ -558,7 +559,7 @@ def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant):
 
 @pytest.mark.parametrize("mutant", [ForgetsUnlinkSync])
 @pytest.mark.parametrize("name", ["delete-open", "delete-committed", "delete-retired"])
-def test_the_delete_sweep_catches_a_forgotten_unlink_sync(name, mutant):
+def test_the_delete_sweep_catches_a_forgotten_unlink_sync(name, mutant) -> None:
     # A delete that returned is durable: without its directory sync a cut
     # brings the segment back, and the log alone (before any store's
     # _delete_up_to repairs it by the fact) reads samples a durable
@@ -572,7 +573,9 @@ def test_the_delete_sweep_catches_a_forgotten_unlink_sync(name, mutant):
         for_each_syscall_failure(_on_disk(state), _disk_check(state), ops=mutant)
 
 
-def test_the_delete_sweep_catches_a_committed_col_deleted_first(monkeypatch):
+def test_the_delete_sweep_catches_a_committed_col_deleted_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The two-delete order has teeth too: with the fact durable and the
     # `.seg` not yet retired, deleting the `.col` first leaves, after a cut
     # between the two deletes, a fact whose `.col` is gone.
@@ -621,7 +624,7 @@ _POINTS = {
 }
 
 
-def _first_cut(tmp_path, n: int, torn: bool) -> tuple[State, object]:
+def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[State, object]:
     """Phase 1: the protocol cut at call n; the restart's state, and the directory.
 
     The restart redoes the protocol, so it may leave any checkpoint from
@@ -655,7 +658,7 @@ def _restart(ops: CachingOps) -> None:
         store.close()
 
 
-def _protocol_probe(tmp_path) -> _Traced:
+def _protocol_probe(tmp_path: Path) -> _Traced:
     probe = _Traced(tmp_path / "probe")
     _on_disk(State(_plan("compact")))(probe)
     return probe
@@ -663,7 +666,7 @@ def _protocol_probe(tmp_path) -> _Traced:
 
 @pytest.mark.parametrize("point", list(_POINTS))
 @pytest.mark.parametrize("torn", [False, True], ids=["clean", "torn"])
-def test_compaction_sweep_two_phase(tmp_path, point, torn):
+def test_compaction_sweep_two_phase(tmp_path: Path, point, torn) -> None:
     where, repairs = _POINTS[point]
     state, root = _first_cut(tmp_path, where(_protocol_probe(tmp_path)), torn)
     # The restart, unfaulted, makes the repair this point needs; and where
@@ -700,7 +703,7 @@ def _forgets_the_fact(ops: CachingOps) -> None:
     _restart(ops)
 
 
-def test_the_two_phase_sweep_catches_a_restart_that_loses_a_durable_fact(tmp_path):
+def test_the_two_phase_sweep_catches_a_restart_that_loses_a_durable_fact(tmp_path: Path) -> None:
     # Phase 2 may not go back before what phase 1 made durable: after a cut
     # at the retire, the fact is in the log, and a restart that drops it
     # leaves the log as before compaction, a checkpoint phase 1 is past.
@@ -713,7 +716,7 @@ def test_the_two_phase_sweep_catches_a_restart_that_loses_a_durable_fact(tmp_pat
         )
 
 
-def test_the_two_phase_sweep_catches_a_restart_whose_col_is_not_durable(tmp_path):
+def test_the_two_phase_sweep_catches_a_restart_whose_col_is_not_durable(tmp_path: Path) -> None:
     # Phase 2's rule has teeth too: the restart's second compaction, its
     # `.col` not durable before its fact, is refused after a later cut.
     point = _POINTS["mid-col"][0](_protocol_probe(tmp_path))

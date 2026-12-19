@@ -68,7 +68,7 @@ JOURNAL_TABLE = {
 FINAL = (D.STOPPED, D.FAILED)
 
 
-def test_the_tables_are_exactly():
+def test_the_tables_are_exactly() -> None:
     assert dict(Deliverer.TRANSITIONS) == DELIVERER_TABLE
     assert dict(Journal.TRANSITIONS) == JOURNAL_TABLE
     assert set(Deliverer.State) == {D.RESUMING, D.FOLLOWING, D.STOPPED, D.FAILED}
@@ -77,7 +77,7 @@ def test_the_tables_are_exactly():
     assert set(Journal.Event) == {JE.SEALED, JE.APPENDED, JE.SYNCED}
 
 
-def test_step_follows_the_table():
+def test_step_follows_the_table() -> None:
     for table in (DELIVERER_TABLE, JOURNAL_TABLE):
         for (state, happened), after in table.items():
             assert step(table, state, happened) is after
@@ -116,7 +116,7 @@ def _fsync_failing_once():
     return fsync
 
 
-def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path):
+def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path: Path) -> None:
     for table, states, events in (
         (DELIVERER_TABLE, Deliverer.State, Deliverer.Event),
         (JOURNAL_TABLE, Journal.Tail, Journal.Event),
@@ -159,7 +159,7 @@ def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path):
 EDGE = re.compile(r"^\s*(\w+)\s*-->\s*(\w+)\s*:\s*(\w+)\s*$")
 
 
-def test_the_diagrams_draw_exactly_the_tables():
+def test_the_diagrams_draw_exactly_the_tables() -> None:
     text = (ROOT / "gregoreo" / "deliver" / "docs" / "lifecycle.md").read_text(encoding="utf-8")
     blocks = re.findall(r"```mermaid\n(.*?)```", text, flags=re.DOTALL)
     drawn = []
@@ -177,7 +177,7 @@ def test_the_diagrams_draw_exactly_the_tables():
 # --- reach -------------------------------------------------------------------------
 
 
-def test_every_edge_is_reached_through_the_public_api(tmp_path):
+def test_every_edge_is_reached_through_the_public_api(tmp_path: Path) -> None:
     reached = set()
 
     # Deliverer: RESUMING -POLLED-> FOLLOWING -POLLED-> FOLLOWING -STOP_ASKED-> STOPPED.
@@ -215,7 +215,7 @@ def test_every_edge_is_reached_through_the_public_api(tmp_path):
     holder = {}
     real = os.fsync
 
-    def watching(fd):
+    def watching(fd) -> None:
         at_sync.append(holder["journal"].tail)
         real(fd)
 
@@ -300,7 +300,7 @@ class DelivererMachine(RuleBasedStateMachine):
         fail_after=st.one_of(st.none(), st.integers(0, 2)),
         first=st.lists(notifications(), max_size=4),
     )
-    def start(self, held, fail_after, first):
+    def start(self, held, fail_after, first) -> None:
         # Writes land at offsets 0, 10, 20, ...; the sink may already hold one of them.
         held = None if held is None else (held[0] * 10, held[1])
         self.start_after = self.after = held
@@ -321,29 +321,29 @@ class DelivererMachine(RuleBasedStateMachine):
         self.state = to
 
     @rule(entries=st.lists(notifications(), min_size=1, max_size=4))
-    def audit_write(self, entries):
+    def audit_write(self, entries) -> None:
         self.bucket += [((self.offset, i), entry) for i, entry in enumerate(entries)]
         self.offset += 10
 
     @precondition(lambda self: not self.damaged)
     @rule()
-    def damage(self):
+    def damage(self) -> None:
         self.source.problem_after = self.source.polled + 1
         self.damaged = True
 
     @precondition(lambda self: self.fail_after is None)
     @rule(n=st.integers(0, 2))
-    def sink_fails(self, n):
+    def sink_fails(self, n) -> None:
         self.sink.fail_after = self.fail_after = n
 
     @precondition(lambda self: not self.source_raises)
     @rule()
-    def source_fails(self):
+    def source_fails(self) -> None:
         self.source.raises = OSError(errno.EIO, "Input/output error")
         self.source_raises = True
 
     @rule()
-    def poll(self):
+    def poll(self) -> None:
         items, self.bucket = self.bucket, []
         if self.state in FINAL:
             event(f"deliverer: refused poll in {self.state.name}")
@@ -380,7 +380,7 @@ class DelivererMachine(RuleBasedStateMachine):
             assert self.deliverer.poll() == count
 
     @rule()
-    def stop(self):
+    def stop(self) -> None:
         if self.state in FINAL:
             event(f"deliverer: refused stop in {self.state.name}")
             with pytest.raises(IllegalTransition):
@@ -390,7 +390,7 @@ class DelivererMachine(RuleBasedStateMachine):
         self.deliverer.stop()
 
     @invariant()
-    def same(self):
+    def same(self) -> None:
         assert self.deliverer.state is self.state
         assert self.sink.lines == self.lines
         new = [position for position, _ in self.lines[1 if self.start_after else 0 :]]
@@ -416,7 +416,7 @@ TORN_FROM = line_of(transition(2, series=UNICODE), (6, 0)).encode()
 class JournalMachine(RuleBasedStateMachine):
     """The real Journal on a file, against a model: its tail, the file's bytes."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.directory = Path(tempfile.mkdtemp())
         self.failing = False
@@ -434,7 +434,7 @@ class JournalMachine(RuleBasedStateMachine):
         self.open_patch = mock.patch(JOURNAL_OPEN, self.writes.open, create=True)
         self.open_patch.start()
 
-    def teardown(self):
+    def teardown(self) -> None:
         self.patch.stop()
         self.open_patch.stop()
         if hasattr(self, "journal"):
@@ -445,7 +445,7 @@ class JournalMachine(RuleBasedStateMachine):
         start=st.sampled_from(["missing", "empty", "whole", "torn"]),
         cut=st.integers(1, len(TORN_FROM) - 1),
     )
-    def begin(self, start, cut):
+    def begin(self, start, cut) -> None:
         self.path = self.directory / "journal"
         initial = {
             "missing": None,
@@ -495,21 +495,21 @@ class JournalMachine(RuleBasedStateMachine):
             self.last = position
 
     @rule(entry=notifications(KINDS[:-1]))
-    def notify(self, entry):
+    def notify(self, entry) -> None:
         self._notify(entry, None)
 
     @rule(entry=notifications(KINDS[:-1]))
-    def notify_and_the_sync_fails(self, entry):
+    def notify_and_the_sync_fails(self, entry) -> None:
         self._notify(entry, "sync")
         self.failing = False
 
     @rule(entry=notifications(KINDS[:-1]))
-    def notify_and_the_write_fails(self, entry):
+    def notify_and_the_write_fails(self, entry) -> None:
         self._notify(entry, "write")
         self.writes.armed = False
 
     @rule()
-    def reopen(self):
+    def reopen(self) -> None:
         self.journal.close()
         self.journal = Journal(self.path)
         if self.bytes and not self.bytes.endswith(b"\n"):
@@ -519,7 +519,7 @@ class JournalMachine(RuleBasedStateMachine):
         assert self.journal.last_position() == self.last
 
     @invariant()
-    def same(self):
+    def same(self) -> None:
         assert self.journal.tail is self.tail
         raw = self.path.read_bytes()
         assert raw == self.bytes

@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -49,7 +50,7 @@ def cpu_high() -> Check:
 
 
 @pytest.fixture
-def path(tmp_path):
+def path(tmp_path: Path):
     return tmp_path / "data"
 
 
@@ -67,7 +68,7 @@ def deliveries(path) -> list[Delivery]:
     return [d for r in records(path) if isinstance(r.event, Delivered) for d in r.event.deliveries]
 
 
-def test_transition_lost_to_a_crash_is_delivered_after_restart(path):
+def test_transition_lost_to_a_crash_is_delivered_after_restart(path) -> None:
     down = FlakyNotifier(down=True)
     with open_disk_store(path, projections=[cpu_high()], notifier=down) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)  # durable, notify fails
@@ -80,7 +81,7 @@ def test_transition_lost_to_a_crash_is_delivered_after_restart(path):
     assert [(t.check, t.to_state, t.lsn) for t in up.sent] == [("cpu_high", FIRING, lsn)]
 
 
-def test_delivered_transition_is_not_sent_again_after_restart(path):
+def test_delivered_transition_is_not_sent_again_after_restart(path) -> None:
     first = FlakyNotifier()
     with open_disk_store(path, projections=[cpu_high()], notifier=first) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
@@ -93,7 +94,7 @@ def test_delivered_transition_is_not_sent_again_after_restart(path):
     assert second.sent == []
 
 
-def test_a_failing_notifier_logs_one_warning_per_outage(caplog):
+def test_a_failing_notifier_logs_one_warning_per_outage(caplog: pytest.LogCaptureFixture) -> None:
     """WARNING (with the traceback) when delivery starts failing, DEBUG while it stays
     down, and WARNING again for the next outage after DeliveryRestored."""
     notifier = FlakyNotifier(down=True)
@@ -115,7 +116,7 @@ def test_a_failing_notifier_logs_one_warning_per_outage(caplog):
     assert failed[0].getMessage() == "notifier failed; 1 transition(s) stay pending"
 
 
-def test_a_restart_into_an_open_outage_logs_one_warning(caplog):
+def test_a_restart_into_an_open_outage_logs_one_warning(caplog: pytest.LogCaptureFixture) -> None:
     """The outage is open in the log, so no new DeliveryFailing: the new process
     still warns once, on its first failed round, then DEBUG."""
     medium = MemoryMedium()
@@ -134,7 +135,9 @@ def test_a_restart_into_an_open_outage_logs_one_warning(caplog):
     assert failed[0].exc_info is not None
 
 
-def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(path, caplog):
+def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(
+    path, caplog: pytest.LogCaptureFixture
+) -> None:
     notifier = FlakyNotifier(down=True)
     with open_disk_store(path, projections=[cpu_high()], notifier=notifier) as store:
         with caplog.at_level(logging.WARNING):
@@ -154,7 +157,7 @@ def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(path, cap
         assert [t.lsn for t in notifier.sent] == [fired, resolved]
 
 
-def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(path):
+def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(path) -> None:
     def checks():
         return [
             Check("cpu_high", CPU, threshold=0.9),
@@ -177,7 +180,7 @@ def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(p
     assert delivered_up_to(path) == lsn
 
 
-def test_a_notifier_that_never_worked_loses_nothing_across_restarts(path):
+def test_a_notifier_that_never_worked_loses_nothing_across_restarts(path) -> None:
     with open_disk_store(
         path, projections=[cpu_high()], notifier=FlakyNotifier(down=True)
     ) as store:
@@ -201,7 +204,7 @@ class Everything:
         self.events.append(entry.event)
 
 
-def test_projections_see_delivered_live_on_replay_and_on_warm_up(path):
+def test_projections_see_delivered_live_on_replay_and_on_warm_up(path) -> None:
     live = Everything()
     with open_disk_store(path, projections=[live, cpu_high()], notifier=FlakyNotifier()) as store:
         store.append(CPU, timestamp=1, value=1.0)
@@ -219,7 +222,7 @@ def test_projections_see_delivered_live_on_replay_and_on_warm_up(path):
         assert any(isinstance(e, Delivered) for e in seen)
 
 
-def test_delivered_records_what_to_whom_how_where_and_when(path):
+def test_delivered_records_what_to_whom_how_where_and_when(path) -> None:
     class TwoWays:
         def notify(self, transition):
             return [
@@ -260,7 +263,7 @@ def test_delivered_records_what_to_whom_how_where_and_when(path):
     assert delivered_up_to(path) == lsn
 
 
-def test_sent_to_nobody_still_moves_the_position(path):
+def test_sent_to_nobody_still_moves_the_position(path) -> None:
     class Nobody:
         def notify(self, transition):
             return []
@@ -271,7 +274,7 @@ def test_sent_to_nobody_still_moves_the_position(path):
     assert delivered_up_to(path) == lsn
 
 
-def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it(path):
+def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it(path) -> None:
     # 2,000 alerts (one per host) fire in one batch: about 70 bytes per
     # delivery, so the round needs more than one 64 KiB record.
     def per_host():
@@ -297,7 +300,7 @@ def _memory_store(medium, projections=(), notifier=None) -> TimeSeriesStore:
     return open_memory_store(medium, projections, notifier)
 
 
-def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
+def test_a_round_with_no_receipts_and_no_progress_writes_nothing() -> None:
     # Two checks fire on one sample. The first goes out to nobody (no
     # receipts), the second fails: the position can't pass their shared LSN
     # and nothing went out to anyone, so the round leaves no Delivered; its
@@ -324,7 +327,7 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
     assert rtypes == [RecordType.CONFIG_APPLIED, RecordType.EVENTS, RecordType.DELIVERY_FAILING]
 
 
-def test_delivery_rounds_go_to_plain_projections_not_to_observers():
+def test_delivery_rounds_go_to_plain_projections_not_to_observers() -> None:
     # A round is about alerts, not series (docs/adr/0028): an Observer, which
     # says which series it wants, gets none, live or warming up; a plain
     # projection gets every one.
@@ -369,7 +372,7 @@ def _problem_facts(medium) -> list:
     return [r.event for r in _logged(medium) if isinstance(r.event, kinds)]
 
 
-def test_failing_then_recovering_delivery_writes_one_failing_and_one_restored():
+def test_failing_then_recovering_delivery_writes_one_failing_and_one_restored() -> None:
     medium, notifier = MemoryMedium(), FlakyNotifier(down=True)
     store = _store_on(medium, [cpu_high()], notifier)
     fired = store.append(CPU, timestamp=1, value=1.0)  # round 1 fails
@@ -393,7 +396,7 @@ def test_failing_then_recovering_delivery_writes_one_failing_and_one_restored():
     assert facts[2] == DeliveryRestored(7)
 
 
-def test_a_round_that_sends_then_fails_writes_delivered_then_failing():
+def test_a_round_that_sends_then_fails_writes_delivered_then_failing() -> None:
     medium = MemoryMedium()
     checks = [cpu_high(), Check("cpu_very_high", CPU, threshold=0.95)]
     store = _store_on(medium, checks, FlakyNotifier(fail_on_calls=(2,)))
@@ -412,7 +415,7 @@ def test_a_round_that_sends_then_fails_writes_delivered_then_failing():
     )
 
 
-def test_a_failing_round_while_failing_writes_nothing_more():
+def test_a_failing_round_while_failing_writes_nothing_more() -> None:
     medium, notifier = MemoryMedium(), FlakyNotifier(down=True)
     store = _store_on(medium, [cpu_high()], notifier)
     store.append(CPU, timestamp=1, value=1.0)
@@ -421,7 +424,7 @@ def test_a_failing_round_while_failing_writes_nothing_more():
     assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailing]
 
 
-def test_a_healthy_round_with_no_problem_writes_no_fact():
+def test_a_healthy_round_with_no_problem_writes_no_fact() -> None:
     medium = MemoryMedium()
     store = _store_on(medium, [cpu_high()], FlakyNotifier())
     store.append(CPU, timestamp=1, value=1.0)
@@ -429,7 +432,7 @@ def test_a_healthy_round_with_no_problem_writes_no_fact():
     assert [type(f) for f in _problem_facts(medium)] == [Delivered]
 
 
-def test_restored_is_written_by_a_round_with_nothing_pending():
+def test_restored_is_written_by_a_round_with_nothing_pending() -> None:
     # A check added at runtime owes nothing across a restart (its decisions
     # are not replayed), so pending empties without anything being sent:
     # the problem must still close.
@@ -447,7 +450,7 @@ def test_restored_is_written_by_a_round_with_nothing_pending():
     assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailing, DeliveryRestored]
 
 
-def test_a_failing_closing_names_no_group():
+def test_a_failing_closing_names_no_group() -> None:
     # A removed check's closing (CheckRemoved) is about every alert of it,
     # so the fact's group is None, as in Delivery.group.
     medium = MemoryMedium()
@@ -466,7 +469,7 @@ def test_a_failing_closing_names_no_group():
     )
 
 
-def test_the_facts_are_audited_in_lsn_order_with_their_batch():
+def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
     # A quarantine during a batch and a failure in its round: each fact goes
     # into the audit of the write it happened in, sorted by LSN with the
     # decisions around it, never alone (ADR 0031: auditing it alone would
@@ -512,7 +515,7 @@ def _failing_scenario(medium) -> None:
     store.deliver()  # Delivered, then DeliveryRestored
 
 
-def test_a_crash_appending_a_delivery_fact_stops_the_store():
+def test_a_crash_appending_a_delivery_fact_stops_the_store() -> None:
     # ADR 0024's sweep over every write, the facts' included: a failed
     # append raises (for_each_failure refuses a scenario that swallows it),
     # and the log holds a prefix of the uncrashed run's, each fact once or

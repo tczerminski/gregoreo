@@ -12,6 +12,7 @@ same, poll by poll.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -30,7 +31,7 @@ TEMP_A = {"__name__": "temp", "host": "a"}
 POLLS = 4  # the reference reads this many polls, or until its problem
 
 
-def _written(tmp_path) -> tuple[MemoryMedium, list[int]]:
+def _written(tmp_path: Path) -> tuple[MemoryMedium, list[int]]:
     """A medium a real store wrote: the check's config, then 0.95 and 0.5 for one series."""
     (tmp_path / "config" / "checks").mkdir(parents=True)
     (tmp_path / "config" / "checks" / "hot.json").write_text(json.dumps(CHECK))
@@ -60,7 +61,7 @@ def _reference(medium: MemoryMedium) -> tuple[list[list], int | None]:
 
 
 @pytest.fixture(params=["fake", "real"])
-def source_of(request):
+def source_of(request: pytest.FixtureRequest):
     def make(medium: MemoryMedium):
         if request.param == "real":
             return FollowedAudit(AuditFollower(medium))
@@ -85,7 +86,7 @@ def _damage_second_transition(medium: MemoryMedium) -> int:
     return second
 
 
-def test_polls_yield_the_same_entries_and_positions(tmp_path, source_of):
+def test_polls_yield_the_same_entries_and_positions(tmp_path: Path, source_of) -> None:
     medium, lsns = _written(tmp_path)
     expected, problem_after = _reference(medium)
     assert problem_after is None
@@ -106,7 +107,7 @@ def test_polls_yield_the_same_entries_and_positions(tmp_path, source_of):
     ]
 
 
-def test_a_second_poll_with_nothing_new_is_empty(tmp_path, source_of):
+def test_a_second_poll_with_nothing_new_is_empty(tmp_path: Path, source_of) -> None:
     medium, _ = _written(tmp_path)
     source = source_of(medium)
     assert source.poll() != []
@@ -115,7 +116,7 @@ def test_a_second_poll_with_nothing_new_is_empty(tmp_path, source_of):
     assert source.problem is None
 
 
-def test_damage_is_a_problem_after_what_came_before_it(tmp_path, source_of):
+def test_damage_is_a_problem_after_what_came_before_it(tmp_path: Path, source_of) -> None:
     medium, lsns = _written(tmp_path)
     damaged = _damage_second_transition(medium)
     source = source_of(medium)

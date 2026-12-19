@@ -121,7 +121,7 @@ def assert_each_dot_carries_its_word(svg: Node, words: list[str], said) -> None:
             assert left >= 0 and right <= width * scale, (said, text.text(), scale, left, right)
 
 
-def test_every_decision_on_an_alert_pages_chart_carries_its_word(board):  # noqa: F811
+def test_every_decision_on_an_alert_pages_chart_carries_its_word(board) -> None:  # noqa: F811
     """On every alert page, wide and phone: one word per decision dot, FIRED
     for the opening, RESOLVED for a closing by a sample, in the evidence's
     order, at its dot at every width and never clipped."""
@@ -147,7 +147,7 @@ def test_every_decision_on_an_alert_pages_chart_carries_its_word(board):  # noqa
     assert resolved, "the board has an episode a sample resolved"
 
 
-def test_each_decisions_word_is_its_edges_name_in_the_past_tense():
+def test_each_decisions_word_is_its_edges_name_in_the_past_tense() -> None:
     """One decision of each kind, far apart on a 1000-unit window, wide and
     phone: a dot to FIRING reads FIRED, back to OK RESOLVED, into a
     debounce's wait PENDING ENTERED and RESOLVING ENTERED. Never the state
@@ -186,7 +186,7 @@ STATE_WORDS = {
 spelled as the domain spells it."""
 
 
-def test_a_strips_segments_keep_the_state_words(board):  # noqa: F811
+def test_a_strips_segments_keep_the_state_words(board) -> None:  # noqa: F811
     """The strip under each alert page's chart says states, not events: a
     segment's word is its state's name (FIRING, OK, PENDING, RESOLVING), or
     its glyph where the word does not fit; never a dot's past-tense word."""
@@ -225,7 +225,7 @@ def _edge_chart(width: int, height: int, markers) -> Node:
     ]
 
 
-def test_a_word_near_the_right_edge_is_anchored_at_its_end_and_never_clipped():
+def test_a_word_near_the_right_edge_is_anchored_at_its_end_and_never_clipped() -> None:
     """An episode resolved at the chart's last sample, and one opened there
     (an open episode whose chart ends at its newest sample): the word stands
     at the dot's left, ending at it (`text-anchor="end"`), inside the picture
@@ -315,7 +315,7 @@ def assert_drawn_words_sit_at_their_dots(svg: Node, said) -> None:
                 assert gap <= NEAR, (said, text.text(), scale, gap)
 
 
-def test_no_text_on_an_alert_pages_chart_overprints_another(board):  # noqa: F811
+def test_no_text_on_an_alert_pages_chart_overprints_another(board) -> None:  # noqa: F811
     """On the board's alert pages, wide and phone: on the phone, "last sample
     10:47:30 data" (an open episode's quiet series) ran left over the y
     ticks' numbers."""
@@ -362,7 +362,7 @@ def _probe_chart(width: int, height: int, markers) -> Node:
     return tree(html).tagged("svg")[0]
 
 
-def test_no_decision_word_overprints_the_threshold_label_or_another_word():
+def test_no_decision_word_overprints_the_threshold_label_or_another_word() -> None:
     for name, markers in PROBES.items():
         for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
             svg = _probe_chart(width, height, markers)
@@ -370,7 +370,7 @@ def test_no_decision_word_overprints_the_threshold_label_or_another_word():
             assert_no_text_overprints_another(svg, (name, width))
 
 
-def test_a_word_where_the_least_scale_decides_its_side_is_never_clipped():
+def test_a_word_where_the_least_scale_decides_its_side_is_never_clipped() -> None:
     """A FIRED dot at t = 935 of [0, 1000) on the wide chart: started right
     of its dot, the word fits at 800 px but runs past the edge at the least
     width (672 px, a 720 px screen). Which side it takes is decided at
@@ -415,7 +415,9 @@ def _threshold_said(svg: Node) -> None:
         assert said in label.tagged("text")[0].text(), label.text()
 
 
-def test_a_just_resolved_episodes_resolved_word_is_drawn_and_the_threshold_label_gives_way():
+def test_a_just_resolved_episodes_resolved_word_is_drawn_and_the_threshold_label_gives_way() -> (
+    None
+):
     """I-3b: a resolve on the window's last sample, at threshold - epsilon.
     Both of RESOLVED's sides were blocked, the right by the picture's edge,
     the left by `> 0.9` (placed before the decisions' words), so the word
@@ -452,7 +454,7 @@ def test_a_just_resolved_episodes_resolved_word_is_drawn_and_the_threshold_label
     assert labels == [], "the threshold's label is the one left out"
 
 
-def test_a_threshold_label_that_would_overprint_the_last_samples_label_is_left_out():
+def test_a_threshold_label_that_would_overprint_the_last_samples_label_is_left_out() -> None:
     """The threshold's label is placed after the last sample's label of an
     open episode whose series went quiet, and is left out where it would
     overprint it: a threshold below every sample (so its line runs along
@@ -489,7 +491,7 @@ baseline (its first line's `dy`): a line the server never writes, and
 so one no box read from the markup holds."""
 
 
-def test_no_threshold_label_stands_on_the_last_samples_day_line():
+def test_no_threshold_label_stands_on_the_last_samples_day_line() -> None:
     """A last sample off the page's day says its day on a line above its
     label, written by the browser after the chart is placed. The server
     places every text without that line in its markup, so it keeps the
@@ -543,7 +545,7 @@ LEAST = 672 / 800
 24 px gutters."""
 
 
-def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_drawn():
+def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_drawn() -> None:
     """A word's box is a share of the picture plus a px offset, so a pair of
     words may stand apart at one width and cross at another: placing a word
     is decided at the least and the most width the picture is shown at,
@@ -590,7 +592,7 @@ BAND_NEAR = 1.0
 point, CSS px."""
 
 
-def test_the_no_samples_band_starts_at_the_last_sample_at_every_width(board):  # noqa: F811
+def test_the_no_samples_band_starts_at_the_last_sample_at_every_width(board) -> None:  # noqa: F811
     """An open episode's quiet series: the hatched band says where its samples
     stop. Its left edge is a share of the picture, as the last sample's
     point on the stretched plot is, so the two meet at every width; in
@@ -646,7 +648,7 @@ def _episodes(draw) -> tuple[list, bool, int]:
 
 @settings(deadline=None, max_examples=examples(60))
 @given(_episodes())
-def test_no_text_of_a_generated_episodes_chart_overprints_another(episode):
+def test_no_text_of_a_generated_episodes_chart_overprints_another(episode) -> None:
     markers, open_end, last = episode
     event("open, quiet before the end" if open_end and last < 999 else "closed or not quiet")
     event(f"{len(markers)} decisions")

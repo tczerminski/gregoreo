@@ -105,7 +105,7 @@ def _rolled(m: MemoryMedium, batches: int, **kwargs):
 # --- the protocol -----------------------------------------------------------------
 
 
-def test_compact_through_the_store_appends_and_audits_the_fact():
+def test_compact_through_the_store_appends_and_audits_the_fact() -> None:
     m, recorder = MemoryMedium(), Recorder()
     store = _rolled(m, 4, projections=[recorder])
     before = [r for r in store._log.replay(0)]
@@ -130,7 +130,7 @@ def test_compact_through_the_store_appends_and_audits_the_fact():
     assert replayed.events.count(fact.event) == 1
 
 
-def test_compactable_passes_through_the_log():
+def test_compactable_passes_through_the_log() -> None:
     m = MemoryMedium()
     store = _rolled(m, 1)  # each batch rolls: one closed segment, the hot tail
     assert store.compactable() is None
@@ -139,7 +139,7 @@ def test_compactable_passes_through_the_log():
     store.close()
 
 
-def test_backlog_drains_oldest_first():
+def test_backlog_drains_oldest_first() -> None:
     # A backlog drains oldest first: six `.seg` files (five closed and the
     # active one), written before compaction existed (no compaction call
     # while they were written). Compaction drains them one at a time,
@@ -173,7 +173,7 @@ def test_backlog_drains_oldest_first():
     store.close()
 
 
-def test_begin_refuses_a_segment_that_is_not_the_compactable_one():
+def test_begin_refuses_a_segment_that_is_not_the_compactable_one() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4)
     first, second, *_ = [s.start for s in store._log.segments()]
@@ -190,7 +190,7 @@ def test_begin_refuses_a_segment_that_is_not_the_compactable_one():
     store.close()
 
 
-def test_write_and_commit_of_a_job_not_open_are_cancelled():
+def test_write_and_commit_of_a_job_not_open_are_cancelled() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4)
     start = store.compactable()
@@ -209,7 +209,7 @@ def test_write_and_commit_of_a_job_not_open_are_cancelled():
     store.close()
 
 
-def test_abort_deletes_the_col_and_keeps_the_seg():
+def test_abort_deletes_the_col_and_keeps_the_seg() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4)
     start = store.compactable()
@@ -225,7 +225,7 @@ def test_abort_deletes_the_col_and_keeps_the_seg():
     store.close()
 
 
-def test_commit_with_wrong_hash_aborts():
+def test_commit_with_wrong_hash_aborts() -> None:
     # The child said one hash, the `.col` written hashes to another: the
     # job is a failed one. The `.col` goes, the `.seg` stays, no fact is
     # written, and the next compaction may take the segment again.
@@ -244,7 +244,7 @@ def test_commit_with_wrong_hash_aborts():
     store.close()
 
 
-def test_commit_of_a_col_that_does_not_seal_aborts():
+def test_commit_of_a_col_that_does_not_seal_aborts() -> None:
     # Records with no COL_END: the seal refuses (CompactionFailed), and the
     # store cancels the job instead of failing stop: the `.seg` is valid.
     m = MemoryMedium()
@@ -271,7 +271,7 @@ def _half_compacted(m: MemoryMedium, clock: Clock, retention: Retention | None):
 
 
 @pytest.mark.parametrize("how", ["ttl", "forced"])
-def test_retention_cancels_compaction(how):
+def test_retention_cancels_compaction(how) -> None:
     # Retention wins over compaction. A segment deleted while it is being
     # compacted cancels its job: the partial `.col` goes with it, the
     # store's next calls answer False, and recovery finds nothing to repair.
@@ -328,7 +328,7 @@ def test_retention_cancels_compaction(how):
     assert _files(m) == files
 
 
-def test_retention_of_an_older_segment_leaves_the_open_job_alone():
+def test_retention_of_an_older_segment_leaves_the_open_job_alone() -> None:
     # Retention deletes the oldest segment, a `.col` already, while the next
     # one's job is open: that job is not the deleted segment's, so it goes on
     # and commits. (ingest's Compactor interleaves slices with batches: this is
@@ -355,7 +355,7 @@ def test_retention_of_an_older_segment_leaves_the_open_job_alone():
     store.close()
 
 
-def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment():
+def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment() -> None:
     # The store's whole job under SQLite-style failures (tests/faults.py):
     # rolls, then begin, slices, commit (the fact, synced and audited) and
     # the `.seg`'s delete, failing at every write and every delete in turn
@@ -456,7 +456,9 @@ def _forced_starts(store) -> list[int]:
     return [r.event.start for r in store._log.replay(0) if isinstance(r.event, RetentionForced)]
 
 
-def test_a_forced_deletion_skims_the_deleted_col_once_and_expands_none(monkeypatch):
+def test_a_forced_deletion_skims_the_deleted_col_once_and_expands_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The deleted segment is read once, by the log's delete (its catalog
     # check), which hands the store each series' newest time in it for the
     # trim; the next segment, a `.col` too, is not read at all. Neither is
@@ -478,7 +480,7 @@ def test_a_forced_deletion_skims_the_deleted_col_once_and_expands_none(monkeypat
     store.close()
 
 
-def test_a_corrupt_next_segment_does_not_fail_the_deletion_of_the_oldest():
+def test_a_corrupt_next_segment_does_not_fail_the_deletion_of_the_oldest() -> None:
     # Only the deleted segment is read: damage in the one after it is for
     # whoever reads that one (a restart refuses it), not this deletion's.
     m = MemoryMedium()
@@ -492,7 +494,7 @@ def test_a_corrupt_next_segment_does_not_fail_the_deletion_of_the_oldest():
     store.close()
 
 
-def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_it():
+def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_it() -> None:
     # The oldest `.col` is damaged; the disk limit then deletes it. The
     # RetentionForced is written first and synced, then the log's delete
     # reads the segment (its catalog check and the trim: this process wrote
@@ -533,7 +535,7 @@ def _copy_medium(m: MemoryMedium) -> MemoryMedium:
     return _copy(m)
 
 
-def test_a_store_closed_mid_compaction_restarts_with_the_seg():
+def test_a_store_closed_mid_compaction_restarts_with_the_seg() -> None:
     # A crash (or a close) between the writes: the partial `.col` has no
     # fact, so recovery deletes it and the `.seg` holds.
     m = MemoryMedium()
@@ -554,7 +556,7 @@ def test_a_store_closed_mid_compaction_restarts_with_the_seg():
 # --- the reference log ------------------------------------------------------------
 
 
-def test_the_keeping_log_appends_the_same_fact_and_keeps_the_seg():
+def test_the_keeping_log_appends_the_same_fact_and_keeps_the_seg() -> None:
     subject_m, twin_m = MemoryMedium(), MemoryMedium()
     subject = _rolled(subject_m, 4)
     twin = _rolled(twin_m, 4, log=KeepingLog)
@@ -579,7 +581,7 @@ def test_the_keeping_log_appends_the_same_fact_and_keeps_the_seg():
         store.close()
 
 
-def test_the_keeping_log_refuses_as_tenant_log_does():
+def test_the_keeping_log_refuses_as_tenant_log_does() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4, log=KeepingLog)
     log = store._log
@@ -621,7 +623,7 @@ def test_the_keeping_log_refuses_as_tenant_log_does():
     store.close()
 
 
-def test_open_memory_store_compacts():
+def test_open_memory_store_compacts() -> None:
     # The composition root's store has the methods too (no Config needed).
     m = MemoryMedium()
     with open_memory_store(m, segment_size=_SEGMENT_SIZE) as store:
@@ -650,7 +652,7 @@ def _decided_unit(t: int) -> list:
     return [*defined, SampleAppended(series, Sample(t, 9.0)), fired, alert]
 
 
-def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted():
+def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> None:
     # Its `.col` built through the store's protocol, then read whole (a
     # replay expands it) with every decision at its LSN and with its cause,
     # then deleted by the TTL, which skims it for its definitions and drops.
@@ -1278,7 +1280,7 @@ _LONG = pytest.mark.timelapse
     "days, series",
     [pytest.param(2, 12, id="2d-12-series"), pytest.param(7, 36, id="7d-36-series", marks=_LONG)],
 )
-def test_time_lapse(days, series):
+def test_time_lapse(days, series) -> None:
     time_lapse(days, series)
 
 
@@ -1429,7 +1431,7 @@ DEBOUNCES = st.tuples(_DEBOUNCE, _DEBOUNCE)
 
 @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_time_lapse_drawn(hours, limit, debounces):
+def test_time_lapse_drawn(hours, limit, debounces) -> None:
     # The time-lapse under drawn scripts: a TTL of two hours and 16 KiB
     # segments, so eight hours hold four TTLs and some thirty rolls; and a
     # disk limit, when drawn, small enough to force deletions within the
@@ -1442,7 +1444,7 @@ def test_time_lapse_drawn(hours, limit, debounces):
 @_LONG
 @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_time_lapse_drawn_long(hours, limit, debounces):
+def test_time_lapse_drawn_long(hours, limit, debounces) -> None:
     # The same scripts, some 200 of them, for the nightly run (its time: _LONG).
     _drawn(hours, limit, debounces=debounces)
 

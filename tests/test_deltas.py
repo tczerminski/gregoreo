@@ -111,7 +111,7 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
         ),
     ],
 )
-def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(entries, sections):
+def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(entries, sections) -> None:
     # A config and its removal share an LSN: one write, sent as one delta.
     last = 2 if entries[-2].lsn == entries[-1].lsn else 1
     page, fresh, delta = patched(*entries, last=last)
@@ -120,7 +120,7 @@ def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(entries,
     assert page == fresh
 
 
-def test_a_failing_delivery_shows_as_a_banner_and_in_the_header():
+def test_a_failing_delivery_shows_as_a_banner_and_in_the_header() -> None:
     page, _, _ = patched(config(1, "cpu@v1"), firing(2), FAILING)
     found = tree(page)
     [banner] = found.by_id("problems").having("data-problem")
@@ -129,13 +129,13 @@ def test_a_failing_delivery_shows_as_a_banner_and_in_the_header():
     assert "1" in found.by_id("problem-count").text()
 
 
-def test_a_delivered_alert_is_notified_on_its_row():
+def test_a_delivered_alert_is_notified_on_its_row() -> None:
     page, _, _ = patched(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
     [row] = tree(page).by_id("open-alerts").having("data-notified")
     assert row.attrs["data-notified"] == "yes" and "✓" in row.text()
 
 
-def test_rows_of_one_delta_are_prepended_newest_first():
+def test_rows_of_one_delta_are_prepended_newest_first() -> None:
     entries = (config(1, "cpu@v1"), leader(2), leader(3), leader(4))
     page, fresh, delta = patched(*entries, last=2)
     prepended = re.search(r'<ol hx-swap-oob="afterbegin:#timeline-rows">(.*?)</ol>', delta)[1]
@@ -143,7 +143,7 @@ def test_rows_of_one_delta_are_prepended_newest_first():
     assert page == fresh
 
 
-def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_row():
+def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_row() -> None:
     rows = tree(page_of(every_kind())).by_id("open-alerts").having("data-notified")
     by_check = {
         a.attrs["href"].split("/")[2]: row
@@ -169,7 +169,7 @@ def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_
 
 
 @pytest.fixture
-def three(monkeypatch):
+def three(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fragments, "PAGE_ROWS", 3)
 
 
@@ -177,7 +177,7 @@ def leaders(first: int, last: int):
     return [leader(lsn) for lsn in range(first, last + 1)]
 
 
-def test_a_full_list_drops_its_oldest_row_for_each_new_one(three):
+def test_a_full_list_drops_its_oldest_row_for_each_new_one(three) -> None:
     entries = (config(1, "cpu@v1"), *leaders(2, 6))
     page, fresh, delta = patched(*entries, last=2)
     # 4, 3, 2 on the page; 6 and 5 come: 3 and 2 fall out.
@@ -188,12 +188,12 @@ def test_a_full_list_drops_its_oldest_row_for_each_new_one(three):
     assert 'hx-get="/fragments/timeline?before=4"' in page
 
 
-def test_a_list_not_yet_full_deletes_nothing(three):
+def test_a_list_not_yet_full_deletes_nothing(three) -> None:
     _, _, delta = patched(config(1, "cpu@v1"), *leaders(2, 3), last=1)
     assert 'hx-swap-oob="delete"' not in delta and "timeline-older" not in delta
 
 
-def test_more_new_rows_than_a_page_send_the_timeline_whole(three):
+def test_more_new_rows_than_a_page_send_the_timeline_whole(three) -> None:
     entries = (config(1, "cpu@v1"), *leaders(2, 3), *leaders(4, 9))
     page, fresh, delta = patched(*entries, last=6)
     assert 'hx-swap-oob="true" id="timeline"' in delta
@@ -201,7 +201,7 @@ def test_more_new_rows_than_a_page_send_the_timeline_whole(three):
     assert page == fresh
 
 
-def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three):
+def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three) -> None:
     """Loaded pages would no longer join the list once rows fall out between
     them: they go, and the button starts again below the list."""
     before = fold(config(1, "cpu@v1"), *leaders(2, 8))
@@ -219,7 +219,7 @@ def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three):
 # The cards and the header.
 
 
-def test_an_alerts_card_compares_its_value_with_its_recorded_threshold():
+def test_an_alerts_card_compares_its_value_with_its_recorded_threshold() -> None:
     view, _ = folded(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
 
     def row_text(page: str) -> str:
@@ -233,7 +233,7 @@ def test_an_alerts_card_compares_its_value_with_its_recorded_threshold():
     assert ">" not in row_text(other)
 
 
-def test_the_header_counts_the_open_problems():
+def test_the_header_counts_the_open_problems() -> None:
     assert "1" in tree(page_of(every_kind())).by_id("problem-count").text()
     two = tree(problem_count({"problems": [{}, {}]})).by_id("problem-count")
     assert re.search(r"\b2\b", two.text()) and two.attrs.get("href") == "#problems"
@@ -244,7 +244,7 @@ def test_the_header_counts_the_open_problems():
 # Links for any name.
 
 
-def test_a_link_quotes_every_part_and_routes_dot_names_by_query():
+def test_a_link_quotes_every_part_and_routes_dot_names_by_query() -> None:
     assert alert_href("a/b", "x/y", 3) == "/alerts/a%2Fb/x%2Fy/3"
     assert check_href("a/b") == "/checks/a%2Fb"
     for name in (".", ".."):
@@ -258,7 +258,7 @@ def test_a_link_quotes_every_part_and_routes_dot_names_by_query():
 # How long a closed episode lasted (the check page).
 
 
-def test_a_duration_says_its_two_coarsest_units():
+def test_a_duration_says_its_two_coarsest_units() -> None:
     from gregoreo.query.application.pages import duration_text
 
     assert duration_text(250) == "250 ms"

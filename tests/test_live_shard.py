@@ -73,10 +73,10 @@ class NoSync(FileOps):
     """A writer's FileOps without the syncs: fifty writes in milliseconds, for
     the tests of timing (the reader sees the same bytes either way)."""
 
-    def fsync(self, fd):
+    def fsync(self, fd) -> None:
         pass
 
-    def sync_directory(self, path):
+    def sync_directory(self, path) -> None:
         pass
 
 
@@ -105,7 +105,7 @@ def lsns_of(rows) -> list[int]:
     return [json.loads(line)["lsn"] for line in rows]
 
 
-def wait_until(predicate, timeout=10.0):
+def wait_until(predicate, timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while not predicate():
         assert time.monotonic() < deadline, "timed out"
@@ -115,7 +115,7 @@ def wait_until(predicate, timeout=10.0):
 # The answers.
 
 
-def test_every_answer_is_the_evidence_contracts_with_its_lsn(tmp_path):
+def test_every_answer_is_the_evidence_contracts_with_its_lsn(tmp_path: Path) -> None:
     data = tmp_path / "data"
     first, second, _ = fired(data)
     config = tenant(hot())
@@ -154,7 +154,9 @@ def test_every_answer_is_the_evidence_contracts_with_its_lsn(tmp_path):
     assert [point[1] for point in chart["points"]] == [0.95, 0.1, 0.97]
 
 
-def test_an_answer_reads_only_what_was_folded_and_nothing_before_the_first_tick(tmp_path):
+def test_an_answer_reads_only_what_was_folded_and_nothing_before_the_first_tick(
+    tmp_path: Path,
+) -> None:
     data = tmp_path / "data"
     fired(data)
     with live_of(data) as live:
@@ -166,7 +168,7 @@ def test_an_answer_reads_only_what_was_folded_and_nothing_before_the_first_tick(
         assert live.shard()["lsn"] == fresh(data).view.lsn
 
 
-def test_a_query_starts_with_no_audit_and_follows_the_first_ingest(tmp_path):
+def test_a_query_starts_with_no_audit_and_follows_the_first_ingest(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with live_of(data) as live:
@@ -186,7 +188,7 @@ def test_a_query_starts_with_no_audit_and_follows_the_first_ingest(tmp_path):
         assert found["points"] == [[3_000, 0.99]]
 
 
-def test_a_query_runs_beside_an_ingest_holding_the_lock(tmp_path):
+def test_a_query_runs_beside_an_ingest_holding_the_lock(tmp_path: Path) -> None:
     """No lock, nothing written: the store keeps its directory, and a query reads
     what it appends, each tick."""
     data = tmp_path / "data"
@@ -202,7 +204,7 @@ def test_a_query_runs_beside_an_ingest_holding_the_lock(tmp_path):
         store.append(A, 2_000, 0.1)  # the store still writes: its lock was never touched
 
 
-def test_a_subscribed_check_reads_as_dead_and_answers(tmp_path):
+def test_a_subscribed_check_reads_as_dead_and_answers(tmp_path: Path) -> None:
     """A check added with `subscribe` (a test tool) is in no config: its delivery is
     on the check, which no config lists, so it is dead. It must not break an
     answer."""
@@ -217,7 +219,7 @@ def test_a_subscribed_check_reads_as_dead_and_answers(tmp_path):
         assert live.check("hot")["episodes"] == []
 
 
-def test_the_reader_says_when_the_audit_cannot_be_followed(tmp_path):
+def test_the_reader_says_when_the_audit_cannot_be_followed(tmp_path: Path) -> None:
     """The query's own problem: what was folded stays, with the reason beside it."""
     data = tmp_path / "data"
     fired(data)
@@ -236,8 +238,8 @@ def test_the_reader_says_when_the_audit_cannot_be_followed(tmp_path):
 
 
 def test_the_explorer_refreshes_in_bounded_chunks_and_returns_each_entry_with_its_place(
-    tmp_path,
-):
+    tmp_path: Path,
+) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit:
         audit.append(restored(1, 2))
@@ -255,7 +257,7 @@ def test_the_explorer_refreshes_in_bounded_chunks_and_returns_each_entry_with_it
         assert explorer.caught_up
 
 
-def test_a_long_audit_is_folded_a_chunk_per_tick_and_ends_as_a_fresh_fold(tmp_path):
+def test_a_long_audit_is_folded_a_chunk_per_tick_and_ends_as_a_fresh_fold(tmp_path: Path) -> None:
     data = tmp_path / "data"
     fired(data)
     with live_of(data, writes_per_poll=1) as live:
@@ -272,7 +274,9 @@ def test_a_long_audit_is_folded_a_chunk_per_tick_and_ends_as_a_fresh_fold(tmp_pa
         assert {k: v for k, v in answer.items() if k != "reader"} == shard(fresh(data).view)
 
 
-def test_a_poller_that_fails_stops_and_says_so(tmp_path, caplog):
+def test_a_poller_that_fails_stops_and_says_so(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     data = tmp_path / "data"
     fired(data)
     with open_explorer(data, None) as explorer:
@@ -292,7 +296,7 @@ def test_a_poller_that_fails_stops_and_says_so(tmp_path, caplog):
     assert "query's poller stopped" in caplog.text
 
 
-def test_infinite_and_nan_values_answer_as_json(tmp_path):
+def test_infinite_and_nan_values_answer_as_json(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, math.inf)
@@ -304,7 +308,7 @@ def test_infinite_and_nan_values_answer_as_json(tmp_path):
     json.dumps(chart, allow_nan=False)
 
 
-def test_the_poller_folds_chunk_after_chunk_without_waiting_while_behind(tmp_path):
+def test_the_poller_folds_chunk_after_chunk_without_waiting_while_behind(tmp_path: Path) -> None:
     """While the audit is behind, the next tick is at once: the interval (here a
     minute) is only waited once the poll reached the file's end."""
     data = tmp_path / "data"
@@ -320,7 +324,7 @@ def test_the_poller_folds_chunk_after_chunk_without_waiting_while_behind(tmp_pat
     assert not poller.is_alive()
 
 
-def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_path):
+def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_path: Path) -> None:
     """`ingest` writes the WAL before the audit, so the series cache, polled first,
     holds every series the audit then names. A read inside the tick, between
     the two polls, finds the alerts it knows charted. The hook reads at the
@@ -340,7 +344,7 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
             def __getattr__(self, name):
                 return getattr(cache, name)
 
-            def poll(self):
+            def poll(self) -> None:
                 for alert in live.shard()["open_alerts"]:
                     charts.append(live.series("hot", alert["group_key"], alert["opened"]["lsn"]))
                 cache.poll()
@@ -353,7 +357,9 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
     assert [chart["points"] for chart in charts] == [[[2_000, 0.99]]]
 
 
-def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_series(tmp_path):
+def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_series(
+    tmp_path: Path,
+) -> None:
     """`ingest` writes a batch to the WAL, then its audit entries. A tick reads the
     audit first and polls the cache second, so a batch that lands after the
     cache's poll (here: injected right after it returns) is not folded by
@@ -372,7 +378,7 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
             def __getattr__(self, name):
                 return getattr(cache, name)
 
-            def poll(self):
+            def poll(self) -> None:
                 cache.poll()
                 with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
                     store.append(B, 2_000, 0.99)
@@ -413,7 +419,7 @@ class _NoFiles(FileOps):
         self.error = error
         self.fail = 0
 
-    def open(self, path, flags, mode=0o644):
+    def open(self, path, flags, mode: int = 0o644):
         if self.fail:
             self.fail -= 1
             raise self.error
@@ -430,7 +436,7 @@ class _NoFiles(FileOps):
     ],
     ids=["EMFILE", "EIO", "EACCES"],
 )
-def test_a_transient_io_error_never_stops_query(tmp_path, ticks, error):
+def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks, error) -> None:
     """Every file `query` opens fails for 1 to 5 ticks, then opens again (the
     review's EMFILE: 60 idle streams under `ulimit -n 48`, which stopped both
     followers until a restart). While it lasts the reader names it, as a
@@ -466,7 +472,7 @@ def test_a_transient_io_error_never_stops_query(tmp_path, ticks, error):
         assert (chart["points"], chart["note"]) == ([[2_000, 0.99]], None)
 
 
-def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path):
+def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path: Path) -> None:
     """A tick whose series poll fails at its first read folds the audit anyway:
     an alert opened on a series the cache has not read yet. Its chart must
     not say "no series" (the series exists; the log could not be read), and

@@ -20,6 +20,7 @@ assertion is on the log or the audit read back, or on a restarted store.
 
 import shutil
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -155,7 +156,7 @@ def _alert(series: int, group: str, frm, to, **kwargs) -> AlertChanged:
 # --- the three ways to differ --------------------------------------------------------
 
 
-def _mismatch(samples, kwargs, kind, at, recorded, recomputed):
+def _mismatch(samples, kwargs, kind, at, recorded, recomputed) -> None:
     """Write `samples` (one batch each) with a real hot, restart with the double
     `kind`: the check is quarantined at sample `at` (host, t), once, as a fact,
     obeyed at the next start, which writes nothing more."""
@@ -209,7 +210,7 @@ def _mismatch(samples, kwargs, kind, at, recorded, recomputed):
     assert _files(m) == found
 
 
-def test_recorded_but_not_recomputed():
+def test_recorded_but_not_recomputed() -> None:
     # hot fires at 77 and resolves at 10; Numb77 never moves at 77.
     samples = [
         (host("a"), 1, 10.0),
@@ -220,7 +221,7 @@ def test_recorded_but_not_recomputed():
     _mismatch(samples, {}, Numb77, ("a", 2), _phase(1, OK, FIRING, 2, 1), None)
 
 
-def test_recomputed_but_not_recorded():
+def test_recomputed_but_not_recorded() -> None:
     # hot stays OK at 33; Eager33 fires there, resolves at 10, and the record's
     # firing at 99 is a later, inert entry.
     samples = [
@@ -232,7 +233,7 @@ def test_recomputed_but_not_recorded():
     _mismatch(samples, {}, Eager33, ("a", 2), None, _phase(1, OK, FIRING, 2, 1))
 
 
-def test_both_but_unequal():
+def test_both_but_unequal() -> None:
     # Another window: hot opens PENDING at 7, Early at 6.
     debounce = {"debounce": Samples(2)}
     samples = [(host("a"), 5, 10.0), (host("a"), 7, 99.0), (host("a"), 8, 99.0)]
@@ -246,7 +247,7 @@ def test_both_but_unequal():
     )
 
 
-def test_a_mismatch_in_a_batch_quarantines_once_at_its_sample():
+def test_a_mismatch_in_a_batch_quarantines_once_at_its_sample() -> None:
     # Several samples of one batch mismatch: a2 (recorded, not recomputed) and
     # a3 (the double resolves where hot stays firing). The first is the
     # quarantine; the check's entries after it are inert, its decisions
@@ -284,7 +285,7 @@ class Liar(Check):
         return _Lies(self)
 
 
-def test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit():
+def test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit() -> None:
     # Live, liar's recorded entries at a1 are compared, found false, and the
     # check quarantined there; the write's audit holds them (what was
     # written and maybe sent) and the quarantine. A crash after the fact,
@@ -432,7 +433,7 @@ def _a_removed_identity():
     ],
     ids=["before-hot-tail", "held", "warming-up", "quarantined", "removed"],
 )
-def test_entries_of_a_check_that_did_not_apply_are_not_compared(case):
+def test_entries_of_a_check_that_did_not_apply_are_not_compared(case) -> None:
     m, checks, quarantined, kwargs = case()
     assert any(isinstance(e.event, SeriesPhaseChanged) for e in _log(m))
     _restarts_change_nothing(m, checks, quarantined, **kwargs)
@@ -445,7 +446,7 @@ def sound() -> Check:
     return Check("sound", CPU, 50.0, independent_by=["host"])
 
 
-def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absence():
+def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absence() -> None:
     # hot records PENDING twice, leaves, returns (warming up from the hot
     # tail), a roll's snapshot takes its section, it records FIRED, leaves
     # again and returns again: warmed up from a later hot tail than the one
@@ -488,7 +489,7 @@ def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absen
     assert _facts(m) == []
 
 
-def test_the_other_checks_keep_deciding():
+def test_the_other_checks_keep_deciding() -> None:
     m = MemoryMedium()
     with _open(m, [hot(), sound()]) as s:
         for t, v in [(1, 10.0), (2, 77.0), (3, 10.0)]:
@@ -523,7 +524,7 @@ def test_the_other_checks_keep_deciding():
 
 
 @pytest.mark.parametrize("then", ["sample", "end"])
-def test_a_mismatch_at_a_dropped_series_last_sample_quarantines_at_it(then):
+def test_a_mismatch_at_a_dropped_series_last_sample_quarantines_at_it(then) -> None:
     # Written with hot: a at 33 decides nothing; an operator drops a; then
     # b's sample, or nothing. Replayed with Eager33, a at 33 fires: recomputed,
     # not recorded. Not with a TTL drop: that comes at a roll, whose snapshot
@@ -549,7 +550,7 @@ def test_a_mismatch_at_a_dropped_series_last_sample_quarantines_at_it(then):
     assert (fact.event.failed_lsn, fact.event.error, fact.event.cause) == (a, error, cause)
 
 
-def test_a_check_quarantined_at_a_sample_has_not_applied_the_next():
+def test_a_check_quarantined_at_a_sample_has_not_applied_the_next() -> None:
     # Written with hot: a at 33 decides nothing, b at 99 fires. Replayed with
     # Eager33, a's mismatch shows as b opens; quarantined at a, the check's
     # state is the one after a, without b: as a fresh double fed the log up
@@ -581,7 +582,7 @@ class Forgets77(Check):
         return _ForgetsOn77(self)
 
 
-def test_a_mismatch_s_later_samples_stay_out_of_the_audit():
+def test_a_mismatch_s_later_samples_stay_out_of_the_audit() -> None:
     # a1 at 77: nothing recorded, apply fires: a mismatch at a1. a2 at 10: its
     # RESOLVED recorded from the overlay. Quarantined at a1, the check's a2
     # decisions are inert: the audit never says the frozen alert resolved,
@@ -604,7 +605,7 @@ def test_a_mismatch_s_later_samples_stay_out_of_the_audit():
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_a_clean_log_quarantines_nothing_random_batches(seed):
+def test_a_clean_log_quarantines_nothing_random_batches(seed) -> None:
     from tests.test_decisions_recorded import _batches, _checks
 
     m = MemoryMedium()
@@ -616,7 +617,7 @@ def test_a_clean_log_quarantines_nothing_random_batches(seed):
     _restarts_change_nothing(m, _checks, notifier=snap._down(), segment_size=2_000)
 
 
-def test_a_clean_log_quarantines_nothing(tmp_path):
+def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
     # The suite's fixture logs on disk: the status board's (every state the
     # explorer answers for, nanny's quarantine among them) and the two
     # evidence examples'; and verify's history in memory (rolls, a TTL
@@ -669,7 +670,7 @@ def test_a_clean_log_quarantines_nothing(tmp_path):
 
 
 @pytest.mark.parametrize("found", [[], [None]], ids=["none", "equal"])
-def test_nothing_found_asks_no_check_for_its_identity(found):
+def test_nothing_found_asks_no_check_for_its_identity(found) -> None:
     checks = [IdentityCounting(f"check{i}", CPU) for i in range(3)]
     before = [c.counts() for c in checks]
     quarantined = []
@@ -678,7 +679,7 @@ def test_nothing_found_asks_no_check_for_its_identity(found):
     assert quarantined == []
 
 
-def test_a_mismatch_quarantines_the_check_it_names_once():
+def test_a_mismatch_quarantines_the_check_it_names_once() -> None:
     checks = [Check(name, CPU, 50.0) for name in ("a", "b", "c")]
     b = checks[1]
     sample = Recorded(7, SampleAppended(SeriesId(1), Sample(0, 90.0)))

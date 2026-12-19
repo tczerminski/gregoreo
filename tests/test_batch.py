@@ -1,5 +1,6 @@
 import os
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -29,18 +30,18 @@ CPU_B = {"__name__": "cpu", "host": "b"}
 
 
 @pytest.fixture
-def path(tmp_path):
+def path(tmp_path: Path):
     return tmp_path / "data"
 
 
 @pytest.fixture
-def syncs(monkeypatch):
+def syncs(monkeypatch: pytest.MonkeyPatch):
     calls = []
     original = wal_module.sync
 
     # The segment's syncs only: the catalog syncs its own records, of the
     # definitions a batch brings (TenantLog), after the segment's.
-    def counting(fd):
+    def counting(fd) -> None:
         if fd_path(fd).endswith(".seg"):
             calls.append(fd)
         original(fd)
@@ -62,7 +63,7 @@ def events(path) -> list:
     return disk_events(path)
 
 
-def test_a_batch_is_one_record_and_one_sync(path, syncs):
+def test_a_batch_is_one_record_and_one_sync(path, syncs) -> None:
     with open_disk_store(path) as store:
         syncs.clear()
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
@@ -72,7 +73,7 @@ def test_a_batch_is_one_record_and_one_sync(path, syncs):
 
 
 @pytest.mark.parametrize("checks", [0, 2], ids=["no decisions", "decisions"])
-def test_a_batch_with_decisions_is_one_record_and_one_sync(tmp_path, syncs, checks):
+def test_a_batch_with_decisions_is_one_record_and_one_sync(tmp_path: Path, syncs, checks) -> None:
     # Decisions share their samples' record (docs/adr/0049): a batch whose
     # every sample decides costs the sync a batch that decides nothing costs.
     hot = [
@@ -91,7 +92,7 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(tmp_path, syncs, chec
     assert bool({"SeriesPhaseChanged", "AlertChanged"} & kinds) is bool(checks)
 
 
-def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path):
+def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path) -> None:
     with open_disk_store(path) as store:
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
     lsns = result.lsns
@@ -111,14 +112,14 @@ def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path):
         assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1), Sample(2, 0.3)]
 
 
-def test_a_new_series_is_defined_once_per_batch(path):
+def test_a_new_series_is_defined_once_per_batch(path) -> None:
     with open_disk_store(path) as store:
         store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2), (CPU_A, 3, 0.3)])
     defined = [r.event for r in events(path) if isinstance(r.event, SeriesDefined)]
     assert len(defined) == 1
 
 
-def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path):
+def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path) -> None:
     too_long = {"__name__": "x" * 256}
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=5, value=0.1)
@@ -148,7 +149,7 @@ def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path):
     ]
 
 
-def test_an_empty_or_fully_rejected_batch_writes_nothing(path):
+def test_an_empty_or_fully_rejected_batch_writes_nothing(path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=5, value=0.1)
         size = log_bytes(path)
@@ -157,7 +158,7 @@ def test_an_empty_or_fully_rejected_batch_writes_nothing(path):
         assert log_bytes(path) == size
 
 
-def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path, syncs):
+def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path, syncs) -> None:
     many = [({"__name__": "cpu", "i": str(i)}, 1, 0.5) for i in range(4000)]
     with open_disk_store(path) as store:
         syncs.clear()
@@ -171,7 +172,7 @@ def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path, syncs)
         assert len(store.latest({"__name__": "cpu"})) == 4000
 
 
-def test_a_torn_batch_is_lost_whole(path):
+def test_a_torn_batch_is_lost_whole(path) -> None:
     segment, catalog = path / segment_name(0), path / catalog_name(0)
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=1, value=0.1)
@@ -190,7 +191,7 @@ def test_a_torn_batch_is_lost_whole(path):
         assert store._registry.get(Labels.of(CPU_B)) is None
 
 
-def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path):
+def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path) -> None:
     def checks():
         return [
             Check("cpu", {"__name__": "cpu"}, 0.9, debounce=Duration(1)),
@@ -214,7 +215,7 @@ def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path):
     assert not batched[0].states()[1].firing  # resolved again at t=4
 
 
-def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
+def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path) -> None:
     sent = []
 
     class Notifier:
@@ -237,7 +238,7 @@ def _memory_store() -> TimeSeriesStore:
     return open_memory_store(MemoryMedium())
 
 
-def test_a_sample_the_log_cannot_encode_leaves_its_series_clock_alone():
+def test_a_sample_the_log_cannot_encode_leaves_its_series_clock_alone() -> None:
     # A timestamp past u64 passes the order check but not the encoder; the
     # series' "last timestamp" must go back to what it was, or the batch
     # would reject later samples against a sample that was never written.
@@ -275,7 +276,7 @@ def _written(medium: MemoryMedium) -> dict[str, list]:
     return {name: list(file.entries) for name, file in medium._files.items()}
 
 
-def test_a_resent_batch_is_all_duplicates():
+def test_a_resent_batch_is_all_duplicates() -> None:
     medium, store = _medium_store()
     batch = [(labels, t, t / 10) for t in (1, 2, 3) for labels in (CPU_A, CPU_B)]
     assert store.append_batch(batch).rejected == ()
@@ -289,7 +290,7 @@ def test_a_resent_batch_is_all_duplicates():
     assert _written(medium) == before
 
 
-def test_a_duplicate_inside_one_batch_is_idempotent():
+def test_a_duplicate_inside_one_batch_is_idempotent() -> None:
     medium, store = _medium_store()
     store.append(CPU_A, timestamp=1, value=0.1)
     result = store.append_batch(
@@ -317,13 +318,13 @@ def test_a_duplicate_inside_one_batch_is_idempotent():
     ]
 
 
-def test_a_single_append_of_a_duplicate_has_no_lsn():
+def test_a_single_append_of_a_duplicate_has_no_lsn() -> None:
     _, store = _medium_store()
     assert store.append(CPU_A, timestamp=1, value=0.1) is not None
     assert store.append(CPU_A, timestamp=1, value=0.1) is None
 
 
-def test_same_timestamp_other_value_is_a_conflict():
+def test_same_timestamp_other_value_is_a_conflict() -> None:
     transitions = []
 
     class Notifier:
@@ -354,7 +355,7 @@ def test_same_timestamp_other_value_is_a_conflict():
     assert check.states()[1].phase is SeriesPhase.OK and transitions == []
 
 
-def test_a_conflict_inside_one_batch_leaves_no_trace():
+def test_a_conflict_inside_one_batch_leaves_no_trace() -> None:
     medium, store = _medium_store()
     result = store.append_batch([(CPU_A, 1, 0.0), (CPU_A, 1, -0.0)])
     [(index, error)] = result.rejected
@@ -364,7 +365,7 @@ def test_a_conflict_inside_one_batch_leaves_no_trace():
     assert [type(r.event) for r in entries] == [SeriesDefined, SampleAppended]
 
 
-def test_a_staleness_nan_resent_after_a_restart_is_a_duplicate():
+def test_a_staleness_nan_resent_after_a_restart_is_a_duplicate() -> None:
     # The case that needs the NaN's bits to survive the log: Prometheus
     # marks a series stale, the answer is lost, gregoreo restarts, and the
     # resend meets a sample rebuilt from the WAL, not the one in memory.
@@ -383,7 +384,7 @@ def test_a_staleness_nan_resent_after_a_restart_is_a_duplicate():
     assert index == 0 and isinstance(error, SampleConflict)
 
 
-def test_nan_duplicate_is_bitwise():
+def test_nan_duplicate_is_bitwise() -> None:
     _, store = _medium_store()
     store.append(CPU_A, timestamp=1, value=STALE_NAN)
     result = store.append_batch([(CPU_A, 1, STALE_NAN), (CPU_A, 1, OTHER_NAN)])
@@ -392,7 +393,7 @@ def test_nan_duplicate_is_bitwise():
     assert index == 1 and isinstance(error, SampleConflict)
 
 
-def test_a_gap_timestamp_is_still_out_of_order():
+def test_a_gap_timestamp_is_still_out_of_order() -> None:
     _, store = _medium_store()
     store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 3, 0.3)])
     result = store.append_batch([(CPU_A, 2, 0.2), (CPU_A, 4, 0.4), (CPU_A, 3, 0.35)])
@@ -402,7 +403,7 @@ def test_a_gap_timestamp_is_still_out_of_order():
     ]
 
 
-def test_an_evicted_timestamp_is_out_of_order():
+def test_an_evicted_timestamp_is_out_of_order() -> None:
     _, store = _medium_store()
     store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2)])
     store._registry.evict_before(3)  # retention dropped both from memory
@@ -414,7 +415,7 @@ def test_an_evicted_timestamp_is_out_of_order():
     assert result.duplicates == ()
 
 
-def test_checks_do_not_see_duplicates():
+def test_checks_do_not_see_duplicates() -> None:
     timed = Check("timed", {"__name__": "cpu"}, 0.9, debounce=Duration(30))
     counted = Check("counted", {"__name__": "cpu"}, 0.9, debounce=Samples(3))
     _, store = _medium_store([timed, counted])

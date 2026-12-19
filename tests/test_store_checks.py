@@ -1,5 +1,6 @@
 import math
 import random
+from pathlib import Path
 
 import pytest
 
@@ -51,11 +52,11 @@ def write_history(store) -> None:
 
 
 @pytest.fixture
-def path(tmp_path):
+def path(tmp_path: Path):
     return tmp_path / "data"
 
 
-def test_live_append_notifies_with_the_lsn_of_the_sample(path):
+def test_live_append_notifies_with_the_lsn_of_the_sample(path) -> None:
     notifier = RecordingNotifier()
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check], notifier=notifier) as store:
@@ -67,7 +68,7 @@ def test_live_append_notifies_with_the_lsn_of_the_sample(path):
     assert (transition.check, transition.to_state, transition.lsn) == ("cpu_high", FIRING, lsn)
 
 
-def test_restart_reproduces_check_state_and_sends_nothing(path):
+def test_restart_reproduces_check_state_and_sends_nothing(path) -> None:
     live_checks, live_notifier = make_checks(), RecordingNotifier()
     with open_disk_store(path, projections=live_checks, notifier=live_notifier) as store:
         write_history(store)
@@ -83,7 +84,7 @@ def test_restart_reproduces_check_state_and_sends_nothing(path):
     assert restart_notifier.sent == []
 
 
-def test_every_transition_can_be_replayed_from_its_lsn(path):
+def test_every_transition_can_be_replayed_from_its_lsn(path) -> None:
     notifier = RecordingNotifier()
     with open_disk_store(path, projections=make_checks(), notifier=notifier) as store:
         write_history(store)
@@ -102,7 +103,7 @@ def test_every_transition_can_be_replayed_from_its_lsn(path):
         assert fresh.drain()[-1] == transition
 
 
-def test_subscribe_warms_up_from_history_without_notifying(path):
+def test_subscribe_warms_up_from_history_without_notifying(path) -> None:
     notifier = RecordingNotifier()
     with open_disk_store(path, notifier=notifier) as store:
         write_history(store)  # no checks yet
@@ -123,14 +124,14 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
     )
 
 
-def test_store_without_notifier_still_drains_checks(path):
+def test_store_without_notifier_still_drains_checks(path) -> None:
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=1.0)
     assert check.drain() == []
 
 
-def test_restart_reproduces_debounce_resolve_and_gap_state(path):
+def test_restart_reproduces_debounce_resolve_and_gap_state(path) -> None:
     def checks():
         return [
             Check(
@@ -177,7 +178,7 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
     assert restart_notifier.sent == []
 
 
-def test_subscribed_check_and_plain_projection_both_work(path):
+def test_subscribed_check_and_plain_projection_both_work(path) -> None:
     class Counter:  # a projection without drain
         def __init__(self) -> None:
             self.samples = 0
@@ -197,7 +198,7 @@ def test_subscribed_check_and_plain_projection_both_work(path):
     assert [(t.check, t.to_state, t.lsn) for t in notifier.sent] == [("cpu_high", FIRING, lsn)]
 
 
-def test_registry_still_stores_nan_samples(path):
+def test_registry_still_stores_nan_samples(path) -> None:
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=math.nan)
@@ -206,7 +207,7 @@ def test_registry_still_stores_nan_samples(path):
     assert check.state(SeriesId(1)).last_seen is None  # the check saw no data
 
 
-def test_duplicate_check_names_are_rejected(path):
+def test_duplicate_check_names_are_rejected(path) -> None:
     def check():
         return Check("cpu_high", CPU, threshold=0.9)
 
@@ -268,7 +269,7 @@ def _hot_tail(m: MemoryMedium) -> int:
         log.close()
 
 
-def test_subscribe_warms_up_from_hot_tail():
+def test_subscribe_warms_up_from_hot_tail() -> None:
     m = MemoryMedium()
     written = _above(m)
     hot = _hot_tail(m)
@@ -285,7 +286,7 @@ def test_subscribe_warms_up_from_hot_tail():
     assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
 
 
-def test_recovery_warms_up_new_check_from_hot_tail():
+def test_recovery_warms_up_new_check_from_hot_tail() -> None:
     m = MemoryMedium()
     written = _above(m)
     hot = _hot_tail(m)
@@ -300,7 +301,7 @@ def test_recovery_warms_up_new_check_from_hot_tail():
     assert notifier.sent == []  # PENDING announces nothing (docs/adr/0028)
 
 
-def test_recovery_restores_a_check_with_a_snapshot_section_unchanged():
+def test_recovery_restores_a_check_with_a_snapshot_section_unchanged() -> None:
     # A check that ran throughout has a section in every snapshot: it is
     # restored from the newest and replays what follows, so the hot-tail
     # rule doesn't touch it. Here it holds the whole log's memory: above
@@ -337,7 +338,7 @@ class SeenSamples:
             self.seen.append(entry.lsn)
 
 
-def test_a_plain_projection_warms_up_from_the_hot_tail_like_a_check():
+def test_a_plain_projection_warms_up_from_the_hot_tail_like_a_check() -> None:
     # A start reads nothing older than the hot tail (local recovery,
     # "Recovery"), so a plain projection (a count, a view) warms up from the
     # hot tail on a restart, and, to answer alike, when subscribed live
@@ -357,7 +358,7 @@ def test_a_plain_projection_warms_up_from_the_hot_tail_like_a_check():
     assert expected
 
 
-def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh():
+def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None:
     # docs/adr/0040, "The hot tail". A config drops X at one restart and brings
     # it back at the next, with no roll in between: the newest snapshot still
     # has a section for X, written by the object that ran before X went.
@@ -407,7 +408,7 @@ def _compact_old(m: MemoryMedium) -> list[int]:
         log.close()
 
 
-def test_warm_up_same_with_and_without_compaction():
+def test_warm_up_same_with_and_without_compaction() -> None:
     plain, compacted = MemoryMedium(), MemoryMedium()
     written = _above(plain, 5)
     assert _above(compacted, 5) == written
@@ -510,7 +511,7 @@ def _sampled(notifier: RecordingNotifier) -> list[tuple]:
 
 
 @pytest.mark.parametrize("compacting", [False, True], ids=["plain", "compacting"])
-def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
+def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting) -> None:
     # The hot tail by position, through rolls, compaction, a series that
     # starts mid-run, one dropped, and an HA pair whose leader fails over
     # long before the hot tail. At every checkpoint the same checks warm up

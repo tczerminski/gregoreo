@@ -116,7 +116,7 @@ def hidden_now(label: list[dict], active: list[dict]) -> bool:
 # The hover readout.
 
 
-def test_nothing_shows_and_nothing_runs_on_load(page):
+def test_nothing_shows_and_nothing_runs_on_load(page) -> None:
     [answers] = run(
         scenario(
             page,
@@ -129,7 +129,7 @@ def test_nothing_shows_and_nothing_runs_on_load(page):
     assert hidden == [] and pending == 0
 
 
-def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(page):
+def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(page) -> None:
     """The point nearest the pointer, on the screen: a pointer on a vertex
     shows that vertex, though decimation keeps up to four points in one
     pixel column (the nearest by x alone showed the column's earliest)."""
@@ -162,7 +162,7 @@ def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(pag
                 assert abs(float(line["attrs"]["x2"]) - x) < 0.05
 
 
-def test_the_keyboard_moves_the_readout_point_by_point(page):
+def test_the_keyboard_moves_the_readout_point_by_point(page) -> None:
     svg = charts(page)[0]
     points = points_of(svg)
     target = ["svg.chart", 0]
@@ -202,7 +202,7 @@ def test_the_keyboard_moves_the_readout_point_by_point(page):
     assert hidden_now(said[-1], active), gone
 
 
-def test_the_readout_leaves_with_the_pointer(page):
+def test_the_readout_leaves_with_the_pointer(page) -> None:
     svg = charts(page)[0]
     x = points_of(svg)[0][0]
     target = ["svg.chart", 0]
@@ -221,7 +221,7 @@ def test_the_readout_leaves_with_the_pointer(page):
     assert hidden_now(*answers), answers
 
 
-def test_the_readout_shows_the_servers_values_as_text_never_its_own(page):
+def test_the_readout_shows_the_servers_values_as_text_never_its_own(page) -> None:
     """Each value token replaced by one no y coordinate gives, markup included:
     the readout shows the token, as text."""
     body = body_of(page)
@@ -277,7 +277,7 @@ def steps_of(answer: list[dict]) -> tuple[set[int], set[int]]:
     return shown, hidden
 
 
-def test_a_replay_reveals_one_step_at_a_time_and_ends_whole(page):
+def test_a_replay_reveals_one_step_at_a_time_and_ends_whole(page) -> None:
     for diagram in diagrams(page):
         ident = diagram.attrs["id"]
         count = len({n.attrs["data-step"] for n in diagram.having("data-step")})
@@ -299,7 +299,7 @@ def test_a_replay_reveals_one_step_at_a_time_and_ends_whole(page):
         assert anywhere == []
 
 
-def test_a_replay_shows_the_count_phase_and_notify_of_a_step_with_its_value(page):
+def test_a_replay_shows_the_count_phase_and_notify_of_a_step_with_its_value(page) -> None:
     diagram = diagrams(page)[0]
     ident = diagram.attrs["id"]
     [answers] = run(
@@ -323,7 +323,7 @@ def test_a_replay_shows_the_count_phase_and_notify_of_a_step_with_its_value(page
     assert all(hidden == {True} for step, hidden in by_step.items() if step > 1)
 
 
-def test_under_reduced_motion_a_replay_shows_everything_at_once(page):
+def test_under_reduced_motion_a_replay_shows_everything_at_once(page) -> None:
     diagram = diagrams(page)[0]
     ident = diagram.attrs["id"]
     [answers] = run(
@@ -341,7 +341,7 @@ def test_under_reduced_motion_a_replay_shows_everything_at_once(page):
     assert answers == [[], 0]
 
 
-def test_a_second_click_starts_the_replay_again(page):
+def test_a_second_click_starts_the_replay_again(page) -> None:
     diagram = diagrams(page)[0]
     ident = diagram.attrs["id"]
     button = [f'button[aria-controls="{ident}"]', 0]
@@ -355,7 +355,7 @@ def test_a_second_click_starts_the_replay_again(page):
     assert shown == {0}
 
 
-def test_one_diagrams_replay_leaves_the_other_whole(page):
+def test_one_diagrams_replay_leaves_the_other_whole(page) -> None:
     first, second = diagrams(page)[:2]
     [answers] = run(
         scenario(
@@ -374,7 +374,7 @@ def test_one_diagrams_replay_leaves_the_other_whole(page):
 # The readout by keyboard alone, and on a chart with nothing plotted.
 
 
-def test_focus_alone_shows_a_point_and_escape_hides_it(page):
+def test_focus_alone_shows_a_point_and_escape_hides_it(page) -> None:
     """Tab to the chart: a point is shown at once (a reader who can't point
     sees that the chart answers keys); Escape hides it, as leaving does."""
     svg = charts(page)[0]
@@ -402,7 +402,7 @@ def test_focus_alone_shows_a_point_and_escape_hides_it(page):
     assert hidden_now(said[-1], active), gone
 
 
-def test_focus_shows_the_newest_point(page):
+def test_focus_shows_the_newest_point(page) -> None:
     """Focus alone shows the newest point: where a reader looks first, and
     where the keys move back from."""
     svg = charts(page)[0]
@@ -416,7 +416,7 @@ def test_focus_shows_the_newest_point(page):
     assert clock_text(points[-1][2]) in shown, (shown, points[-1])
 
 
-def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page):
+def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page) -> None:
     """A chart whose window holds no finite sample draws no series line: the
     pointer, focus and keys find no point, and the readout stays empty (the
     script read `points[0]` of an empty list)."""
@@ -459,7 +459,7 @@ def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page)
     assert " ".join(readouts(answers[0])).strip() == ""
 
 
-def test_a_second_click_mid_replay_leaves_one_timer(page):
+def test_a_second_click_mid_replay_leaves_one_timer(page) -> None:
     """The replay's next step is one timer; a click while it runs restarts it,
     and the old one is cancelled, not left to step the diagram twice."""
     diagram = diagrams(page)[0]
@@ -474,7 +474,7 @@ def test_a_second_click_mid_replay_leaves_one_timer(page):
     assert answers[-1] == 1, answers
 
 
-def test_a_window_ending_at_midnight_is_one_day_and_says_no_day(page):
+def test_a_window_ending_at_midnight_is_one_day_and_says_no_day(page) -> None:
     """The window is `[start, end)`: one that ends exactly at midnight holds
     no moment of the next day, so the label says no day. Its last moment
     is `end - 1`; read as `end`, a whole day's window looked like two."""

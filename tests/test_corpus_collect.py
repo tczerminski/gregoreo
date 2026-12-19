@@ -43,7 +43,7 @@ def series(labels, samples) -> CorpusSeries:
     return CorpusSeries(labels, tuple(t for t, _ in samples), tuple(bits_of(v) for _, v in samples))
 
 
-def test_recording_keeps_every_sample_in_order():
+def test_recording_keeps_every_sample_in_order() -> None:
     recording = Recording(interval_s=1)
     # load is absent from the second request, so it steps 2.5 s (a gap at a 1 s
     # interval); the third request sends its labels in another order, and -0.0
@@ -59,7 +59,7 @@ def test_recording_keeps_every_sample_in_order():
     assert recording.gaps == [(series_key(LOAD), 1000, 3500)]
 
 
-def test_samples_that_arrive_late_are_sorted_into_place():
+def test_samples_that_arrive_late_are_sorted_into_place() -> None:
     recording = Recording(interval_s=1)
     recording.add(body((UP, [(2000, 1.0)])), HEADERS)
     recording.add(body((UP, [(1000, 2.0), (3000, 3.0)])), HEADERS)
@@ -67,7 +67,7 @@ def test_samples_that_arrive_late_are_sorted_into_place():
     assert recording.gaps == []
 
 
-def test_an_exact_resend_is_dropped_and_counted():
+def test_an_exact_resend_is_dropped_and_counted() -> None:
     recording = Recording(interval_s=1)
     request = body((UP, [(1000, 1.0), (2000, 1.0)]), (LOAD, [(1000, 0.5)]))
     recording.add(request, HEADERS)
@@ -77,27 +77,27 @@ def test_an_exact_resend_is_dropped_and_counted():
     assert recording.corpus({}) == before
 
 
-def test_a_resend_inside_one_request_is_counted_too():
+def test_a_resend_inside_one_request_is_counted_too() -> None:
     recording = Recording(interval_s=1)
     recording.add(body((UP, [(1000, 1.0), (1000, 1.0)])), HEADERS)
     assert recording.duplicates == 1
     assert recording.corpus({}).series == (series(UP, [(1000, 1.0)]),)
 
 
-def test_a_conflicting_resend_is_refused():
+def test_a_conflicting_resend_is_refused() -> None:
     recording = Recording(interval_s=1)
     recording.add(body((UP, [(1000, 1.0)])), HEADERS)
     with pytest.raises(CorpusError, match="conflict"):
         recording.add(body((UP, [(1000, 2.0)])), HEADERS)
 
 
-def test_a_conflict_inside_one_request_is_refused():
+def test_a_conflict_inside_one_request_is_refused() -> None:
     recording = Recording(interval_s=1)
     with pytest.raises(CorpusError, match="conflict"):
         recording.add(body((UP, [(1000, 1.0), (1000, 2.0)])), HEADERS)
 
 
-def test_a_refused_request_leaves_nothing_behind():
+def test_a_refused_request_leaves_nothing_behind() -> None:
     recording = Recording(interval_s=1)
     recording.add(body((UP, [(1000, 1.0)])), HEADERS)
     with pytest.raises(CorpusError, match="conflict"):
@@ -106,7 +106,7 @@ def test_a_refused_request_leaves_nothing_behind():
     assert recording.corpus({}).series == (series(UP, [(1000, 1.0)]),)
 
 
-def test_the_nan_payload_of_a_stale_marker_survives():
+def test_the_nan_payload_of_a_stale_marker_survives() -> None:
     stale = 0x7FF0000000000002
     value = struct.unpack("<d", struct.pack("<Q", stale))[0]
     recording = Recording(interval_s=1)
@@ -114,20 +114,20 @@ def test_the_nan_payload_of_a_stale_marker_survives():
     assert recording.corpus({}).series[0].bits == (stale,)
 
 
-def test_a_step_over_twice_the_interval_is_recorded_as_a_gap():
+def test_a_step_over_twice_the_interval_is_recorded_as_a_gap() -> None:
     recording = Recording(interval_s=15)
     recording.add(body((UP, [(0, 1.0), (15_000, 1.0), (45_000, 1.0), (75_001, 1.0)])), HEADERS)
     # 30 s is exactly twice the interval: not a gap; 30.001 s is.
     assert recording.gaps == [(series_key(UP), 45_000, 75_001)]
 
 
-def test_a_series_without_samples_is_not_kept():
+def test_a_series_without_samples_is_not_kept() -> None:
     recording = Recording(interval_s=1)
     recording.add(body((UP, [])), HEADERS)
     assert recording.corpus({}).series == ()
 
 
-def test_a_series_with_a_repeated_label_name_is_refused():
+def test_a_series_with_a_repeated_label_name_is_refused() -> None:
     recording = Recording(interval_s=1)
     with pytest.raises(CorpusError, match="label"):
         recording.add(body(((("a", "1"), ("a", "2")), [(1000, 1.0)])), HEADERS)
@@ -141,12 +141,12 @@ def test_a_series_with_a_repeated_label_name_is_refused():
         {k: v for k, v in HEADERS.items() if k != "Content-Encoding"},
     ],
 )
-def test_what_is_not_remote_write_1_snappy_is_refused(headers):
+def test_what_is_not_remote_write_1_snappy_is_refused(headers) -> None:
     with pytest.raises(CorpusError, match="remote write 1.0"):
         Recording(interval_s=1).add(body((UP, [(1000, 1.0)])), headers)
 
 
-def test_a_body_that_is_not_snappy_or_not_protobuf_is_refused():
+def test_a_body_that_is_not_snappy_or_not_protobuf_is_refused() -> None:
     recording = Recording(interval_s=1)
     with pytest.raises(CorpusError, match="snappy"):
         recording.add(b"\xff\xff\xff not snappy", HEADERS)
@@ -154,13 +154,13 @@ def test_a_body_that_is_not_snappy_or_not_protobuf_is_refused():
         recording.add(bytes(cramjam.snappy.compress_raw(b"\x0a\x05abc")), HEADERS)
 
 
-def test_header_names_are_case_insensitive():
+def test_header_names_are_case_insensitive() -> None:
     recording = Recording(interval_s=1)
     recording.add(body((UP, [(1000, 1.0)])), {"content-encoding": "Snappy"})
     assert recording.corpus({}).samples() == 1
 
 
-def test_the_corpus_is_one_the_writer_accepts(tmp_path: Path):
+def test_the_corpus_is_one_the_writer_accepts(tmp_path: Path) -> None:
     recording = Recording(interval_s=1)
     recording.add(body((UP, [(1000, 1.0)]), (LOAD, [(1000, 0.5)])), HEADERS)
     corpus = recording.corpus({"interval_s": 1, "gaps": [[series_key(UP), 1, 2]], "n": None})
@@ -169,7 +169,7 @@ def test_the_corpus_is_one_the_writer_accepts(tmp_path: Path):
     assert isinstance(corpus, Corpus)
 
 
-def test_series_key_reads_like_a_selector():
+def test_series_key_reads_like_a_selector() -> None:
     assert series_key(UP) == '{__name__="up",job="t"}'
     assert series_key(()) == "{}"
     # JSON-safe for meta, whatever the label text holds
@@ -186,7 +186,7 @@ def post(url: str, data: bytes, headers: dict[str, str]) -> int:
             return error.code
 
 
-def test_the_recorder_answers_204_and_records():
+def test_the_recorder_answers_204_and_records() -> None:
     recording = Recording(interval_s=1)
     server, port = serve_recorder(recording)
     try:
@@ -201,7 +201,7 @@ def test_the_recorder_answers_204_and_records():
     assert recording.refused == []
 
 
-def test_the_recorder_answers_400_and_remembers_what_it_refused():
+def test_the_recorder_answers_400_and_remembers_what_it_refused() -> None:
     recording = Recording(interval_s=1)
     server, port = serve_recorder(recording)
     try:
@@ -220,12 +220,12 @@ def test_the_recorder_answers_400_and_remembers_what_it_refused():
     ("text", "seconds"),
     [("90s", 90.0), ("3m", 180.0), ("17h", 61200.0), ("1.5h", 5400.0), ("0.5s", 0.5)],
 )
-def test_durations_take_s_m_and_h(text, seconds):
+def test_durations_take_s_m_and_h(text, seconds) -> None:
     assert parse_duration(text) == seconds
 
 
 @pytest.mark.parametrize("text", ["", "17", "h", "5d", "-3m", "0s", "1e3s", "nan s", "infh"])
-def test_durations_without_a_known_suffix_or_not_positive_are_refused(text):
+def test_durations_without_a_known_suffix_or_not_positive_are_refused(text) -> None:
     with pytest.raises(ValueError, match="duration"):
         parse_duration(text)
 
@@ -241,7 +241,7 @@ def pins(path: Path) -> dict[str, str]:
     }
 
 
-def test_bench_image_pins_match_the_containers_tests():
+def test_bench_image_pins_match_the_containers_tests() -> None:
     # Read as text: importing tests/containers/conftest.py needs the container
     # packages, which the default suite must not need, and bench/ never imports tests/.
     theirs = pins(Path(__file__).parent / "containers" / "conftest.py")
@@ -251,14 +251,14 @@ def test_bench_image_pins_match_the_containers_tests():
     assert "@sha256:" in PROMETHEUS_IMAGE
 
 
-def test_every_image_is_pinned_by_version_and_digest():
+def test_every_image_is_pinned_by_version_and_digest() -> None:
     for image in (PROMETHEUS_IMAGE, NODE_EXPORTER_IMAGE, VICTORIA_METRICS_IMAGE):
         name, _, digest = image.partition("@sha256:")
         assert ":v" in name and len(digest) == 64 and set(digest) <= set("0123456789abcdef")
     assert VICTORIA_METRICS_IMAGE.startswith("docker.io/victoriametrics/victoria-metrics:v1.158.0@")
 
 
-def test_a_series_that_starts_late_or_ends_early_is_listed_with_its_distance():
+def test_a_series_that_starts_late_or_ends_early_is_listed_with_its_distance() -> None:
     recording = Recording(interval_s=1)
     other = (("__name__", "other"),)
     recording.add(body((UP, [(t * 1000, 1.0) for t in range(11)])), HEADERS)
@@ -272,7 +272,7 @@ def test_a_series_that_starts_late_or_ends_early_is_listed_with_its_distance():
     ]
 
 
-def test_edges_within_twice_the_interval_are_not_ragged():
+def test_edges_within_twice_the_interval_are_not_ragged() -> None:
     recording = Recording(interval_s=1)
     recording.add(body((UP, [(0, 1.0), (10_000, 1.0)])), HEADERS)
     recording.add(body((LOAD, [(2000, 1.0), (8000, 1.0)])), HEADERS)
@@ -280,7 +280,7 @@ def test_edges_within_twice_the_interval_are_not_ragged():
     assert Recording(interval_s=1).ragged_edges() == []
 
 
-def test_threads_adding_interleaved_batches_give_the_sequential_corpus():
+def test_threads_adding_interleaved_batches_give_the_sequential_corpus() -> None:
     batches = [
         body(
             (UP, [(t * 1000, float(t)) for t in range(start, start + 5)]),
@@ -311,7 +311,7 @@ def test_threads_adding_interleaved_batches_give_the_sequential_corpus():
     assert concurrent.gaps == [] and concurrent.refused == []
 
 
-def test_the_recorder_answers_500_to_a_failure_that_is_not_a_refusal_and_remembers_it():
+def test_the_recorder_answers_500_to_a_failure_that_is_not_a_refusal_and_remembers_it() -> None:
     recording = Recording(interval_s=1)
     server, port = serve_recorder(recording)
     try:
@@ -325,7 +325,7 @@ def test_the_recorder_answers_500_to_a_failure_that_is_not_a_refusal_and_remembe
     assert len(recording.refused) == 1 and "ValueError" in recording.refused[0]
 
 
-def test_a_failed_write_leaves_the_file_that_was_there(tmp_path: Path):
+def test_a_failed_write_leaves_the_file_that_was_there(tmp_path: Path) -> None:
     out = tmp_path / "c.jsonl.zst"
     good = Corpus({"n": 1}, (series(UP, [(1000, 1.0)]),))
     write_corpus_atomically(out, good)
@@ -344,7 +344,7 @@ def test_a_failed_write_leaves_the_file_that_was_there(tmp_path: Path):
 class FakeContainer:
     """A container as `collect` sees it; `statuses` is what it reports on each check."""
 
-    def __init__(self, *, statuses=(), exit_code=0, log=None, name="") -> None:
+    def __init__(self, *, statuses=(), exit_code: int = 0, log=None, name: str = "") -> None:
         self.statuses = list(statuses)
         self.exit_code = exit_code
         self.log = log if log is not None else []
@@ -397,7 +397,7 @@ class FakeClock:
         return self.now
 
 
-def run_collect(tmp_path, exporter, prometheus, clock, duration_s=100.0):
+def run_collect(tmp_path: Path, exporter, prometheus, clock, duration_s: float = 100.0):
     from bench.corpus_collect import collect
 
     out = tmp_path / "c.jsonl.zst"
@@ -412,11 +412,11 @@ def run_collect(tmp_path, exporter, prometheus, clock, duration_s=100.0):
         return out, None, error
 
 
-def nothing_written(tmp_path) -> bool:
+def nothing_written(tmp_path: Path) -> bool:
     return list(tmp_path.iterdir()) == []
 
 
-def test_collect_with_everything_healthy_stops_prometheus_first_and_writes(tmp_path):
+def test_collect_with_everything_healthy_stops_prometheus_first_and_writes(tmp_path: Path) -> None:
     log: list[str] = []
     exporter = FakeContainer(log=log, name="exporter")
     prometheus = FakeContainer(log=log, name="prometheus")
@@ -432,7 +432,7 @@ def test_collect_with_everything_healthy_stops_prometheus_first_and_writes(tmp_p
     assert [p.name for p in tmp_path.iterdir()] == ["c.jsonl.zst"]
 
 
-def test_collect_fails_naming_node_exporter_when_it_dies_mid_run(tmp_path):
+def test_collect_fails_naming_node_exporter_when_it_dies_mid_run(tmp_path: Path) -> None:
     log: list[str] = []
     exporter = FakeContainer(statuses=["running", "exited"], log=log, name="exporter")
     prometheus = FakeContainer(log=log, name="prometheus")
@@ -446,7 +446,7 @@ def test_collect_fails_naming_node_exporter_when_it_dies_mid_run(tmp_path):
     assert "stop prometheus 60" not in log
 
 
-def test_collect_fails_naming_prometheus_when_it_dies_mid_run(tmp_path):
+def test_collect_fails_naming_prometheus_when_it_dies_mid_run(tmp_path: Path) -> None:
     prometheus = FakeContainer(statuses=["exited"])
     _, _, error = run_collect(tmp_path, FakeContainer(), prometheus, FakeClock())
     assert isinstance(error, RuntimeError) and "Prometheus" in str(error)
@@ -454,7 +454,9 @@ def test_collect_fails_naming_prometheus_when_it_dies_mid_run(tmp_path):
 
 
 @pytest.mark.parametrize("code", [137, 1, 2])
-def test_collect_fails_and_writes_nothing_when_prometheus_does_not_stop_cleanly(tmp_path, code):
+def test_collect_fails_and_writes_nothing_when_prometheus_does_not_stop_cleanly(
+    tmp_path: Path, code
+) -> None:
     log: list[str] = []
     exporter = FakeContainer(log=log, name="exporter")
     prometheus = FakeContainer(exit_code=code, log=log, name="prometheus")
@@ -464,7 +466,9 @@ def test_collect_fails_and_writes_nothing_when_prometheus_does_not_stop_cleanly(
     assert "remove prometheus" in log and "remove exporter" in log
 
 
-def test_a_refusal_partway_through_aborts_at_the_next_check(tmp_path, monkeypatch):
+def test_a_refusal_partway_through_aborts_at_the_next_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     log: list[str] = []
     prometheus = FakeContainer(log=log, name="prometheus")
     holder: list[Recording] = []

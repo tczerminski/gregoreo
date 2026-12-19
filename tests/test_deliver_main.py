@@ -44,7 +44,7 @@ SERIES = {"__name__": "temp", "host": "a"}
 
 
 @pytest.fixture
-def config(tmp_path) -> Path:
+def config(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
     (directory / "checks").mkdir(parents=True)
     (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
@@ -52,7 +52,7 @@ def config(tmp_path) -> Path:
 
 
 @pytest.fixture
-def data(tmp_path) -> Path:
+def data(tmp_path: Path) -> Path:
     directory = tmp_path / "data"
     directory.mkdir()
     return directory
@@ -122,7 +122,7 @@ def assert_journaled(journal: Path, config: Path, fired: int, resolved: int) -> 
 
 
 @pytest.fixture
-def kept(monkeypatch) -> list[object]:
+def kept(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     """Every `Journal`, `DiskMedium` and `Deliverer` `deliver` makes, kept alive past
     `main`.
 
@@ -186,7 +186,7 @@ def deliver(data: Path, journal: Path) -> tuple[int, AtOnce]:
     return code, signals
 
 
-def refused(capsys, data: Path, journal: Path, code: int) -> str:
+def refused(capsys: pytest.CaptureFixture[str], data: Path, journal: Path, code: int) -> str:
     """`deliver` expected to exit `code`: nothing on stdout, one line on stderr."""
     assert deliver(data, journal)[0] == code
     out, err = capsys.readouterr()
@@ -195,7 +195,9 @@ def refused(capsys, data: Path, journal: Path, code: int) -> str:
     return err
 
 
-def test_deliver_journals_what_a_real_log_holds_and_exits_0(capsys, tmp_path, config, data, kept):
+def test_deliver_journals_what_a_real_log_holds_and_exits_0(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data, kept
+) -> None:
     fired, resolved = written(config, data)
     before = tree(data)
     journal = tmp_path / "journal.jsonl"
@@ -209,7 +211,9 @@ def test_deliver_journals_what_a_real_log_holds_and_exits_0(capsys, tmp_path, co
     assert tree(data) == before  # read-only (ADR 0065)
 
 
-def test_a_missing_data_directory_is_refused_with_2_and_writes_nothing(capsys, tmp_path):
+def test_a_missing_data_directory_is_refused_with_2_and_writes_nothing(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     missing = tmp_path / "nowhere"
     before = tree(tmp_path)
     err = refused(capsys, missing, tmp_path / "journal.jsonl", 2)
@@ -218,8 +222,8 @@ def test_a_missing_data_directory_is_refused_with_2_and_writes_nothing(capsys, t
 
 
 def test_a_journal_in_a_missing_directory_is_refused_with_2_and_creates_nothing(
-    capsys, tmp_path, data
-):
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data
+) -> None:
     journal = tmp_path / "nowhere" / "journal.jsonl"
     before = tree(tmp_path)
     err = refused(capsys, data, journal, 2)
@@ -227,7 +231,9 @@ def test_a_journal_in_a_missing_directory_is_refused_with_2_and_creates_nothing(
     assert tree(tmp_path) == before
 
 
-def test_a_journal_that_is_a_directory_is_refused_with_2(capsys, tmp_path, data, kept):
+def test_a_journal_that_is_a_directory_is_refused_with_2(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data, kept
+) -> None:
     journal = tmp_path / "journal.d"
     journal.mkdir()
     before = tree(tmp_path)
@@ -238,7 +244,9 @@ def test_a_journal_that_is_a_directory_is_refused_with_2(capsys, tmp_path, data,
     assert final_states(kept) == []
 
 
-def test_damage_in_the_audit_exits_65(capsys, tmp_path, data, kept):
+def test_damage_in_the_audit_exits_65(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data, kept
+) -> None:
     # A log that is not an audit (a record and no header first): damage the
     # follower believes on its first poll (tests/test_audit_follower.py).
     with DiskMedium(data) as medium:
@@ -262,7 +270,14 @@ def test_damage_in_the_audit_exits_65(capsys, tmp_path, data, kept):
     assert final_states(kept) == [Deliverer.State.FAILED]
 
 
-def test_a_journal_write_failure_exits_70(capsys, monkeypatch, tmp_path, config, data, kept):
+def test_a_journal_write_failure_exits_70(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config,
+    data,
+    kept,
+) -> None:
     written(config, data)  # its syncs run before the failure is installed
 
     def failing(fd: int) -> None:
@@ -278,7 +293,9 @@ def test_a_journal_write_failure_exits_70(capsys, monkeypatch, tmp_path, config,
     assert final_states(kept) == [Deliverer.State.FAILED]
 
 
-def test_an_io_error_opening_the_data_exits_70(capsys, monkeypatch, tmp_path, data):
+def test_an_io_error_opening_the_data_exits_70(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, data
+) -> None:
     # Patched where `deliver` opens its medium, as `query`'s EIO test patches
     # its own opening (tests/test_query_main.py): EIO is the disk failing,
     # not the arguments, so 70, which a supervisor restarts.
@@ -293,7 +310,9 @@ def test_an_io_error_opening_the_data_exits_70(capsys, monkeypatch, tmp_path, da
     assert tree(tmp_path) == before
 
 
-def test_deliver_polls_again_until_a_stop_arrives(monkeypatch, tmp_path, config, data):
+def test_deliver_polls_again_until_a_stop_arrives(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config, data
+) -> None:
     """A sample written while `deliver` runs is journaled by its next poll, one
     200 ms wait after the first, and a stop asked during a poll ends the run
     when that poll is done, with no further wait."""
@@ -330,7 +349,9 @@ def test_deliver_polls_again_until_a_stop_arrives(monkeypatch, tmp_path, config,
     assert_journaled(journal, config, fired, *resolved)
 
 
-def test_a_journal_this_writer_did_not_write_exits_65(capsys, tmp_path, config, data, kept):
+def test_a_journal_this_writer_did_not_write_exits_65(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, data, kept
+) -> None:
     written(config, data)
     journal = tmp_path / "journal.jsonl"
     journal.write_bytes(b"{}\n")
@@ -352,7 +373,9 @@ def journaled(data: Path, journal: Path) -> None:
             sink.close()
 
 
-def test_every_cut_of_the_journal_resumes_without_loss_glue_or_duplicate(tmp_path, config, data):
+def test_every_cut_of_the_journal_resumes_without_loss_glue_or_duplicate(
+    tmp_path: Path, config, data
+) -> None:
     """A crash sweep: `deliver` killed at every byte of its journal, then started
     again. Every whole line stays byte for byte, a torn one stands alone
     after its seal, and the notifications from the first one not whole on
@@ -378,7 +401,9 @@ def test_every_cut_of_the_journal_resumes_without_loss_glue_or_duplicate(tmp_pat
         assert journal.read_bytes() == expected, cut
 
 
-def test_deliver_started_before_ingest_follows_from_the_first_write(tmp_path, config, data):
+def test_deliver_started_before_ingest_follows_from_the_first_write(
+    tmp_path: Path, config, data
+) -> None:
     journal = tmp_path / "journal.jsonl"
     with DiskMedium(data, base_of, read_only=True) as medium:
         sink = Journal(journal)
@@ -394,7 +419,9 @@ def test_deliver_started_before_ingest_follows_from_the_first_write(tmp_path, co
     assert (json.loads(line)["lsn"], json.loads(line)["to"]) == (fired, "firing")
 
 
-def test_deliver_on_an_empty_data_directory_exits_0(capsys, tmp_path, data, kept):
+def test_deliver_on_an_empty_data_directory_exits_0(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data, kept
+) -> None:
     journal = tmp_path / "journal.jsonl"
     before = tree(data)
     assert deliver(data, journal)[0] == 0
@@ -404,7 +431,7 @@ def test_deliver_on_an_empty_data_directory_exits_0(capsys, tmp_path, data, kept
     assert final_states(kept) == [Deliverer.State.STOPPED]
 
 
-def test_deliver_without_journal_is_a_usage_error(capsys, data):
+def test_deliver_without_journal_is_a_usage_error(capsys: pytest.CaptureFixture[str], data) -> None:
     with pytest.raises(SystemExit) as exited:
         main(["deliver", "--data", str(data)], on_signal=AtOnce())
     assert exited.value.code == 2

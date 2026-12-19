@@ -43,6 +43,7 @@ import os
 import random
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -115,7 +116,7 @@ def _until_a_new_col(data, process, before: set[str]) -> None:
 
 
 @pytest.mark.process
-def test_kill9_at_random_points_recovers(tmp_path):
+def test_kill9_at_random_points_recovers(tmp_path: Path) -> None:
     config = tmp_path / "config"
     write_config(config)
     data = tmp_path / "data"

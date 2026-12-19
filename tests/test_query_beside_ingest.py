@@ -156,7 +156,9 @@ def _values(step: int) -> dict[str, float]:
 
 
 @pytest.mark.parametrize("writes_per_poll", [1, 1000])
-def test_query_follows_appends_rolls_compactions_and_retention(tmp_path, writes_per_poll):
+def test_query_follows_appends_rolls_compactions_and_retention(
+    tmp_path: Path, writes_per_poll
+) -> None:
     data = tmp_path / "data"
     with beside(data, writes_per_poll) as (ingest, live):
         compactions = 0
@@ -175,7 +177,7 @@ def test_query_follows_appends_rolls_compactions_and_retention(tmp_path, writes_
         assert charted >= 6
 
 
-def test_query_started_mid_history_catches_up_beside_ingest(tmp_path):
+def test_query_started_mid_history_catches_up_beside_ingest(tmp_path: Path) -> None:
     """A `query` that starts while `ingest` has history and goes on writing:
     its first fold, in chunks, interleaved with writes, ends where a fresh
     one does."""

@@ -8,6 +8,7 @@ LSNs), never read from the page under test.
 """
 
 import re
+from pathlib import Path
 
 from gregoreo.query.application.evidence import evidence
 from gregoreo.query.application.page_parts import alert_href
@@ -29,7 +30,7 @@ def _evidence_link(card: Node) -> Node:
     return link
 
 
-def test_a_delivery_the_episode_timeline_does_not_list_is_evidenced_on_the_strip(board):  # noqa: F811
+def test_a_delivery_the_episode_timeline_does_not_list_is_evidenced_on_the_strip(board) -> None:  # noqa: F811
     """Who knows rests on the newest delivery, which has no row in the episode
     timeline: its evidence link lands on the page's own time strip, where
     the delivery's icon names its LSN, never on the status page's shard
@@ -67,7 +68,7 @@ def _status_says_no_duration(page: Node, what) -> None:
     assert "data" not in clocks, (what, clocks)
 
 
-def test_an_episode_closed_on_the_wall_clock_says_no_duration(tmp_path):
+def test_an_episode_closed_on_the_wall_clock_says_no_duration(tmp_path: Path) -> None:
     """Closed by a drop, whose closing is stamped on the wall clock: the
     status card says when, on the wall clock, and no "lasted": a data time
     and a wall time cannot be subtracted."""
@@ -86,7 +87,7 @@ def test_an_episode_closed_on_the_wall_clock_says_no_duration(tmp_path):
     assert closing.attrs.get("data-clock") == "wall", closing.attrs
 
 
-def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path):
+def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path: Path) -> None:
     """Closed by a removal, which has no time of its own: nothing to subtract."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -100,7 +101,7 @@ def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path):
     _status_says_no_duration(tree(episode_page(found, CHART)), "a removal")
 
 
-def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path):
+def test_a_version_changed_twice_says_from_and_until_in_order(tmp_path: Path) -> None:
     """hot at 0.9 opens the episode, hot at 0.8 takes over (still firing), hot
     at 0.85 resolves it. Each version names the changes it was in: the
     first "until" the first change, the middle "from" the first and "until"

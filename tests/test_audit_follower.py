@@ -6,6 +6,7 @@ a second, read-only medium on the same directory: the pair `ingest` and
 """
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -42,7 +43,7 @@ def _lsns(entries) -> list[int]:
     return [e.lsn for e in entries]
 
 
-def test_follower_returns_each_whole_write_once(tmp_path):
+def test_follower_returns_each_whole_write_once(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     assert follower.lsn == -1
@@ -57,7 +58,7 @@ def test_follower_returns_each_whole_write_once(tmp_path):
     medium.close()
 
 
-def test_follower_waits_for_the_last_record_of_a_multi_record_write(tmp_path):
+def test_follower_waits_for_the_last_record_of_a_multi_record_write(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     big = _facts(100, 7000)
@@ -77,7 +78,7 @@ def test_follower_waits_for_the_last_record_of_a_multi_record_write(tmp_path):
     medium.close()
 
 
-def test_torn_tail_is_read_again_next_poll(tmp_path):
+def test_torn_tail_is_read_again_next_poll(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     audit.append(_facts(1))
@@ -103,7 +104,7 @@ def test_torn_tail_is_read_again_next_poll(tmp_path):
     medium.close()
 
 
-def test_ingest_restart_cut_and_append_resumes_without_duplicates(tmp_path):
+def test_ingest_restart_cut_and_append_resumes_without_duplicates(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     audit.append(_facts(1))
@@ -133,7 +134,7 @@ def _damage_record_at(path, lsn: int) -> None:
         raw.write(bytes([byte[0] ^ 0xFF]))
 
 
-def test_corruption_before_the_tail_sets_problem_and_keeps_state(tmp_path):
+def test_corruption_before_the_tail_sets_problem_and_keeps_state(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     path = os.path.join(tmp_path, AUDIT)
@@ -153,7 +154,7 @@ def test_corruption_before_the_tail_sets_problem_and_keeps_state(tmp_path):
     medium.close()
 
 
-def test_damage_to_a_write_not_yet_returned_keeps_the_writes_before_it(tmp_path):
+def test_damage_to_a_write_not_yet_returned_keeps_the_writes_before_it(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     path = os.path.join(tmp_path, AUDIT)
@@ -170,7 +171,7 @@ def test_damage_to_a_write_not_yet_returned_keeps_the_writes_before_it(tmp_path)
     medium.close()
 
 
-def test_another_log_id_sets_problem(tmp_path):
+def test_another_log_id_sets_problem(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     audit.append(_facts(1))
@@ -188,7 +189,7 @@ def test_another_log_id_sets_problem(tmp_path):
     medium.close()
 
 
-def test_a_shrink_below_a_returned_write_sets_problem(tmp_path):
+def test_a_shrink_below_a_returned_write_sets_problem(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     audit.append(_facts(1))
@@ -202,7 +203,7 @@ def test_a_shrink_below_a_returned_write_sets_problem(tmp_path):
     assert follower.lsn == 1
 
 
-def test_a_vanished_audit_after_reading_sets_problem(tmp_path):
+def test_a_vanished_audit_after_reading_sets_problem(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     audit.append(_facts(1))
@@ -213,7 +214,7 @@ def test_a_vanished_audit_after_reading_sets_problem(tmp_path):
     assert follower.problem is not None
 
 
-def test_a_log_that_is_not_an_audit_sets_problem(tmp_path):
+def test_a_log_that_is_not_an_audit_sets_problem(tmp_path: Path) -> None:
     medium = DiskMedium(tmp_path)
     file = medium.open(AUDIT)
     list(file.recover())
@@ -224,7 +225,7 @@ def test_a_log_that_is_not_an_audit_sets_problem(tmp_path):
     medium.close()
 
 
-def test_no_audit_file_yet_returns_nothing(tmp_path):
+def test_no_audit_file_yet_returns_nothing(tmp_path: Path) -> None:
     follower = _reader(tmp_path)
     assert follower.poll() == []
     assert follower.problem is None
@@ -237,7 +238,7 @@ def test_no_audit_file_yet_returns_nothing(tmp_path):
     medium.close()
 
 
-def test_an_empty_audit_file_returns_nothing(tmp_path):
+def test_an_empty_audit_file_returns_nothing(tmp_path: Path) -> None:
     medium = DiskMedium(tmp_path)
     medium.open(AUDIT)  # created, the header not yet written
     follower = _reader(tmp_path)
@@ -246,7 +247,7 @@ def test_an_empty_audit_file_returns_nothing(tmp_path):
     medium.close()
 
 
-def test_follower_takes_no_lock(tmp_path):
+def test_follower_takes_no_lock(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)  # holds the directory's flock throughout
     follower = _reader(tmp_path)
     audit.append(_facts(1))
@@ -254,7 +255,7 @@ def test_follower_takes_no_lock(tmp_path):
     medium.close()
 
 
-def test_last_offsets_name_the_first_record_of_each_entrys_write(tmp_path):
+def test_last_offsets_name_the_first_record_of_each_entrys_write(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     audit.append(_facts(1, 2))
@@ -280,7 +281,7 @@ class _CountingOps(FileOps):
         self._count("pread")
         return super().pread(fd, n, offset)
 
-    def open(self, path, flags, mode=0o644):
+    def open(self, path, flags, mode: int = 0o644):
         self._count("open")
         return super().open(path, flags, mode)
 
@@ -288,32 +289,32 @@ class _CountingOps(FileOps):
         self._count("write")
         return super().write(fd, data)
 
-    def fsync(self, fd):
+    def fsync(self, fd) -> None:
         self._count("fsync")
         super().fsync(fd)
 
-    def truncate(self, fd, size):
+    def truncate(self, fd, size) -> None:
         self._count("truncate")
         super().truncate(fd, size)
 
-    def unlink(self, path):
+    def unlink(self, path) -> None:
         self._count("unlink")
         super().unlink(path)
 
-    def sync_directory(self, path):
+    def sync_directory(self, path) -> None:
         self._count("sync_directory")
         super().sync_directory(path)
 
-    def mkdir(self, path):
+    def mkdir(self, path) -> None:
         self._count("mkdir")
         super().mkdir(path)
 
-    def lock(self, fd):
+    def lock(self, fd) -> None:
         self._count("lock")
         super().lock(fd)
 
 
-def _preads_of_one_new_write_after(tmp_path, old_writes: int) -> int:
+def _preads_of_one_new_write_after(tmp_path: Path, old_writes: int) -> int:
     medium, audit = _writer(tmp_path)
     ops = _CountingOps()
     follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
@@ -327,7 +328,7 @@ def _preads_of_one_new_write_after(tmp_path, old_writes: int) -> int:
     return ops.calls["pread"]
 
 
-def test_a_poll_reads_the_new_writes_only(tmp_path):
+def test_a_poll_reads_the_new_writes_only(tmp_path: Path) -> None:
     (tmp_path / "few").mkdir()
     (tmp_path / "many").mkdir()
     few = _preads_of_one_new_write_after(tmp_path / "few", 5)
@@ -338,7 +339,7 @@ def test_a_poll_reads_the_new_writes_only(tmp_path):
     assert many < 20
 
 
-def test_a_poll_beside_an_idle_audit_reads_a_constant_few_records(tmp_path):
+def test_a_poll_beside_an_idle_audit_reads_a_constant_few_records(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     ops = _CountingOps()
     follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
@@ -351,7 +352,7 @@ def test_a_poll_beside_an_idle_audit_reads_a_constant_few_records(tmp_path):
     medium.close()
 
 
-def test_follower_never_writes(tmp_path):
+def test_follower_never_writes(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     ops = _CountingOps()
     follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
@@ -370,7 +371,7 @@ def test_follower_never_writes(tmp_path):
     medium.close()
 
 
-def test_shrink_then_regrow_to_the_same_boundary_sets_problem(tmp_path):
+def test_shrink_then_regrow_to_the_same_boundary_sets_problem(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     path = os.path.join(tmp_path, AUDIT)
@@ -393,7 +394,7 @@ def test_shrink_then_regrow_to_the_same_boundary_sets_problem(tmp_path):
     medium.close()
 
 
-def test_an_audit_emptied_after_reading_sets_problem(tmp_path):
+def test_an_audit_emptied_after_reading_sets_problem(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     audit.append(_facts(1))
@@ -429,7 +430,7 @@ class _NoOpen(_CountingOps):
         self.error = error
         self.fail = 0
 
-    def open(self, path, flags, mode=0o644):
+    def open(self, path, flags, mode: int = 0o644):
         if self.fail and str(path).endswith(AUDIT):
             self.fail -= 1
             raise self.error
@@ -448,7 +449,7 @@ def _failing(kind: str) -> _CountingOps:
 
 @pytest.mark.parametrize("polls", [1, 2, 3, 4, 5])
 @pytest.mark.parametrize("kind", ["pread EIO", "open EMFILE", "open EACCES"])
-def test_an_io_error_is_a_doubt_however_long_it_lasts(tmp_path, kind, polls):
+def test_an_io_error_is_a_doubt_however_long_it_lasts(tmp_path: Path, kind, polls) -> None:
     """An OSError is the environment (too many open files under a burst of
     streams, a permission during a deploy, a network file system's EIO),
     not the file: the same error at the same place twice says nothing about
@@ -473,7 +474,7 @@ def test_an_io_error_is_a_doubt_however_long_it_lasts(tmp_path, kind, polls):
     medium.close()
 
 
-def test_a_verdict_that_goes_away_is_forgotten(tmp_path):
+def test_a_verdict_that_goes_away_is_forgotten(tmp_path: Path) -> None:
     # A writer restart cuts a write and appends inside the old size: a poll can
     # see "a valid record after an invalid one" once. The next poll, seeing the
     # file as it is, must not hold the earlier one against it.
@@ -510,7 +511,7 @@ class _FailingFrom(FileOps):
         return super().pread(fd, n, offset)
 
 
-def test_the_same_failure_at_a_new_place_is_doubted_again(tmp_path):
+def test_the_same_failure_at_a_new_place_is_doubted_again(tmp_path: Path) -> None:
     # The second look counts only at the same place: a poll that moved on and
     # then failed again with the same text met a new failure, which may be a
     # restart's rewrite at the new end as much as the first one was.
@@ -539,7 +540,7 @@ def test_the_same_failure_at_a_new_place_is_doubted_again(tmp_path):
     medium.close()
 
 
-def test_a_file_overwritten_with_noise_of_the_same_size_sets_problem(tmp_path):
+def test_a_file_overwritten_with_noise_of_the_same_size_sets_problem(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     path = os.path.join(tmp_path, AUDIT)
@@ -555,7 +556,7 @@ def test_a_file_overwritten_with_noise_of_the_same_size_sets_problem(tmp_path):
     assert follower.lsn == 2
 
 
-def test_the_last_record_returned_gone_without_a_shrink_sets_problem(tmp_path):
+def test_the_last_record_returned_gone_without_a_shrink_sets_problem(tmp_path: Path) -> None:
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
     path = os.path.join(tmp_path, AUDIT)
@@ -575,7 +576,9 @@ def test_the_last_record_returned_gone_without_a_shrink_sets_problem(tmp_path):
 # A bounded poll: the first catch-up in chunks.
 
 
-def test_a_bounded_poll_returns_at_most_that_many_whole_writes_and_says_it_is_behind(tmp_path):
+def test_a_bounded_poll_returns_at_most_that_many_whole_writes_and_says_it_is_behind(
+    tmp_path: Path,
+) -> None:
     """`query`'s poller folds a long audit a few writes at a time, so the lock the
     readers share is never held for the whole file. Each chunk ends at a write
     boundary, and the next poll goes on from there: nothing twice, nothing lost."""
@@ -600,7 +603,7 @@ def test_a_bounded_poll_returns_at_most_that_many_whole_writes_and_says_it_is_be
     medium.close()
 
 
-def test_a_bounded_poll_that_ends_exactly_at_the_files_end_is_behind_once(tmp_path):
+def test_a_bounded_poll_that_ends_exactly_at_the_files_end_is_behind_once(tmp_path: Path) -> None:
     """The bound reached is "maybe more": the next poll finds out, and is empty."""
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
@@ -613,7 +616,7 @@ def test_a_bounded_poll_that_ends_exactly_at_the_files_end_is_behind_once(tmp_pa
     medium.close()
 
 
-def test_a_bounded_poll_of_a_missing_file_or_a_problem_is_not_behind(tmp_path):
+def test_a_bounded_poll_of_a_missing_file_or_a_problem_is_not_behind(tmp_path: Path) -> None:
     follower = _reader(tmp_path)
     assert follower.poll(max_writes=1) == []
     assert not follower.behind  # no audit.log yet: nothing waits
@@ -628,7 +631,9 @@ def test_a_bounded_poll_of_a_missing_file_or_a_problem_is_not_behind(tmp_path):
     assert not follower.behind  # stopped: nothing more will be read
 
 
-def test_a_write_that_breaks_its_order_partway_and_is_rewritten_is_read_whole(tmp_path):
+def test_a_write_that_breaks_its_order_partway_and_is_rewritten_is_read_whole(
+    tmp_path: Path,
+) -> None:
     """A restart's cut and re-append, seen mid-way: on the first look a write
     whose entries go out of order partway (10, 11, then 9: the old torn
     write's bytes under the new one's); on the second, the write as the

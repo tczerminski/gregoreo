@@ -106,13 +106,13 @@ def _driver(client, image: str, mutant: str | None = None, command: str = "run")
         container.remove(force=True)
 
 
-def test_power_cut_at_random_points_recovers(client, image):
+def test_power_cut_at_random_points_recovers(client, image) -> None:
     code, output = _driver(client, image)
     assert code == 0, output
     assert "PASSED" in output, output
 
 
-def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(client, image):
+def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(client, image) -> None:
     """The cut drops batches acknowledged and never synced, and gregoreo notices.
 
     Either catch proves it: the acknowledgement rule finds an acknowledged
@@ -136,7 +136,7 @@ def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(client, image):
     assert "acknowledged batch" in output or "audit leads the log" in output, output
 
 
-def test_a_cut_torn_tail_and_the_next_append_survive_power_cuts(client, image):
+def test_a_cut_torn_tail_and_the_next_append_survive_power_cuts(client, image) -> None:
     """A size change survives a power cut both ways (driver.py, `shrink`).
 
     A shrink: a torn tail a restart truncated is still cut after the power
@@ -148,7 +148,7 @@ def test_a_cut_torn_tail_and_the_next_append_survive_power_cuts(client, image):
     assert "PASSED" in output, output
 
 
-def test_lazyfs_catches_a_truncate_that_is_not_synced(client, image):
+def test_lazyfs_catches_a_truncate_that_is_not_synced(client, image) -> None:
     """Without the sync after the truncate, the cut brings the torn tail back.
 
     Proves that LazyFS drops an unsynced size change, so the test above

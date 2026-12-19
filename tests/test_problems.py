@@ -47,24 +47,24 @@ def _feed(problems: Problems, *entries: tuple[int, object]) -> Problems:
     return problems
 
 
-def test_a_quarantine_opens_a_problem_named_by_its_fact():
+def test_a_quarantine_opens_a_problem_named_by_its_fact() -> None:
     problems = _feed(Problems(), (11, _quarantined()))
     assert problems.open() == (Problem(11, "check_quarantined", "hot@abc", 11, 1_000, BOOM, CAUSE),)
 
 
-def test_delivery_failing_opens_a_problem_about_the_notifier():
+def test_delivery_failing_opens_a_problem_about_the_notifier() -> None:
     problems = _feed(Problems(), (12, _failing()))
     assert problems.open() == (Problem(12, "delivery_failing", "notifier", 12, 2_000, DOWN, None),)
     assert problems.delivery_failing()
 
 
-def test_delivery_restored_closes_the_delivery_problem_only():
+def test_delivery_restored_closes_the_delivery_problem_only() -> None:
     problems = _feed(Problems(), (11, _quarantined()), (12, _failing()), (13, DeliveryRestored(3)))
     assert [p.kind for p in problems.open()] == ["check_quarantined"]
     assert not problems.delivery_failing()
 
 
-def test_open_problems_are_sorted_by_since():
+def test_open_problems_are_sorted_by_since() -> None:
     problems = _feed(
         Problems(),
         (12, _failing()),
@@ -78,7 +78,7 @@ def test_open_problems_are_sorted_by_since():
     ]
 
 
-def test_a_config_without_the_identity_closes_its_quarantine():
+def test_a_config_without_the_identity_closes_its_quarantine() -> None:
     problems = _feed(
         Problems(),
         (11, _quarantined("gone@1")),
@@ -90,7 +90,7 @@ def test_a_config_without_the_identity_closes_its_quarantine():
     assert [p.subject for p in problems.open()] == ["kept@1", "notifier"]
 
 
-def test_a_second_fact_for_an_open_problem_keeps_the_first():
+def test_a_second_fact_for_an_open_problem_keeps_the_first() -> None:
     # The store never writes one (a quarantined check is out of dispatch, a
     # failing delivery writes no second Failing); the first says since when.
     problems = _feed(
@@ -103,12 +103,12 @@ def test_a_second_fact_for_an_open_problem_keeps_the_first():
     assert [p.id for p in problems.open()] == [11, 12]
 
 
-def test_restored_with_nothing_open_changes_nothing():
+def test_restored_with_nothing_open_changes_nothing() -> None:
     problems = _feed(Problems(), (11, DeliveryRestored(3)))
     assert problems.open() == ()
 
 
-def test_other_events_change_nothing():
+def test_other_events_change_nothing() -> None:
     series = SeriesId(0)
     problems = _feed(
         Problems(),
@@ -120,7 +120,7 @@ def test_other_events_change_nothing():
     assert problems.open() == ()
 
 
-def test_state_and_restore_round_trip():
+def test_state_and_restore_round_trip() -> None:
     problems = _feed(Problems(), (12, _failing()), (11, _quarantined()))
     # Its state is the opening facts, as recorded, in LSN order: what a
     # snapshot holds, and what recovery's pre-pass reads a quarantine's
@@ -136,7 +136,7 @@ def test_state_and_restore_round_trip():
     assert restored.open() == () and restored.failed_lsn("hot@abc") is None
 
 
-def test_failed_lsn_is_the_open_quarantine_s():
+def test_failed_lsn_is_the_open_quarantine_s() -> None:
     problems = _feed(Problems(), (11, _quarantined("a@1")), (12, _failing()))
     assert problems.failed_lsn("a@1") == 10
     assert problems.failed_lsn("notifier") is None  # the delivery problem is not a quarantine
@@ -148,7 +148,7 @@ EARLY = QuarantineCause(Labels.of({"__name__": "cpu"}), 3, 0.1, 6)
 OOM = ErrorValue("MemoryError", "out of memory")
 
 
-def test_a_second_quarantine_failing_earlier_is_what_the_check_stops_at():
+def test_a_second_quarantine_failing_earlier_is_what_the_check_stops_at() -> None:
     # Replay quarantined the check at L' = 6, before its fact's L = 10, and
     # recovery wrote a fact for L'. The problem is the one opened (id and
     # since don't move); its failed LSN, error and cause are L''s, what now

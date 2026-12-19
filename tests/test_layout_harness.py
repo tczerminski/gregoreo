@@ -52,14 +52,16 @@ def wait_for_port(tmp_path: Path, script: str, bound: int) -> dict:
     return json.loads(found.stdout.strip().splitlines()[-1])
 
 
-def test_a_chrome_that_exits_says_its_exit_code_and_its_stderr(tmp_path):
+def test_a_chrome_that_exits_says_its_exit_code_and_its_stderr(tmp_path: Path) -> None:
     script = "process.stderr.write('No usable sandbox!'); process.exit(3)"
     error = wait_for_port(tmp_path, script, 10_000)["error"]
     assert "exit code 3" in error, error
     assert "No usable sandbox!" in error, error
 
 
-def test_a_chrome_that_never_opens_its_port_says_it_still_runs_and_its_stderr(tmp_path):
+def test_a_chrome_that_never_opens_its_port_says_it_still_runs_and_its_stderr(
+    tmp_path: Path,
+) -> None:
     script = "process.stderr.write('Fontconfig: building caches'); setInterval(() => {}, 1000)"
     error = wait_for_port(tmp_path, script, 1_500)["error"]
     assert "never opened its DevTools port" in error, error
@@ -67,7 +69,7 @@ def test_a_chrome_that_never_opens_its_port_says_it_still_runs_and_its_stderr(tm
     assert "Fontconfig: building caches" in error, error
 
 
-def test_a_port_written_is_the_browsers_websocket_url(tmp_path):
+def test_a_port_written_is_the_browsers_websocket_url(tmp_path: Path) -> None:
     """The one success path, with the same fake: it writes the file Chrome
     writes (its port, then its browser target's path)."""
     file = json.dumps(str(tmp_path / "DevToolsActivePort"))
@@ -80,7 +82,7 @@ def test_a_port_written_is_the_browsers_websocket_url(tmp_path):
     }
 
 
-def test_the_first_launchs_wait_says_what_was_measured():
+def test_the_first_launchs_wait_says_what_was_measured() -> None:
     """The bound is a decision: its why-comment keeps what was measured (15 s
     failed, the next Chrome started about 4 s later), with no workflow ids
     (a CI run's or a PR's number)."""

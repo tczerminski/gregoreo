@@ -41,6 +41,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+import pytest
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
@@ -494,7 +495,7 @@ ShardMachine.TestCase.settings = settings(
 test_the_explorer_equals_the_store_live_and_after_a_restart = ShardMachine.TestCase
 
 
-def test_two_failed_reads_at_one_place_stay_a_doubt(monkeypatch):
+def test_two_failed_reads_at_one_place_stay_a_doubt(monkeypatch: pytest.MonkeyPatch) -> None:
     """A run the machine found once the second look stopped believing an
     OSError: a read that fails where the reader stands, then again at the
     same place after new writes. Both are doubts; the next clean tick reads
@@ -514,7 +515,9 @@ def test_two_failed_reads_at_one_place_stay_a_doubt(monkeypatch):
         machine.teardown()
 
 
-def test_an_alert_frozen_by_a_quarantine_mid_batch_stays_open_in_the_explorer(monkeypatch):
+def test_an_alert_frozen_by_a_quarantine_mid_batch_stays_open_in_the_explorer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A run the machine found: nanny's apply raises on a's NaN, after its
     tentative side had decided b's resolve in the same batch. The store holds
     b's alert frozen FIRING; the explorer, live and from a restart, must too.

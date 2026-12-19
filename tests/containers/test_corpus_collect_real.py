@@ -5,6 +5,8 @@ two things a long run depends on under test: the flush on stop (every series
 ends on the same timestamp) and a corpus that reads back.
 """
 
+from pathlib import Path
+
 import pytest
 
 from bench.corpus import read_corpus
@@ -13,7 +15,7 @@ from bench.corpus_collect import collect
 pytestmark = pytest.mark.containers
 
 
-def test_a_short_collection_is_flushed_complete_and_reads_back(tmp_path, host_alias):
+def test_a_short_collection_is_flushed_complete_and_reads_back(tmp_path: Path, host_alias) -> None:
     out = tmp_path / "short.jsonl.zst"
     corpus = collect(out, interval_s=1, duration_s=20)
     assert read_corpus(out) == corpus

@@ -48,26 +48,26 @@ def _link() -> str:
     return value
 
 
-def test_every_text_colour_meets_wcag_aa_on_the_dark_backgrounds():
+def test_every_text_colour_meets_wcag_aa_on_the_dark_backgrounds() -> None:
     texts = [TEXT, MUTED, *STATE_COLOURS.values(), PROBLEM, INFO, _link(), *NEUTRAL_HUES]
     for colour in texts:
         for background in (BACKGROUND, PANEL):
             assert contrast(colour, background) >= AA, (colour, background)
 
 
-def test_dark_text_meets_wcag_aa_on_every_filled_colour():
+def test_dark_text_meets_wcag_aa_on_every_filled_colour() -> None:
     for fill in [*STATE_COLOURS.values(), *NEUTRAL_HUES, PROBLEM, MUTED]:
         assert contrast(BACKGROUND, fill) >= AA, fill
 
 
-def test_contrast_is_the_wcag_formula():
+def test_contrast_is_the_wcag_formula() -> None:
     assert contrast("#000000", "#ffffff") == 21.0
     assert contrast("#ffffff", "#000000") == 21.0
     assert contrast("#777777", "#777777") == 1.0
     assert round(contrast("#ff6b8b", "#0b1020"), 2) == 6.97
 
 
-def test_the_stylesheet_uses_the_palette():
+def test_the_stylesheet_uses_the_palette() -> None:
     """One palette: a badge and a strip segment of one state are one colour.
     That every token is the Python palette's is tests/test_palette.py's."""
     css = (DIRECTORY / "shard.css").read_text()
@@ -78,7 +78,7 @@ def test_the_stylesheet_uses_the_palette():
     assert "url(" not in css and "@import" not in css  # nothing fetched from elsewhere
 
 
-def test_each_state_has_its_decided_colour():
+def test_each_state_has_its_decided_colour() -> None:
     """ok green, firing red, quarantined yellow, pending hatched red (on its
     way to firing), resolving hatched green (on its way to ok). The values
     themselves are the palette's (tests/test_palette.py: derived in OKLCH),
@@ -96,7 +96,7 @@ def test_each_state_has_its_decided_colour():
     assert {"pending", "resolving"} == HATCHED
 
 
-def test_yellow_means_quarantine_only():
+def test_yellow_means_quarantine_only() -> None:
     """Information that is no state (catching up, a derived note, a chart's
     note) has its own hue, never yellow and never a state's."""
     assert INFO not in {*STATE_COLOURS.values(), PROBLEM}
@@ -110,7 +110,7 @@ def test_yellow_means_quarantine_only():
     assert notes and all(t.attrs.get("fill") == INFO for t in notes)
 
 
-def test_no_rule_styles_a_hatched_badge_no_page_draws():
+def test_no_rule_styles_a_hatched_badge_no_page_draws() -> None:
     """Only the alert page's legend drew a PENDING or RESOLVING badge, striped
     like the strip's segments. The legend is gone, and with it every page's
     hatched badge: its rules would style nothing."""
@@ -119,7 +119,7 @@ def test_no_rule_styles_a_hatched_badge_no_page_draws():
     assert [s for s in selectors if ".badge.hatched" in s] == []
 
 
-def test_links_are_underlined_not_told_by_colour_alone():
+def test_links_are_underlined_not_told_by_colour_alone() -> None:
     """A link's colour is 1.15:1 against the text around it: too close to tell
     apart (WCAG 1.4.1), so links are underlined; the logo's home link aside."""
     css = (DIRECTORY / "shard.css").read_text()
@@ -129,7 +129,7 @@ def test_links_are_underlined_not_told_by_colour_alone():
     ]
 
 
-def test_versions_are_never_drawn_in_a_state_colour():
+def test_versions_are_never_drawn_in_a_state_colour() -> None:
     states = {*STATE_COLOURS.values(), PROBLEM}
     assert not states & set(NEUTRAL_HUES)
 
@@ -137,7 +137,7 @@ def test_versions_are_never_drawn_in_a_state_colour():
 # Decimation.
 
 
-def test_a_million_points_decimate_to_four_per_column_keeping_min_and_max():
+def test_a_million_points_decimate_to_four_per_column_keeping_min_and_max() -> None:
     rng = random.Random(7)
     points = []
     value = 0.0
@@ -161,7 +161,7 @@ def test_a_million_points_decimate_to_four_per_column_keeping_min_and_max():
     st.integers(1, 40),
     st.integers(1, 1_000),
 )
-def test_decimation_keeps_extremes_order_and_at_most_four_per_column(values, columns, step):
+def test_decimation_keeps_extremes_order_and_at_most_four_per_column(values, columns, step) -> None:
     points = [(i * step, v) for i, v in enumerate(values)]
     kept = decimate(points, columns)
     assert len(kept) <= 4 * columns
@@ -172,12 +172,12 @@ def test_decimation_keeps_extremes_order_and_at_most_four_per_column(values, col
     assert kept == sorted(kept, key=lambda p: p[0])
 
 
-def test_decimation_of_nothing_or_into_no_columns_is_nothing():
+def test_decimation_of_nothing_or_into_no_columns_is_nothing() -> None:
     assert decimate([], 10) == []
     assert decimate([(0, 1.0)], 0) == []
 
 
-def test_few_points_are_kept_whole_and_a_window_places_their_columns():
+def test_few_points_are_kept_whole_and_a_window_places_their_columns() -> None:
     points = [(0, 1.0), (10, 2.0), (20, 3.0)]
     assert decimate(points, 100) == points
     # All in the first column of a wide window: still at most 4, ends kept.
@@ -186,7 +186,7 @@ def test_few_points_are_kept_whole_and_a_window_places_their_columns():
     assert len(kept) <= 4 and kept[0] == many[0] and kept[-1] == many[-1]
 
 
-def test_a_series_splits_at_values_that_are_not_finite():
+def test_a_series_splits_at_values_that_are_not_finite() -> None:
     runs, skipped = finite_runs(
         [[0, 1], [1, "NaN"], [2, 2.5], [3, 3], [4, "+Inf"], [5, "-Inf"], [6, 4]]
     )
@@ -210,7 +210,7 @@ def window(points, note=None, series=None):
     }
 
 
-def test_the_chart_draws_runs_thresholds_markers_and_the_firing_span():
+def test_the_chart_draws_runs_thresholds_markers_and_the_firing_span() -> None:
     drawn = chart_svg(
         window([[0, 0.1], [100, 0.5], [200, "NaN"], [300, 0.95], [400, 0.97]]),
         800,
@@ -229,7 +229,7 @@ def test_the_chart_draws_runs_thresholds_markers_and_the_firing_span():
     assert drawn.startswith("<svg") and drawn.endswith("</svg>")
 
 
-def test_a_chart_of_one_value_or_none_still_has_a_scale():
+def test_a_chart_of_one_value_or_none_still_has_a_scale() -> None:
     flat = chart_svg(window([[0, 5.0], [10, 5.0]]), 100, 50)
     assert "<polyline" in flat
     empty = chart_svg(window([], note="no series temp{} in the retained log"), 100, 50)
@@ -239,14 +239,14 @@ def test_a_chart_of_one_value_or_none_still_has_a_scale():
     assert "no series: 0 samples" in nothing
 
 
-def test_a_chart_of_ten_thousand_points_is_bounded_by_its_width():
+def test_a_chart_of_ten_thousand_points_is_bounded_by_its_width() -> None:
     points = [[t, math.sin(t / 50)] for t in range(10_000)]
     drawn = chart_svg({**window(points), "end": 10_000}, 200, 100)
     [line] = re.findall(r'points="([^"]*)"', drawn)
     assert len(line.split()) <= 4 * 200
 
 
-def test_the_chart_labels_its_time_axis_in_data_time():
+def test_the_chart_labels_its_time_axis_in_data_time() -> None:
     """The axis says its clock on screen (`data`); its times are short on
     screen and whole (ISO) in its tooltip."""
     drawn = tree(chart_svg({**window([[0, 1.0]]), "start": 0, "end": 86_400_000}, 800, 200))
@@ -268,7 +268,7 @@ def _segment(state: str, x: float, width: float, title: str) -> str:
     return f'<svg viewBox="0 0 800 18">{drawn}</svg>{said}'
 
 
-def test_a_segment_carries_its_word_or_its_glyph():
+def test_a_segment_carries_its_word_or_its_glyph() -> None:
     wide = segments(_segment("firing", 0, 200, "LSN 3"))
     glyph = svg.STATE_GLYPHS["firing"]
     room = len(glyph) * svg.GLYPH_WIDTH + 4  # its glyph fits; "firing" does not
@@ -290,7 +290,7 @@ def test_a_segment_carries_its_word_or_its_glyph():
     assert 'width="1"' in _segment("ok", 5, 0, "an instant")  # never invisible
 
 
-def test_every_hatched_state_has_its_pattern():
+def test_every_hatched_state_has_its_pattern() -> None:
     defs = svg.defs()
     for state in svg.HATCHED:
         assert f'id="hatch-{state}"' in defs
@@ -299,7 +299,7 @@ def test_every_hatched_state_has_its_pattern():
 
 @settings(deadline=None)
 @given(st.text(min_size=1))
-def test_any_text_in_a_chart_stays_text(text):
+def test_any_text_in_a_chart_stays_text(text) -> None:
     """Labels, a note and titles of any text: the chart's structure is the same
     as with plain text, and the text comes back whole, decoded."""
     hostile = chart_svg(
@@ -321,7 +321,7 @@ def test_any_text_in_a_chart_stays_text(text):
     assert text in "".join(found.texts)
 
 
-def test_esc_escapes_markup_and_both_quotes():
+def test_esc_escapes_markup_and_both_quotes() -> None:
     assert esc("<script>\"a\" & 'b'</script>") == (
         "&lt;script&gt;&quot;a&quot; &amp; &#x27;b&#x27;&lt;/script&gt;"
     )

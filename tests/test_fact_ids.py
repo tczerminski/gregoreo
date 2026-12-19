@@ -19,6 +19,7 @@ Expected values come from the boards and entries built here.
 import contextlib
 import re
 import urllib.parse
+from pathlib import Path
 
 import pytest
 
@@ -44,7 +45,7 @@ FACT_ID = re.compile(r"f-(\d+)-(\d+)")
 
 
 @pytest.fixture(scope="module")
-def changed(tmp_path_factory):
+def changed(tmp_path_factory: pytest.TempPathFactory):
     """hot fires on host a, then its config changes (a new threshold): the
     change's record holds two facts, the new version applied and the old
     one removed. Every page of the board: status, the check, the alert."""
@@ -79,14 +80,14 @@ def fact_rows(html: str) -> list:
     ]
 
 
-def test_every_id_on_every_page_is_unique(changed):
+def test_every_id_on_every_page_is_unique(changed) -> None:
     for path, html in changed.items():
         ids = [n.attrs["id"] for n in tree(html).walk() if "id" in n.attrs]
         twice = sorted({i for i in ids if ids.count(i) > 1})
         assert not twice, (path, twice)
 
 
-def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed):
+def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed) -> None:
     """On every page, every fact row's id is `f-<lsn>-<index>`, the LSN its
     title says, the indices of one LSN's rows distinct; on the check page
     the change's two facts, at one LSN, are indices 0 and 1. An alert
@@ -114,7 +115,7 @@ def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed):
     assert shared, "no record with two facts on the check page"
 
 
-def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch):
+def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """PAGE_ROWS of 3: two newer facts push two rows out of the status
     page's live list. The delta deletes each by the id it was drawn with,
     `f-<lsn>-<index>` (by LSN alone, a record's second fact would stay),
@@ -137,7 +138,7 @@ def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch):
     assert shown(page) == shown(page_of(view))
 
 
-def test_every_banner_link_reaches_its_fact(board):  # noqa: F811
+def test_every_banner_link_reaches_its_fact(board) -> None:  # noqa: F811
     """A problem banner links to the fact it began with: on the status page
     (`#f-…`) or on its check's page (`/checks/<name>#f-…`); the id is there.
     Not always its record's first fact: see the test below."""
@@ -165,7 +166,7 @@ class HalfBuggy(Check):
         super().apply(entry)
 
 
-def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_path):
+def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_path: Path) -> None:
     """hot and nanny on one series: 0.95 to 0.98 fire hot, then 0.5 resolves
     hot and crashes nanny. That sample's audit write holds hot's lifecycle
     edge and then its transition (both at the sample's LSN), and nanny's
@@ -255,7 +256,9 @@ class Once(Receipts):
         return super().notify(notification)
 
 
-def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_first(tmp_path):
+def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_first(
+    tmp_path: Path,
+) -> None:
     """hot and warm fire on one sample: two notifications in one round. The
     first is delivered, the second fails. The round's audit write holds the
     delivery first and the failing delivery second, at index 1, on the
@@ -271,7 +274,7 @@ def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_fir
         assert _lands(live, href), href
 
 
-def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_path):
+def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_path: Path) -> None:
     """The notifier is down from hot's first firing on, and the operator then
     drops more than PAGE_ROWS series: each drop a timeline fact newer than
     the failing delivery. The status page lists the timeline's newest
@@ -314,7 +317,7 @@ def _dead_fragments(html: str) -> list[str]:
     return sorted(wanted - ids)
 
 
-def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path):
+def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path: Path) -> None:
     """A status page open during an outage (the notifier down since hot
     fired), patched by the stream while more than PAGE_ROWS drops come, each
     read after it lands (a live delta, not a catch-up's reset): after every
@@ -362,7 +365,7 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
         assert shown(page) == shown(page_of(live._explorer.view))
 
 
-def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_path):
+def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_path: Path) -> None:
     """hot fires on a with the notifier down: the delivery fails. More than
     PAGE_ROWS drops follow, then hot fires on b, its decision waiting
     behind that failing delivery, a fact older than its episode, which its
@@ -399,7 +402,9 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
         assert not dangling, dangling
 
 
-def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_listed(tmp_path):
+def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_listed(
+    tmp_path: Path,
+) -> None:
     """The notifier is down from hot's first firing on, then a few drops
     come: the failing delivery is no longer the timeline's newest fact,
     but still among the status page's PAGE_ROWS. Its banner links to its
@@ -427,7 +432,9 @@ def _card_links(live, alert: str) -> list[tuple[str, str]]:
     ]
 
 
-def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(tmp_path):
+def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
+    tmp_path: Path,
+) -> None:
     """An alert page is evidence as of one LSN, and is kept open: a closed
     episode's page opens no stream, an open one only offers a reload. hot
     fires on a with the notifier down (the delivery fails); 5 drops follow,
@@ -477,7 +484,7 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(tm
 URL_REF = re.compile(r"url\(\s*['\"]?#([^)'\"\s]+)")
 
 
-def test_every_reference_within_a_page_reaches_an_element_on_it(board):  # noqa: F811
+def test_every_reference_within_a_page_reaches_an_element_on_it(board) -> None:  # noqa: F811
     """On every page of the board (status, check, alert; each holds its wide
     and its phone layout): every `url(#id)`, in an attribute or a style, and
     every `href="#id"` names an element of that page. A row strip that

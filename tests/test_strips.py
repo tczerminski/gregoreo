@@ -28,7 +28,7 @@ from tests.test_evidence import explored, only_episode
 
 
 @pytest.fixture
-def data(tmp_path) -> Path:
+def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
@@ -56,7 +56,7 @@ def assert_every_state_segment_has_text(svg: str) -> list[dict]:
     return found
 
 
-def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
+def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data) -> None:
     """hot fired under 0.9 (not recorded in the config given), a config moved it
     to 0.8 (recorded), then 0.5 resolved it."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -103,7 +103,7 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
     assert all("LSN" in s["title"] for s in states)
 
 
-def test_the_version_bands_lie_in_the_version_lane(data):
+def test_the_version_bands_lie_in_the_version_lane(data) -> None:
     """The version lane is the strip's top lane: every band, plain or hatched,
     lies there (y 4, 18 high), its word centred on it; the state lane comes
     below, after the change markers' line."""
@@ -140,7 +140,7 @@ def assert_every_titled_element_has_an_lsn_and_a_clock(svg: str) -> list[tuple[s
     return found
 
 
-def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data):
+def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data) -> None:
     notifier = Switch(up=True)
     with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -175,7 +175,7 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data):
     assert any(m.startswith("delivery restored") for m in marks)
 
 
-def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data):
+def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data) -> None:
     """A config, a delivery, a failing delivery: no data time of their own. Each
     is drawn apart (class `wall`, a dashed tick) and its title says it was
     placed in audit order; a decision is timed, not placed."""
@@ -201,7 +201,7 @@ def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data):
     assert all("data clock" in title for title in timed)
 
 
-def test_a_quarantine_lays_frozen_over_the_firing_alert(data):
+def test_a_quarantine_lays_frozen_over_the_firing_alert(data) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
@@ -211,7 +211,7 @@ def test_a_quarantine_lays_frozen_over_the_firing_alert(data):
     assert "quarantined" in states[-1]["title"] and "(derived)" in states[-1]["title"]
 
 
-def test_a_frozen_alert_closed_by_its_removal_ends_removed(data):
+def test_a_frozen_alert_closed_by_its_removal_ends_removed(data) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
@@ -223,7 +223,7 @@ def test_a_frozen_alert_closed_by_its_removal_ends_removed(data):
     assert spans[2].end == spans[3].start  # frozen until the removal closed it
 
 
-def test_a_version_change_keeps_the_alert_firing_in_the_state_lane(data):
+def test_a_version_change_keeps_the_alert_firing_in_the_state_lane(data) -> None:
     """The removal a version change makes is not a closing: no "removed" segment."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -236,7 +236,7 @@ def test_a_version_change_keeps_the_alert_firing_in_the_state_lane(data):
     assert [b.kind for b in bands] == [f"hot@{hot().version}", f"hot@{hot(0.8).version}"]
 
 
-def test_a_check_dropped_by_config_ends_its_last_band_at_the_closing(data):
+def test_a_check_dropped_by_config_ends_its_last_band_at_the_closing(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Receipts(), lambda: WALL):
@@ -286,7 +286,7 @@ def fixture_evidence(*transitions: tuple[str, str, int]) -> dict:
     }
 
 
-def test_pending_and_resolving_draw_hatched_in_their_destinations_colour():
+def test_pending_and_resolving_draw_hatched_in_their_destinations_colour() -> None:
     found = fixture_evidence(
         ("ok", "pending", 100),
         ("pending", "firing", 200),
@@ -307,14 +307,14 @@ def test_pending_and_resolving_draw_hatched_in_their_destinations_colour():
     assert states[1]["text"] == "pending" and states[3]["text"] == "resolving"
 
 
-def test_without_pending_facts_no_pending_segment_is_drawn(data):
+def test_without_pending_facts_no_pending_segment_is_drawn(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     drawn = episode_strip(explained(data), 0, 10_000, 800)
     assert "s-pending" not in drawn and "s-resolving" not in drawn
 
 
-def test_when_says_the_clock_or_that_there_is_none():
+def test_when_says_the_clock_or_that_there_is_none() -> None:
     assert when(None, None) == "no time of its own (no clock)"
     # The moment and its clock, never the epoch's milliseconds.
     said = when(1_765_000_000_000, "wall")
@@ -332,7 +332,7 @@ def answer_of(data: Path, name: str, config=None) -> dict:
     return found
 
 
-def test_a_checks_history_is_ok_firing_ok_by_lsn(data):
+def test_a_checks_history_is_ok_firing_ok_by_lsn(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
         closed = store.append(A, 2_000, 0.5)
@@ -343,7 +343,7 @@ def test_a_checks_history_is_ok_firing_ok_by_lsn(data):
     assert (lo, hi) == (found["periods"][0]["from"], found["lsn"] + 1)
 
 
-def test_a_quarantined_check_is_frozen_to_now_and_a_dead_one_dead(data):
+def test_a_quarantined_check_is_frozen_to_now_and_a_dead_one_dead(data) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
@@ -357,7 +357,7 @@ def test_a_quarantined_check_is_frozen_to_now_and_a_dead_one_dead(data):
     assert [s.kind for s in spans] == ["ok", "firing", "quarantined", "dead"]
 
 
-def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant():
+def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant() -> None:
     """A quarantine whose closing config changed no check of this name (a
     subscribed identity's) ends where its fact is: no fact of the check says
     when it ended, and none is invented."""
@@ -384,7 +384,7 @@ def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant():
     assert [(s.kind, s.start, s.end) for s in spans] == [("quarantined", 10, 11), ("dead", 11, 21)]
 
 
-def test_a_version_change_is_one_live_period_and_a_marker(data):
+def test_a_version_change_is_one_live_period_and_a_marker(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL):
         pass
     moved = Check("hot", TEMP, 0.8, independent_by=["host"])
@@ -395,7 +395,7 @@ def test_a_version_change_is_one_live_period_and_a_marker(data):
     assert [s.kind for s in spans] == ["ok"]
 
 
-def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two():
+def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
     """FROZEN from 200 to 300 laid over FIRING from 100 to 500: FIRING, FROZEN,
     FIRING again, as a quarantine closed by a later config would read."""
     found = fixture_evidence(("ok", "firing", 100), ("firing", "ok", 500))
@@ -439,7 +439,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two():
     assert_every_state_segment_has_text(drawn)
 
 
-def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span():
+def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span() -> None:
     found = {
         "lsn": 30,
         "name": "cpu",
@@ -456,7 +456,7 @@ def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span():
     assert [(s.kind, s.start, s.end) for s in spans] == [("ok", 1, 5), ("firing", 5, 31)]
 
 
-def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail():
+def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
     """FROZEN from 200 to 300 laid over FIRING from 100 to 250 and the OK after
     it: FIRING cut at 200, OK kept from 300 on."""
     found = fixture_evidence(("ok", "firing", 100), ("firing", "ok", 250))
@@ -516,7 +516,7 @@ def _check_with(groups: int) -> dict:
     }
 
 
-def test_two_groups_taking_turns_are_a_lane_each_not_one_series_flapping():
+def test_two_groups_taking_turns_are_a_lane_each_not_one_series_flapping() -> None:
     found = _check_with(2)
     # The whole check fires twice; each group only for its own.
     whole = history_spans(found)[0]
@@ -526,7 +526,7 @@ def test_two_groups_taking_turns_are_a_lane_each_not_one_series_flapping():
     assert "firing: host=h0" in h0[1].title
 
 
-def test_the_dead_whole_history_strip_is_gone():
+def test_the_dead_whole_history_strip_is_gone() -> None:
     """The check page draws its history as row strips (row_strips.py); the
     old one-figure strip of a lane per group had no caller left."""
     from gregoreo.query.application import strips
@@ -538,7 +538,7 @@ def test_the_dead_whole_history_strip_is_gone():
 DAY = 86_400_000
 
 
-def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(data):
+def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(data) -> None:
     """Group b's producer is a day behind: its NaN fails nanny while a's alert
     fires. On a's strip FROZEN starts at or after a's last data-time fact,
     never a day back at b's sample time (where a was not even firing yet);

@@ -61,7 +61,9 @@ class Clock:
         return self.now
 
 
-def _store(m: MemoryMedium, clock=None, retention=None, *, segment_size=64) -> TimeSeriesStore:
+def _store(
+    m: MemoryMedium, clock=None, retention=None, *, segment_size: int = 64
+) -> TimeSeriesStore:
     log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
     try:
         return TimeSeriesStore(log, (), None, clock=clock or (lambda: 0), retention=retention)
@@ -144,7 +146,7 @@ def _agrees(log: TenantLog, m: MemoryMedium) -> None:
 # --- a roll writes the manifest -------------------------------------------------------
 
 
-def test_a_roll_writes_the_closed_segments_into_the_snapshot():
+def test_a_roll_writes_the_closed_segments_into_the_snapshot() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     _, head = _head(m, rolled.active)
@@ -160,7 +162,7 @@ def test_a_roll_writes_the_closed_segments_into_the_snapshot():
     assert _head(m, rolled.first)[1].manifest == ()
 
 
-def test_the_log_s_manifest_is_the_head_s_after_a_restart():
+def test_the_log_s_manifest_is_the_head_s_after_a_restart() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     log = _recovered(m)
@@ -196,7 +198,7 @@ class Spy(MemoryMedium):
         super().delete(name)
 
 
-def test_ttl_deletion_is_a_fact_first():
+def test_ttl_deletion_is_a_fact_first() -> None:
     m, clock = Spy(), Clock(1000)
     with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
         s.append(CPU, 1000, 1.0)
@@ -226,7 +228,7 @@ def test_ttl_deletion_is_a_fact_first():
         _agrees(s._log, m)
 
 
-def test_delete_without_a_fact_is_refused():
+def test_delete_without_a_fact_is_refused() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     log = _recovered(m)
@@ -237,7 +239,7 @@ def test_delete_without_a_fact_is_refused():
     log.close()
 
 
-def test_retention_forced_must_name_the_oldest():
+def test_retention_forced_must_name_the_oldest() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     log = _recovered(m)
@@ -253,7 +255,7 @@ def test_retention_forced_must_name_the_oldest():
     log.close()
 
 
-def test_retention_forced_with_no_closed_segment_is_refused():
+def test_retention_forced_with_no_closed_segment_is_refused() -> None:
     m = MemoryMedium()
     log = _recovered(m)
     before = _files(m)
@@ -263,7 +265,7 @@ def test_retention_forced_with_no_closed_segment_is_refused():
     log.close()
 
 
-def test_segment_compacted_carries_the_col_size():
+def test_segment_compacted_carries_the_col_size() -> None:
     m = MemoryMedium()
     _rolled(m)
     with _store(m) as s:
@@ -277,7 +279,7 @@ def test_segment_compacted_carries_the_col_size():
         _agrees(s._log, m)
 
 
-def test_segment_compacted_of_another_size_is_refused():
+def test_segment_compacted_of_another_size_is_refused() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     log = _recovered(m)
@@ -291,7 +293,7 @@ def test_segment_compacted_of_another_size_is_refused():
     log.close()
 
 
-def test_segment_compacted_of_a_segment_retention_took_is_refused():
+def test_segment_compacted_of_a_segment_retention_took_is_refused() -> None:
     # The fact that deletes it first, then the compaction's commit: the
     # segment is no longer in the manifest, so nothing may compact it.
     m = MemoryMedium()
@@ -318,7 +320,7 @@ def _refused(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
     assert _files(m) == before
 
 
-def test_recovery_refuses_a_missing_segment():
+def test_recovery_refuses_a_missing_segment() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     del m._files[segment_name(rolled.second)]
@@ -350,7 +352,7 @@ def _fact_with_size(m: MemoryMedium, start: int, size: int) -> None:
     raise AssertionError(f"no SegmentCompacted of {start}")
 
 
-def test_recovery_refuses_a_col_of_another_size_than_its_fact():
+def test_recovery_refuses_a_col_of_another_size_than_its_fact() -> None:
     # The `.col` whole and its hash right, but its fact says one byte more:
     # the files check, not the read, refuses it. The fact is in the active
     # segment, so no later snapshot's manifest disagrees first: only the
@@ -373,7 +375,7 @@ def test_recovery_refuses_a_col_of_another_size_than_its_fact():
     )
 
 
-def test_recovery_refuses_a_front_cut():
+def test_recovery_refuses_a_front_cut() -> None:
     # The oldest segment deleted with no fact: every segment left still
     # chains and every snapshot still decodes, so only the manifest knows.
     m = MemoryMedium()
@@ -382,7 +384,7 @@ def test_recovery_refuses_a_front_cut():
     _refused(m, f"segment {rolled.first}: the manifest lists {segment_name(rolled.first)} of")
 
 
-def test_recovery_refuses_a_front_cut_down_to_the_active_segment():
+def test_recovery_refuses_a_front_cut_down_to_the_active_segment() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     for start in (rolled.first, rolled.second, rolled.hot):
@@ -407,7 +409,7 @@ def _ttl_log() -> tuple[MemoryMedium, MemoryMedium, int]:
     return m, twin, first
 
 
-def test_recovery_refuses_an_extra_segment():
+def test_recovery_refuses_an_extra_segment() -> None:
     # The twin's two oldest segments put back: they chain into the log (same
     # id, same records), so only the manifest knows retention deleted them.
     m, twin, first = _ttl_log()
@@ -417,7 +419,7 @@ def test_recovery_refuses_an_extra_segment():
     _refused(m, f"segment {first} is on the medium.*manifest")
 
 
-def test_recovery_refuses_a_snapshot_manifest_that_disagrees():
+def test_recovery_refuses_a_snapshot_manifest_that_disagrees() -> None:
     # The active segment's head, rewritten with one chain hash flipped: it
     # has no successor, so no PREV_HASH tells; only the manifest's check,
     # against the one the log derives from the segment before, does.
@@ -447,7 +449,7 @@ def _append_raw(m: MemoryMedium, start: int, rtype: int, payload: bytes) -> None
     file.close()
 
 
-def test_recovery_refuses_a_retention_fact_that_names_not_the_oldest():
+def test_recovery_refuses_a_retention_fact_that_names_not_the_oldest() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     fact = RetentionForced(rolled.second, rolled.hot, "ttl", 0)
@@ -455,7 +457,7 @@ def test_recovery_refuses_a_retention_fact_that_names_not_the_oldest():
     _refused(m, f"RetentionForced.*{rolled.second}.*oldest")
 
 
-def test_recovery_refuses_a_compaction_fact_of_a_segment_not_in_the_manifest():
+def test_recovery_refuses_a_compaction_fact_of_a_segment_not_in_the_manifest() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     fact = SegmentCompacted(rolled.active, rolled.active + 10, bytes(32), 10)
@@ -463,7 +465,7 @@ def test_recovery_refuses_a_compaction_fact_of_a_segment_not_in_the_manifest():
     _refused(m, f"segment {rolled.active}.*manifest")
 
 
-def test_recovery_completes_a_deletion_whose_file_remained():
+def test_recovery_completes_a_deletion_whose_file_remained() -> None:
     m, clock = MemoryMedium(), Clock(1000)
     with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
         s.append(CPU, 1000, 1.0)
@@ -483,7 +485,7 @@ def test_recovery_completes_a_deletion_whose_file_remained():
 # --- a roll whose snapshot can't be encoded ------------------------------------------
 
 
-def test_a_roll_whose_snapshot_encode_raises_writes_nothing():
+def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     m = MemoryMedium()
     log = TenantLog(m, 32, new_log_id=lambda: LOG)
     # A store whose snapshot the codec refuses: a newest sample of no series.
@@ -535,21 +537,21 @@ class Manifests(RuleBasedStateMachine):
             _agrees(self.store._log, self.m)
 
     @rule(n=st.integers(1, 4))
-    def write(self, n):
+    def write(self, n) -> None:
         self._write(n)
 
     @rule()
-    def compact(self):
+    def compact(self) -> None:
         compact_inline(self.store)
 
     @rule()
-    def expire(self):
+    def expire(self) -> None:
         # Past the TTL: the next rolls delete what is older (with a fact each).
         self.t += TTL + 1
         self._write(2)
 
     @rule()
-    def force(self):
+    def force(self) -> None:
         # A disk limit just below the log's size: the next roll deletes the
         # oldest closed segments within their TTL (a fact each).
         self.store._retention = Retention(ttl_ms=TTL, max_disk_bytes=self.store._log.size() - 1)
@@ -557,13 +559,13 @@ class Manifests(RuleBasedStateMachine):
         self.store._retention = Retention(ttl_ms=TTL)
 
     @rule()
-    def restart(self):
+    def restart(self) -> None:
         self.store.close()
         self.m = self.m.crash()
         self.store = _store(self.m, self.clock, Retention(ttl_ms=TTL))
 
     @invariant()
-    def agrees(self):
+    def agrees(self) -> None:
         _agrees(self.store._log, self.m)
 
     def teardown(self) -> None:

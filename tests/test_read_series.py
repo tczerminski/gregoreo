@@ -41,7 +41,7 @@ CPU = {"__name__": "cpu"}
 LOG = bytes(16)
 
 
-def _store(m: MemoryMedium, *, segment_size=256, clock=None, retention=None, log=TenantLog):
+def _store(m: MemoryMedium, *, segment_size: int = 256, clock=None, retention=None, log=TenantLog):
     tenant = log(m, segment_size, new_log_id=lambda: LOG)
     return TimeSeriesStore(tenant, (), clock=clock or Clock(0), retention=retention)
 
@@ -90,7 +90,7 @@ def _filled(m: MemoryMedium, **kwargs) -> TimeSeriesStore:
 # --- the log's read ---------------------------------------------------------------
 
 
-def test_reads_a_range_from_both_forms_alike():
+def test_reads_a_range_from_both_forms_alike() -> None:
     m = MemoryMedium()
     store = _filled(m)
     ids = [sid for sid, _ in store._registry.select({})]
@@ -104,7 +104,7 @@ def test_reads_a_range_from_both_forms_alike():
     store.close()
 
 
-def test_order_is_segments_oldest_first_then_series_then_log_order():
+def test_order_is_segments_oldest_first_then_series_then_log_order() -> None:
     # Within a segment, the samples of all series are interleaved in the
     # log; a read gives them by series id ascending, each in log order, and
     # segment by segment. The `.col` stores them so (blocks in series order);
@@ -137,7 +137,7 @@ def test_order_is_segments_oldest_first_then_series_then_log_order():
     store.close()
 
 
-def test_start_is_inclusive_and_end_exclusive():
+def test_start_is_inclusive_and_end_exclusive() -> None:
     m = MemoryMedium()
     store = _filled(m)
     _compact_all(store)
@@ -153,7 +153,7 @@ def test_start_is_inclusive_and_end_exclusive():
     store.close()
 
 
-def test_an_empty_range_or_no_series_reads_nothing(monkeypatch):
+def test_an_empty_range_or_no_series_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     m = MemoryMedium()
     store = _filled(m)
     _compact_all(store)
@@ -175,7 +175,7 @@ def test_an_empty_range_or_no_series_reads_nothing(monkeypatch):
     store.close()
 
 
-def test_a_range_outside_every_segment_decodes_no_block(monkeypatch):
+def test_a_range_outside_every_segment_decodes_no_block(monkeypatch: pytest.MonkeyPatch) -> None:
     m = MemoryMedium()
     store = _filled(m)
     assert _compact_all(store) >= 2
@@ -192,7 +192,9 @@ def test_a_range_outside_every_segment_decodes_no_block(monkeypatch):
     store.close()
 
 
-def test_a_segment_whose_samples_are_all_older_than_the_range_is_not_read(monkeypatch):
+def test_a_segment_whose_samples_are_all_older_than_the_range_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # By the newest sample time the log keeps per segment (for retention):
     # a `.col` before the range has not even its index read, a `.seg` is not
     # scanned, and a segment without samples (the active one right after a
@@ -227,7 +229,7 @@ def test_a_segment_whose_samples_are_all_older_than_the_range_is_not_read(monkey
     store.close()
 
 
-def test_a_range_within_one_block_decodes_that_block_only(monkeypatch):
+def test_a_range_within_one_block_decodes_that_block_only(monkeypatch: pytest.MonkeyPatch) -> None:
     # Blocks of at most four samples (the bound lowered for the test, the
     # format is the same), so one busy series spans several blocks of one
     # segment: a range inside one block decodes that block, one across a
@@ -256,7 +258,7 @@ def test_a_range_within_one_block_decodes_that_block_only(monkeypatch):
     store.close()
 
 
-def test_a_col_whose_index_lies_about_a_block_is_corruption():
+def test_a_col_whose_index_lies_about_a_block_is_corruption() -> None:
     # A selective read trusts the index to pick blocks (it can't check the
     # ones it skips without decoding them), but every block it decodes must
     # be the one the index describes: another series, count or time range
@@ -275,7 +277,7 @@ def test_a_col_whose_index_lies_about_a_block_is_corruption():
             list(compacted.select([lying], read, {0, 7}, 0, 100))
 
 
-def test_select_reads_a_record_once_for_the_blocks_it_holds_in_a_row():
+def test_select_reads_a_record_once_for_the_blocks_it_holds_in_a_row() -> None:
     # Three blocks in one COL_BLOCK record, one in the next: two reads from
     # the medium, not four. And an empty range reads nothing, where a block
     # spans its point (select's own guard: it is a function of its own,
@@ -311,7 +313,7 @@ def test_select_reads_a_record_once_for_the_blocks_it_holds_in_a_row():
     "where",
     ["not a record start", "another type", "nothing there"],
 )
-def test_a_block_record_that_is_not_where_the_index_says_is_corruption(where):
+def test_a_block_record_that_is_not_where_the_index_says_is_corruption(where) -> None:
     block = compacted.encode_block([10], [1.0])
     payload = struct.pack("<QI", 0, len(block)) + block
     entry = compacted.BlockEntry(0, 64, 0, len(payload), 1, 10, 10, 1.0, 1.0)
@@ -341,7 +343,7 @@ def _real_col() -> list[tuple[int, int, bytes]]:
     return col
 
 
-def test_the_tail_index_is_the_whole_files_index():
+def test_the_tail_index_is_the_whole_files_index() -> None:
     col = _real_col()
     end = col[-1][0] + HEADER_SIZE + len(col[-1][2])
     assert compacted.read_tail(_col_reader(col), end) == compacted.read_index(col)
@@ -351,7 +353,7 @@ def test_the_tail_index_is_the_whole_files_index():
     "damage",
     ["short", "no end", "end not at the end", "index elsewhere", "index count", "not index"],
 )
-def test_a_damaged_tail_is_corruption(damage):
+def test_a_damaged_tail_is_corruption(damage) -> None:
     col = _real_col()
     end = col[-1][0] + HEADER_SIZE + len(col[-1][2])
     *body, (at, rtype, payload) = col
@@ -382,7 +384,9 @@ def _reindexed(col, entries):
 
 
 @pytest.mark.parametrize("lie", ["duplicate", "reordered", "overlapping"])
-def test_an_index_out_of_order_is_corruption_before_any_block_is_read(lie, monkeypatch):
+def test_an_index_out_of_order_is_corruption_before_any_block_is_read(
+    lie, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Every block a duplicate or reordered entry names is the one it
     # describes, so `select`'s per-block check passes them: a duplicate would
     # return its samples twice, a reordered index samples out of the read
@@ -409,7 +413,7 @@ def test_an_index_out_of_order_is_corruption_before_any_block_is_read(lie, monke
     assert decoded == []
 
 
-def test_a_damaged_col_block_on_the_medium_is_corruption():
+def test_a_damaged_col_block_on_the_medium_is_corruption() -> None:
     # Through the log: a COL_BLOCK record whose bytes the medium returns
     # differently from what the index says (here: its block cut short) is
     # WALCorrupted, never a short answer.
@@ -429,7 +433,7 @@ def test_a_damaged_col_block_on_the_medium_is_corruption():
 # --- the store's read -------------------------------------------------------------
 
 
-def test_the_store_resolves_the_matcher_and_leaves_dropped_series_out():
+def test_the_store_resolves_the_matcher_and_leaves_dropped_series_out() -> None:
     m = MemoryMedium()
     store = _filled(m)
     _compact_all(store)
@@ -449,7 +453,7 @@ def test_the_store_resolves_the_matcher_and_leaves_dropped_series_out():
     store.close()
 
 
-def test_the_store_answers_what_a_restart_answers_past_the_ttl():
+def test_the_store_answers_what_a_restart_answers_past_the_ttl() -> None:
     # Live equals restart (ADR 0029, amendment): an idle tenant's
     # segments past the TTL are not deleted until a roll, but the store
     # reads none of their samples, as a store restarted now replays them and
@@ -529,7 +533,7 @@ _MATCHERS = st.sampled_from([{}, CPU, {"host": "a"}, {"host": "c"}, {"host": "no
     reads=st.lists(st.tuples(_MATCHERS, _RANGES), min_size=1, max_size=4),
 )
 @settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl, reads):
+def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl, reads) -> None:
     _differential(script, ttl, reads)
 
 
@@ -540,7 +544,7 @@ def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl, reads
     block=st.integers(2, 4),
 )
 @settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_read_series_is_the_same_with_many_blocks_per_series(script, ttl, reads, block):
+def test_read_series_is_the_same_with_many_blocks_per_series(script, ttl, reads, block) -> None:
     # The same differential with blocks of two to four samples (the bound
     # lowered, the format the same): a series holds several blocks in one
     # `.col`, next to other series' blocks, so the exact order of the `.col`

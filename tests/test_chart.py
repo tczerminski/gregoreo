@@ -43,17 +43,17 @@ WALL = 1_765_000_000_000
 # --- the window, from the evidence alone ------------------------------------------
 
 
-def _row(lsn, at, clock="data", kind="transition", inputs=()):
+def _row(lsn, at, clock: str = "data", kind: str = "transition", inputs=()):
     return {"kind": kind, "lsn": lsn, "at": at, "clock": clock, "inputs": list(inputs)}
 
 
 def _evidence(
     *,
-    opened_at=10_000,
+    opened_at: int = 10_000,
     closed=None,
     facts=None,
     definition=None,
-    recorded=True,
+    recorded: bool = True,
     group=None,
 ):
     """An evidence answer cut to what the window and the series read: opened,
@@ -78,7 +78,7 @@ def _threshold(debounce):
     return Check("hot", CPU, 0.9, debounce=debounce).definition()
 
 
-def test_a_duration_debounce_opens_the_window_that_long_before_the_opening():
+def test_a_duration_debounce_opens_the_window_that_long_before_the_opening() -> None:
     found = _evidence(
         definition=_threshold(Duration(30_000)), closed={"at": 20_000, "clock": "data", "lsn": 9}
     )
@@ -94,25 +94,25 @@ def test_a_duration_debounce_opens_the_window_that_long_before_the_opening():
         None,  # not recorded: the evidence has the identity, with no definition
     ],
 )
-def test_without_a_recorded_span_the_window_opens_five_minutes_before(definition):
+def test_without_a_recorded_span_the_window_opens_five_minutes_before(definition) -> None:
     found = _evidence(definition=definition, closed={"at": 20_000, "clock": "data", "lsn": 9})
     assert DEFAULT_SPAN_MS == 5 * 60 * 1000
     assert chart_window(found, newest_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
 
 
-def test_an_identity_missing_from_the_definitions_opens_five_minutes_before():
+def test_an_identity_missing_from_the_definitions_opens_five_minutes_before() -> None:
     found = _evidence(recorded=False, closed={"at": 20_000, "clock": "data", "lsn": 9})
     assert chart_window(found, newest_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
 
 
-def test_an_open_alert_ends_at_the_newest_sample_the_log_holds():
+def test_an_open_alert_ends_at_the_newest_sample_the_log_holds() -> None:
     # The shard's data-time "now": never the wall clock (a backfill a year
     # old would draw every sample in the chart's first pixel).
     found = _evidence()
     assert chart_window(found, newest_ms=50_000_000) == (10_000 - DEFAULT_SPAN_MS, 50_000_001)
 
 
-def test_an_open_alert_ends_no_earlier_than_five_minutes_after_its_newest_data_time():
+def test_an_open_alert_ends_no_earlier_than_five_minutes_after_its_newest_data_time() -> None:
     facts = [_row(5, 10_000), _row(7, 40_000, inputs=[{"timestamp": 41_000}])]
     found = _evidence(facts=facts)
     expected = (10_000 - DEFAULT_SPAN_MS, 41_000 + DEFAULT_SPAN_MS)
@@ -120,7 +120,7 @@ def test_an_open_alert_ends_no_earlier_than_five_minutes_after_its_newest_data_t
     assert chart_window(found, newest_ms=None) == expected  # a log with no sample yet
 
 
-def test_an_open_alert_on_a_backfilled_shard_never_ends_at_the_wall_clock():
+def test_an_open_alert_on_a_backfilled_shard_never_ends_at_the_wall_clock() -> None:
     """Data a year older than the writer's clock: the window is the data's."""
     year = 365 * 86_400_000
     found = _evidence(opened_at=WALL - year)
@@ -129,7 +129,7 @@ def test_an_open_alert_on_a_backfilled_shard_never_ends_at_the_wall_clock():
     assert end == WALL - year + 600_000 + 1
 
 
-def test_a_drop_closing_in_wall_time_ends_after_the_newest_data_time():
+def test_a_drop_closing_in_wall_time_ends_after_the_newest_data_time() -> None:
     # A drop's closing is stamped with the drop's wall time: a wall time is
     # never an end on a data-time axis, whichever way it lies.
     closed = {"at": 1_000, "clock": "wall", "lsn": 9}
@@ -140,7 +140,7 @@ def test_a_drop_closing_in_wall_time_ends_after_the_newest_data_time():
     assert chart_window(found, newest_ms=0)[1] == 10_000 + DEFAULT_SPAN_MS
 
 
-def test_a_removal_closing_ends_after_the_newest_data_time_not_its_configs_wall_time():
+def test_a_removal_closing_ends_after_the_newest_data_time_not_its_configs_wall_time() -> None:
     # A removal carries no time; its config, at the same LSN, has a wall time,
     # which places nothing on a data-time axis.
     closed = {"at": None, "clock": None, "lsn": 9}
@@ -153,14 +153,14 @@ def test_a_removal_closing_ends_after_the_newest_data_time_not_its_configs_wall_
     assert chart_window(found, newest_ms=0)[1] == 12_000 + DEFAULT_SPAN_MS
 
 
-def test_a_wall_clock_row_never_moves_the_start():
+def test_a_wall_clock_row_never_moves_the_start() -> None:
     # Only the opening (data time) and the debounce place the start.
     facts = [_row(5, 10_000), _row(6, -5_000_000, clock="wall", kind="delivered")]
     found = _evidence(facts=facts)
     assert chart_window(found, newest_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
 
 
-def test_an_input_older_than_the_lead_takes_the_start_back_to_it():
+def test_an_input_older_than_the_lead_takes_the_start_back_to_it() -> None:
     # A slow scrape with Samples(n): the deciding samples reach further back
     # than 5 minutes. The start goes back to the earliest input, less the
     # same lead.
@@ -172,7 +172,7 @@ def test_an_input_older_than_the_lead_takes_the_start_back_to_it():
     assert chart_window(found, newest_ms=0)[0] == early - 1_000
 
 
-def test_only_an_input_older_than_the_opening_moves_the_start():
+def test_only_an_input_older_than_the_opening_moves_the_start() -> None:
     # Inputs at or after the opening (a closing's) leave the start where the
     # lead puts it; one just before the opening moves it by that much.
     later = [_row(5, 10_000), _row(7, 20_000, inputs=[{"labels": A, "timestamp": 20_000}])]
@@ -184,17 +184,17 @@ def test_only_an_input_older_than_the_opening_moves_the_start():
 # --- the series, named by the facts ------------------------------------------------
 
 
-def test_the_series_is_the_opening_input_at_the_opening_lsn():
+def test_the_series_is_the_opening_input_at_the_opening_lsn() -> None:
     facts = [_row(5, 10_000, inputs=[{"labels": A, "timestamp": 10_000}])]
     assert chart_series(_evidence(facts=facts)) == (Selector(Labels.of(A)), 5)
 
 
-def test_a_config_opened_episode_is_named_by_the_first_decision_with_inputs():
+def test_a_config_opened_episode_is_named_by_the_first_decision_with_inputs() -> None:
     facts = [_row(5, 10_000), _row(8, 12_000, inputs=[{"labels": B, "timestamp": 12_000}])]
     assert chart_series(_evidence(facts=facts)) == (Selector(Labels.of(B)), 8)
 
 
-def test_a_drop_closing_names_its_series_at_the_closing_lsn():
+def test_a_drop_closing_names_its_series_at_the_closing_lsn() -> None:
     # Transitions are per group: a series that joined an alert already firing
     # wrote none, so the series a drop closes it with may be defined after the
     # opening. At the closing's LSN it was alive until that very drop.
@@ -204,7 +204,7 @@ def test_a_drop_closing_names_its_series_at_the_closing_lsn():
     assert chart_series(found) == (Selector(Labels.of(B)), 9)
 
 
-def test_without_inputs_the_matcher_selects_within_the_group():
+def test_without_inputs_the_matcher_selects_within_the_group() -> None:
     # As a check selects: the matcher a subset of the labels, the group's
     # labels equal (a missing one is "", Check.group).
     found = _evidence(
@@ -215,15 +215,15 @@ def test_without_inputs_the_matcher_selects_within_the_group():
 
 
 @pytest.mark.parametrize("definition", [None, {"type": "threshold"}])
-def test_without_inputs_or_a_matcher_no_series_is_named(definition):
+def test_without_inputs_or_a_matcher_no_series_is_named(definition) -> None:
     assert chart_series(_evidence(definition=definition, group={"host": "a"})) is None
 
 
-def test_an_unrecorded_identity_names_no_series_without_inputs():
+def test_an_unrecorded_identity_names_no_series_without_inputs() -> None:
     assert chart_series(_evidence(recorded=False)) is None
 
 
-def test_a_non_transition_row_with_inputs_does_not_name_the_series():
+def test_a_non_transition_row_with_inputs_does_not_name_the_series() -> None:
     # Only a decision's inputs are the samples that decided.
     facts = [_row(5, 10_000), _row(6, 10_000, kind="ha_leader", inputs=[{"labels": B}])]
     assert chart_series(_evidence(facts=facts)) is None
@@ -232,7 +232,7 @@ def test_a_non_transition_row_with_inputs_does_not_name_the_series():
 # --- labels to series, as of an LSN --------------------------------------------------
 
 
-def test_a_selector_selects_as_a_check_does():
+def test_a_selector_selects_as_a_check_does() -> None:
     exact = Selector(Labels.of(A))
     assert exact.selects(Labels.of(A)) and not exact.selects(Labels.of({**A, "job": "x"}))
     grouped = Selector(Labels.of(CPU), Labels.of({"host": "a", "rack": ""}))
@@ -243,7 +243,7 @@ def test_a_selector_selects_as_a_check_does():
     assert not grouped.selects(Labels.of({"__name__": "mem", "host": "a"}))  # not the matcher
 
 
-def test_labels_resolve_to_the_series_alive_at_the_lsn():
+def test_labels_resolve_to_the_series_alive_at_the_lsn() -> None:
     a, b = Labels.of(A), Labels.of(B)
     exact = Selector(a)
     # A defined at 10 (ID 1), dropped at 40, written again at 50 (ID 3).
@@ -259,7 +259,7 @@ def test_labels_resolve_to_the_series_alive_at_the_lsn():
     assert series_selected(list(reversed(defined)), drops, exact, 49) == [(1, a)]
 
 
-def test_a_dropped_series_named_exactly_is_still_its_last_life():
+def test_a_dropped_series_named_exactly_is_still_its_last_life() -> None:
     # Between its drop and nothing written again, the exact labels still name
     # the series whose samples the segments hold: it exists, so no "no series".
     a = Labels.of(A)
@@ -267,7 +267,7 @@ def test_a_dropped_series_named_exactly_is_still_its_last_life():
     assert series_selected([(10, 1, a)], [(40, (1,))], Selector(a), None) == [(1, a)]
 
 
-def test_a_group_selects_every_live_series_of_it_and_no_dropped_one():
+def test_a_group_selects_every_live_series_of_it_and_no_dropped_one() -> None:
     one = Labels.of({**A, "instance": "x:1"})
     two = Labels.of({**A, "instance": "x:2"})
     other = Labels.of({**B, "instance": "x:1"})
@@ -313,11 +313,11 @@ def _found(points=((1, 1.0),), *, lost=None, gone=None, matches=(A,)):
     return SeriesPass(tuple(Labels.of(m) for m in matches), tuple(points), lost, gone or {})
 
 
-def _window(log, start=0, end=100, as_of=None, series=None):
+def _window(log, start: int = 0, end: int = 100, as_of=None, series=None):
     return series_window(log, series or Labels.of(A), start, end, as_of_lsn=as_of)
 
 
-def test_a_pass_nothing_moved_under_is_the_answer():
+def test_a_pass_nothing_moved_under_is_the_answer() -> None:
     log = Scripted([_found(((1, 1.5), (2, -3.0)))])
     answer = _window(log, as_of=42)
     assert answer == {
@@ -332,12 +332,12 @@ def test_a_pass_nothing_moved_under_is_the_answer():
     assert log.asked == (Selector(Labels.of(A)), 42, 0, 100)
 
 
-def test_nan_and_the_infinities_are_strings():
+def test_nan_and_the_infinities_are_strings() -> None:
     log = Scripted([_found(((1, math.nan), (2, math.inf), (3, -math.inf)))])
     assert _window(log)["points"] == [[1, "NaN"], [2, "+Inf"], [3, "-Inf"]]
 
 
-def test_an_unknown_series_has_no_points_and_says_so():
+def test_an_unknown_series_has_no_points_and_says_so() -> None:
     answer = _window(Scripted([_found((), matches=())]), as_of=42)
     assert answer["points"] == [] and answer["beyond_retention"] is False
     assert answer["series"] == A
@@ -351,13 +351,13 @@ def test_an_unknown_series_has_no_points_and_says_so():
 GROUPED = Selector(Labels.of(CPU), Labels.of({"host": "a"}))
 
 
-def test_a_group_with_one_series_charts_it():
+def test_a_group_with_one_series_charts_it() -> None:
     full = {**A, "job": "node"}
     answer = _window(Scripted([_found(matches=(full,))]), series=GROUPED)
     assert answer["series"] == full and answer["note"] is None and answer["points"]
 
 
-def test_a_group_with_no_series_says_so():
+def test_a_group_with_no_series_says_so() -> None:
     answer = _window(Scripted([_found((), matches=())]), series=GROUPED, as_of=42)
     assert answer["series"] is None and answer["points"] == []
     assert answer["note"] == (
@@ -366,7 +366,7 @@ def test_a_group_with_no_series_says_so():
     )
 
 
-def test_a_group_with_several_series_names_none_of_them():
+def test_a_group_with_several_series_names_none_of_them() -> None:
     many = ({**A, "instance": "x:1"}, {**A, "instance": "x:2"})
     answer = _window(Scripted([_found((), matches=many)]), series=GROUPED)
     assert answer["series"] is None and answer["points"] == []
@@ -376,7 +376,7 @@ def test_a_group_with_several_series_names_none_of_them():
     )
 
 
-def test_a_refusal_of_a_group_names_no_series():
+def test_a_refusal_of_a_group_names_no_series() -> None:
     log = Scripted([LogRefused("bad")] * 2, [None, None])
     assert _window(log, series=GROUPED)["series"] is None
 
@@ -390,12 +390,14 @@ def test_a_refusal_of_a_group_names_no_series():
         (50, 51, False),  # after the newest one deleted: all of it is retained
     ],
 )
-def test_beyond_retention_is_a_window_starting_where_samples_were_deleted(lost, start, beyond):
+def test_beyond_retention_is_a_window_starting_where_samples_were_deleted(
+    lost, start, beyond
+) -> None:
     answer = _window(Scripted([_found(lost=lost)]), start=start, end=start + 10)
     assert answer["beyond_retention"] is beyond
 
 
-def test_a_file_gone_when_the_pass_opened_it_is_read_again():
+def test_a_file_gone_when_the_pass_opened_it_is_read_again() -> None:
     # The first failure has no layout from before it to compare with: the
     # log as it is now becomes that, and the pass is read again.
     log = Scripted([LogMoved("wal/0.seg"), _found()], [L2])
@@ -404,7 +406,7 @@ def test_a_file_gone_when_the_pass_opened_it_is_read_again():
     assert (log.read_calls, log.layout_calls) == (2, 1)
 
 
-def test_a_refusal_on_a_log_standing_still_is_a_note_not_an_exception():
+def test_a_refusal_on_a_log_standing_still_is_a_note_not_an_exception() -> None:
     log = Scripted([LogRefused("segment 0: WAL corrupted at LSN 9")] * 2, [None, None])
     answer = _window(log)
     assert answer["points"] == [] and answer["beyond_retention"] is False
@@ -412,18 +414,18 @@ def test_a_refusal_on_a_log_standing_still_is_a_note_not_an_exception():
     assert (log.read_calls, log.layout_calls) == (2, 2)
 
 
-def test_a_refusal_the_layout_accepts_unchanged_is_damage_too():
+def test_a_refusal_the_layout_accepts_unchanged_is_damage_too() -> None:
     log = Scripted([LogRefused("bad")] * 2, [L1, L1])
     assert _window(log)["note"] == "the log refused the read: bad"
 
 
-def test_a_refusal_while_the_log_moves_is_read_again():
+def test_a_refusal_while_the_log_moves_is_read_again() -> None:
     log = Scripted([LogRefused("bad"), LogRefused("bad"), _found()], [L1, L2])
     assert _window(log)["note"] is None
     assert (log.read_calls, log.layout_calls) == (3, 2)
 
 
-def test_a_missing_file_the_unchanged_layout_accepts_is_read_again():
+def test_a_missing_file_the_unchanged_layout_accepts_is_read_again() -> None:
     # A file listed then missing, while the log as it is now is whole: a
     # writer deleting by its own rules (an aborted `.col`, a stale catalog
     # generation), as verify's rule has it.
@@ -431,12 +433,12 @@ def test_a_missing_file_the_unchanged_layout_accepts_is_read_again():
     assert _window(log)["note"] is None
 
 
-def test_a_layout_caught_mid_deletion_is_read_again():
+def test_a_layout_caught_mid_deletion_is_read_again() -> None:
     log = Scripted([LogRefused("bad"), LogRefused("bad"), _found()], [L1, LogMoved("y")])
     assert _window(log)["note"] is None
 
 
-def test_after_three_passes_the_log_moved_under_the_answer_is_a_note():
+def test_after_three_passes_the_log_moved_under_the_answer_is_a_note() -> None:
     log = Scripted([LogMoved("a"), LogMoved("b"), LogMoved("c")], [L1, L2, L1])
     answer = _window(log)
     assert RETRIES == 3 and log.read_calls == RETRIES
@@ -446,7 +448,7 @@ def test_after_three_passes_the_log_moved_under_the_answer_is_a_note():
     )
 
 
-def test_a_segment_retention_deleted_under_the_pass_is_accepted():
+def test_a_segment_retention_deleted_under_the_pass_is_accepted() -> None:
     # Read, then gone, and the log as it is now has every retained segment
     # above it: a RetentionForced deleted it.
     log = Scripted([_found(gone={0: False})], [L2])
@@ -455,35 +457,35 @@ def test_a_segment_retention_deleted_under_the_pass_is_accepted():
     assert (log.read_calls, log.layout_calls) == (1, 1)
 
 
-def test_a_seg_retired_by_its_compaction_under_the_pass_is_accepted():
+def test_a_seg_retired_by_its_compaction_under_the_pass_is_accepted() -> None:
     log = Scripted([_found(gone={100: False})], [Layout(((0, False), (100, True)), 200)])
     assert _window(log)["note"] is None
 
 
-def test_a_col_read_and_then_gone_is_not_explained_by_its_compaction():
+def test_a_col_read_and_then_gone_is_not_explained_by_its_compaction() -> None:
     log = Scripted([_found(gone={100: True})], [Layout(((0, False), (100, True)), 200)])
     answer = _window(log)
     assert answer["points"] == []
     assert answer["note"] == "segment 100: read, then gone, and no fact says it went"
 
 
-def test_a_segment_gone_with_no_fact_is_a_note():
+def test_a_segment_gone_with_no_fact_is_a_note() -> None:
     log = Scripted([_found(gone={200: False, 100: False})], [L1])
     assert _window(log)["note"] == "segment 100: read, then gone, and no fact says it went"
 
 
-def test_a_segment_gone_and_a_layout_that_refuses_is_a_note():
+def test_a_segment_gone_and_a_layout_that_refuses_is_a_note() -> None:
     log = Scripted([_found(gone={0: False})], [None])
     assert _window(log)["note"] == "segment 0: read, then gone, and no fact says it went"
 
 
-def test_a_segment_gone_while_the_layout_moves_is_read_again():
+def test_a_segment_gone_while_the_layout_moves_is_read_again() -> None:
     log = Scripted([_found(gone={0: False}), _found(((2, 2.0),))], [LogMoved("z")])
     answer = _window(log)
     assert answer["points"] == [[2, 2.0]] and answer["note"] is None
 
 
-def test_segments_gone_under_every_pass_end_in_a_note():
+def test_segments_gone_under_every_pass_end_in_a_note() -> None:
     log = Scripted([_found(gone={0: False})] * 3, [LogMoved("z")] * 3)
     answer = _window(log)
     assert answer["note"] == (
@@ -492,7 +494,7 @@ def test_segments_gone_under_every_pass_end_in_a_note():
     )
 
 
-def test_went_is_below_every_retained_segment_or_a_seg_compacted_since():
+def test_went_is_below_every_retained_segment_or_a_seg_compacted_since() -> None:
     layout = Layout(((100, False), (200, True)), 300)
     assert went({0: False, 50: True}, layout)  # below the oldest: retention
     assert went({200: False}, layout)  # its `.seg` read, compacted since

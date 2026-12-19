@@ -10,6 +10,7 @@ cluster exactly as the live store did.
 import dataclasses
 import functools
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -78,7 +79,7 @@ def _logged(store: TimeSeriesStore, kind: type) -> list:
 # --- the write path ----------------------------------------------------------------
 
 
-def test_ha_pair_gives_one_series_and_one_stream():
+def test_ha_pair_gives_one_series_and_one_stream() -> None:
     # ADR 0034's example: replicas 3 s apart, a scrape every 15 s. Without HA
     # a check counting 3 samples would fire on a@0, b@3, a@15, from two
     # sources; with it, it fires on the leader's third scrape, at 30 s.
@@ -100,7 +101,7 @@ def test_ha_pair_gives_one_series_and_one_stream():
         assert _logged(s, HALeaderChanged) == [HALeaderChanged("prod-eu", None, "a", 0)]
 
 
-def test_change_and_its_samples_share_one_record():
+def test_change_and_its_samples_share_one_record() -> None:
     # Durable together or not at all: a change without its sample would
     # elect a replica nothing was accepted from, a sample without its
     # change would be a non-leader's in the log.
@@ -120,7 +121,7 @@ def test_change_and_its_samples_share_one_record():
     assert [r.lsn for r in entries[2:]] == list(lsns)
 
 
-def test_rejected_sample_elects_no_leader():
+def test_rejected_sample_elects_no_leader() -> None:
     # eu's series has a sample from while HA was off; replica a's first
     # sample is older, so the registry refuses it: no leader, no event.
     m = MemoryMedium()
@@ -133,7 +134,7 @@ def test_rejected_sample_elects_no_leader():
         assert _logged(s, HALeaderChanged) == []
 
 
-def test_a_refused_sample_takes_over_nothing():
+def test_a_refused_sample_takes_over_nothing() -> None:
     # A takeover whose sample the registry refuses is undone: the leader
     # stays. Series y got a sample at 30 while HA was off, which moved no
     # last_seen; b's at 20 is past a's 10 + 1, but out of order on y.
@@ -152,7 +153,7 @@ def test_a_refused_sample_takes_over_nothing():
         assert _logged(s, HALeaderChanged) == [HALeaderChanged("eu", None, "a", 10)]
 
 
-def test_a_sample_with_one_of_the_two_labels_is_rejected():
+def test_a_sample_with_one_of_the_two_labels_is_rejected() -> None:
     with _open(MemoryMedium()) as s:
         result = s.append_batch(
             [
@@ -175,7 +176,7 @@ def test_a_sample_with_one_of_the_two_labels_is_rejected():
     ]
 
 
-def test_a_non_leader_s_sample_is_answered_as_accepted():
+def test_a_non_leader_s_sample_is_answered_as_accepted() -> None:
     with _open(MemoryMedium()) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         result = s.append_batch([(_pair("eu", "b"), 2, 1.0)])
@@ -183,7 +184,7 @@ def test_a_non_leader_s_sample_is_answered_as_accepted():
     assert answer(result, []) == (204, b"")
 
 
-def test_a_duplicate_elects_no_leader():
+def test_a_duplicate_elects_no_leader() -> None:
     # Replay never sees a duplicate, so live must not count one (docs/adr/0034).
     # A cluster's series written while HA was off has no leader; the same
     # sample sent again by a replica, now with HA on, is a duplicate.
@@ -197,7 +198,7 @@ def test_a_duplicate_elects_no_leader():
         assert _logged(s, HALeaderChanged) == []
 
 
-def test_resending_a_batch_that_elected_changes_nothing():
+def test_resending_a_batch_that_elected_changes_nothing() -> None:
     m = MemoryMedium()
     batch = [(_pair("eu", "a"), 1, 1.0), (_pair("eu", "b"), 2, 1.0), (_pair("us", "x"), 3, 1.0)]
     with _open(m) as s:
@@ -212,7 +213,7 @@ def test_resending_a_batch_that_elected_changes_nothing():
         assert s._ha.table() == table
 
 
-def test_a_takeover_by_a_duplicate_is_undone():
+def test_a_takeover_by_a_duplicate_is_undone() -> None:
     # The duplicate that would take over: eu's series y gets a sample while
     # HA is off, so it moves no last_seen; b sends that same sample, past
     # the timeout, once HA is on again.
@@ -232,7 +233,7 @@ def test_a_takeover_by_a_duplicate_is_undone():
         assert s._ha.table() == {"eu": ("a", 10)}
 
 
-def test_failover_in_one_cluster_leaves_the_other_alone():
+def test_failover_in_one_cluster_leaves_the_other_alone() -> None:
     with _open(MemoryMedium(), ha=HAConfig(failover_timeout_ms=10)) as s:
         s.append_batch([(_pair("eu", "a"), 1, 1.0), (_pair("us", "x"), 1, 1.0)])
         # eu's a goes silent; us's x keeps sending.
@@ -246,7 +247,7 @@ def test_failover_in_one_cluster_leaves_the_other_alone():
         ]
 
 
-def test_ha_off_lets_both_labels_through():
+def test_ha_off_lets_both_labels_through() -> None:
     with _open(MemoryMedium(), ha=None) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         s.append(_pair("eu", "b"), 1, 1.0)
@@ -258,7 +259,7 @@ def test_ha_off_lets_both_labels_through():
 # --- the HA configuration, a fact in the log -----------------------------------------
 
 
-def test_ha_config_change_is_recorded_and_replay_uses_the_old_one():
+def test_ha_config_change_is_recorded_and_replay_uses_the_old_one() -> None:
     m = MemoryMedium()
     with _open(m) as s:
         s.append(_pair("eu", "a"), 1_000, 1.0)
@@ -280,13 +281,13 @@ def test_ha_config_change_is_recorded_and_replay_uses_the_old_one():
         assert s._ha.table() == {"eu": ("a", 5_000)}  # kept while off (ADR 0034)
 
 
-def test_ha_config_applied_carries_the_clock():
+def test_ha_config_applied_carries_the_clock() -> None:
     with _open(MemoryMedium(), clock=lambda: 1_234) as s:
         [applied] = _logged(s, HAConfigApplied)
     assert applied == HAConfigApplied(HA, 1_234)
 
 
-def test_a_snapshot_holds_the_leaders_and_the_config():
+def test_a_snapshot_holds_the_leaders_and_the_config() -> None:
     # Both fields default to "HA off, no leaders": a snapshot the store left
     # them out of would say so silently. Restarting from the newest snapshot
     # alone (the older segments gone) must lead as before.
@@ -347,7 +348,7 @@ def _failover(m: MemoryMedium, tables: list, written: list) -> None:
             written.append(written[-1] + sum(lsn is not None for lsn in result.lsns))
 
 
-def test_recovery_gives_the_same_leaders_from_any_crash_point():
+def test_recovery_gives_the_same_leaders_from_any_crash_point() -> None:
     tables: list = []
     written: list = []
     _failover(MemoryMedium(), tables, written)
@@ -385,7 +386,7 @@ def _ha_entries(store: TimeSeriesStore) -> list[tuple]:
     ]
 
 
-def test_an_election_and_a_takeover_are_audited_with_their_sample():
+def test_an_election_and_a_takeover_are_audited_with_their_sample() -> None:
     with _open(MemoryMedium(), ha=_FAST) as s:
         for batch in _FAILOVER:
             s.append_batch([(_pair(c, r, host="web"), t, float(t)) for c, r, t in batch])
@@ -420,7 +421,7 @@ def test_an_election_and_a_takeover_are_audited_with_their_sample():
     ]
 
 
-def test_a_nan_sample_that_elects_is_audited_with_its_bits():
+def test_a_nan_sample_that_elects_is_audited_with_its_bits() -> None:
     # The staleness marker: a NaN with a payload, which a transition never
     # takes as its cause, but which can elect a leader.
     [stale] = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))
@@ -432,7 +433,7 @@ def test_a_nan_sample_that_elects_is_audited_with_its_bits():
     assert bits == struct.pack("<Q", 0x7FF0000000000002)
 
 
-def test_the_audit_caught_up_after_any_crash_equals_the_live_one():
+def test_the_audit_caught_up_after_any_crash_equals_the_live_one() -> None:
     # ADR 0031: a crash between the WAL write and the audit write makes no
     # difference. _FAILOVER has a change whose sample defines its series
     # (each cluster's first: SeriesDefined between the change and the
@@ -467,7 +468,7 @@ def _two_changes(m: MemoryMedium) -> None:
             s.append_batch([(_pair(c, r, host="web"), t, float(t)) for c, r, t in batch])
 
 
-def test_two_changes_in_one_record_are_caught_up_as_live():
+def test_two_changes_in_one_record_are_caught_up_as_live() -> None:
     # Each record holds two changes, each with the sample at its own index;
     # a crash between the WAL write and the audit write must be caught up
     # to the same entries (ADR 0031) at every point, segment cuts included.
@@ -503,11 +504,11 @@ def _with_change(change: HALeaderChanged) -> MemoryMedium:
         HALeaderChanged("us", "a", "b", 2),  # us has no leader at all
     ],
 )
-def test_previous_is_not_the_leader(change):
+def test_previous_is_not_the_leader(change) -> None:
     snap._refuses(_with_change(change), "replaces .*, but the leader is", opener=_open)
 
 
-def test_change_to_the_same_leader():
+def test_change_to_the_same_leader() -> None:
     # previous=None while a leads eu, to a again: no change at all.
     snap._refuses(
         _with_change(HALeaderChanged("eu", None, "a", 2)),
@@ -538,7 +539,7 @@ def _audited_to(m: MemoryMedium) -> int:
         log.close()
 
 
-def test_a_change_without_its_sample_in_the_log_refuses_to_open():
+def test_a_change_without_its_sample_in_the_log_refuses_to_open() -> None:
     # The store writes a change in the record of the sample that caused it,
     # so one without it is damage. _with_change's last write reached the log
     # but not the audit: the catch-up would meet the change and find no
@@ -579,7 +580,7 @@ def _change_then(change: HALeaderChanged, after) -> MemoryMedium:
     ],
     ids=["sample-in-next-record", "definition-alone", "another-change-between"],
 )
-def test_a_change_not_followed_by_its_sample_in_its_record_is_refused(after):
+def test_a_change_not_followed_by_its_sample_in_its_record_is_refused(after) -> None:
     change = HALeaderChanged("eu", "a", "b", 2)
     m = _change_then(change, after)
     snap._refuses(
@@ -611,20 +612,20 @@ def _damage_newest_snapshot(m: MemoryMedium, **change) -> None:
             entries[i] = (lsn, rtype, new)
 
 
-def test_snapshot_leaders_disagree_with_replay():
+def test_snapshot_leaders_disagree_with_replay() -> None:
     m = _rolled()
     _damage_newest_snapshot(m, ha_leaders={"eu": ("b", 3)})
     snap._refuses(m, "leaders .* disagree", opener=_open, segment_size=32)
 
 
-def test_snapshot_ha_config_disagrees_with_replay():
+def test_snapshot_ha_config_disagrees_with_replay() -> None:
     m = _rolled()
     _damage_newest_snapshot(m, ha_config=HAConfig(failover_timeout_ms=31_000))
     snap._refuses(m, "HA config .* disagrees", opener=_open, segment_size=32)
 
 
 @pytest.mark.parametrize("full_read", [True, False])
-def test_the_first_snapshot_is_the_first_replayed_segment_s(full_read):
+def test_the_first_snapshot_is_the_first_replayed_segment_s(full_read) -> None:
     # The oldest retained segment's with the full read; the newest closed
     # one's (the hot tail's first) in a local start.
     m = _rolled()
@@ -639,7 +640,7 @@ def test_the_first_snapshot_is_the_first_replayed_segment_s(full_read):
 # --- other logs and the composition roots ----------------------------------------
 
 
-def test_a_store_on_disk_restores_its_leaders_after_a_restart(tmp_path):
+def test_a_store_on_disk_restores_its_leaders_after_a_restart(tmp_path: Path) -> None:
     path = tmp_path / "data"
     with open_disk_store(path, ha=_FAST) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
@@ -650,13 +651,13 @@ def test_a_store_on_disk_restores_its_leaders_after_a_restart(tmp_path):
         assert s._ha.config == _FAST
 
 
-def test_the_memory_root_passes_ha_on():
+def test_the_memory_root_passes_ha_on() -> None:
     with open_memory_store(MemoryMedium(), ha=_FAST) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         assert s._ha.table() == {"eu": ("a", 1)}
 
 
-def test_the_bench_log_takes_an_ha_config():
+def test_the_bench_log_takes_an_ha_config() -> None:
     log = MemoryEventLog()
     assert log.first_snapshot() is None
     with TimeSeriesStore(log, ha=_FAST) as s:
@@ -666,7 +667,9 @@ def test_the_bench_log_takes_an_ha_config():
 
 
 @pytest.mark.parametrize("full_read", [True, False])
-def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_seeding(full_read):
+def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_seeding(
+    full_read,
+) -> None:
     # The leaders are seeded from it, so it is read before any event: the
     # oldest with the full read, the newest closed one in a local start.
     m = _rolled()
@@ -678,7 +681,7 @@ def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_see
     snap._refuses(m, match, opener=functools.partial(_open, log=log))
 
 
-def test_the_first_snapshot_is_known_only_once_recovered():
+def test_the_first_snapshot_is_known_only_once_recovered() -> None:
     with pytest.raises(RuntimeError, match="recover first"):
         TenantLog(MemoryMedium()).first_snapshot()
 
@@ -686,7 +689,7 @@ def test_the_first_snapshot_is_known_only_once_recovered():
 # --- an empty replica label (docs/adr/0037) -------------------------------------
 
 
-def test_an_empty_replica_label_is_dropped_before_ha():
+def test_an_empty_replica_label_is_dropped_before_ha() -> None:
     # `__replica__=""` is no label (ADR 0037): both decoders drop it, so HA
     # sees a lone cluster label, refused as it always was, with its message.
     line = 'cpu{gregoreo_cluster="eu",__replica__=""} 1 1'
@@ -703,7 +706,7 @@ def test_an_empty_replica_label_is_dropped_before_ha():
         assert answer(result, []) == (400, b"sample 0: cluster label without a replica label\n")
 
 
-def test_an_empty_ha_label_from_the_api_is_refused_before_ha():
+def test_an_empty_ha_label_from_the_api_is_refused_before_ha() -> None:
     # The direct API skips the decoders; the store's guard refuses the
     # sample before HA decides, so it elects nothing and needs no undo.
     with _open(MemoryMedium()) as s:

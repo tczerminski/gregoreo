@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from gregoreo.facts.domain import (
@@ -26,7 +28,7 @@ MEM = {"__name__": "mem", "host": "a"}
 
 
 @pytest.fixture
-def path(tmp_path):
+def path(tmp_path: Path):
     return tmp_path / "data"
 
 
@@ -65,7 +67,7 @@ def write(store) -> None:
         store.append(MEM, timestamp=ts, value=1.0)
 
 
-def test_a_check_only_gets_samples_of_series_it_tracks(path):
+def test_a_check_only_gets_samples_of_series_it_tracks(path) -> None:
     host_a = CountingCheck("host_a", {"host": "a"})
     cpu_b = CountingCheck("cpu_b", CPU_B)
     with open_disk_store(path, projections=[host_a, cpu_b]) as store:
@@ -74,7 +76,7 @@ def test_a_check_only_gets_samples_of_series_it_tracks(path):
     assert cpu_b.samples == 3
 
 
-def test_definitions_reach_every_projection_and_plain_ones_get_every_sample(path):
+def test_definitions_reach_every_projection_and_plain_ones_get_every_sample(path) -> None:
     plain, cpu_only = Counting(), Counting("cpu")
     with open_disk_store(path, projections=[plain, cpu_only]) as store:
         write(store)
@@ -93,7 +95,7 @@ class Unrouted:
         self.check.apply(entry)
 
 
-def test_routing_changes_no_decision(path):
+def test_routing_changes_no_decision(path) -> None:
     def checks():
         return [Check("cpu", {"__name__": "cpu"}, 0.9), Check("all", {}, 0.9)]
 
@@ -106,7 +108,7 @@ def test_routing_changes_no_decision(path):
     assert routed[0].states() and len(routed[1].states()) == 3
 
 
-def test_routes_are_rebuilt_on_restart(path):
+def test_routes_are_rebuilt_on_restart(path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=0, value=0.1)
         store.append(MEM, timestamp=0, value=0.1)
@@ -118,7 +120,7 @@ def test_routes_are_rebuilt_on_restart(path):
     assert check.state(1).firing
 
 
-def test_a_subscribed_check_is_routed_for_old_and_new_series(path):
+def test_a_subscribed_check_is_routed_for_old_and_new_series(path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=0, value=0.1)
         store.append(MEM, timestamp=0, value=0.1)
@@ -143,7 +145,7 @@ class BrokenSelects(Counting):
         return True
 
 
-def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path):
+def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path) -> None:
     healthy = Counting()
     with open_disk_store(path, projections=[BrokenSelects(), healthy]) as store:
         cpu_lsn = store.append(CPU_A, timestamp=0, value=1.0)
@@ -169,7 +171,7 @@ class CountingDrains(Check):
         return super().drain()
 
 
-def test_only_checks_that_got_an_event_are_drained(path):
+def test_only_checks_that_got_an_event_are_drained(path) -> None:
     cpu, disk = (
         CountingDrains("cpu", {"__name__": "cpu"}),
         CountingDrains("disk", {"__name__": "disk"}),
@@ -216,7 +218,7 @@ PROBLEMS = [
 ]
 
 
-def test_problem_facts_reach_plain_projections_only(path):
+def test_problem_facts_reach_plain_projections_only(path) -> None:
     # As a Delivered: about the store, not about series, so never to an
     # Observer, and so never to a check (checks are Observers).
     with open_disk_store(path) as store:
@@ -251,7 +253,7 @@ class UnobservingCheck(FactsCheck):
             self.facts.append(entry.event)
 
 
-def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path):
+def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path) -> None:
     with open_disk_store(path) as store:
         for fact in PROBLEMS:
             store._log.append(fact)
@@ -321,7 +323,9 @@ def _run(directory, configured: int):
 
 
 @pytest.mark.parametrize("configured", [2, 50])
-def test_a_sample_computes_no_identity_of_a_check_it_is_not_routed_to(tmp_path, configured):
+def test_a_sample_computes_no_identity_of_a_check_it_is_not_routed_to(
+    tmp_path: Path, configured
+) -> None:
     # Series `a` is defined at the first sample, and a definition goes to
     # every projection (wants): that is setup. Every later sample of `a`
     # reaches the routed check only.
@@ -330,7 +334,7 @@ def test_a_sample_computes_no_identity_of_a_check_it_is_not_routed_to(tmp_path, 
     assert after == set_up[:-1]
 
 
-def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_path):
+def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_path: Path) -> None:
     one = _run(tmp_path / "one", 1)
     fifty = _run(tmp_path / "fifty", 50)
     # The routed check alike, whatever is configured beside it.
@@ -345,7 +349,7 @@ def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_p
     assert per_samples(one) == per_samples(fifty)
 
 
-def test_a_routed_check_computes_its_definition_once(tmp_path):
+def test_a_routed_check_computes_its_definition_once(tmp_path: Path) -> None:
     # At most once over the whole run, the store's start included, whatever
     # the number of samples: a check's definition is fixed when it is built
     # (its name, matcher and parameters, and the release's evaluation
@@ -356,7 +360,9 @@ def test_a_routed_check_computes_its_definition_once(tmp_path):
 
 
 @pytest.mark.parametrize("configured", [1, 50])
-def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(tmp_path, configured):
+def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(
+    tmp_path: Path, configured
+) -> None:
     _run(tmp_path / "data", configured)
     events = disk_events(tmp_path / "data")
     at = {e.lsn: e.event.sample.timestamp for e in events if isinstance(e.event, SampleAppended)}

@@ -62,8 +62,8 @@ def _row(col: Path) -> tuple[int, int, int, int]:
 
 
 def test_bytes_per_sample_of_node_exporter_as_seg_and_col(
-    gregoreo_server, node_exporter, prometheus, capsys
-):
+    gregoreo_server, node_exporter, prometheus, capsys: pytest.CaptureFixture[str]
+) -> None:
     gregoreo = gregoreo_server(segment_size=SEGMENT_SIZE, compact=True)
     prometheus(prometheus_config(node_exporter, gregoreo))
     wal = gregoreo.data / "wal"

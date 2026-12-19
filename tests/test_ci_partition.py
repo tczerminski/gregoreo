@@ -184,7 +184,7 @@ def _mapping(lines, i, indent):
     return result, i
 
 
-def test_the_reader_reads_what_the_workflows_use():
+def test_the_reader_reads_what_the_workflows_use() -> None:
     text = (
         "on:\n"
         "  pull_request:\n"
@@ -278,7 +278,7 @@ def _triggered(on, event: str, changed: str | None = None) -> bool:
     return True
 
 
-def test_the_path_filter_reads_globs_as_github_does():
+def test_the_path_filter_reads_globs_as_github_does() -> None:
     assert _path_matches(["gregoreo/**"], "gregoreo/facts/infrastructure/wal.py")
     assert not _path_matches(["gregoreo/*"], "gregoreo/facts/infrastructure/wal.py")
     assert _path_matches(["**/wal.py"], "wal.py")
@@ -386,13 +386,13 @@ def _expected(replay: int) -> Counter:
     return +counts
 
 
-def test_the_replay_is_a_container_test():
+def test_the_replay_is_a_container_test() -> None:
     # Its id is spelled out in the workflows; a rename must fail here first.
     assert REPLAY in _all_container_tests()
     assert len(_all_container_tests()) > 1
 
 
-def test_every_deselected_id_names_a_collected_test():
+def test_every_deselected_id_names_a_collected_test() -> None:
     for name, workflow in _workflows().items():
         for job, commands in _jobs(workflow).items():
             for arguments in commands:
@@ -402,23 +402,25 @@ def test_every_deselected_id_names_a_collected_test():
 
 
 @pytest.mark.parametrize("changed", OTHER_PATHS)
-def test_a_pull_request_elsewhere_runs_every_container_test_once_but_not_the_replay(changed):
+def test_a_pull_request_elsewhere_runs_every_container_test_once_but_not_the_replay(
+    changed,
+) -> None:
     assert _runs("pull_request", changed) == _expected(replay=0)
 
 
 @pytest.mark.parametrize("changed", REPLAY_PATHS)
-def test_a_pull_request_on_the_codec_the_wal_or_compaction_runs_the_replay_too(changed):
+def test_a_pull_request_on_the_codec_the_wal_or_compaction_runs_the_replay_too(changed) -> None:
     assert _runs("pull_request", changed) == _expected(replay=1)
 
 
-def test_a_push_to_master_runs_every_container_test_once():
+def test_a_push_to_master_runs_every_container_test_once() -> None:
     runs = _runs("push", "gregoreo/facts/infrastructure/wal.py")
     assert runs[REPLAY] <= 1
     runs[REPLAY] = 1
     assert runs == _expected(replay=1)
 
 
-def test_the_nightly_schedule_runs_the_replay_once_and_nothing_twice():
+def test_the_nightly_schedule_runs_the_replay_once_and_nothing_twice() -> None:
     runs = _runs("schedule")
     assert runs[REPLAY] == 1
     assert max(runs.values()) == 1

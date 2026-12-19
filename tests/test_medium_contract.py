@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -18,7 +20,7 @@ from gregoreo.facts.infrastructure.wal import (
 
 
 @pytest.fixture(params=["memory", "wal", "disk"])
-def kind(request):
+def kind(request: pytest.FixtureRequest):
     return request.param
 
 
@@ -29,7 +31,7 @@ def base(kind):
 
 
 @pytest.fixture
-def unrecovered(kind, tmp_path):
+def unrecovered(kind, tmp_path: Path):
     medium = None
     if kind == "memory":
         f = MemoryMedium().open("f")
@@ -50,21 +52,21 @@ def f(unrecovered):
     return unrecovered
 
 
-def test_lsn_advances_by_header_and_payload(f):
+def test_lsn_advances_by_header_and_payload(f) -> None:
     a = f.append(1, b"abc")
     b = f.append(2, b"")
     assert b == a + HEADER_SIZE + 3
     assert f.end == b + HEADER_SIZE
 
 
-def test_append_and_read_before_recover_are_refused(unrecovered):
+def test_append_and_read_before_recover_are_refused(unrecovered) -> None:
     with pytest.raises(RuntimeError):
         unrecovered.append(0, b"x")
     with pytest.raises(RuntimeError):
         list(unrecovered.read())
 
 
-def test_read_from_an_lsn(f, base):
+def test_read_from_an_lsn(f, base) -> None:
     assert f.append(1, b"a") == base
     second = f.append(2, b"b")
     f.append(3, b"c")
@@ -72,18 +74,18 @@ def test_read_from_an_lsn(f, base):
     assert [p for _, _, p in f.read(base)] == [b"a", b"b", b"c"]
 
 
-def test_read_from_the_end_is_empty(f):
+def test_read_from_the_end_is_empty(f) -> None:
     f.append(1, b"a")
     assert list(f.read(f.end)) == []
 
 
-def test_recover_yields_what_was_appended(f):
+def test_recover_yields_what_was_appended(f) -> None:
     lsn = f.append(7, b"hello")
     assert list(f.recover()) == [(lsn, 7, b"hello")]
     assert f.end == lsn + HEADER_SIZE + 5
 
 
-def test_crash_keeps_what_was_appended():
+def test_crash_keeps_what_was_appended() -> None:
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
@@ -92,7 +94,7 @@ def test_crash_keeps_what_was_appended():
     assert [p for _, _, p in g.recover()] == [b"a"]
 
 
-def test_open_files_of_a_crashed_medium_are_unusable():
+def test_open_files_of_a_crashed_medium_are_unusable() -> None:
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
@@ -101,7 +103,7 @@ def test_open_files_of_a_crashed_medium_are_unusable():
         f.append(1, b"a")
 
 
-def test_torn_tail_is_cut_on_recover():
+def test_torn_tail_is_cut_on_recover() -> None:
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
@@ -113,7 +115,7 @@ def test_torn_tail_is_cut_on_recover():
     assert g.append(2, b"b") == first + HEADER_SIZE + 1
 
 
-def test_invalid_record_followed_by_a_valid_one_is_corruption():
+def test_invalid_record_followed_by_a_valid_one_is_corruption() -> None:
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
@@ -123,7 +125,7 @@ def test_invalid_record_followed_by_a_valid_one_is_corruption():
         list(m.crash().open("x").recover())
 
 
-def test_failed_append_stores_nothing():
+def test_failed_append_stores_nothing() -> None:
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
@@ -134,7 +136,7 @@ def test_failed_append_stores_nothing():
     assert list(g.recover()) == []
 
 
-def test_fail_after_counts_appends_across_files():
+def test_fail_after_counts_appends_across_files() -> None:
     m = MemoryMedium()
     a, b = m.open("a"), m.open("b")
     list(a.recover())
@@ -148,7 +150,7 @@ def test_fail_after_counts_appends_across_files():
     assert list(after.open("b").recover()) == []
 
 
-def test_after_a_simulated_crash_the_medium_is_dead():
+def test_after_a_simulated_crash_the_medium_is_dead() -> None:
     # The process "died" at the failing write: nothing it does afterwards
     # (a finally, a context manager's __exit__, a handler that logs and
     # re-raises) may reach the files, or a check would see a state no real
@@ -170,7 +172,7 @@ def test_after_a_simulated_crash_the_medium_is_dead():
     assert list(m.crash().open("x").recover()) == []
 
 
-def test_a_torn_failure_on_a_torn_tail_leaves_one_torn_tail():
+def test_a_torn_failure_on_a_torn_tail_leaves_one_torn_tail() -> None:
     # Same rule as tear(): a torn tail torn again is still one torn tail, so
     # recovery cuts it instead of calling it corruption.
     m = MemoryMedium()
@@ -194,7 +196,7 @@ SEGMENT = segment_name(1000)
 
 
 @pytest.fixture(params=["memory", "disk"])
-def medium(request, tmp_path):
+def medium(request: pytest.FixtureRequest, tmp_path: Path):
     if request.param == "memory":
         yield MemoryMedium()
         return
@@ -203,7 +205,7 @@ def medium(request, tmp_path):
     m.close()
 
 
-def test_base_sets_the_first_lsn(medium):
+def test_base_sets_the_first_lsn(medium) -> None:
     f = medium.open(SEGMENT, base=1000)
     list(f.recover())
     assert f.end == 1000
@@ -213,7 +215,7 @@ def test_base_sets_the_first_lsn(medium):
     f.close()
 
 
-def test_a_reopened_file_keeps_its_base(medium):
+def test_a_reopened_file_keeps_its_base(medium) -> None:
     f = medium.open(SEGMENT, base=1000)
     list(f.recover())
     first = f.append(1, b"a")
@@ -224,7 +226,7 @@ def test_a_reopened_file_keeps_its_base(medium):
     g.close()
 
 
-def test_reading_from_before_the_base_is_corruption(medium):
+def test_reading_from_before_the_base_is_corruption(medium) -> None:
     # Not a record: no LSN below the base is in the file, as no LSN inside a
     # record is.
     f = medium.open(SEGMENT, base=1000)
@@ -235,7 +237,7 @@ def test_reading_from_before_the_base_is_corruption(medium):
     f.close()
 
 
-def test_names_size_and_delete(medium):
+def test_names_size_and_delete(medium) -> None:
     first, second = catalog_name(0), segment_name(0)
     b = medium.open(second)
     list(b.recover())
@@ -250,7 +252,7 @@ def test_names_size_and_delete(medium):
     b.close()
 
 
-def test_names_are_sorted_across_the_namespace(medium):
+def test_names_are_sorted_across_the_namespace(medium) -> None:
     # One sorted list, the wal/ subdirectory included: TenantLog finds its
     # segments, catalogs and audit in it, oldest first.
     names = [
@@ -266,7 +268,7 @@ def test_names_are_sorted_across_the_namespace(medium):
     assert medium.names() == sorted(names)
 
 
-def test_size_is_record_bytes(medium):
+def test_size_is_record_bytes(medium) -> None:
     # size() feeds max_disk_bytes: on both media it is the records' bytes,
     # headers included, so end - base (the base is in the name, not a header).
     f = medium.open(SEGMENT, base=1000)
@@ -278,7 +280,7 @@ def test_size_is_record_bytes(medium):
     f.close()
 
 
-def test_base_mismatch_is_refused_and_changes_nothing(medium):
+def test_base_mismatch_is_refused_and_changes_nothing(medium) -> None:
     f = medium.open(SEGMENT, base=1000)
     list(f.recover())
     f.append(1, b"a")
@@ -301,19 +303,19 @@ def test_base_mismatch_is_refused_and_changes_nothing(medium):
 class _MemoryHarness:
     base = 1000
 
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path: Path) -> None:
         self._medium = MemoryMedium()
 
     def open(self):
         return self._medium.open(SEGMENT, 1000)
 
-    def tear_tail(self):
+    def tear_tail(self) -> None:
         self._medium.tear(SEGMENT)
 
     def reader(self):
         return self._medium.open(SEGMENT, 1000)
 
-    def damage_first_record(self):
+    def damage_first_record(self) -> None:
         # The model has no bytes to flip; a torn entry in the record's place
         # is what a damaged record is to it.
         self._medium._files[SEGMENT].entries[0] = _TORN
@@ -325,7 +327,7 @@ class _MemoryHarness:
     def size(self):
         return self._medium.size(SEGMENT)
 
-    def close(self):
+    def close(self) -> None:
         pass
 
 
@@ -334,11 +336,11 @@ class _BytesHarness:
 
     _path: object
 
-    def tear_tail(self):
+    def tear_tail(self) -> None:
         with open(self._path, "ab") as raw:
             raw.write(b"\x07" * (HEADER_SIZE - 1))
 
-    def damage_first_record(self):
+    def damage_first_record(self) -> None:
         data = bytearray(self._path.read_bytes())
         data[HEADER_SIZE] ^= 0xFF  # the first payload byte of the first record
         self._path.write_bytes(bytes(data))
@@ -352,7 +354,7 @@ class _WALHarness(_BytesHarness):
 
     base = 0
 
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path: Path) -> None:
         self._path = tmp_path / "f"
         self._open = []
 
@@ -370,7 +372,7 @@ class _WALHarness(_BytesHarness):
         self._open.append(f)
         return f
 
-    def close(self):
+    def close(self) -> None:
         for f in self._open:
             f.close()
         self._open.clear()
@@ -381,7 +383,7 @@ class _DiskHarness(_BytesHarness):
 
     base = 1000
 
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path: Path) -> None:
         self._dir = tmp_path
         self._path = tmp_path / SEGMENT
         self._medium = DiskMedium(tmp_path, base_of)
@@ -404,7 +406,7 @@ class _DiskHarness(_BytesHarness):
         self._open += [f, medium]  # closed with the rest
         return f
 
-    def close(self):
+    def close(self) -> None:
         for f in self._open:
             f.close()
         self._open.clear()
@@ -415,13 +417,13 @@ _HARNESSES = {"memory": _MemoryHarness, "wal": _WALHarness, "disk": _DiskHarness
 
 
 @pytest.fixture(params=list(_HARNESSES))
-def f_factory(request, tmp_path):
+def f_factory(request: pytest.FixtureRequest, tmp_path: Path):
     harness = _HARNESSES[request.param](tmp_path)
     yield harness
     harness.close()
 
 
-def test_torn_tail_is_cut(f_factory):
+def test_torn_tail_is_cut(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     first = f.append(1, b"a")
@@ -432,7 +434,7 @@ def test_torn_tail_is_cut(f_factory):
     assert g.append(2, b"b") == first + HEADER_SIZE + 1
 
 
-def test_strict_recovery_refuses_a_torn_tail_and_leaves_it(f_factory):
+def test_strict_recovery_refuses_a_torn_tail_and_leaves_it(f_factory) -> None:
     # For files no longer written (closed segments): a tail can only be torn
     # by a crash during a write, so in such a file it is damage.
     f = f_factory.open()
@@ -445,7 +447,7 @@ def test_strict_recovery_refuses_a_torn_tail_and_leaves_it(f_factory):
     assert f_factory.size() == size  # nothing cut
 
 
-def test_a_torn_tail_can_be_left_until_the_caller_has_checked_more(f_factory):
+def test_a_torn_tail_can_be_left_until_the_caller_has_checked_more(f_factory) -> None:
     # A log of several files (segments and a catalog) refuses as a whole and
     # must then be left as found: each file is scanned first, cut only once
     # every file has passed (docs/adr/0027).
@@ -468,7 +470,7 @@ def test_a_torn_tail_can_be_left_until_the_caller_has_checked_more(f_factory):
     assert [p for _, _, p in g.read(f_factory.base)] == [b"a", b"b"]
 
 
-def test_a_tail_of_valid_records_can_be_cut_from_a_record_on(f_factory):
+def test_a_tail_of_valid_records_can_be_cut_from_a_record_on(f_factory) -> None:
     # For a log whose last write spans records (the audit, docs/adr/0031):
     # a write whose last record never came is a torn tail too, though each
     # of its records is valid, and recovery cuts it from its first record.
@@ -486,7 +488,7 @@ def test_a_tail_of_valid_records_can_be_cut_from_a_record_on(f_factory):
     assert [p for _, _, p in g.read(f_factory.base)] == [b"a", b"d"]
 
 
-def test_a_cut_only_goes_from_a_record_within_the_file(f_factory):
+def test_a_cut_only_goes_from_a_record_within_the_file(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     first = f.append(1, b"a")
@@ -499,7 +501,7 @@ def test_a_cut_only_goes_from_a_record_within_the_file(f_factory):
     assert [p for _, _, p in g.read(f_factory.base)] == [b"a"]
 
 
-def test_an_intact_file_recovered_without_cutting_is_ready(f_factory):
+def test_an_intact_file_recovered_without_cutting_is_ready(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     first = f.append(1, b"a")
@@ -510,7 +512,7 @@ def test_an_intact_file_recovered_without_cutting_is_ready(f_factory):
     assert g.append(2, b"b") == first + HEADER_SIZE + 1
 
 
-def test_corruption_is_refused_whether_or_not_the_tail_is_cut(f_factory):
+def test_corruption_is_refused_whether_or_not_the_tail_is_cut(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     for payload in (b"one", b"two"):
@@ -520,7 +522,7 @@ def test_corruption_is_refused_whether_or_not_the_tail_is_cut(f_factory):
         list(f_factory.restart().recover(cut=False))
 
 
-def test_strict_recovery_of_an_intact_file_is_ordinary(f_factory):
+def test_strict_recovery_of_an_intact_file_is_ordinary(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     first = f.append(1, b"a")
@@ -529,7 +531,7 @@ def test_strict_recovery_of_an_intact_file_is_ordinary(f_factory):
     assert g.end == first + HEADER_SIZE + 1
 
 
-def test_corruption_before_valid_records_is_fatal(f_factory):
+def test_corruption_before_valid_records_is_fatal(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     for payload in (b"one", b"two", b"three"):
@@ -539,19 +541,19 @@ def test_corruption_before_valid_records_is_fatal(f_factory):
         list(f_factory.restart().recover())
 
 
-def test_read_from_inside_a_record_is_corruption(f):
+def test_read_from_inside_a_record_is_corruption(f) -> None:
     lsn = f.append(1, b"abc")
     with pytest.raises(WALCorrupted):
         list(f.read(lsn + 1))
 
 
-def test_oversized_payload_is_refused(f, base):
+def test_oversized_payload_is_refused(f, base) -> None:
     with pytest.raises(ValueError):
         f.append(1, b"x" * (MAX_PAYLOAD_SIZE + 1))
     assert f.append(1, b"x" * MAX_PAYLOAD_SIZE) == base
 
 
-def test_disk_log_satisfies_the_protocol(tmp_path):
+def test_disk_log_satisfies_the_protocol(tmp_path: Path) -> None:
     wal = WriteAheadLog(tmp_path / "f")
     try:
         assert isinstance(wal, RecordFile)
@@ -560,12 +562,12 @@ def test_disk_log_satisfies_the_protocol(tmp_path):
         wal.close()
 
 
-def test_failure_at_a_write_counts_from_one():
+def test_failure_at_a_write_counts_from_one() -> None:
     with pytest.raises(ValueError):
         MemoryMedium().fail_after(0)
 
 
-def test_torn_failure_leaves_a_torn_tail_that_recovery_cuts():
+def test_torn_failure_leaves_a_torn_tail_that_recovery_cuts() -> None:
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
@@ -580,7 +582,7 @@ def test_torn_failure_leaves_a_torn_tail_that_recovery_cuts():
     assert after.size("x") == HEADER_SIZE + 1
 
 
-def test_tearing_a_torn_tail_again_changes_nothing():
+def test_tearing_a_torn_tail_again_changes_nothing() -> None:
     # On disk a run of garbage at the end is one torn tail, however many
     # writes left it; the model must not turn it into "corruption".
     m = MemoryMedium()
@@ -594,7 +596,7 @@ def test_tearing_a_torn_tail_again_changes_nothing():
     assert [p for _, _, p in m.crash().open("x").recover()] == [b"a"]
 
 
-def test_a_crashed_medium_refuses_everything():
+def test_a_crashed_medium_refuses_everything() -> None:
     m = MemoryMedium()
     list(m.open("x").recover())
     m.crash()
@@ -605,7 +607,7 @@ def test_a_crashed_medium_refuses_everything():
         m.tear("x")
 
 
-def test_a_handle_reads_only_up_to_its_own_end(f_factory):
+def test_a_handle_reads_only_up_to_its_own_end(f_factory) -> None:
     # Two handles on one file: what one appends, the other does not see
     # until it recovers again. On disk `read` stops at the handle's end.
     a, b = f_factory.open(), f_factory.open()
@@ -617,7 +619,7 @@ def test_a_handle_reads_only_up_to_its_own_end(f_factory):
     assert [p for _, _, p in b.recover()] == [b"a", b"b"]
 
 
-def test_a_closed_handle_refuses_everything_and_changes_nothing(f_factory):
+def test_a_closed_handle_refuses_everything_and_changes_nothing(f_factory) -> None:
     # A closed handle refuses (docs/adr/0039). On disk a closed handle's fd
     # number is free for the next open, which may be the medium's lock or
     # another file's: a use after close would act on that file. So every
@@ -647,7 +649,7 @@ def test_a_closed_handle_refuses_everything_and_changes_nothing(f_factory):
 # --- follow: reading from a record on, without recovering ------------------------------
 
 
-def test_follow_yields_from_a_record_on_beside_a_writer(f_factory):
+def test_follow_yields_from_a_record_on_beside_a_writer(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     f.append(1, b"a")
@@ -659,14 +661,14 @@ def test_follow_yields_from_a_record_on_beside_a_writer(f_factory):
     assert [lsn for lsn, _, _ in reader.follow(third)] == [third, fourth]
 
 
-def test_follow_from_the_end_yields_nothing(f_factory):
+def test_follow_from_the_end_yields_nothing(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     f.append(1, b"a")
     assert list(f_factory.reader().follow(f.end)) == []
 
 
-def test_follow_ends_quietly_at_a_torn_tail_and_changes_nothing(f_factory):
+def test_follow_ends_quietly_at_a_torn_tail_and_changes_nothing(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     f.append(1, b"a")
@@ -677,7 +679,7 @@ def test_follow_ends_quietly_at_a_torn_tail_and_changes_nothing(f_factory):
     assert f_factory.size() == size
 
 
-def test_follow_refuses_a_valid_record_after_an_invalid_one(f_factory):
+def test_follow_refuses_a_valid_record_after_an_invalid_one(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     first = f.append(1, b"a")
@@ -687,7 +689,7 @@ def test_follow_refuses_a_valid_record_after_an_invalid_one(f_factory):
         list(f_factory.reader().follow(first))
 
 
-def test_follow_never_sees_damage_before_its_start(f_factory):
+def test_follow_never_sees_damage_before_its_start(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     f.append(1, b"a")
@@ -696,7 +698,7 @@ def test_follow_never_sees_damage_before_its_start(f_factory):
     assert [lsn for lsn, _, _ in f_factory.reader().follow(second)] == [second]
 
 
-def test_follow_from_past_the_end_or_before_the_first_record_is_corruption(f_factory):
+def test_follow_from_past_the_end_or_before_the_first_record_is_corruption(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     f.append(1, b"a")
@@ -706,7 +708,7 @@ def test_follow_from_past_the_end_or_before_the_first_record_is_corruption(f_fac
         list(f_factory.reader().follow(f_factory.base - 1))
 
 
-def test_follow_leaves_the_writers_state_alone(f_factory):
+def test_follow_leaves_the_writers_state_alone(f_factory) -> None:
     f = f_factory.open()
     list(f.recover())
     first = f.append(1, b"a")

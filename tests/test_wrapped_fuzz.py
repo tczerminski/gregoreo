@@ -103,7 +103,7 @@ def bare(text: str) -> str:
 @example([{"texts": ["\U00010000" * 3], "room": 0.0, "advance": 6.62}])  # never half a character
 @example([{"texts": ["a · b"], "room": math.nan, "advance": 6.62}])
 @example([{"texts": ["a b c"], "room": 10.0, "advance": 0.0}])
-def test_wrapping_ends_fits_its_room_keeps_its_text_and_its_parts(batch):
+def test_wrapping_ends_fits_its_room_keeps_its_text_and_its_parts(batch) -> None:
     answers = run([{**c, "room": None if math.isnan(c["room"]) else c["room"]} for c in batch])
     for case, answer in zip(batch, answers, strict=True):
         assert "timeout" not in answer, ("never ends", case)

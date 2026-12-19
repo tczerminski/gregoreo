@@ -6,7 +6,7 @@ import re
 from gregoreo.query.application.fact_text import glyph, time_text, title, words
 
 
-def test_a_drop_closing_names_the_series_and_why():
+def test_a_drop_closing_names_the_series_and_why() -> None:
     row = {
         "kind": "transition",
         "identity": "cpu@v1",
@@ -23,7 +23,7 @@ def test_a_drop_closing_names_the_series_and_why():
     assert glyph(row) == ("○", "st-ok")
 
 
-def test_a_config_change_lists_its_differences_and_its_note():
+def test_a_config_change_lists_its_differences_and_its_note() -> None:
     row = {
         "kind": "config_applied",
         "identities": [],
@@ -43,7 +43,7 @@ def test_a_config_change_lists_its_differences_and_its_note():
     )
 
 
-def test_a_delivery_sent_again_says_how_often_and_a_bare_quarantine_has_no_sample():
+def test_a_delivery_sent_again_says_how_often_and_a_bare_quarantine_has_no_sample() -> None:
     delivery = {
         "kind": "delivery",
         "state": "firing",
@@ -70,7 +70,7 @@ def test_a_delivery_sent_again_says_how_often_and_a_bare_quarantine_has_no_sampl
     assert glyph(quarantine) == ("◐", "st-quarantined")
 
 
-def test_times_and_titles_say_their_clock_or_that_there_is_none():
+def test_times_and_titles_say_their_clock_or_that_there_is_none() -> None:
     assert time_text(None, None) == "—"
     assert time_text(0, "data") == "1970-01-01T00:00:00Z d"
     assert title({"lsn": 5, "at": None, "clock": None}) == "LSN 5 · no time of its own"
@@ -83,7 +83,7 @@ def test_times_and_titles_say_their_clock_or_that_there_is_none():
     assert not re.search(r"\b1 ms\b", said), said
 
 
-def test_a_transition_shows_its_states_glyph():
+def test_a_transition_shows_its_states_glyph() -> None:
     """The same glyphs as the strips (svg.STATE_GLYPHS), so a state reads alike
     in a row and in a lane."""
     for to, mark in (("pending", "◔"), ("firing", "●"), ("resolving", "◕"), ("ok", "○")):

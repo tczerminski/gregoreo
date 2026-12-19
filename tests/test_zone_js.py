@@ -137,7 +137,7 @@ def chosen(tz: str, choice: str):
     return local, (lambda _: None)
 
 
-def assert_moments_in(answer: list[dict], server: list[Node], tz: str, choice: str, what):
+def assert_moments_in(answer: list[dict], server: list[Node], tz: str, choice: str, what) -> None:
     """Each `<time>` of `answer` as the script left it, against the server's
     own (`server`, the same elements in order): a moment in the chosen zone
     with the other in its tooltip, an age untouched."""
@@ -204,7 +204,7 @@ def _sample_pages(board) -> list[tuple[str, Node]]:  # noqa: F811
 # The oracle and the platform.
 
 
-def test_zoneinfo_and_nodes_intl_agree_on_the_zones_offsets():
+def test_zoneinfo_and_nodes_intl_agree_on_the_zones_offsets() -> None:
     moments = [
         1_734_000_000_000,
         1_734_046_200_000,
@@ -229,7 +229,7 @@ def test_zoneinfo_and_nodes_intl_agree_on_the_zones_offsets():
 # The choice.
 
 
-def test_with_nothing_kept_every_moment_is_local_and_labelled_its_tooltip_utc(board):  # noqa: F811
+def test_with_nothing_kept_every_moment_is_local_and_labelled_its_tooltip_utc(board) -> None:  # noqa: F811
     for tz in ZONES:
         pages = _sample_pages(board)
         answers = run(
@@ -241,7 +241,7 @@ def test_with_nothing_kept_every_moment_is_local_and_labelled_its_tooltip_utc(bo
             assert_pressed(page, toggle, "local", (tz, what))
 
 
-def test_a_kept_utc_shows_utc_and_the_local_time_in_each_tooltip(board):  # noqa: F811
+def test_a_kept_utc_shows_utc_and_the_local_time_in_each_tooltip(board) -> None:  # noqa: F811
     for tz in ZONES:
         pages = _sample_pages(board)
         answers = run(
@@ -261,7 +261,7 @@ UNKNOWN = ["", "UTC", "Utc", "local ", " utc", '"utc"', "utc\n", "null", "1", "l
 version's or a hand's, and `local` itself."""
 
 
-def test_an_unknown_kept_value_falls_back_to_local(board):  # noqa: F811
+def test_an_unknown_kept_value_falls_back_to_local(board) -> None:  # noqa: F811
     page = tree(board.status_html)
     tz = ZONES[0]
     answers = run(
@@ -277,7 +277,7 @@ def test_an_unknown_kept_value_falls_back_to_local(board):  # noqa: F811
         assert kept == {KEY: value}, (value, kept)
 
 
-def test_with_storage_refused_times_are_local_and_the_toggle_still_switches(board):  # noqa: F811
+def test_with_storage_refused_times_are_local_and_the_toggle_still_switches(board) -> None:  # noqa: F811
     page = tree(board.status_html)
     tz = ZONES[0]
     steps = [["query", "time"], ["click", ['button[value="utc"]', 0]], ["query", "time"]]
@@ -289,7 +289,7 @@ def test_with_storage_refused_times_are_local_and_the_toggle_still_switches(boar
 # The toggle.
 
 
-def test_the_toggle_switches_every_time_and_keeps_the_choice(board):  # noqa: F811
+def test_the_toggle_switches_every_time_and_keeps_the_choice(board) -> None:  # noqa: F811
     for what, page in _sample_pages(board):
         tz = ZONES[1]
         steps = [
@@ -316,7 +316,7 @@ def test_the_toggle_switches_every_time_and_keeps_the_choice(board):  # noqa: F8
         assert kept_back == {KEY: "local"}, (what, kept_back)
 
 
-def test_a_choice_kept_is_read_on_the_next_load(board):  # noqa: F811
+def test_a_choice_kept_is_read_on_the_next_load(board) -> None:  # noqa: F811
     page = tree(board.status_html)
     tz = ZONES[2]
     [[kept]] = run(
@@ -370,7 +370,7 @@ def _after(page: Node, sections: list[Node], rows: list[Node]) -> list[Node]:
     return out.tagged("time")
 
 
-def test_times_the_stream_adds_show_the_zone_chosen_before_and_after_a_switch():
+def test_times_the_stream_adds_show_the_zone_chosen_before_and_after_a_switch() -> None:
     page, sections, rows = _stream()
     added = [t for n in [*sections, *rows] for t in n.tagged("time")]
     assert sum(t.attrs["datetime"].endswith("Z") for t in added) >= 2, "the delta adds no moment"
@@ -399,7 +399,7 @@ ACROSS = [
 2024-12-12T10:40:00Z."""
 
 
-def test_a_moment_on_another_day_in_the_zone_says_that_days_date(board):  # noqa: F811
+def test_a_moment_on_another_day_in_the_zone_says_that_days_date(board) -> None:  # noqa: F811
     page = bare_page(board, "".join(time_html(t, c) for t, c in ACROSS))
     for tz in ZONES:
         steps = [["query", "time"], ["click", ['button[value="utc"]', 0]], ["query", "time"]]
@@ -471,7 +471,7 @@ def _axis_pages(board, over_midnight) -> list[tuple[str, Node]]:  # noqa: F811
     return pages
 
 
-def test_the_axis_says_its_ticks_in_the_zone_chosen(board, over_midnight):  # noqa: F811
+def test_the_axis_says_its_ticks_in_the_zone_chosen(board, over_midnight) -> None:  # noqa: F811
     pages = _axis_pages(board, over_midnight)
     for tz in ZONES:
         for choice in ("local", "utc"):
@@ -484,7 +484,7 @@ def test_the_axis_says_its_ticks_in_the_zone_chosen(board, over_midnight):  # no
                 assert_axes_in(answer, charts(page), tz, choice, (tz, choice, what))
 
 
-def test_after_a_switch_the_axis_says_the_other_zone(board):  # noqa: F811
+def test_after_a_switch_the_axis_says_the_other_zone(board) -> None:  # noqa: F811
     page = tree(board.alerts[0]["html"])
     tz = ZONES[0]
     steps = [["click", ['button[value="utc"]', 0]], *_ticks_steps(charts(page))]
@@ -510,7 +510,7 @@ def _readout(page: Node, steps_before: list, scripts, tz: str, storage=None) -> 
     return t, " ".join(words(a["text"]) for a in answer)
 
 
-def test_the_readout_says_its_time_in_the_zone_chosen(board):  # noqa: F811
+def test_the_readout_says_its_time_in_the_zone_chosen(board) -> None:  # noqa: F811
     page = tree(board.alerts[0]["html"])
     tz = ZONES[1]
     local = offset_in(tz)
@@ -526,7 +526,7 @@ def test_the_readout_says_its_time_in_the_zone_chosen(board):  # noqa: F811
         assert f"{wall(t, None):%H:%M:%S} UTC data" in shown, (scripts, shown)
 
 
-def test_the_readout_with_no_zone_script_says_utc(board):  # noqa: F811
+def test_the_readout_with_no_zone_script_says_utc(board) -> None:  # noqa: F811
     page = tree(board.alerts[0]["html"])
     t, shown = _readout(page, [], (CHART,), ZONES[1])
     assert f"{wall(t, None):%H:%M:%S} UTC data" in shown, shown

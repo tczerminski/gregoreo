@@ -80,7 +80,7 @@ def assert_html_whole(text: str) -> None:
 # Each fragment, from a fixture view holding every kind of fact.
 
 
-def test_the_status_page_renders_every_section_from_a_fixture_view():
+def test_the_status_page_renders_every_section_from_a_fixture_view() -> None:
     view = every_kind()
     page = page_of(view)
     assert page.startswith("<!DOCTYPE html>")
@@ -108,7 +108,7 @@ def test_the_status_page_renders_every_section_from_a_fixture_view():
     assert_html_whole(page)
 
 
-def test_every_fact_kind_has_its_words_glyph_and_title():
+def test_every_fact_kind_has_its_words_glyph_and_title() -> None:
     view = every_kind()
     rows = [fact(e, Position(i, 0)) for i, e in enumerate(view.timeline(None, 100))]
     for name in ("cpu", "mem"):
@@ -125,13 +125,13 @@ def test_every_fact_kind_has_its_words_glyph_and_title():
         assert glyph(row)[0] in html or "<use " in html
 
 
-def test_a_fact_of_a_kind_not_known_here_still_shows():
+def test_a_fact_of_a_kind_not_known_here_still_shows() -> None:
     row = {"kind": "pending_started", "lsn": 7, "at": 5, "clock": "data"}
     html = fact_row(row)
     assert "pending_started" in html and "LSN 7" in html and "•" in html
 
 
-def test_sections_say_none_when_empty_and_render_from_an_empty_view():
+def test_sections_say_none_when_empty_and_render_from_an_empty_view() -> None:
     page = page_of(ShardView())
     found = tree(page)
     assert found.by_id("open-alerts").having("data-notified") == []
@@ -143,7 +143,7 @@ def test_sections_say_none_when_empty_and_render_from_an_empty_view():
     assert found.having("data-empty"), "an empty section says so, marked as an empty state"
 
 
-def test_the_reader_says_caught_up_catching_up_or_why_it_stopped():
+def test_the_reader_says_caught_up_catching_up_or_why_it_stopped() -> None:
     assert "caught up" in tree(reader_event(READER)).text()
     assert "catching up" in tree(reader_event({**READER, "caught_up": False})).text()
     degraded = reader_event({**READER, "audit_problem": "torn", "poller_failure": "E: x"})
@@ -156,7 +156,7 @@ def test_the_reader_says_caught_up_catching_up_or_why_it_stopped():
 @pytest.mark.parametrize(
     ("key", "file"), [("audit_doubt", "audit.log"), ("series_doubt", "the series log")]
 )
-def test_a_doubt_says_retrying_and_why_never_stopped(key, file):
+def test_a_doubt_says_retrying_and_why_never_stopped(key, file) -> None:
     """A read that failed and is retried every poll (an OSError is never
     believed) is no stop: the header says "retrying", and the reader's banner
     names the file and the error while it lasts; nothing once it clears."""
@@ -168,7 +168,7 @@ def test_a_doubt_says_retrying_and_why_never_stopped(key, file):
     assert "retrying" not in tree(reader_event(READER)).text()
 
 
-def test_a_subscribed_check_is_dead(tmp_path):
+def test_a_subscribed_check_is_dead(tmp_path: Path) -> None:
     """A check added with `subscribe` (test-only): no config runs it."""
     data = tmp_path / "data"
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
@@ -185,7 +185,7 @@ def test_a_subscribed_check_is_dead(tmp_path):
 # From a real store's audit.
 
 
-def test_every_page_renders_from_a_real_store(tmp_path):
+def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
     data = tmp_path / "data"
     real_store(data)
     with explored(data, tenant(hot(), nanny())) as explorer:
@@ -225,7 +225,7 @@ def test_every_page_renders_from_a_real_store(tmp_path):
     assert all(re.search(r'class="strip\b', c) for c in checks)
 
 
-def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
+def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
@@ -249,8 +249,8 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
 
 
 def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_no_pending(
-    tmp_path,
-):
+    tmp_path: Path,
+) -> None:
     """Closed by a removal (no time of its own): the title chip and the status
     card say `closed · removed`, the status card (headed "status", not "current
     status") ends with the removal's LSN and says no duration; the page
@@ -282,7 +282,7 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
     assert "pending" not in states and states, states
 
 
-def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_names_them():
+def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_names_them() -> None:
     """Without a legend, a PENDING segment says what it is itself: its title
     names its state."""
     found = fixture_evidence(("ok", "pending", 100), ("pending", "firing", 200))
@@ -300,7 +300,7 @@ def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_nam
     assert pending
 
 
-def test_the_timeline_page_appends_rows_and_brings_its_own_next_button():
+def test_the_timeline_page_appends_rows_and_brings_its_own_next_button() -> None:
     # The first config makes cpu live (the check's fact); each one after it,
     # the same set again, is the shard's: on the timeline, LSN 2 to 6.
     view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, 7)])
@@ -389,7 +389,7 @@ def all_pages(data: Path) -> list[str]:
     return out
 
 
-def test_a_script_label_renders_inert_everywhere(tmp_path):
+def test_a_script_label_renders_inert_everywhere(tmp_path: Path) -> None:
     data = tmp_path / "data"
     hostile_store(data, HOSTILE)
     pages = all_pages(data)
@@ -419,7 +419,9 @@ the series already has (the text is a label name too)."""
 @example("bb")  # beside the other series' group, not in it
 @example("</title><script>x</script>")
 @example("..")
-def test_any_text_never_breaks_out_of_its_element_or_attribute(tmp_path_factory, text):
+def test_any_text_never_breaks_out_of_its_element_or_attribute(
+    tmp_path_factory: pytest.TempPathFactory, text
+) -> None:
     """Fuzzed, the corpus first: any text as label, check name and errors gives
     pages of the same structure (tags and attribute names, in order) as a
     plain one, and comes back whole as text."""
@@ -448,7 +450,7 @@ _FIXED = {
 }
 
 
-def test_every_key_of_the_reader_fixture_is_a_fixed_text():
+def test_every_key_of_the_reader_fixture_is_a_fixed_text() -> None:
     """The draw that once failed, pinned: `text="audit_doubt"` renamed the
     reader's key in `_plain` (a KeyError, not an escaping fault). An
     `@example` would bypass the filter below, so the pin is this: every key
@@ -456,7 +458,7 @@ def test_every_key_of_the_reader_fixture_is_a_fixed_text():
     assert set(READER) <= _FIXED, set(READER) - _FIXED
 
 
-def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text():
+def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text() -> None:
     """The draw that once failed, pinned: `text="delivery_failing"` was the
     fixture's own kind, so the fragment's shape changed with the text (a
     delivery_failing row is drawn as one, with its icon), not an escaping
@@ -471,7 +473,7 @@ def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text():
 @example(PAYLOADS[0])
 @example(PAYLOADS[3])
 @example(PAYLOADS[7])
-def test_any_text_in_a_fragment_stays_in_its_place(text):
+def test_any_text_in_a_fragment_stays_in_its_place(text) -> None:
     """Every dict-to-HTML fragment, fed `text` in every string it shows."""
     alert = {
         "check": text,
@@ -563,7 +565,7 @@ def _placed(view, entries):
     return out
 
 
-def test_a_restored_delivery_changes_only_the_problems_and_the_timeline():
+def test_a_restored_delivery_changes_only_the_problems_and_the_timeline() -> None:
     view, rows = folded(
         config(1, "cpu@v1"),
         firing(2),
@@ -576,7 +578,7 @@ def test_a_restored_delivery_changes_only_the_problems_and_the_timeline():
     assert {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"} <= sent
 
 
-def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row():
+def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row() -> None:
     view, rows = folded(config(1, "cpu@v1"), firing(2))
     sent = sections_in(delta_fragments(view, rows))
     # The banners may come with it (a decision while a delivery fails is one
@@ -588,23 +590,23 @@ def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row():
     )
 
 
-def test_a_leader_change_changes_only_the_lsn_and_the_timeline():
+def test_a_leader_change_changes_only_the_lsn_and_the_timeline() -> None:
     view, rows = folded(config(1, "cpu@v1"), firing(2), leader(3))
     assert sections_in(delta_fragments(view, rows)) == {"lsn", "+timeline-rows"}
 
 
-def test_a_quarantine_changes_alerts_checks_and_problems():
+def test_a_quarantine_changes_alerts_checks_and_problems() -> None:
     view, rows = folded(config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3))
     assert sections_in(delta_fragments(view, rows)) == {
         *("lsn", "open-alerts", "checks", "problems", "problem-count")
     }
 
 
-def test_an_empty_delta_moves_only_the_lsn():
+def test_an_empty_delta_moves_only_the_lsn() -> None:
     assert sections_in(delta_fragments(fold(config(1, "a@1")), [])) == {"lsn"}
 
 
-def test_a_reset_patches_any_page_into_the_current_one():
+def test_a_reset_patches_any_page_into_the_current_one() -> None:
     old = page_of(fold(config(1, "cpu@v1")))
     view = every_kind()
     patched = apply_swaps(old, reset_fragments(view))
@@ -637,7 +639,9 @@ STEPS = st.lists(
 @example(steps=["b_hot", "pager_down"])
 @example(steps=["nan", "config_drops"])
 @example(steps=["pager_down", "b_hot", "pager_up", "b_cold", "pager_down", "b_hot", "pager_up"])
-def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(tmp_path_factory, rows, steps):
+def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(
+    tmp_path_factory: pytest.TempPathFactory, rows, steps
+) -> None:
     """The equivalence machine: a real store driven by random steps; after each,
     the page rendered before, patched by the delta of what the step wrote,
     equals a fresh render. So `_TOUCHES` misses no section a kind can change.
@@ -651,7 +655,9 @@ def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(tmp_path_factory,
 @given(steps=STEPS)
 @example(steps=["pager_down", "b_hot", "pager_up", "b_cold"])
 @example(steps=["a_cold", "config_moves"])  # a random run's: the board ignoring deliveries fails it
-def test_a_page_patched_write_by_write_reads_as_a_fresh_render(tmp_path_factory, steps):
+def test_a_page_patched_write_by_write_reads_as_a_fresh_render(
+    tmp_path_factory: pytest.TempPathFactory, steps
+) -> None:
     """The same machine, a delta per write (`refresh(1)`), as a live page gets
     them when its polls fall between writes: a delivery then comes alone,
     after the write of its decision, and must move the alert's row from not
@@ -660,7 +666,7 @@ def test_a_page_patched_write_by_write_reads_as_a_fresh_render(tmp_path_factory,
     _drive(tmp_path_factory, steps, per_write=True)
 
 
-def _drive(tmp_path_factory, steps, per_write=False):
+def _drive(tmp_path_factory: pytest.TempPathFactory, steps, per_write: bool = False) -> None:
     data = tmp_path_factory.mktemp("m") / "data"
     data.mkdir()
     notifier = Switch(up=True)
@@ -699,7 +705,7 @@ def _drive(tmp_path_factory, steps, per_write=False):
 # What a delta costs does not grow with the history.
 
 
-def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch):
+def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch: pytest.MonkeyPatch) -> None:
     rendered = []
     real = fragments.fact_row
     monkeypatch.setattr(
@@ -718,7 +724,7 @@ def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch):
     assert sizes[0][0] == 1
 
 
-def test_page_rows_bound_the_first_render():
+def test_page_rows_bound_the_first_render() -> None:
     """More facts than a page: the first render holds the newest PAGE_ROWS, and
     a button for the rest (the first config is cpu's, not the shard's)."""
     view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 50)])
@@ -728,14 +734,14 @@ def test_page_rows_bound_the_first_render():
     assert 'hx-get="/fragments/timeline?before=50"' in page
 
 
-def test_every_open_alert_links_to_its_episode_page():
+def test_every_open_alert_links_to_its_episode_page() -> None:
     view = every_kind()
     page = page_of(view)
     for alert in shard(view)["open_alerts"]:
         assert f"/alerts/{alert['check']}/{alert['group_key']}/{alert['opened']['lsn']}" in page
 
 
-def test_the_page_modules_import_nothing_from_infrastructure():
+def test_the_page_modules_import_nothing_from_infrastructure() -> None:
     """Layering: the page is application code, dicts in and text out."""
     import ast
 
@@ -775,7 +781,9 @@ in a later write than its decision, a problem opened and closed."""
 
 
 @pytest.mark.parametrize("kept_deltas", [1, 3, 100])
-def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(tmp_path, kept_deltas):
+def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(
+    tmp_path: Path, kept_deltas
+) -> None:
     """Delta per write, and a resume from anywhere: `query` polls one write a
     tick; a page rendered at each position it passed, patched by what
     `changes_after` that position gives (a delta of the rows after it, or a

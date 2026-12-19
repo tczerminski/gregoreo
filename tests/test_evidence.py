@@ -169,14 +169,14 @@ def delivery_position(episode, i: int) -> dict:
 
 
 @pytest.fixture
-def data(tmp_path) -> Path:
+def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
 # The contract, whole: one alert a sample opened and a sample closed.
 
 
-def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data):
+def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.5)
         opened = store.append(A, 2_000, 0.95)
@@ -299,7 +299,7 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data)
         assert list(found["facts"][0])[:6] == ["kind", "lsn", "at", "clock", "role", "position"]
 
 
-def test_the_positions_point_at_the_writes_that_hold_the_facts(data):
+def test_the_positions_point_at_the_writes_that_hold_the_facts(data) -> None:
     """Each position is (offset of the write, index in it): reading audit.log from
     that offset gives the entry back, which a later page reader relies on."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -358,7 +358,7 @@ def _held(view: ShardView) -> list[tuple[AuditEntry, Position]]:
         max_size=5,
     )
 )
-def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(batches):
+def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(batches) -> None:
     """Random batches of one series under several checks: a batch's audit
     write holds its samples' lifecycle edges and transitions, interleaved,
     and its deliveries follow in writes of their own. Every entry the view
@@ -408,7 +408,7 @@ NOT_RECORDED = (
 )
 
 
-def test_a_drifted_config_gives_no_definition_and_says_why(data):
+def test_a_drifted_config_gives_no_definition_and_says_why(data) -> None:
     """The config defines `hot` with another threshold than the one running:
     the evidence must never show that threshold (it did not decide this)."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -422,7 +422,7 @@ def test_a_drifted_config_gives_no_definition_and_says_why(data):
     assert "0.8" not in json.dumps(found)
 
 
-def test_without_a_config_there_is_no_definition(data):
+def test_without_a_config_there_is_no_definition(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with explored(data) as explorer:
@@ -432,7 +432,7 @@ def test_without_a_config_there_is_no_definition(data):
     assert (entry["definition"], entry["source"]) == (None, None)
 
 
-def test_an_identity_that_no_longer_runs_still_gets_its_definition_by_hash(data):
+def test_an_identity_that_no_longer_runs_still_gets_its_definition_by_hash(data) -> None:
     """The check was removed, and the config still defines that very identity:
     the version is the hash of the definition, so it is the one that decided."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -447,7 +447,7 @@ def test_an_identity_that_no_longer_runs_still_gets_its_definition_by_hash(data)
     }
 
 
-def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(data):
+def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(data) -> None:
     """hot(0.5) fires on 0.6; a config then moves hot to 0.9, under which 0.6
     fires nothing, so the alert is closed by the change. The opening was
     decided under 0.5: it names hot@old, whose definition the config no longer
@@ -479,7 +479,7 @@ def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(d
     assert found["closed"]["identity"] == old
 
 
-def test_a_change_between_two_known_definitions_lists_what_changed():
+def test_a_change_between_two_known_definitions_lists_what_changed() -> None:
     """Both identities' definitions known: the change row says what moved."""
     view = fold(
         config(1, "cpu@v1"),
@@ -507,7 +507,7 @@ def test_a_change_between_two_known_definitions_lists_what_changed():
     assert [e["source"] for e in found["definitions"].values()] == ["config", "config"]
 
 
-def test_a_key_one_definition_omits_is_absent_not_null():
+def test_a_key_one_definition_omits_is_absent_not_null() -> None:
     """A definition without independent_by (a check grouping by no label omits
     it) and one with it: the key is absent before, which null would hide; an
     explicit null against an absent key is a difference too (the hashes differ)."""
@@ -531,7 +531,7 @@ def test_a_key_one_definition_omits_is_absent_not_null():
     ]
 
 
-def test_a_change_to_an_unrecorded_new_definition_says_so():
+def test_a_change_to_an_unrecorded_new_definition_says_so() -> None:
     view = fold(config(1, "cpu@v1"), firing(2), config(3, "cpu@v2"), removed(3))
     [episode] = view.episodes("cpu")
     found = evidence(view, "cpu", episode.group_key, 2, {"cpu@v1": {"x": 1}}.get)
@@ -544,7 +544,7 @@ def test_a_change_to_an_unrecorded_new_definition_says_so():
     }
 
 
-def test_a_config_that_drops_the_check_is_a_change_to_nothing():
+def test_a_config_that_drops_the_check_is_a_change_to_nothing() -> None:
     view = fold(config(1, "cpu@v1"), firing(2), config(3), removed(3))
     [episode] = view.episodes("cpu")
     found = evidence(view, "cpu", episode.group_key, 2, {"cpu@v1": {"x": 1}}.get)
@@ -557,7 +557,7 @@ def test_a_config_that_drops_the_check_is_a_change_to_nothing():
     }
 
 
-def test_a_config_row_outside_an_episode_has_no_change():
+def test_a_config_row_outside_an_episode_has_no_change() -> None:
     """On a check's own facts a config is the shard's statement, not a step of
     one alert: no `change`."""
     view = fold(config(1, "cpu@v1"))
@@ -569,7 +569,7 @@ def test_a_config_row_outside_an_episode_has_no_change():
 # How an episode opens and closes.
 
 
-def test_a_config_opened_episode_has_no_inputs(data):
+def test_a_config_opened_episode_has_no_inputs(data) -> None:
     """`warm` is added while temp{host="a"} is already above its threshold: the
     config announces FIRING, and no sample decided it."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -594,7 +594,7 @@ def test_a_config_opened_episode_has_no_inputs(data):
     assert [f["cause"] for f in found["facts"]] == ["config"]
 
 
-def test_a_version_change_continues_the_episode_and_shows_the_config_that_made_it(data):
+def test_a_version_change_continues_the_episode_and_shows_the_config_that_made_it(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
@@ -654,7 +654,7 @@ def test_a_version_change_continues_the_episode_and_shows_the_config_that_made_i
     ]
 
 
-def test_an_episode_closed_by_its_checks_removal(data):
+def test_an_episode_closed_by_its_checks_removal(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Receipts(), lambda: WALL):
@@ -675,7 +675,7 @@ def test_an_episode_closed_by_its_checks_removal(data):
     }
 
 
-def test_an_episode_closed_by_a_drop_is_in_wall_time_and_names_the_series(data):
+def test_an_episode_closed_by_a_drop_is_in_wall_time_and_names_the_series(data) -> None:
     """A drop's closing is stamped with the drop's own time, the wall clock: the
     evidence says which clock, so a reader never puts it on the data axis."""
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -700,7 +700,7 @@ def test_an_episode_closed_by_a_drop_is_in_wall_time_and_names_the_series(data):
 # Numbers: JSON numbers, NaN and the infinities as strings.
 
 
-def test_an_infinite_input_is_a_string(data):
+def test_an_infinite_input_is_a_string(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, math.inf)
         store.append(A, 2_000, -math.inf)
@@ -710,7 +710,7 @@ def test_an_infinite_input_is_a_string(data):
     assert found["closed"]["inputs"][0]["value"] == "-Inf"
 
 
-def test_causes_are_one_closed_vocabulary():
+def test_causes_are_one_closed_vocabulary() -> None:
     """What decided a transition (Cause) and what closed an episode (ClosedBy)
     map into one set, and nothing else is ever said."""
     assert CAUSES == ("sample", "config", "series_dropped", "removed")
@@ -725,7 +725,7 @@ def test_causes_are_one_closed_vocabulary():
         cause_of_closing("config")  # type: ignore[arg-type]
 
 
-def test_every_audit_entry_kind_is_a_fact_row_or_named_as_none():
+def test_every_audit_entry_kind_is_a_fact_row_or_named_as_none() -> None:
     """Each member of the AuditEntry union has a fact row (`fact`) or is in
     facts.py's one set of kinds that are not fact rows, NOT_FACT_ROWS. A
     series' lifecycle edge (PhaseEntry) is in it: edges come at sample rate,
@@ -748,7 +748,7 @@ def test_every_audit_entry_kind_is_a_fact_row_or_named_as_none():
     assert len(set(words.values())) == len(words), words
 
 
-def test_the_default_live_delta_has_one_row_for_every_entry_but_a_lifecycle_edge():
+def test_the_default_live_delta_has_one_row_for_every_entry_but_a_lifecycle_edge() -> None:
     """`NOT_FACT_ROWS` is exactly {PhaseEntry}: a new exclusion is a decision
     (a kind that leaves the live delta is a kind a page never shows as a
     row), taken here on purpose, not by adding a type to the set. The check
@@ -764,7 +764,7 @@ def test_the_default_live_delta_has_one_row_for_every_entry_but_a_lifecycle_edge
     assert [json.loads(line)["lsn"] for line in lines] == [e.lsn for e in EVERY_KIND]
 
 
-def test_number_is_a_number_unless_json_has_none():
+def test_number_is_a_number_unless_json_has_none() -> None:
     assert number(0.25) == 0.25
     assert number(3) == 3
     assert number(math.nan) == "NaN"
@@ -775,7 +775,7 @@ def test_number_is_a_number_unless_json_has_none():
 # Context: what happened beside the alert, marked as such.
 
 
-def test_an_ha_leader_change_is_context_and_its_nan_sample_a_string(data):
+def test_an_ha_leader_change_is_context_and_its_nan_sample_a_string(data) -> None:
     """Replica y takes over with a staleness marker (NaN) while the alert is open:
     a fact every open alert of the shard shows, and about none of them."""
     cluster = {"gregoreo_cluster": "eu"}
@@ -804,7 +804,7 @@ def test_an_ha_leader_change_is_context_and_its_nan_sample_a_string(data):
 # Derived claims: each says so, and names the fact it rests on.
 
 
-def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data):
+def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failed = store.append(A, 2_000, math.nan)
@@ -834,7 +834,7 @@ def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data):
     assert found["definitions"][f"nanny@{nanny().version}"]["definition"] == nanny().definition()
 
 
-def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data):
+def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data) -> None:
     """Quarantined, then the check is removed: quarantined from the failure to
     the removal."""
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
@@ -848,7 +848,7 @@ def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data
     assert (held["failed_lsn"], held["until"]) == (failed, found["closed"]["lsn"])
 
 
-def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data):
+def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data) -> None:
     """v1 is quarantined, then v2 continues the alert: v2 decides again."""
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -862,7 +862,7 @@ def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data):
     assert found["quarantined_since"] is None
 
 
-def test_the_earliest_failure_is_where_the_alert_froze():
+def test_the_earliest_failure_is_where_the_alert_froze() -> None:
     """Two quarantines of one identity (a second with an earlier failed LSN, as
     /status allows): quarantined from the earliest failed LSN, resting on its fact."""
     view = fold(
@@ -882,7 +882,7 @@ def test_the_earliest_failure_is_where_the_alert_froze():
     }
 
 
-def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data):
+def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data) -> None:
     notifier = Switch(up=False)
     with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
@@ -907,7 +907,7 @@ def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data):
     assert found["blocked_by"] == {"derived": True, "fact": problem.id, "decisions": [opened]}
 
 
-def test_an_alert_is_blocked_behind_another_alerts_failure(data):
+def test_an_alert_is_blocked_behind_another_alerts_failure(data) -> None:
     """Delivery is in LSN order: b's decision waits behind a's, whose failure is
     the fact. b's episode does not hold that fact; its claim names it."""
     notifier = Switch(up=False)
@@ -922,7 +922,7 @@ def test_an_alert_is_blocked_behind_another_alerts_failure(data):
     assert found["blocked_by"] == {"derived": True, "fact": problem.id, "decisions": [b_opened]}
 
 
-def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data):
+def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data) -> None:
     notifier = Switch(up=False)
     with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
@@ -942,7 +942,7 @@ def test_delivery_restored_unblocks_and_shows_what_ended_the_failure(data):
     assert found["blocked_by"] is None
 
 
-def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data):
+def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data) -> None:
     """The closing decision's delivery fails, and is restored later: both facts
     come after the closing one, which `closed` must still find."""
     notifier = Switch(up=True)
@@ -960,7 +960,7 @@ def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data):
     assert found["blocked_by"] is None
 
 
-def test_a_decision_delivered_before_the_failure_is_not_blocked(data):
+def test_a_decision_delivered_before_the_failure_is_not_blocked(data) -> None:
     """Delivered to nobody (no Delivery recorded) before delivery started failing:
     below the failing notification's LSN, so it went out."""
     with open_disk_store(data, [hot()], Nobody(), lambda: WALL) as store:
@@ -976,7 +976,7 @@ def test_a_decision_delivered_before_the_failure_is_not_blocked(data):
     assert found["blocked_by"] is None
 
 
-def test_a_removal_owed_behind_a_failure_is_a_blocked_decision(data):
+def test_a_removal_owed_behind_a_failure_is_a_blocked_decision(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Switch(up=False), lambda: WALL):
@@ -991,7 +991,7 @@ def test_a_removal_owed_behind_a_failure_is_a_blocked_decision(data):
 # Deliveries: at least once stays visible.
 
 
-def test_a_repeated_delivery_lists_where_it_was_repeated():
+def test_a_repeated_delivery_lists_where_it_was_repeated() -> None:
     view = fold(
         config(1, "cpu@v1"),
         firing(2),
@@ -1013,7 +1013,7 @@ def test_a_repeated_delivery_lists_where_it_was_repeated():
 # Unknown addresses.
 
 
-def test_an_unknown_episode_has_no_evidence():
+def test_an_unknown_episode_has_no_evidence() -> None:
     view = fold(config(1, "cpu@v1"), firing(2))
     key = group_key(WEB)
     nothing: Definitions = lambda identity: None  # noqa: E731
@@ -1026,7 +1026,7 @@ def test_an_unknown_episode_has_no_evidence():
 # The check answer.
 
 
-def test_a_check_lists_its_episodes_newest_first_with_its_definition(data):
+def test_a_check_lists_its_episodes_newest_first_with_its_definition(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         first = store.append(A, 1_000, 0.95)
         store.append(A, 2_000, 0.1)
@@ -1067,7 +1067,7 @@ def test_a_check_lists_its_episodes_newest_first_with_its_definition(data):
     ]
 
 
-def test_a_dead_check_keeps_its_definitions_by_identity_and_its_period_ends(data):
+def test_a_dead_check_keeps_its_definitions_by_identity_and_its_period_ends(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_disk_store(data, [], Receipts(), lambda: WALL):
@@ -1092,11 +1092,11 @@ def test_a_dead_check_keeps_its_definitions_by_identity_and_its_period_ends(data
     ]
 
 
-def test_an_unknown_check_has_no_answer():
+def test_an_unknown_check_has_no_answer() -> None:
     assert check(ShardView(), "hot", lambda identity: None) is None
 
 
-def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data):
+def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data) -> None:
     """A check added with `subscribe` (a test tool): its decisions are not in the
     audit, so its delivery joins no episode and shows on the check."""
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
@@ -1126,7 +1126,7 @@ def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data):
 # The shard answer.
 
 
-def test_the_shard_says_what_burns_and_what_is_broken(data):
+def test_the_shard_says_what_burns_and_what_is_broken(data) -> None:
     with open_disk_store(data, [hot(), NanBuggy()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failed = store.append(A, 2_000, math.nan)
@@ -1162,7 +1162,7 @@ def test_the_shard_says_what_burns_and_what_is_broken(data):
     assert failed is not None
 
 
-def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure():
+def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
     """A check that raised on no sample (a config's announcement): its fact row
     still has `failure`, null, one shape whatever the quarantine."""
     row = fact(quarantined(3, sampled=False))
@@ -1170,7 +1170,7 @@ def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure():
     assert "cause" not in row
 
 
-def test_the_shards_problems_are_the_problems_status_shows(data):
+def test_the_shards_problems_are_the_problems_status_shows(data) -> None:
     """One problem, one shape: a real store with a quarantine (its cause a NaN)
     and a failing notifier, its `/status` rendered from the store itself, and
     the shard answer folded from its audit. Each problem row is `/status`'s,
@@ -1189,7 +1189,7 @@ def test_the_shards_problems_are_the_problems_status_shows(data):
     assert [list(p) for p in found["problems"]] == [list(p) for p in expected]  # same order
 
 
-def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data):
+def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data) -> None:
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failed = store.append(A, 2_000, math.nan)
@@ -1219,7 +1219,7 @@ def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data):
 # The timeline, and every fact kind it can hold.
 
 
-def test_the_timeline_pages_newest_first_with_a_cursor(data):
+def test_the_timeline_pages_newest_first_with_a_cursor(data) -> None:
     with open_disk_store(data, [hot()], Nobody(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)  # a Delivered of nobody: a timeline fact
         store.drop_series({"host": "a"}, "gone")
@@ -1244,11 +1244,11 @@ def test_the_timeline_pages_newest_first_with_a_cursor(data):
     assert whole["lsn"] == explorer.view.lsn
 
 
-def test_an_empty_timeline_has_no_cursor():
+def test_an_empty_timeline_has_no_cursor() -> None:
     assert timeline(ShardView(), None, 10) == {"lsn": -1, "facts": [], "next": None}
 
 
-def test_every_shard_fact_kind_reads_on_its_own():
+def test_every_shard_fact_kind_reads_on_its_own() -> None:
     """The kinds a short test can't make a store write (TTL, retention,
     compaction), each with its kind-specific fields and no position."""
     view = fold(
@@ -1319,7 +1319,7 @@ def test_every_shard_fact_kind_reads_on_its_own():
     ]
 
 
-def test_a_drop_closing_written_by_hand_reads_as_the_store_writes_it():
+def test_a_drop_closing_written_by_hand_reads_as_the_store_writes_it() -> None:
     view = fold(
         config(1, "cpu@v1"),
         firing(2),
@@ -1336,7 +1336,7 @@ def test_a_drop_closing_written_by_hand_reads_as_the_store_writes_it():
     }
 
 
-def test_labels_are_an_object_of_strings():
+def test_labels_are_an_object_of_strings() -> None:
     assert labels_object(Labels.of({"b": "2", "a": "1"})) == {"a": "1", "b": "2"}
     assert labels_object(Labels.of({})) == {}
 
@@ -1344,7 +1344,7 @@ def test_labels_are_an_object_of_strings():
 # Explorer: follows, applies, says why it stopped.
 
 
-def test_refresh_applies_what_was_appended_since(data):
+def test_refresh_applies_what_was_appended_since(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         with open_explorer(data, None) as explorer:
@@ -1359,7 +1359,7 @@ def test_refresh_applies_what_was_appended_since(data):
             assert explorer.problem is None
 
 
-def test_an_explorer_says_why_it_stopped_following(data):
+def test_an_explorer_says_why_it_stopped_following(data) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     with open_explorer(data, None) as explorer:
@@ -1369,12 +1369,12 @@ def test_an_explorer_says_why_it_stopped_following(data):
         assert explorer.problem == "audit.log is gone"
 
 
-def test_an_explorer_of_a_missing_directory_refuses(tmp_path):
+def test_an_explorer_of_a_missing_directory_refuses(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError), open_explorer(tmp_path / "nowhere", None):
         pass  # pragma: no cover
 
 
-def test_a_definition_is_the_configs_check_of_that_identity():
+def test_a_definition_is_the_configs_check_of_that_identity() -> None:
     config = tenant(hot(), warm())
 
     class Quiet:
@@ -1391,7 +1391,7 @@ def test_a_definition_is_the_configs_check_of_that_identity():
     assert Explorer(Quiet(), None).definition(f"hot@{hot().version}") is None
 
 
-def test_errors_read_as_a_traceback_line():
+def test_errors_read_as_a_traceback_line() -> None:
     view = fold(config(1, "cpu@v1"), firing(2), quarantined(3, failed_lsn=2))
     [row] = shard(view)["problems"]
     assert row["error"] == "ZeroDivisionError: float division by zero"

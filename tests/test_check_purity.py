@@ -181,7 +181,7 @@ def _scanned() -> dict[str, Path]:
     return seen
 
 
-def test_every_check_module_imports_only_pure_modules():
+def test_every_check_module_imports_only_pure_modules() -> None:
     scanned = _scanned()
     modules = {_module_name(p) for p in CHECKS.rglob("*.py")}
     assert modules
@@ -194,7 +194,7 @@ def test_every_check_module_imports_only_pure_modules():
     assert not wrong, "\n".join(wrong) + f"\nsee {CONTRACT}"
 
 
-def test_the_scan_follows_the_domain_modules_a_check_imports():
+def test_the_scan_follows_the_domain_modules_a_check_imports() -> None:
     # check.py -> gregoreo.facts.domain.series -> bisect: a helper is held too.
     assert "gregoreo.facts.domain.series" in _scanned()
 
@@ -217,7 +217,7 @@ def test_the_scan_follows_the_domain_modules_a_check_imports():
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import socket\n",
     ],
 )
-def test_an_impure_import_is_refused_naming_module_and_import(source):
+def test_an_impure_import_is_refused_naming_module_and_import(source) -> None:
     [line] = refusals(source, "gregoreo.facts.domain.checks.fake")
     assert line.startswith("gregoreo.facts.domain.checks.fake: imports ")
 
@@ -232,7 +232,7 @@ def test_an_impure_import_is_refused_naming_module_and_import(source):
         "m = builtins.__import__('time')",
     ],
 )
-def test_a_dynamic_import_is_refused(source):
+def test_a_dynamic_import_is_refused(source) -> None:
     lines = refusals(source, "gregoreo.facts.domain.checks.fake")
     assert lines and all("past the allowlist" in line for line in lines)
 
@@ -258,7 +258,7 @@ def test_a_dynamic_import_is_refused(source):
         "open",
     ],
 )
-def test_a_builtin_escape_is_refused(source):
+def test_a_builtin_escape_is_refused(source) -> None:
     lines = refusals(source, "gregoreo.facts.domain.checks.fake")
     assert lines and all("past the allowlist" in line for line in lines)
 
@@ -274,11 +274,11 @@ def test_a_builtin_escape_is_refused(source):
         "from ..series import Sample",  # gregoreo.facts.domain.series
     ],
 )
-def test_a_pure_import_is_accepted(source):
+def test_a_pure_import_is_accepted(source) -> None:
     assert refusals(source, "gregoreo.facts.domain.checks.fake") == []
 
 
-def test_a_relative_import_resolves_against_its_package():
+def test_a_relative_import_resolves_against_its_package() -> None:
     assert imports(
         "from .base import DecidingProjection", "gregoreo.facts.domain.checks.check"
     ) == ["gregoreo.facts.domain.checks.base"]
@@ -295,7 +295,7 @@ def test_a_relative_import_resolves_against_its_package():
     assert refusals("from ..... import x", "gregoreo.facts.domain.checks.fake") != []
 
 
-def _fake_tree(tmp_path, monkeypatch, files):
+def _fake_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files) -> None:
     """A gregoreo tree in tmp_path holding `files` ({relative path: source}), scanned instead."""
     for relative, source in files.items():
         path = tmp_path / relative
@@ -306,7 +306,7 @@ def _fake_tree(tmp_path, monkeypatch, files):
     monkeypatch.setattr(this, "CHECKS", tmp_path / "gregoreo" / "facts" / "domain" / "checks")
 
 
-def _failure(tmp_path, monkeypatch, files) -> str:
+def _failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files) -> str:
     _fake_tree(tmp_path, monkeypatch, files)
     with pytest.raises(AssertionError) as caught:
         test_every_check_module_imports_only_pure_modules()
@@ -316,7 +316,9 @@ def _failure(tmp_path, monkeypatch, files) -> str:
 @pytest.mark.parametrize(
     "line", ["from gregoreo.facts.domain import clocky", "from .. import clocky"]
 )
-def test_a_submodule_imported_by_name_from_its_package_is_followed(tmp_path, monkeypatch, line):
+def test_a_submodule_imported_by_name_from_its_package_is_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line
+) -> None:
     message = _failure(
         tmp_path,
         monkeypatch,
@@ -328,7 +330,7 @@ def test_a_submodule_imported_by_name_from_its_package_is_followed(tmp_path, mon
     assert "gregoreo.facts.domain.clocky: imports 'time'" in message
 
 
-def test_an_impure_package_init_fails(tmp_path, monkeypatch):
+def test_an_impure_package_init_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Python runs gregoreo/facts/domain/__init__.py to import any check module.
     message = _failure(
         tmp_path,
@@ -341,7 +343,9 @@ def test_an_impure_package_init_fails(tmp_path, monkeypatch):
     assert "gregoreo.facts.domain: imports 'socket'" in message
 
 
-def test_a_check_module_in_a_subpackage_is_scanned(tmp_path, monkeypatch):
+def test_a_check_module_in_a_subpackage_is_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     message = _failure(
         tmp_path,
         monkeypatch,
@@ -350,7 +354,9 @@ def test_a_check_module_in_a_subpackage_is_scanned(tmp_path, monkeypatch):
     assert "gregoreo.facts.domain.checks.deep.er.clocked: imports 'time'" in message
 
 
-def test_the_facade_above_the_domain_is_not_scanned(tmp_path, monkeypatch):
+def test_the_facade_above_the_domain_is_not_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # gregoreo/__init__.py is above the domain; see _ANCESTORS_FROM.
     _fake_tree(
         tmp_path,
@@ -360,7 +366,7 @@ def test_the_facade_above_the_domain_is_not_scanned(tmp_path, monkeypatch):
     test_every_check_module_imports_only_pure_modules()
 
 
-def test_the_failure_names_the_contract(tmp_path, monkeypatch):
+def test_the_failure_names_the_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A check module that reads the clock fails the real test, with the ADR named.
     fake = tmp_path / "gregoreo" / "facts" / "domain" / "checks"
     fake.mkdir(parents=True)

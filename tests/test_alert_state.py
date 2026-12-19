@@ -77,18 +77,18 @@ OK_CODE, PENDING_CODE, FIRING_CODE = 0, 1, 2
 # --- the types ---------------------------------------------------------------
 
 
-def test_an_alert_is_ok_or_firing():
+def test_an_alert_is_ok_or_firing() -> None:
     assert [s.value for s in Alert.State] == ["ok", "firing"]
     assert [s.name for s in Alert.State] == ["OK", "FIRING"]
 
 
-def test_the_state_codes_are_explicit():
+def test_the_state_codes_are_explicit() -> None:
     assert STATE_CODE == {Alert.State.OK: OK_CODE, Alert.State.FIRING: FIRING_CODE}
     assert CODE_STATE == {OK_CODE: Alert.State.OK, FIRING_CODE: Alert.State.FIRING}
     assert PENDING_CODE not in CODE_STATE
 
 
-def test_pending_is_not_an_alert_state():
+def test_pending_is_not_an_alert_state() -> None:
     assert not hasattr(Alert.State, "PENDING")
     with pytest.raises(ValueError):
         Alert.State("pending")
@@ -99,7 +99,7 @@ def test_pending_is_not_an_alert_state():
     assert not hasattr(kinds, "STATE_CODE") and not hasattr(kinds, "CODE_STATE")
 
 
-def test_a_series_fires_exactly_in_firing_and_resolving():
+def test_a_series_fires_exactly_in_firing_and_resolving() -> None:
     expected = {
         SeriesPhase.OK: False,
         SeriesPhase.PENDING: False,
@@ -119,7 +119,7 @@ _COUNTS = st.one_of(st.sampled_from([0, 1, 2**32 - 1]), st.integers(0, 2**32 - 1
 
 @settings(max_examples=examples(100), deadline=None)
 @given(phase=st.sampled_from(SeriesPhase), since=_TIMES, count=_COUNTS, last_seen=_TIMES)
-def test_whether_a_series_fires_is_its_phase_alone(phase, since, count, last_seen):
+def test_whether_a_series_fires_is_its_phase_alone(phase, since, count, last_seen) -> None:
     state = SeriesState(phase, since, count, last_seen)
     assert state.firing is (phase in (SeriesPhase.FIRING, SeriesPhase.RESOLVING))
 
@@ -190,7 +190,7 @@ def _refused(directory: Path, reason: str) -> None:
     assert _tree(directory) == before
 
 
-def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path):
+def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
     def locate(lsn: int, payload: bytes) -> int:
@@ -207,7 +207,7 @@ def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path):
     _refused(directory, rf"^segment 0: unknown check state {PENDING_CODE}$")
 
 
-def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path):
+def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
     def locate(lsn: int, payload: bytes) -> int | None:
@@ -230,7 +230,7 @@ def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path):
     _refused(directory, rf"^segment 0: unknown code {PENDING_CODE} in a decision$")
 
 
-def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path):
+def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path, segment_size=1)
     [newest] = sorted(directory.glob("wal/*.seg"))[-1:]
     assert newest.name != segment_name(0), "the log did not roll"
@@ -261,7 +261,7 @@ def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path):
     _refused(directory, rf"^segment {start}: unknown state {PENDING_CODE}$")
 
 
-def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path):
+def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
     def locate(lsn: int, payload: bytes) -> int | None:
@@ -282,7 +282,7 @@ def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path):
     _refused(directory, r"^unknown state in audit entry$")
 
 
-def test_every_refusal_above_flips_a_byte_a_real_writer_wrote(tmp_path):
+def test_every_refusal_above_flips_a_byte_a_real_writer_wrote(tmp_path: Path) -> None:
     # The control: the same directories, untouched, restart.
     for directory, size in ((tmp_path / "one", 64 << 20), (tmp_path / "rolled", 1)):
         _fired(directory, size)

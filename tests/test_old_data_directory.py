@@ -64,14 +64,14 @@ def _hot() -> Check:
     return Check("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
 
 
-def test_a_directory_from_before_decisions_is_refused_by_its_number(tmp_path):
+def test_a_directory_from_before_decisions_is_refused_by_its_number(tmp_path: Path) -> None:
     data = _copy(tmp_path)
     with pytest.raises(WALCorrupted, match=BY_NUMBER):
         open_disk_store(data, [_hot()], None, lambda: 1000)
     assert _tree(data) == _tree(FIXTURE)  # the torn tail and the catalog as found
 
 
-def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path):
+def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path: Path) -> None:
     data = _copy(tmp_path)
     with (
         DiskMedium(data, base_of, read_only=True) as medium,
@@ -81,7 +81,7 @@ def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path
     assert _tree(data) == _tree(FIXTURE)
 
 
-def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path):
+def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path: Path) -> None:
     # `query` reads audit.log alone: the audit's own number is all it has.
     data = _copy(tmp_path)
     follower = AuditFollower(DiskMedium(data, read_only=True))
@@ -94,7 +94,7 @@ def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path):
 # --- the audit's format number -----------------------------------------------------
 
 
-def test_the_audit_header_carries_its_format_version():
+def test_the_audit_header_carries_its_format_version() -> None:
     # AUDIT_HEADER: FORMAT_VERSION u8 | LOG_ID, as a `.col` begins with its
     # own: what a reader of the audit alone refuses an unknown format by.
     from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
@@ -112,7 +112,7 @@ def test_the_audit_header_carries_its_format_version():
     assert decode_audit_header(first[1], first[2]) == snap.LOG_A
 
 
-def test_an_audit_of_an_unknown_format_version_is_refused():
+def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
     from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
     # Below, just above and at the top of the byte: only the one version

@@ -575,7 +575,7 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
 
 
 @pytest.fixture
-def gregoreo_server(tmp_path, host_alias) -> Iterator[Callable[..., Gregoreo]]:
+def gregoreo_server(tmp_path: Path, host_alias) -> Iterator[Callable[..., Gregoreo]]:
     """`gregoreo_server(**options) -> Gregoreo`, started; see `Gregoreo` for the options."""
     made: list[Gregoreo] = []
 

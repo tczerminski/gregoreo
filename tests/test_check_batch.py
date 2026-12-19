@@ -156,7 +156,7 @@ def _undo(draw) -> bool:
     return draw(st.sampled_from([False] * 7 + [True]))
 
 
-def _play(ops, clock, emit):
+def _play(ops, clock, emit) -> None:
     """Turns ops into events: a definition, or a sample at its series' next
     time, and whether its unit is undone."""
     for op in ops:
@@ -175,7 +175,7 @@ def _play(ops, clock, emit):
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
 )
 @given(histories())
-def test_decide_equals_apply(history):
+def test_decide_equals_apply(history) -> None:
     params, before, unobserved, past, batched = history
     t = Twins(**params)
     clock: dict[int, int] = {}
@@ -183,7 +183,7 @@ def test_decide_equals_apply(history):
         clock[n] = 0
         t.history(SeriesDefined(SeriesId(n), _labels(n, n not in unobserved)))
 
-    def into_history(n, sample, _undo):
+    def into_history(n, sample, _undo) -> None:
         if sample is None:
             t.history(SeriesDefined(SeriesId(n), _labels(n, n not in unobserved)))
         else:
@@ -201,7 +201,7 @@ def test_decide_equals_apply(history):
     # already applied that definition.
     defined_last = False
 
-    def into_batch(n, sample, undo):
+    def into_batch(n, sample, undo) -> None:
         nonlocal defined_last
         series_id = SeriesId(n)
         if sample is None:
@@ -252,7 +252,7 @@ def _busy(params=None) -> Twins:
     return t
 
 
-def test_decide_changes_nothing():
+def test_decide_changes_nothing() -> None:
     t = _busy()
     seen = _seen(t.check)
     batch = t.check.batch()
@@ -265,7 +265,7 @@ def test_decide_changes_nothing():
     assert _seen(t.check) == seen
 
 
-def test_nothing_is_decided_for_a_nan_or_a_series_the_check_does_not_track():
+def test_nothing_is_decided_for_a_nan_or_a_series_the_check_does_not_track() -> None:
     t = _busy()
     batch = t.check.batch()
     assert batch.decide(SeriesId(1), Sample(100, NAN)) == []
@@ -274,7 +274,7 @@ def test_nothing_is_decided_for_a_nan_or_a_series_the_check_does_not_track():
     assert batch.decide(SeriesId(5), Sample(100, 1.0)) == []  # not observed
 
 
-def test_decisions_come_in_order_phase_change_then_alert_change():
+def test_decisions_come_in_order_phase_change_then_alert_change() -> None:
     t = Twins()
     t.history(SeriesDefined(SeriesId(1), _labels(1)))
     t.settle()
@@ -285,7 +285,7 @@ def test_decisions_come_in_order_phase_change_then_alert_change():
 # --- undo ---------------------------------------------------------------------
 
 
-def test_undo_takes_back_one_unit():
+def test_undo_takes_back_one_unit() -> None:
     t = _busy()  # series 2 FIRING, waiting two samples to resolve
     batch = t.check.batch()
     a, b = (SeriesId(1), Sample(100, 1.0)), (SeriesId(2), Sample(100, 0.0))
@@ -300,7 +300,7 @@ def test_undo_takes_back_one_unit():
     assert batch.decide(*d) == t.twin_decides(SampleAppended(*d)) != []
 
 
-def test_undo_takes_back_a_definition_with_its_sample_and_its_firing_count():
+def test_undo_takes_back_a_definition_with_its_sample_and_its_firing_count() -> None:
     t = Twins()  # no wait: a sample above fires at once
     t.history(SeriesDefined(SeriesId(1), _labels(1)))  # group y, OK
     t.settle()
@@ -318,7 +318,7 @@ def test_undo_takes_back_a_definition_with_its_sample_and_its_firing_count():
     assert isinstance(decided[-1], AlertChanged)
 
 
-def test_undo_restores_what_an_earlier_unit_of_the_batch_wrote():
+def test_undo_restores_what_an_earlier_unit_of_the_batch_wrote() -> None:
     # The undone unit overwrote the batch's own entries, not the check's: undo
     # must put back the earlier unit's values, not fall back to the check's.
     t = Twins(debounce=Samples(3))
@@ -335,7 +335,7 @@ def test_undo_restores_what_an_earlier_unit_of_the_batch_wrote():
     assert batch.decide(*third) == t.twin_decides(SampleAppended(*third)) == []
 
 
-def test_undo_restores_a_firing_count_an_earlier_unit_of_the_batch_wrote():
+def test_undo_restores_a_firing_count_an_earlier_unit_of_the_batch_wrote() -> None:
     t = Twins()  # no wait: a sample above fires at once
     for n in (2, 4):  # both in group x
         t.history(SeriesDefined(SeriesId(n), _labels(n)))
@@ -354,7 +354,7 @@ def test_undo_restores_a_firing_count_an_earlier_unit_of_the_batch_wrote():
     assert isinstance(decided[-1], AlertChanged)
 
 
-def test_undo_with_nothing_to_take_back_is_refused():
+def test_undo_with_nothing_to_take_back_is_refused() -> None:
     t = _busy()
     batch = t.check.batch()
     with pytest.raises(RuntimeError):
@@ -368,7 +368,7 @@ def test_undo_with_nothing_to_take_back_is_refused():
 # --- A new batch starts from the check -----------------------------------------
 
 
-def test_a_second_batch_starts_from_the_check():
+def test_a_second_batch_starts_from_the_check() -> None:
     t = _busy()
     first = t.check.batch()
     first.define(SeriesId(5), _labels(5))

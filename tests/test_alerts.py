@@ -8,6 +8,7 @@ resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.
 
 import contextlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -92,7 +93,7 @@ def run(rows: dict[str, str], check=None) -> list:
 # --- the diagrams ----------------------------------------------------------------
 
 
-def test_one_alert_per_check_fires_once_and_resolves_once():
+def test_one_alert_per_check_fires_once_and_resolves_once() -> None:
     sent = run(
         {
             "host=a": "·  ▲  ▲  ▲  ·  ·  ·  ·",
@@ -106,7 +107,7 @@ def test_one_alert_per_check_fires_once_and_resolves_once():
     assert (fired.value, resolved.value) == (ABOVE, BELOW)  # the causing samples
 
 
-def test_order_within_a_scrape_is_the_order_samples_are_written():
+def test_order_within_a_scrape_is_the_order_samples_are_written() -> None:
     # a written before b: at t=40 the last firing series leaves before the
     # next one fires, so the alert resolves and fires again at one timestamp.
     sent = run(
@@ -131,7 +132,7 @@ def test_order_within_a_scrape_is_the_order_samples_are_written():
     assert heard(sent) == [({}, FIRING, 20, "a"), ({}, OK, 60, "b")]
 
 
-def test_resolve_debounce_hands_the_alert_over_between_series():
+def test_resolve_debounce_hands_the_alert_over_between_series() -> None:
     rows = {
         "host=a": "·  ▲  ▲  ▲  ·  ·  ·  ·",
         "host=b": "·  ·  ·  ·  ▲  ▲  ▲  ▲",
@@ -147,7 +148,7 @@ def test_resolve_debounce_hands_the_alert_over_between_series():
     ]
 
 
-def test_independent_by_gives_one_alert_per_label_value():
+def test_independent_by_gives_one_alert_per_label_value() -> None:
     sent = run(
         {
             "cluster=x,host=a": "·  ▲  ▲  ▲  ▲  ·  ·  ·",
@@ -165,7 +166,7 @@ def test_independent_by_gives_one_alert_per_label_value():
     ]
 
 
-def test_series_without_an_independent_by_label_is_in_the_empty_group():
+def test_series_without_an_independent_by_label_is_in_the_empty_group() -> None:
     # As in Prometheus, a missing label and an empty one are the same. An
     # empty one never reaches the store (ADR 0037: the decoders drop it, the
     # store refuses it), so both hosts here lack the label as stored.
@@ -181,7 +182,7 @@ def test_series_without_an_independent_by_label_is_in_the_empty_group():
     assert heard(sent) == [(empty, FIRING, 20, "a"), (x, FIRING, 40, "c")]
 
 
-def test_evaluation_stays_per_series():
+def test_evaluation_stays_per_series() -> None:
     # debounce 20 s: some host is above from t=10 to t=40, no host for 20 s.
     sent = run(
         {
@@ -193,7 +194,7 @@ def test_evaluation_stays_per_series():
     assert sent == []
 
 
-def test_a_dropped_series_closes_the_alert_it_held_open():
+def test_a_dropped_series_closes_the_alert_it_held_open() -> None:
     # a fires at t=20; an operator drops it at t=40, between the scrapes of
     # t=30 and t=40. It was the alert's only firing series (b stays ok), so
     # the drop closes the alert, and the closing says the drop caused it.
@@ -236,7 +237,7 @@ def run_dropping(rows: dict[str, str]) -> list:
     return notifier.sent
 
 
-def test_pending_series_do_not_open_the_alert():
+def test_pending_series_do_not_open_the_alert() -> None:
     check = cpu_high()
     sent = run({"host=a": "·  ▲  ·  ▲  ·", "host=b": "▲  ·  ▲  ·  ·"}, check)
     assert sent == []
@@ -246,7 +247,7 @@ def test_pending_series_do_not_open_the_alert():
 # --- identity ----------------------------------------------------------------------
 
 
-def test_independent_by_is_sorted_unique_and_part_of_the_definition():
+def test_independent_by_is_sorted_unique_and_part_of_the_definition() -> None:
     assert (
         cpu_high(independent_by=["b", "a"]).version == cpu_high(independent_by=("a", "b")).version
     )
@@ -262,7 +263,7 @@ def test_independent_by_is_sorted_unique_and_part_of_the_definition():
     assert cpu_high(independent_by=iter(["b", "a"])).independent_by == ("a", "b")  # read once
 
 
-def test_empty_independent_by_keeps_the_old_version():
+def test_empty_independent_by_keeps_the_old_version() -> None:
     # An empty independent_by adds no key to the definition (docs/adr/0028),
     # so the version is the one the same check has without it: adding the
     # option changed no identity. The hash pins the definition's format; it
@@ -274,7 +275,7 @@ def test_empty_independent_by_keeps_the_old_version():
     assert cpu_high(independent_by=[]).version == "f28eb6c4bca665e9"
 
 
-def test_changing_independent_by_is_a_new_identity():
+def test_changing_independent_by_is_a_new_identity() -> None:
     m = MemoryMedium()
     rows = {
         "cluster=x,host=a": "▲  ▲",
@@ -310,7 +311,7 @@ def _key(n) -> tuple:
     return (n.check, n.version, n.group, n.lsn)
 
 
-def test_duplicate_after_crash_has_the_same_key():
+def test_duplicate_after_crash_has_the_same_key() -> None:
     # The notifier was called, but the process died before Delivered was durable.
     m = MemoryMedium()
 
@@ -340,7 +341,7 @@ def test_duplicate_after_crash_has_the_same_key():
     assert delivered.group == Labels.of({"host": "a"})
 
 
-def test_a_removed_check_closing_is_delivered_with_no_group():
+def test_a_removed_check_closing_is_delivered_with_no_group() -> None:
     m = MemoryMedium()
     with open_memory_store(m, [cpu_high()], Recorder()) as store:
         for batch in scrape({"host=a": "▲  ▲"}):
@@ -355,7 +356,7 @@ def test_a_removed_check_closing_is_delivered_with_no_group():
     assert [(d.group, d.state) for d in deliveries] == [(Labels(()), FIRING), (None, OK)]
 
 
-def test_a_subscribed_check_left_open_is_closed_when_not_configured():
+def test_a_subscribed_check_left_open_is_closed_when_not_configured() -> None:
     # A check added at runtime (no ConfigApplied lists it) whose FIRING went
     # out: at the next start without it, it is closed like a removed one, at
     # the LSN of a ConfigApplied written for that, though the set is the same.
@@ -383,7 +384,7 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured():
 # --- restore -----------------------------------------------------------------------
 
 
-def test_restored_check_decides_like_the_original_at_alert_level():
+def test_restored_check_decides_like_the_original_at_alert_level() -> None:
     original = cpu_high(independent_by=["cluster"])
     entries, labels, lsn = [], {}, 0
     hosts = {1: ("x", "a"), 2: ("x", "b"), 3: ("y", "c")}
@@ -425,7 +426,7 @@ def test_restored_check_decides_like_the_original_at_alert_level():
 # --- config ------------------------------------------------------------------------
 
 
-def _check_file(tmp_path, **extra):
+def _check_file(tmp_path: Path, **extra):
     path = tmp_path / "checks" / "cpu.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -444,14 +445,14 @@ def _check_file(tmp_path, **extra):
     ],
     ids=["not a list", "not strings", "nested", "duplicates"],
 )
-def test_config_rejects_bad_independent_by(tmp_path, value, match):
+def test_config_rejects_bad_independent_by(tmp_path: Path, value, match) -> None:
     path = _check_file(tmp_path, independent_by=value)
     with pytest.raises(ValueError, match=match) as error:
         load_config(tmp_path)
     assert str(path) in str(error.value)
 
 
-def test_config_reads_independent_by(tmp_path):
+def test_config_reads_independent_by(tmp_path: Path) -> None:
     _check_file(tmp_path, independent_by=["host", "cluster"])
     [check] = load_config(tmp_path).checks
     assert check.version == Check("cpu", API, 90, independent_by=["cluster", "host"]).version
@@ -460,7 +461,7 @@ def test_config_reads_independent_by(tmp_path):
 # --- a failure at every write --------------------------------------------------------
 
 
-def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed():
+def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> None:
     # Two hosts hand the alert over and it resolves; the notifier is down for
     # a while (a round stops, the rest is owed). After a failure at any write,
     # both recovery paths agree, every decision of a durable sample is

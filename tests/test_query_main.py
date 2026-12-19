@@ -34,7 +34,7 @@ CHECK = {
 
 
 @pytest.fixture
-def config(tmp_path) -> Path:
+def config(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
     (directory / "checks").mkdir(parents=True)
     (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
@@ -46,14 +46,16 @@ class Signals:
         self.handlers: dict[int, object] = {}
         self.installed = threading.Event()
 
-    def __call__(self, number, handler):
+    def __call__(self, number, handler) -> None:
         self.handlers[number] = handler
         if len(self.handlers) == 2:
             self.installed.set()
 
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
-def test_query_serves_until_a_signal_and_returns_0(capsys, tmp_path, config, number):
+def test_query_serves_until_a_signal_and_returns_0(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config, number
+) -> None:
     data = tmp_path / "data"
     fired(data)
     tree_before = tree(data)
@@ -79,19 +81,23 @@ def test_query_serves_until_a_signal_and_returns_0(capsys, tmp_path, config, num
     assert tree(data) == tree_before
 
 
-def refused(capsys, *argv: str) -> tuple[int, str]:
+def refused(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:
     code = main(["query", *argv], on_signal=lambda number, handler: None)
     return code, capsys.readouterr().err
 
 
-def test_query_of_a_missing_data_directory_exits_2(capsys, tmp_path):
+def test_query_of_a_missing_data_directory_exits_2(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     code, err = refused(capsys, "--data", str(tmp_path / "nowhere"), "--port", "0")
     assert code == 2
     assert err.startswith(f"data directory {tmp_path / 'nowhere'}: No such file or directory")
     assert not (tmp_path / "nowhere").exists()
 
 
-def test_query_with_a_bad_config_exits_2(capsys, tmp_path, config):
+def test_query_with_a_bad_config_exits_2(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config
+) -> None:
     (config / "checks" / "hot.json").write_text("{")
     data = tmp_path / "data"
     data.mkdir()
@@ -99,7 +105,7 @@ def test_query_with_a_bad_config_exits_2(capsys, tmp_path, config):
     assert code == 2 and err.startswith(f"config directory {config}: ")
 
 
-def test_query_on_a_port_in_use_exits_2(capsys, tmp_path):
+def test_query_on_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with socket.socket() as taken:
@@ -111,14 +117,18 @@ def test_query_on_a_port_in_use_exits_2(capsys, tmp_path):
 
 
 @pytest.mark.parametrize("value", ["-1", "lots"])
-def test_query_with_bad_cache_bytes_is_a_usage_error(capsys, tmp_path, value):
+def test_query_with_bad_cache_bytes_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, value
+) -> None:
     with pytest.raises(SystemExit) as exited:
         main(["query", "--data", str(tmp_path), "--cache-bytes", value])
     assert exited.value.code == 2
     assert "--cache-bytes" in capsys.readouterr().err
 
 
-def test_an_io_error_opening_the_data_exits_70(capsys, monkeypatch, tmp_path):
+def test_an_io_error_opening_the_data_exits_70(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     def failing(*args, **options):
         raise OSError(errno.EIO, "Input/output error", str(tmp_path))
 
@@ -128,7 +138,9 @@ def test_an_io_error_opening_the_data_exits_70(capsys, monkeypatch, tmp_path):
     assert err == f"data directory {tmp_path}: Input/output error: {tmp_path}\n"
 
 
-def test_an_os_error_after_binding_is_not_a_usage_error(monkeypatch, tmp_path):
+def test_an_os_error_after_binding_is_not_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     class Bound:
         server_address = ("127.0.0.1", 1)
 
@@ -145,7 +157,7 @@ def test_an_os_error_after_binding_is_not_a_usage_error(monkeypatch, tmp_path):
 
 
 @pytest.mark.process
-def test_query_beside_ingest_end_to_end(tmp_path, config):
+def test_query_beside_ingest_end_to_end(tmp_path: Path, config) -> None:
     """`ingest` and `query` as real processes on one data directory: a remote
     write fires the check, and `query` shows the alert open."""
     data = tmp_path / "data"

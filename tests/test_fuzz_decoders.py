@@ -238,7 +238,7 @@ def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
 
 
 @given(st.binary(max_size=512), _RECORD_TYPES)
-def test_any_payload_decodes_or_is_corruption(payload, rtype):
+def test_any_payload_decodes_or_is_corruption(payload, rtype) -> None:
     _decodes_exactly_or_refuses(payload, rtype)
 
 
@@ -274,7 +274,7 @@ def _structured_payload(draw):
 
 
 @given(_structured_payload())
-def test_events_shaped_payload_decodes_or_is_corruption(payload):
+def test_events_shaped_payload_decodes_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.EVENTS)
 
 
@@ -285,7 +285,9 @@ def test_events_shaped_payload_decodes_or_is_corruption(payload):
     st.lists(st.binary(max_size=64), min_size=1, max_size=20),
     st.data(),
 )
-def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, data):
+def test_damaged_wal_recovers_a_prefix_or_refuses(
+    tmp_path_factory: pytest.TempPathFactory, records, data
+) -> None:
     path = tmp_path_factory.mktemp("wal") / "log"
     wal = WriteAheadLog(path)
     list(wal.recover())
@@ -318,7 +320,7 @@ def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, dat
 
 
 @given(st.binary(max_size=256), st.integers(0, 2**40))
-def test_any_bytes_parse_as_whole_records_or_are_corruption(data, base):
+def test_any_bytes_parse_as_whole_records_or_are_corruption(data, base) -> None:
     try:
         records = parse_records(data, base)
     except WALCorrupted:
@@ -340,14 +342,16 @@ _RECORDS = st.lists(st.tuples(st.integers(0, 255), st.binary(max_size=64)), max_
 
 
 @given(_RECORDS, st.integers(0, 2**40))
-def test_a_record_file_parses_back_to_its_records(records, base):
+def test_a_record_file_parses_back_to_its_records(records, base) -> None:
     image, written = _image(base, records)
     assert parse_records(image, base) == written
 
 
 @settings(deadline=None)
 @given(_RECORDS, st.integers(0, 2**40))
-def test_encode_record_writes_what_the_wal_appends(tmp_path_factory, records, base):
+def test_encode_record_writes_what_the_wal_appends(
+    tmp_path_factory: pytest.TempPathFactory, records, base
+) -> None:
     # A differential test: the child parses what WriteAheadLog wrote, so the
     # two encodings must be one (append calls encode_record; this pins it).
     path = tmp_path_factory.mktemp("wal") / "log"
@@ -360,7 +364,7 @@ def test_encode_record_writes_what_the_wal_appends(tmp_path_factory, records, ba
 
 
 @given(_RECORDS.filter(bool), st.integers(0, 2**40), st.data())
-def test_a_damaged_record_file_parses_a_prefix_or_is_corruption(records, base, data):
+def test_a_damaged_record_file_parses_a_prefix_or_is_corruption(records, base, data) -> None:
     # Strict: a torn tail is corruption here, not a crash to cut. What
     # parses is a prefix of what was written (cut at a record's end), never
     # a record that wasn't.
@@ -381,8 +385,8 @@ def test_a_damaged_record_file_parses_a_prefix_or_is_corruption(records, base, d
 @settings(deadline=None)
 @given(_RECORDS, st.integers(0, 2**40), st.data())
 def test_parse_records_accepts_exactly_what_recovery_accepts_whole(
-    tmp_path_factory, records, base, data
-):
+    tmp_path_factory: pytest.TempPathFactory, records, base, data
+) -> None:
     # A differential test of the two parsers of one format: the child's
     # (parse_records, over bytes) and recovery's (WriteAheadLog, over the
     # file). parse_records succeeds exactly when recovery reads the whole
@@ -425,8 +429,8 @@ def test_parse_records_accepts_exactly_what_recovery_accepts_whole(
 @settings(deadline=None)
 @given(_RECORDS, st.integers(0, 2**40), st.data())
 def test_the_torn_tail_search_finds_a_record_exactly_where_parse_records_does(
-    tmp_path_factory, records, base, data
-):
+    tmp_path_factory: pytest.TempPathFactory, records, base, data
+) -> None:
     # Recovery tells a torn tail from corruption by searching every byte
     # after an invalid record for a valid one. A differential test against
     # the strict parser, which shares its record check (wal._valid_at) but
@@ -471,7 +475,9 @@ def test_the_torn_tail_search_finds_a_record_exactly_where_parse_records_does(
 
 @settings(deadline=None)
 @given(st.data())
-def test_a_damaged_closed_segment_builds_or_is_corruption(tmp_path_factory, data):
+def test_a_damaged_closed_segment_builds_or_is_corruption(
+    tmp_path_factory: pytest.TempPathFactory, data
+) -> None:
     # The child's whole read: bytes on disk to a `.col`. A damaged segment
     # either builds (damage that cut it at a record's end, its head whole:
     # a shorter segment, built losslessly) or is WALCorrupted; never another
@@ -531,7 +537,7 @@ _DELIVERIES = _deliveries_of(_GROUP, st.sampled_from([_OK, _FIRING])) | _deliver
 
 
 @given(st.lists(_DELIVERIES, max_size=4), st.integers(-1, 2**63 - 1))
-def test_a_valid_delivered_record_round_trips(deliveries, up_to):
+def test_a_valid_delivered_record_round_trips(deliveries, up_to) -> None:
     event = Delivered(up_to, tuple(deliveries))
     [recorded] = decode_record(_LSN, RecordType.DELIVERED, _encode([event]))
     assert recorded.event == event
@@ -567,7 +573,7 @@ def _delivered_payload(draw):
 
 
 @given(_delivered_payload())
-def test_delivered_shaped_payload_decodes_exactly_or_is_corruption(payload):
+def test_delivered_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.DELIVERED)
 
 
@@ -592,7 +598,7 @@ def _config_payload(draw):
 
 
 @given(_config_payload())
-def test_config_shaped_payload_decodes_exactly_or_is_corruption(payload):
+def test_config_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.CONFIG_APPLIED)
 
 
@@ -615,7 +621,7 @@ def _retention_payload(draw):
 
 
 @given(_retention_payload())
-def test_retention_shaped_payload_decodes_exactly_or_is_corruption(payload):
+def test_retention_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.RETENTION_FORCED)
 
 
@@ -635,13 +641,13 @@ _HA_CHANGES = (
 
 
 @given(st.lists(_HA_CHANGES, min_size=1, max_size=4))
-def test_a_valid_leader_change_round_trips(changes):
+def test_a_valid_leader_change_round_trips(changes) -> None:
     payload = encode_events(changes).data
     assert [r.event for r in decode_record(_LSN, RecordType.EVENTS, payload)] == changes
 
 
 @given(st.none() | _HA_CONFIGS, st.integers(-(2**63), 2**63 - 1))
-def test_a_valid_ha_config_record_round_trips(config, at):
+def test_a_valid_ha_config_record_round_trips(config, at) -> None:
     event = HAConfigApplied(config, at)
     payload = encode_ha_config_applied(event)
     assert [r.event for r in decode_record(_LSN, RecordType.HA_CONFIG_APPLIED, payload)] == [event]
@@ -667,7 +673,7 @@ def _ha_config_payload(draw):
 
 
 @given(_ha_config_payload())
-def test_ha_config_shaped_payload_decodes_exactly_or_is_corruption(payload):
+def test_ha_config_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.HA_CONFIG_APPLIED)
 
 
@@ -690,12 +696,12 @@ def _segment_compacted_payload(draw):
 
 
 @given(_segment_compacted_payload())
-def test_segment_compacted_shaped_payload_decodes_exactly_or_is_corruption(payload):
+def test_segment_compacted_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.SEGMENT_COMPACTED)
 
 
 @given(_U64, st.integers(1, 2**32), st.binary(min_size=32, max_size=32), st.integers(1, 2**64 - 1))
-def test_a_valid_segment_compacted_record_round_trips(start, length, digest, size):
+def test_a_valid_segment_compacted_record_round_trips(start, length, digest, size) -> None:
     assume(start + length < 2**64)
     event = SegmentCompacted(start, start + length, digest, size)
     payload = encode_segment_compacted(event)
@@ -703,7 +709,7 @@ def test_a_valid_segment_compacted_record_round_trips(start, length, digest, siz
 
 
 @given(_U64, st.integers(1, 2**32), st.integers(-(2**63), 2**63 - 1), st.text(max_size=20))
-def test_a_valid_retention_forced_record_round_trips(start, length, at, reason):
+def test_a_valid_retention_forced_record_round_trips(start, length, at, reason) -> None:
     assume(start + length < 2**64)
     event = RetentionForced(start, start + length, reason, at)
     payload = encode_retention_forced(event)
@@ -731,7 +737,7 @@ def _drop_payload(draw):
 
 
 @given(_drop_payload())
-def test_drop_shaped_payload_decodes_exactly_or_is_corruption(payload):
+def test_drop_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.SERIES_DROPPED)
 
 
@@ -741,7 +747,7 @@ def test_drop_shaped_payload_decodes_exactly_or_is_corruption(payload):
     st.text(max_size=20),
     st.integers(-(2**63), 2**63 - 1),
 )
-def test_a_valid_series_dropped_record_round_trips(ids, reason, note, at):
+def test_a_valid_series_dropped_record_round_trips(ids, reason, note, at) -> None:
     event = SeriesDropped(
         tuple(SeriesId(i) for i in ids), reason, "" if reason is DropReason.TTL else note, at
     )
@@ -769,7 +775,9 @@ _ANY_FLOAT = _U64.map(lambda bits: struct.unpack("<d", struct.pack("<Q", bits))[
     _ERRORS,
     _I64,
 )
-def test_a_valid_check_quarantined_record_round_trips(identity, failed_lsn, cause, error, at):
+def test_a_valid_check_quarantined_record_round_trips(
+    identity, failed_lsn, cause, error, at
+) -> None:
     # The cause at the failed LSN, as CheckQuarantined requires.
     cause = None if cause is None else QuarantineCause(*cause, failed_lsn)
     payload = encode_check_quarantined(CheckQuarantined(identity, failed_lsn, cause, error, at))
@@ -780,14 +788,14 @@ def test_a_valid_check_quarantined_record_round_trips(identity, failed_lsn, caus
 
 
 @given(st.text(max_size=6), st.text(max_size=6), st.none() | _PROBLEM_LABELS, _U64, _ERRORS, _I64)
-def test_a_valid_delivery_failing_record_round_trips(check, version, group, lsn, error, at):
+def test_a_valid_delivery_failing_record_round_trips(check, version, group, lsn, error, at) -> None:
     event = DeliveryFailing(check, version, group, lsn, error, at)
     payload = encode_delivery_failing(event)
     assert [r.event for r in decode_record(_LSN, RecordType.DELIVERY_FAILING, payload)] == [event]
 
 
 @given(_I64)
-def test_a_valid_delivery_restored_record_round_trips(at):
+def test_a_valid_delivery_restored_record_round_trips(at) -> None:
     payload = encode_delivery_restored(DeliveryRestored(at))
     assert [r.event for r in decode_record(_LSN, RecordType.DELIVERY_RESTORED, payload)] == [
         DeliveryRestored(at)
@@ -866,7 +874,7 @@ def _quarantined_payload(draw):
 
 
 @given(_quarantined_payload())
-def test_check_quarantined_shaped_payload_decodes_exactly_or_is_corruption(payload):
+def test_check_quarantined_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.CHECK_QUARANTINED)
 
 
@@ -888,7 +896,7 @@ def _failing_payload(draw):
 
 
 @given(_failing_payload())
-def test_delivery_failing_shaped_payload_decodes_exactly_or_is_corruption(payload):
+def test_delivery_failing_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_FAILING)
 
 
@@ -1152,7 +1160,7 @@ def _causes_hold(recorded: list[Recorded]) -> None:
 
 @settings(max_examples=examples(300))
 @given(_decision_payload())
-def test_decision_shaped_events_payload_decodes_exactly_or_is_corruption(drawn):
+def test_decision_shaped_events_payload_decodes_exactly_or_is_corruption(drawn) -> None:
     payload, _, how = drawn
     try:
         recorded = list(decode_record(_LSN, RecordType.EVENTS, payload))
@@ -1190,7 +1198,7 @@ def _entry_decodes_exactly_or_refuses(lsn: int, item: bytes) -> None:
 
 @settings(max_examples=examples(300))
 @given(_decision_payload(), st.data())
-def test_a_decision_entry_alone_decodes_exactly_or_is_corruption(drawn, data):
+def test_a_decision_entry_alone_decodes_exactly_or_is_corruption(drawn, data) -> None:
     # What a `.col` does with a non-sample entry: decodes it without its
     # neighbours. Only the entry-level rules apply, so a BACK off by one
     # still decodes, to a cause one byte off.
@@ -1209,7 +1217,7 @@ def test_a_decision_entry_alone_decodes_exactly_or_is_corruption(drawn, data):
 
 
 @given(st.sampled_from([b"\x03", b"\x04", b""]), st.binary(max_size=80))
-def test_any_bytes_as_one_entry_decode_exactly_or_are_corruption(head, tail):
+def test_any_bytes_as_one_entry_decode_exactly_or_are_corruption(head, tail) -> None:
     _entry_decodes_exactly_or_refuses(_LSN + HEADER_SIZE + 0xFFFF, head + tail)
 
 
@@ -1223,7 +1231,7 @@ class _Raising(Exception):
 
 
 @given(_ANY_TEXT, st.booleans())
-def test_an_error_value_is_made_from_any_exception_and_can_be_written(text, raising):
+def test_an_error_value_is_made_from_any_exception_and_can_be_written(text, raising) -> None:
     # A quarantine is written whatever the check raised (docs/adr/0007).
     error = ErrorValue.of(_Raising() if raising else ValueError(text))
     assert len(error.message) <= MAX_ERROR_MESSAGE
@@ -1233,7 +1241,7 @@ def test_an_error_value_is_made_from_any_exception_and_can_be_written(text, rais
 
 
 @given(st.binary(max_size=10))
-def test_any_delivery_restored_payload_decodes_exactly_or_is_corruption(payload):
+def test_any_delivery_restored_payload_decodes_exactly_or_is_corruption(payload) -> None:
     _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_RESTORED)
 
 
@@ -1252,7 +1260,7 @@ def _catalog_payload(draw):
 
 
 @given(st.binary(max_size=512) | _catalog_payload(), _RECORD_TYPES)
-def test_any_catalog_record_decodes_exactly_or_is_corruption(payload, rtype):
+def test_any_catalog_record_decodes_exactly_or_is_corruption(payload, rtype) -> None:
     try:
         entries = decode_catalog(rtype, payload)
     except WALCorrupted:
@@ -1278,7 +1286,7 @@ def _catalog_drops_payload(draw):
 
 
 @given(st.binary(max_size=512) | _catalog_drops_payload(), _RECORD_TYPES)
-def test_any_catalog_drops_record_decodes_exactly_or_is_corruption(payload, rtype):
+def test_any_catalog_drops_record_decodes_exactly_or_is_corruption(payload, rtype) -> None:
     try:
         lsn, ids = decode_catalog_drops(rtype, payload)
     except WALCorrupted:
@@ -1300,7 +1308,7 @@ _ONE_OF_EACH_DEBOUNCE = [
 ]
 
 
-def _series_state_holds(data, timestamp, value):
+def _series_state_holds(data, timestamp, value) -> None:
     try:
         state = Check.decode_state(data)
     except MalformedState:
@@ -1315,7 +1323,7 @@ _NEXT_VALUE = st.sampled_from([0.5, 1.0, 2.0])  # below, at and above the thresh
 
 
 @given(st.binary(max_size=40), _U64, _NEXT_VALUE)
-def test_any_series_state_decodes_exactly_or_is_refused(data, timestamp, value):
+def test_any_series_state_decodes_exactly_or_is_refused(data, timestamp, value) -> None:
     _series_state_holds(data, timestamp, value)
 
 
@@ -1339,7 +1347,7 @@ def _series_state_bytes(draw):
 
 
 @given(_series_state_bytes(), st.sampled_from([0, 1, 100, 2**64 - 1]) | _U64, _NEXT_VALUE)
-def test_threshold_shaped_state_decodes_exactly_or_is_refused(data, timestamp, value):
+def test_threshold_shaped_state_decodes_exactly_or_is_refused(data, timestamp, value) -> None:
     _series_state_holds(data, timestamp, value)
 
 
@@ -1367,7 +1375,7 @@ _THRESHOLD_STATE = Check.decode_state(bytes(23))
 
 
 @given(st.binary(max_size=64) | _check_snapshot_bytes())
-def test_any_check_snapshot_restores_exactly_or_is_refused(data):
+def test_any_check_snapshot_restores_exactly_or_is_refused(data) -> None:
     check = Check("c", {}, 1.0)
     try:
         check.restore(data, _AllLabels())
@@ -1493,7 +1501,7 @@ def _problems(draw, below: int):
 @pytest.mark.parametrize("below", [2, 3, 4])
 @settings(derandomize=True, max_examples=300, deadline=None)
 @given(st.data())
-def test_problems_never_ask_for_more_lsns_than_the_range_holds(below, data):
+def test_problems_never_ask_for_more_lsns_than_the_range_holds(below, data) -> None:
     """A small snapshot LSN leaves few distinct LSNs below it: the strategy
     must draw as many problems as fit, never fail with InvalidArgument.
     Derandomized, so the narrow ranges are always exercised."""
@@ -1613,7 +1621,7 @@ _BOTH_FORMS = (
         manifest=_BOTH_FORMS,
     )
 )
-def test_a_valid_snapshot_round_trips(snapshot):
+def test_a_valid_snapshot_round_trips(snapshot) -> None:
     payloads = snapshot_codec.encode(snapshot)
     assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
     assert _value_bits(snapshot_codec.decode(payloads)) == _value_bits(snapshot)
@@ -1628,7 +1636,7 @@ def _decodes_exactly_or_is_corruption(payloads) -> None:
 
 
 @given(st.lists(st.binary(max_size=64), max_size=3))
-def test_any_snapshot_payloads_decode_exactly_or_are_corruption(payloads):
+def test_any_snapshot_payloads_decode_exactly_or_are_corruption(payloads) -> None:
     _decodes_exactly_or_is_corruption(payloads)
 
 
@@ -1670,12 +1678,12 @@ def _manifest_decodes_exactly_or_is_corruption(data: bytes) -> None:
 
 
 @given(st.binary(max_size=220) | _manifest_shaped())
-def test_any_bytes_as_a_manifest_decode_exactly_or_are_corruption(data):
+def test_any_bytes_as_a_manifest_decode_exactly_or_are_corruption(data) -> None:
     _manifest_decodes_exactly_or_is_corruption(data)
 
 
 @given(_manifests(2**63 - 1), st.data())
-def test_a_damaged_manifest_decodes_exactly_or_is_corruption(entries, data):
+def test_a_damaged_manifest_decodes_exactly_or_is_corruption(entries, data) -> None:
     raw = bytearray(snapshot_codec.encode_manifest(entries))
     assert snapshot_codec.decode_manifest(bytes(raw)) == entries
     how = data.draw(st.sampled_from(["flip", "cut", "append"]), label="how")
@@ -1694,7 +1702,7 @@ _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32, see snapshot_co
 
 
 @given(_snapshots(), st.data())
-def test_damaged_snapshot_decodes_exactly_or_is_corruption(snapshot, data):
+def test_damaged_snapshot_decodes_exactly_or_is_corruption(snapshot, data) -> None:
     # Damage a real encoding: a flipped byte, a cut, or bytes added at the
     # end. A flip in the body is sealed again (length and CRC32 recomputed),
     # as if the damage had happened before the checksum was taken: otherwise
@@ -1721,7 +1729,7 @@ def test_damaged_snapshot_decodes_exactly_or_is_corruption(snapshot, data):
 
 
 @given(st.binary(max_size=80) | st.binary(min_size=56, max_size=56), _RECORD_TYPES)
-def test_any_segment_header_decodes_exactly_or_is_corruption(payload, rtype):
+def test_any_segment_header_decodes_exactly_or_is_corruption(payload, rtype) -> None:
     try:
         header = decode_segment_header(rtype, payload)
     except WALCorrupted:
@@ -1731,7 +1739,7 @@ def test_any_segment_header_decodes_exactly_or_is_corruption(payload, rtype):
 
 
 @given(st.binary(max_size=40) | st.binary(min_size=24, max_size=24), _RECORD_TYPES)
-def test_any_catalog_header_decodes_exactly_or_is_corruption(payload, rtype):
+def test_any_catalog_header_decodes_exactly_or_is_corruption(payload, rtype) -> None:
     try:
         header = decode_catalog_header(rtype, payload)
     except WALCorrupted:
@@ -1742,7 +1750,7 @@ def test_any_catalog_header_decodes_exactly_or_is_corruption(payload, rtype):
 
 
 @given(st.binary(max_size=48) | st.binary(min_size=36, max_size=36), _RECORD_TYPES)
-def test_any_catalog_end_decodes_exactly_or_is_corruption(payload, rtype):
+def test_any_catalog_end_decodes_exactly_or_is_corruption(payload, rtype) -> None:
     try:
         count, digest = decode_catalog_end(rtype, payload)
     except WALCorrupted:
@@ -1765,7 +1773,7 @@ _FRAME_RECORDS = st.lists(
 
 
 @given(_FRAME_RECORDS)
-def test_any_segment_frames_exactly_or_is_corruption(records):
+def test_any_segment_frames_exactly_or_is_corruption(records) -> None:
     """A segment's records: header, snapshot records, end, then no framing record.
 
     Either WALCorrupted, or what was read is exactly the records: an
@@ -1922,7 +1930,7 @@ _AUDIT_ENTRIES = st.one_of(
 
 
 @given(st.lists(_AUDIT_ENTRIES, min_size=1, max_size=4))
-def test_a_valid_audit_write_round_trips(entries):
+def test_a_valid_audit_write_round_trips(entries) -> None:
     records = write_records(entries)
     assert all(0 < len(r) <= MAX_PAYLOAD_SIZE for r in records)
     chunks = [decode_audit_record(r) for r in records]
@@ -1939,12 +1947,12 @@ def _audit_body_decodes_exactly_or_refuses(kind: int, body: bytes) -> None:
 
 
 @given(_AUDIT_KINDS, st.binary(max_size=96))
-def test_any_audit_body_decodes_exactly_or_is_corruption(kind, body):
+def test_any_audit_body_decodes_exactly_or_is_corruption(kind, body) -> None:
     _audit_body_decodes_exactly_or_refuses(kind, body)
 
 
 @given(_AUDIT_ENTRIES, st.data())
-def test_a_damaged_audit_body_decodes_exactly_or_is_corruption(entry, data):
+def test_a_damaged_audit_body_decodes_exactly_or_is_corruption(entry, data) -> None:
     body = bytearray(encode_body(entry))
     for _ in range(data.draw(st.integers(1, 3))):
         if not body:
@@ -1956,7 +1964,7 @@ def test_a_damaged_audit_body_decodes_exactly_or_is_corruption(entry, data):
 
 
 @given(st.binary(max_size=24))
-def test_any_audit_record_decodes_exactly_or_is_corruption(payload):
+def test_any_audit_record_decodes_exactly_or_is_corruption(payload) -> None:
     try:
         more, chunk = decode_audit_record(payload)
     except WALCorrupted:
@@ -1973,12 +1981,12 @@ def _audit_write_decodes_exactly_or_refuses(stream: bytes) -> None:
 
 
 @given(st.binary(max_size=64))
-def test_any_audit_write_decodes_exactly_or_is_corruption(stream):
+def test_any_audit_write_decodes_exactly_or_is_corruption(stream) -> None:
     _audit_write_decodes_exactly_or_refuses(stream)
 
 
 @given(st.lists(_AUDIT_ENTRIES, min_size=1, max_size=3), st.data())
-def test_a_damaged_audit_write_decodes_exactly_or_is_corruption(entries, data):
+def test_a_damaged_audit_write_decodes_exactly_or_is_corruption(entries, data) -> None:
     stream = bytearray(encode_write(entries))
     for _ in range(data.draw(st.integers(1, 3))):
         at = data.draw(st.integers(0, len(stream) - 1))
@@ -2030,13 +2038,13 @@ def _phase_entries(draw):
 
 
 @given(st.lists(_AUDIT_ENTRIES | _phase_entries(), min_size=1, max_size=4))
-def test_a_valid_write_with_phase_entries_round_trips(entries):
+def test_a_valid_write_with_phase_entries_round_trips(entries) -> None:
     chunks = [decode_audit_record(r) for r in write_records(entries)]
     assert decode_write(b"".join(c for _, c in chunks)) == entries
 
 
 @given(_phase_entries(), st.data())
-def test_a_damaged_phase_entry_body_decodes_exactly_or_is_corruption(entry, data):
+def test_a_damaged_phase_entry_body_decodes_exactly_or_is_corruption(entry, data) -> None:
     body = bytearray(encode_body(entry))
     for _ in range(data.draw(st.integers(1, 3))):
         at = data.draw(st.integers(0, len(body) - 1))
@@ -2142,7 +2150,7 @@ def _phase_body(draw):
 
 @settings(max_examples=examples(300))
 @given(_phase_body())
-def test_phase_shaped_body_decodes_exactly_or_is_corruption(drawn):
+def test_phase_shaped_body_decodes_exactly_or_is_corruption(drawn) -> None:
     body, how = drawn
     try:
         entry = decode_body(AuditKind.SERIES_PHASE_CHANGED, body, _LSN)
@@ -2158,7 +2166,7 @@ def test_phase_shaped_body_decodes_exactly_or_is_corruption(drawn):
 
 
 @given(st.binary(max_size=24) | st.binary(min_size=16, max_size=16), _RECORD_TYPES)
-def test_any_audit_header_decodes_exactly_or_is_corruption(payload, rtype):
+def test_any_audit_header_decodes_exactly_or_is_corruption(payload, rtype) -> None:
     try:
         log_id = decode_audit_header(rtype, payload)
     except WALCorrupted:
@@ -2167,7 +2175,7 @@ def test_any_audit_header_decodes_exactly_or_is_corruption(payload, rtype):
 
 
 @given(st.binary(max_size=64), st.integers(0, 4096))
-def test_any_snappy_block_decodes_or_is_refused(block, limit):
+def test_any_snappy_block_decodes_or_is_refused(block, limit) -> None:
     # Nothing but bytes within the limit or a SnappyError: the body is the network's.
     try:
         out = decompress(block, limit)
@@ -2187,7 +2195,7 @@ _WRITE_SERIES = st.builds(
 
 
 @given(st.binary(max_size=256))
-def test_any_write_request_decodes_or_is_refused(data):
+def test_any_write_request_decodes_or_is_refused(data) -> None:
     # A list of series or a ProtobufError: the body is the network's.
     try:
         series = decode_write_request(data)
@@ -2197,7 +2205,7 @@ def test_any_write_request_decodes_or_is_refused(data):
 
 
 @given(st.lists(_WRITE_SERIES, max_size=3), st.data())
-def test_a_damaged_write_request_decodes_or_is_refused(series, data):
+def test_a_damaged_write_request_decodes_or_is_refused(series, data) -> None:
     # Random bytes rarely get past the first tag; damage to a valid body reaches the nested parsers.
     body = bytearray(encode_write_request(series, snappy=False))
     if body:
@@ -2226,13 +2234,13 @@ _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
 @given(st.binary(max_size=256), st.booleans())
-def test_any_bytes_as_zstd_decode_or_are_refused(data, with_magic):
+def test_any_bytes_as_zstd_decode_or_are_refused(data, with_magic) -> None:
     # Random bytes are nearly always refused at the header; the magic gets some past it.
     _decodes_or_is_refused_as_encoded((_ZSTD_MAGIC if with_magic else b"") + data, "zstd")
 
 
 @given(st.lists(_WRITE_SERIES, max_size=3), st.booleans(), st.data())
-def test_a_damaged_zstd_frame_decodes_or_is_refused(series, checksum, data):
+def test_a_damaged_zstd_frame_decodes_or_is_refused(series, checksum, data) -> None:
     # Damage to a valid frame reaches the block decoder and the protobuf parsers under it.
     frame = bytearray(
         zstandard.ZstdCompressor(write_checksum=checksum).compress(
@@ -2247,7 +2255,7 @@ def test_a_damaged_zstd_frame_decodes_or_is_refused(series, checksum, data):
 
 
 @given(_U64, _HA_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
-def test_an_ha_leader_entry_keeps_any_value_bit_for_bit(lsn, change, labels, bits):
+def test_an_ha_leader_entry_keeps_any_value_bit_for_bit(lsn, change, labels, bits) -> None:
     # NaN included, with any payload: a staleness marker can elect, so the
     # entry keeps it. Compared by bits, as NaN != NaN.
     value = struct.unpack("<d", struct.pack("<Q", bits))[0]
@@ -2292,7 +2300,7 @@ def _same(parsed):
     return [(dict(lb), ts, repr(v)) for lb, ts, v in samples], errors
 
 
-def _check_text_samples(samples):
+def _check_text_samples(samples) -> None:
     for labels, _, _ in samples:
         assert "__name__" in labels
         assert all(labels.values())  # no empty value
@@ -2301,7 +2309,7 @@ def _check_text_samples(samples):
 
 @settings(deadline=None, max_examples=200)
 @given(_TEXT_BODY, st.integers(0, 2**63 - 1))
-def test_the_text_parser_never_raises_and_returns_normalized_labels(body, now_ms):
+def test_the_text_parser_never_raises_and_returns_normalized_labels(body, now_ms) -> None:
     samples, errors = TextParser().parse(body, now_ms)
     _check_text_samples(samples)
     assert all(isinstance(e, str) and e.startswith("line ") for e in errors)
@@ -2311,7 +2319,7 @@ def test_the_text_parser_never_raises_and_returns_normalized_labels(body, now_ms
 
 @settings(deadline=None, max_examples=200)
 @given(_TEXT_BODY, st.integers(0, 2**63 - 1))
-def test_the_text_parser_gives_the_same_with_a_warm_cache(body, now_ms):
+def test_the_text_parser_gives_the_same_with_a_warm_cache(body, now_ms) -> None:
     parser = TextParser()
     first = parser.parse(body, now_ms)
     assert _same(parser.parse(body, now_ms)) == _same(first)  # the second parse hits the cache
@@ -2363,34 +2371,34 @@ def _block_exact_or_refused(payload: bytes) -> None:
 
 
 @given(st.binary(max_size=64), st.integers(-1, 12))
-def test_any_bytes_as_timestamps_decode_exactly_or_are_corruption(data, count):
+def test_any_bytes_as_timestamps_decode_exactly_or_are_corruption(data, count) -> None:
     _timestamps_exact_or_refused(data, count)
 
 
 @given(st.binary(max_size=64), st.integers(-1, 12))
-def test_any_bytes_as_values_decode_exactly_or_are_corruption(data, count):
+def test_any_bytes_as_values_decode_exactly_or_are_corruption(data, count) -> None:
     _values_exact_or_refused(data, count)
 
 
 @given(st.lists(_INT64, max_size=8), st.data())
-def test_damaged_timestamps_decode_exactly_or_are_corruption(timestamps, data):
+def test_damaged_timestamps_decode_exactly_or_are_corruption(timestamps, data) -> None:
     damaged = _damaged(encode_timestamps(timestamps), data.draw)
     _timestamps_exact_or_refused(damaged, len(timestamps) + data.draw(st.integers(-1, 1)))
 
 
 @given(st.lists(_COLUMN_FLOATS | st.sampled_from([0.5, 1.0, 12.3, 100.0]), max_size=8), st.data())
-def test_damaged_values_decode_exactly_or_are_corruption(values, data):
+def test_damaged_values_decode_exactly_or_are_corruption(values, data) -> None:
     damaged = _damaged(encode_values(values), data.draw)
     _values_exact_or_refused(damaged, len(values) + data.draw(st.integers(-1, 1)))
 
 
 @given(st.binary(max_size=64), st.booleans())
-def test_any_bytes_as_a_column_block_decode_exactly_or_are_corruption(data, with_magic):
+def test_any_bytes_as_a_column_block_decode_exactly_or_are_corruption(data, with_magic) -> None:
     _block_exact_or_refused((_ZSTD_MAGIC if with_magic else b"") + data)
 
 
 @given(st.lists(st.tuples(_INT64, _COLUMN_FLOATS), max_size=6), st.data())
-def test_a_damaged_column_block_decodes_exactly_or_is_corruption(pairs, data):
+def test_a_damaged_column_block_decodes_exactly_or_is_corruption(pairs, data) -> None:
     # Damage under the frame (a valid frame of damaged streams) reaches the
     # stream decoders; damage to the frame itself reaches zstd's.
     streams = zstd.decompress(encode_block([t for t, _ in pairs], [v for _, v in pairs]))
@@ -2560,7 +2568,7 @@ def _damaged_col(data, cols=_real_cols) -> list[tuple[int, int, bytes]]:
 
 @settings(deadline=None)
 @given(st.data())
-def test_a_damaged_col_expands_exactly_or_is_corruption(data):
+def test_a_damaged_col_expands_exactly_or_is_corruption(data) -> None:
     _col_exact_or_refused(_damaged_col(data))
 
 
@@ -2574,13 +2582,13 @@ def _decided_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
 
 @settings(deadline=None)
 @given(st.data())
-def test_a_damaged_col_with_decisions_expands_exactly_or_is_corruption(data):
+def test_a_damaged_col_with_decisions_expands_exactly_or_is_corruption(data) -> None:
     _col_exact_or_refused(_damaged_col(data, _decided_cols))
 
 
 @settings(deadline=None)
 @given(st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8), st.booleans())
-def test_any_col_records_expand_exactly_or_are_corruption(records, sealed):
+def test_any_col_records_expand_exactly_or_are_corruption(records, sealed) -> None:
     col = _on_medium(records)
     if sealed and is_complete(col) and len(col[-1][2]) >= 32:
         col = _reseal(col)
@@ -2615,7 +2623,7 @@ _ITEM_ALWAYS_REFUSED = frozenset(_ITEM_DAMAGE) - {
 
 @settings(deadline=None, max_examples=examples(200))
 @given(st.data())
-def test_a_col_whose_records_hold_a_damaged_decision_is_refused(data):
+def test_a_col_whose_records_hold_a_damaged_decision_is_refused(data) -> None:
     records = _closed_segment(_DECIDED_STEPS)
     head, blocks, streams = _sections(list(_decided_cols()[0]))
     items = _items(streams)
@@ -2771,7 +2779,7 @@ _RANGE_READ = st.one_of(
 
 @settings(deadline=None)
 @given(st.data(), _SERIES_READ, _RANGE_READ)
-def test_a_damaged_col_reads_selectively_exactly_or_is_corruption(data, ids, read_range):
+def test_a_damaged_col_reads_selectively_exactly_or_is_corruption(data, ids, read_range) -> None:
     _selected_exactly_or_refused(_damaged_col(data), ids, *read_range)
 
 
@@ -2798,13 +2806,15 @@ def _cut_one_byte_past_its_first_block() -> list[tuple[int, bytes]]:
     st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8), _SERIES_READ, _RANGE_READ
 )
 @example(_cut_one_byte_past_its_first_block(), range(4000), (2, 3))
-def test_any_col_records_read_selectively_exactly_or_are_corruption(records, ids, read_range):
+def test_any_col_records_read_selectively_exactly_or_are_corruption(
+    records, ids, read_range
+) -> None:
     _selected_exactly_or_refused(_on_medium(records), ids, *read_range)
 
 
 @settings(deadline=None)
 @given(st.sampled_from(_real_cols()), _SERIES_READ, _RANGE_READ)
-def test_a_col_reads_selectively_as_it_expands(col, ids, read_range):
+def test_a_col_reads_selectively_as_it_expands(col, ids, read_range) -> None:
     # Undamaged: the selective read against the whole file's expansion, for
     # any series and range (the damaged files above mostly refuse).
     _selected_exactly_or_refused(col, ids, *read_range)
@@ -2828,7 +2838,7 @@ _LABEL_NAMES = st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,6}", fullmatch=True)
 @example("{")
 @example("}")
 @example('{a="b"}}')
-def test_a_group_argument_parses_exactly_or_is_refused(text):
+def test_a_group_argument_parses_exactly_or_is_refused(text) -> None:
     """Any text: a key exactly when it is 16 lowercase ASCII hex characters, a
     label set whose key is that set's, or ValueError naming the text; never
     another exception."""
@@ -2845,7 +2855,7 @@ def test_a_group_argument_parses_exactly_or_is_refused(text):
 
 
 @given(st.dictionaries(_LABEL_NAMES, st.text(), max_size=4))
-def test_a_group_written_as_prometheus_writes_it_parses_back(pairs):
+def test_a_group_written_as_prometheus_writes_it_parses_back(pairs) -> None:
     """The braces form round-trips: any labels, any values (quotes, backslashes,
     newlines, commas, braces), written as /status writes a series."""
     labels = Labels.of(pairs)
@@ -2874,7 +2884,7 @@ _PARAM_VALUES = st.one_of(
 
 
 @pytest.fixture(scope="module")
-def query_live(tmp_path_factory):
+def query_live(tmp_path_factory: pytest.TempPathFactory):
     """A LiveShard over a store with an open alert, folded."""
     data = tmp_path_factory.mktemp("query") / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -2959,7 +2969,7 @@ def _answered_within_the_four(live, method: str, target: str, last_event_id) -> 
 @example("/events", "1-0\n")
 @example("/checks/", None)  # an empty check name: a page route's 404, HTML
 @example("/static/favicon.ico", None)  # an icon: neither JSON nor HTML
-def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_event_id):
+def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_event_id) -> None:
     _answered_within_the_four(query_live, "GET", target, last_event_id)
 
 
@@ -2976,14 +2986,14 @@ def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_even
 @example("/static/missing.svg", "GET", None)  # no such file: a 404, JSON
 def test_any_route_shaped_target_is_answered_200_400_404_or_405(
     query_live, target, method, last_event_id
-):
+) -> None:
     _answered_within_the_four(query_live, method, target, last_event_id)
 
 
 @given(st.text())
 @example("0-0")
 @example("12-3")
-def test_an_event_id_parses_to_the_position_it_writes_or_is_none(text):
+def test_an_event_id_parses_to_the_position_it_writes_or_is_none(text) -> None:
     position = parse_event_id(text)
     if position is not None:
         assert event_id(position) == text
@@ -3007,7 +3017,7 @@ _RAW_TARGET = st.one_of(
 
 
 @pytest.fixture(scope="module")
-def query_url(tmp_path_factory):
+def query_url(tmp_path_factory: pytest.TempPathFactory):
     """A real `serve_query` over a store with an open alert: its base URL."""
     data = tmp_path_factory.mktemp("socket") / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
@@ -3023,7 +3033,7 @@ def query_url(tmp_path_factory):
 @example("0", "/static/.svg")  # not GET: a 405, JSON
 @example("GET", "/static/missing.svg")  # no such file: a 404, JSON
 @example("0", "//[")  # a target urllib.parse can't split: a 405, JSON
-def test_any_method_and_target_through_a_socket_is_answered_json(query_url, method, target):
+def test_any_method_and_target_through_a_socket_is_answered_json(query_url, method, target) -> None:
     parsed = urllib.parse.urlsplit(query_url)
     request = f"{method} {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
     with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
@@ -3088,7 +3098,7 @@ _VERSION = st.sampled_from([None, "HTTP/1.1", "HTTP/1.0", "HTTP/2.0", "HTTP/x", 
 @example("BAD", " ", "/", "", None, "")
 def test_every_refused_request_line_gets_a_status_line(
     query_url, method, gap, target, gap2, version, trailing
-):
+) -> None:
     from tests.test_query_http import assert_status_line_and_json, http_0_9, raw_answer
 
     # GET only in the examples, each refused by its version: a two-word GET is
@@ -3130,7 +3140,9 @@ def _journal_lines() -> st.SearchStrategy[bytes]:
 @given(st.lists(_journal_lines(), max_size=6).map(b"".join))
 @example(b"{}\n")
 @example(b'{"audit_offset":10,"audit_index":0}\n[1]\n{"audit_off')
-def test_a_journal_opens_at_a_valid_line_or_is_refused_unchanged(tmp_path_factory, raw):
+def test_a_journal_opens_at_a_valid_line_or_is_refused_unchanged(
+    tmp_path_factory: pytest.TempPathFactory, raw
+) -> None:
     from gregoreo.deliver.adapters.journal.journal import Journal
     from tests.test_journal import reference_last_position
 

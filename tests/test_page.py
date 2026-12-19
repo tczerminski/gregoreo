@@ -7,7 +7,9 @@ import json
 import re
 import threading
 import urllib.parse
+from pathlib import Path
 
+import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
@@ -35,7 +37,7 @@ from tests.test_query_http import KEY_A, SseClient, get, serving
 # The static files.
 
 
-def test_the_vendored_files_are_the_pinned_releases():
+def test_the_vendored_files_are_the_pinned_releases() -> None:
     """Each vendored file is byte for byte the one pinned: the sha256 here
     (static_files.VENDORED, which docs/adr/0045 quotes), from a release
     under a permissive licence (tests/test_status_board.py holds the ADR's
@@ -60,7 +62,7 @@ def test_the_vendored_files_are_the_pinned_releases():
     assert "'sse-connect'" in sse and "'sse-swap'" in sse
 
 
-def test_the_logo_files_are_copies_of_the_projects_own(tmp_path):
+def test_the_logo_files_are_copies_of_the_projects_own(tmp_path: Path) -> None:
     """Copied from docs/assets, never redrawn: both the copy and its source hash
     to the one sha256 in static_files.COPIED."""
     root = DIRECTORY.parents[4]
@@ -70,7 +72,7 @@ def test_the_logo_files_are_copies_of_the_projects_own(tmp_path):
             assert hashlib.sha256(path.read_bytes()).hexdigest() == copied.sha256, path
 
 
-def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path):
+def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
@@ -106,7 +108,7 @@ def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path):
             assert set(json.loads(reply.body)) == {"error"}
 
 
-def test_a_static_url_carries_its_version():
+def test_a_static_url_carries_its_version() -> None:
     assert ASSETS.htmx == "/static/htmx.min.js?v=2.0.11"
     assert ASSETS.sse == "/static/sse.js?v=2.2.4"
     for name, url in (
@@ -121,7 +123,7 @@ def test_a_static_url_carries_its_version():
     assert static_files.url("sse.js") == ASSETS.sse
 
 
-def test_the_pages_own_script_moves_its_stream_to_the_last_event():
+def test_the_pages_own_script_moves_its_stream_to_the_last_event() -> None:
     """static/shard.js: after each stream message, `sse-connect` becomes
     /events?after=<that message's id>, so a stream the extension opens again
     resumes where the page is."""
@@ -141,7 +143,7 @@ def references(page: str) -> list[str]:
     return re.findall(r'(?:src|href|sse-connect|hx-get)="([^"]*)"', page)
 
 
-def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_path):
+def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_path: Path) -> None:
     data = tmp_path / "data"
     fired(data)
     with open_live_shard(data, None) as live:
@@ -181,7 +183,7 @@ def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_
     assert 'style="' not in page  # the CSP allows no inline style
 
 
-def test_the_page_of_an_empty_shard_connects_from_before_the_first_entry(tmp_path):
+def test_the_page_of_an_empty_shard_connects_from_before_the_first_entry(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
@@ -190,7 +192,7 @@ def test_the_page_of_an_empty_shard_connects_from_before_the_first_entry(tmp_pat
         assert respond(live, "GET", "/events?after=") == Stream(START)
 
 
-def test_the_stream_takes_no_reader_token(tmp_path):
+def test_the_stream_takes_no_reader_token(tmp_path: Path) -> None:
     """Every stream is sent the reader state first: there is nothing to name."""
     data = tmp_path / "data"
     data.mkdir()
@@ -199,7 +201,7 @@ def test_the_stream_takes_no_reader_token(tmp_path):
         assert reply.status == 400
 
 
-def test_the_check_and_alert_pages_and_their_refusals(tmp_path):
+def test_the_check_and_alert_pages_and_their_refusals(tmp_path: Path) -> None:
     data = tmp_path / "data"
     first, _, _ = fired(data)
     with open_live_shard(data, None) as live:
@@ -243,7 +245,7 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path):
                 assert set(json.loads(reply.body)) == {"error"}
 
 
-def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path):
+def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path: Path) -> None:
     data = tmp_path / "data"
     name = "a/b ?%&+ż<x>"
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
@@ -262,7 +264,7 @@ def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path):
         assert "&lt;x&gt;" in reply.body.decode()
 
 
-def test_the_timeline_pages_lazily_and_whole(tmp_path):
+def test_the_timeline_pages_lazily_and_whole(tmp_path: Path) -> None:
     """The first page holds PAGE_ROWS facts; each older page is fetched by the
     button the one before brings; together they are the timeline, once each."""
     data = tmp_path / "data"
@@ -285,7 +287,7 @@ def test_the_timeline_pages_lazily_and_whole(tmp_path):
 # The stream, as the page receives it.
 
 
-def test_a_page_and_its_stream_miss_nothing_written_between_them(tmp_path):
+def test_a_page_and_its_stream_miss_nothing_written_between_them(tmp_path: Path) -> None:
     """Rendered, then a write, then the stream connects from the page's
     position: the write comes as a delta that patches the page into a fresh one."""
     data = tmp_path / "data"
@@ -320,7 +322,7 @@ def follow_events(live, **options):
     return events, thread
 
 
-def test_every_stream_starts_with_the_reader_state(tmp_path):
+def test_every_stream_starts_with_the_reader_state(tmp_path: Path) -> None:
     """On every connect, once caught up: a browser's own reconnect carries only
     the last event's id, and a stale "catching up" must not stay."""
     data = tmp_path / "data"
@@ -349,7 +351,7 @@ def follow_events_after(live, after, **options):
     return events, thread
 
 
-def test_a_change_of_only_the_reader_state_is_pushed(tmp_path):
+def test_a_change_of_only_the_reader_state_is_pushed(tmp_path: Path) -> None:
     """The poller fails: no audit entry moves, and every follower is told."""
     data = tmp_path / "data"
     data.mkdir()
@@ -373,7 +375,7 @@ def test_a_change_of_only_the_reader_state_is_pushed(tmp_path):
     assert json.loads(events[1].data)["poller_failure"] == "RuntimeError: a bug in the fold"
 
 
-def test_the_first_catch_up_is_a_reader_change_too(tmp_path):
+def test_the_first_catch_up_is_a_reader_change_too(tmp_path: Path) -> None:
     """caught_up goes from false to true with the first fold: a follower that
     connected before it is told, after the delta."""
     data = tmp_path / "data"
@@ -393,7 +395,7 @@ def test_the_first_catch_up_is_a_reader_change_too(tmp_path):
     assert json.loads(events[2].data)["caught_up"] is True
 
 
-def test_a_hot_alert_page_charts_through_the_cache(tmp_path):
+def test_a_hot_alert_page_charts_through_the_cache(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
@@ -407,7 +409,7 @@ def test_a_hot_alert_page_charts_through_the_cache(tmp_path):
     assert [point[1] for point in chart["points"]] == [0.95, 0.97]
 
 
-def test_only_scripts_and_stylesheets_are_served_from_the_directory(tmp_path):
+def test_only_scripts_and_stylesheets_are_served_from_the_directory(tmp_path: Path) -> None:
     (tmp_path / "a.js").write_text("x")
     (tmp_path / "b.css").write_text("y")
     (tmp_path / "notes.md").write_text("not served")
@@ -434,7 +436,7 @@ def polyline_xs(page: str) -> tuple[list[float], float]:
     return [float(point.split(",")[0]) for point in line.attrs["points"].split()], view_box(svg)[2]
 
 
-def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path):
+def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path: Path) -> None:
     """Data a year behind the writer's clock: the chart ends at the newest data
     time, never the wall clock, so its points span the width (they once sat
     in its first pixel)."""
@@ -454,7 +456,7 @@ def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path):
     assert min(xs) < 0.1 * width and max(xs) > 0.9 * width, (min(xs), max(xs))
 
 
-def test_a_check_named_dot_dot_has_reachable_pages(tmp_path):
+def test_a_check_named_dot_dot_has_reachable_pages(tmp_path: Path) -> None:
     """A browser resolves `/checks/..` to `/`: such a name is linked by query."""
     data = tmp_path / "data"
     from gregoreo.facts.domain.checks import Check
@@ -489,7 +491,9 @@ def chart_window_drawn(page: str) -> tuple[int, int]:
     return int(start), int(end)
 
 
-def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_it(tmp_path):
+def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_it(
+    tmp_path: Path,
+) -> None:
     """Another series keeps writing long after the episode's last fact: the open
     episode's chart, as its page draws it, ends at the log's newest sample
     time + 1 (half-open, the newest sample drawn), not 5 minutes past its own
@@ -568,7 +572,7 @@ def assert_timeline_whole(page: str, live) -> None:
     assert page[s:e] == fresh[fs:fe]
 
 
-def test_an_older_page_carries_the_before_it_was_asked_for(tmp_path):
+def test_an_older_page_carries_the_before_it_was_asked_for(tmp_path: Path) -> None:
     """So a page can tell a stale answer (one asked before the list moved) from
     the one its button asks for now."""
     data = tmp_path / "data"
@@ -583,7 +587,7 @@ def test_an_older_page_carries_the_before_it_was_asked_for(tmp_path):
             assert all(int(lsn) < before for lsn in re.findall(r'<li id="f-(\d+)-\d+"', body))
 
 
-def test_older_pages_taken_in_turn_are_the_whole_timeline_once_each(tmp_path):
+def test_older_pages_taken_in_turn_are_the_whole_timeline_once_each(tmp_path: Path) -> None:
     """No list moves: every answer is the one the button asks for, and is taken."""
     data = tmp_path / "data"
     total = PAGE_ROWS * 3 + 4
@@ -598,7 +602,7 @@ def test_older_pages_taken_in_turn_are_the_whole_timeline_once_each(tmp_path):
     assert rows + older == list(range(total, 0, -1))
 
 
-def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_path):
+def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_path: Path) -> None:
     """The list is the newest PAGE_ROWS; "older" asks for the rows below its
     oldest; two new rows push its two oldest out (and clear the older pages,
     and reset the button); then the answer arrives. Taken, the two rows
@@ -652,7 +656,9 @@ OLDER_STEPS = st.lists(
 @example(steps=[("ask",), ("write", PAGE_ROWS), ("arrive", 0)])
 @example(steps=[("ask",), ("reset",), ("arrive", 0)])
 @example(steps=[("ask",), ("arrive", 0), ("ask",), ("reset",), ("arrive", 0), ("ask",)])
-def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(tmp_path_factory, steps):
+def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(
+    tmp_path_factory: pytest.TempPathFactory, steps
+) -> None:
     """The page-vs-fresh-render machine with older pages in flight: a real audit
     and LiveShard; steps write rows (each a delta the page swaps in), ask
     for an older page (answered now, taken later), take one of the answers

@@ -36,7 +36,7 @@ class Counting(FileOps):
         self._count("pread")
         return super().pread(fd, n, offset)
 
-    def open(self, path, flags, mode=0o644):
+    def open(self, path, flags, mode: int = 0o644):
         self._count("open")
         return super().open(path, flags, mode)
 
@@ -72,7 +72,7 @@ def history(data: Path, episodes: int) -> int:
 
 
 @pytest.mark.parametrize("episodes", [2, 40])
-def test_a_request_reads_no_file_however_long_the_history(tmp_path, episodes):
+def test_a_request_reads_no_file_however_long_the_history(tmp_path: Path, episodes) -> None:
     """Every answer, the chart of an open episode included, is built from memory:
     zero opens and zero reads per request, at 2 episodes as at 40."""
     data = tmp_path / "data"
@@ -93,7 +93,7 @@ def _idle_tick_calls(data: Path) -> tuple[dict, dict]:
         return dict(audit), dict(series)
 
 
-def test_an_idle_tick_costs_the_same_at_any_history(tmp_path):
+def test_an_idle_tick_costs_the_same_at_any_history(tmp_path: Path) -> None:
     """A poll with nothing new reads its anchors, not the history: the same calls
     after 2 episodes as after 40."""
     small, large = tmp_path / "small", tmp_path / "large"
@@ -105,7 +105,7 @@ def test_an_idle_tick_costs_the_same_at_any_history(tmp_path):
 # Many readers while the poller folds.
 
 
-def test_many_readers_during_a_chunked_first_fold_see_whole_states_only(tmp_path):
+def test_many_readers_during_a_chunked_first_fold_see_whole_states_only(tmp_path: Path) -> None:
     """Readers on four threads while the poller folds a write per tick: every
     answer is a state the fold passed through (its lsn never goes back, and
     its open alerts are those of a fresh fold at that LSN or before), and

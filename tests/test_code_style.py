@@ -152,7 +152,7 @@ def _scan(path: str, tree: ast.Module, refs: list[dict], found: dict) -> None:
             last = names[place]
         at.setdefault((*place, last), set()).add(target)
 
-    def visit(node, prefix, inside, loose, defining):
+    def visit(node, prefix, inside, loose, defining) -> None:
         """`defining`: the node is a direct child of a module or class body."""
         if isinstance(node, functions):
             found["names"][node] = prefix + node.name
@@ -409,17 +409,17 @@ def _package(directory: str = "gregoreo") -> dict[str, str]:
 # --- the package -----------------------------------------------------------------
 
 
-def test_a_private_helper_used_by_one_function_is_a_closure():
+def test_a_private_helper_used_by_one_function_is_a_closure() -> None:
     one, _ = violations(_package(), _package("tests"))
     assert one == [], f"{len(one)} to fold into their only caller:\n" + "\n".join(one)
 
 
-def test_no_private_helper_is_left_unused():
+def test_no_private_helper_is_left_unused() -> None:
     _, unused = violations(_package(), _package("tests"))
     assert unused == [], f"{len(unused)} unused:\n" + "\n".join(unused)
 
 
-def test_every_reference_to_a_private_function_name_resolves():
+def test_every_reference_to_a_private_function_name_resolves() -> None:
     # The guard counts only what mypy resolves: an attribute it cannot (its
     # receiver `Any` or untyped) would hide a caller. The type gate types
     # every receiver; none is left.
@@ -427,14 +427,14 @@ def test_every_reference_to_a_private_function_name_resolves():
     assert found == [], f"{len(found)} unresolved:\n" + "\n".join(found)
 
 
-def test_every_test_class_with_a_private_method_names_its_bases():
+def test_every_test_class_with_a_private_method_names_its_bases() -> None:
     # Name the base as the class it is: `class Logged(Handler)`, not a base
     # held in a variable, so the guard sees what a test overrides.
     wrong = unresolved_bases(_package(), _package("tests"))
     assert wrong == [], "\n".join(wrong)
 
 
-def test_the_scan_reaches_every_process():
+def test_the_scan_reaches_every_process() -> None:
     # A package the scan skipped would pass by being unread.
     paths = set(_package())
     assert {
@@ -454,12 +454,12 @@ def _check(**modules: str) -> tuple[list[str], list[str]]:
     return violations({f"{name}.py": source for name, source in modules.items()})
 
 
-def test_a_module_helper_with_one_caller_is_found():
+def test_a_module_helper_with_one_caller_is_found() -> None:
     source = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
     assert _check(m=source) == (["m.py:1 _h (only caller: f)"], [])
 
 
-def test_a_method_with_one_caller_is_found_by_attribute():
+def test_a_method_with_one_caller_is_found_by_attribute() -> None:
     source = (
         "class C:\n"
         "    def run(self):\n"
@@ -471,23 +471,23 @@ def test_a_method_with_one_caller_is_found_by_attribute():
     assert _check(m=source) == (["m.py:5 C._h (only caller: C.run)"], [])
 
 
-def test_an_async_helper_is_a_candidate():
+def test_an_async_helper_is_a_candidate() -> None:
     source = "async def _h():\n    return 1\n\n\nasync def f():\n    return await _h()\n"
     assert _check(m=source) == (["m.py:1 _h (only caller: f)"], [])
 
 
-def test_a_helper_with_no_reference_is_unused():
+def test_a_helper_with_no_reference_is_unused() -> None:
     assert _check(m="def _h():\n    return 1\n") == ([], ["m.py:1 _h (no caller)"])
 
 
-def test_recursion_alone_is_not_a_caller():
+def test_recursion_alone_is_not_a_caller() -> None:
     source = "def _h(n):\n    return _h(n - 1) if n else 0\n"
     assert _check(m=source) == ([], ["m.py:1 _h (no caller)"])
     source += "\n\ndef f():\n    return _h(3)\n"
     assert _check(m=source) == (["m.py:1 _h (only caller: f)"], [])
 
 
-def test_a_function_nested_in_the_caller_counts_as_the_caller():
+def test_a_function_nested_in_the_caller_counts_as_the_caller() -> None:
     source = (
         "def _h():\n"
         "    return 1\n"
@@ -502,7 +502,7 @@ def test_a_function_nested_in_the_caller_counts_as_the_caller():
     assert _check(m=source) == (["m.py:1 _h (only caller: f)"], [])
 
 
-def test_sibling_closures_calling_each_other_inside_the_caller_count_as_the_caller():
+def test_sibling_closures_calling_each_other_inside_the_caller_count_as_the_caller() -> None:
     # A chain folded into its outermost caller: sibling closures at one level,
     # calling each other, are no candidates, and a helper only they reach is
     # used by that caller alone.
@@ -525,19 +525,19 @@ def test_sibling_closures_calling_each_other_inside_the_caller_count_as_the_call
     assert _check(m=folded) == ([], [])
 
 
-def test_two_callers_exempt():
+def test_two_callers_exempt() -> None:
     source = (
         "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n\n\ndef g():\n    return _h()\n"
     )
     assert _check(m=source) == ([], [])
 
 
-def test_a_module_level_table_exempts():
+def test_a_module_level_table_exempts() -> None:
     source = "def _h():\n    return 1\n\n\nTABLE = {'h': _h}\n\n\ndef f():\n    return _h()\n"
     assert _check(m=source) == ([], [])
 
 
-def test_a_class_level_reference_exempts():
+def test_a_class_level_reference_exempts() -> None:
     source = (
         "def _h():\n"
         "    return 1\n"
@@ -552,7 +552,7 @@ def test_a_class_level_reference_exempts():
     assert _check(m=source) == ([], [])
 
 
-def test_a_decorated_helper_is_exempt():
+def test_a_decorated_helper_is_exempt() -> None:
     source = (
         "class C:\n"
         "    @property\n"
@@ -569,7 +569,7 @@ def test_a_decorated_helper_is_exempt():
     assert _check(m=source) == ([], [])
 
 
-def test_a_reference_in_a_decorator_or_a_default_exempts():
+def test_a_reference_in_a_decorator_or_a_default_exempts() -> None:
     # Each beside a call in the same function `f`, so only the place exempts:
     # inside `f`'s body, on a function nested in it, and at module level.
     # An annotation holds no reference: mypy resolves none to a function
@@ -586,7 +586,7 @@ def test_a_reference_in_a_decorator_or_a_default_exempts():
         assert _check(m=head + loose) == ([], []), loose
 
 
-def test_a_method_in_two_classes_is_an_override_and_exempt():
+def test_a_method_in_two_classes_is_an_override_and_exempt() -> None:
     source = (
         "class Base:\n"
         "    def run(self):\n"
@@ -603,13 +603,13 @@ def test_a_method_in_two_classes_is_an_override_and_exempt():
     assert _check(m=source) == ([], [])
 
 
-def test_a_method_in_two_classes_of_two_modules_is_exempt():
+def test_a_method_in_two_classes_of_two_modules_is_exempt() -> None:
     base = "class Base:\n    def run(self):\n        return self._decide()\n\n    def _decide(self):\n        return 0\n"
     child = "class Child:\n    def _decide(self):\n        return 1\n"
     assert _check(a=base, b=child) == ([], [])
 
 
-def test_a_class_is_told_apart_by_its_place_not_its_object():
+def test_a_class_is_told_apart_by_its_place_not_its_object() -> None:
     # Classes were once told apart by id(): a scanned module's tree may be
     # freed before the next is parsed, a later class reuses the id, and two
     # classes count as one (an override reported as foldable, now and then).
@@ -627,7 +627,7 @@ def test_a_class_is_told_apart_by_its_place_not_its_object():
     assert _check(a=base, b=child) == ([], [])
 
 
-def test_a_method_a_test_class_overrides_is_a_hook():
+def test_a_method_a_test_class_overrides_is_a_hook() -> None:
     # A test subclass overriding a private method makes it a seam: it stays a
     # method. The test module's references still don't count.
     base = "class Log:\n    def recover(self):\n        return self._replay()\n\n    def _replay(self):\n        return 0\n"
@@ -686,7 +686,7 @@ def test_a_method_a_test_class_overrides_is_a_hook():
     )
 
 
-def test_a_reference_from_another_module_exempts():
+def test_a_reference_from_another_module_exempts() -> None:
     helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
     for other in (
         "import a\n\n\ndef g():\n    return a._h()\n",
@@ -699,7 +699,7 @@ def test_a_reference_from_another_module_exempts():
     assert _check(a="def _h():\n    return 1\n", b=other) == ([], [])
 
 
-def test_a_same_named_attribute_mypy_cannot_resolve_is_no_reference():
+def test_a_same_named_attribute_mypy_cannot_resolve_is_no_reference() -> None:
     # No conservative fallback: an untyped receiver's `x._h` reaches nothing,
     # and is listed as unresolved, which the package's test refuses.
     helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
@@ -715,13 +715,13 @@ def test_a_same_named_attribute_mypy_cannot_resolve_is_no_reference():
     assert unresolved(sources) == []
 
 
-def test_an_import_alone_is_no_reference():
+def test_an_import_alone_is_no_reference() -> None:
     # Its uses are: an import nobody calls through reaches nothing.
     helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
     assert _check(a=helper, b="from a import _h\n") == (["a.py:1 _h (only caller: f)"], [])
 
 
-def test_dunders_and_public_names_are_not_candidates():
+def test_dunders_and_public_names_are_not_candidates() -> None:
     source = (
         "def __getattr__(name):\n"
         "    return name\n"
@@ -738,13 +738,13 @@ def test_dunders_and_public_names_are_not_candidates():
     assert _check(m=source) == ([], [])
 
 
-def test_a_nested_function_is_not_a_candidate():
+def test_a_nested_function_is_not_a_candidate() -> None:
     # A closure already is what the rule asks for.
     source = "def f():\n    def _g():\n        return 1\n\n    return _g()\n"
     assert _check(m=source) == ([], [])
 
 
-def test_a_method_of_a_nested_class_is_a_candidate():
+def test_a_method_of_a_nested_class_is_a_candidate() -> None:
     source = (
         "class Alert:\n"
         "    class State:\n"
@@ -757,7 +757,7 @@ def test_a_method_of_a_nested_class_is_a_candidate():
     assert _check(m=source) == (["m.py:3 Alert.State._h (only caller: Alert.State.run)"], [])
 
 
-def test_a_method_of_a_class_in_a_function_names_its_method_as_caller():
+def test_a_method_of_a_class_in_a_function_names_its_method_as_caller() -> None:
     source = (
         "def handler():\n"
         "    class Handler:\n"
@@ -778,7 +778,7 @@ def test_a_method_of_a_class_in_a_function_names_its_method_as_caller():
     assert _check(m=source) == ([], [])
 
 
-def test_the_lists_are_sorted():
+def test_the_lists_are_sorted() -> None:
     source = "def _b():\n    pass\n\n\ndef _a():\n    pass\n"
     assert _check(m=source) == ([], ["m.py:1 _b (no caller)", "m.py:5 _a (no caller)"])
     assert _check(z="def _a():\n    pass\n", a="def _a():\n    pass\n")[1] == [
@@ -787,7 +787,7 @@ def test_the_lists_are_sorted():
     ]
 
 
-def test_a_bare_name_in_another_module_is_that_module_s_own():
+def test_a_bare_name_in_another_module_is_that_module_s_own() -> None:
     # Two modules, each with its own single-use `_h`: both found.
     a = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
     b = "def _h():\n    return 2\n\n\ndef g():\n    return _h()\n"
@@ -803,7 +803,7 @@ def test_a_bare_name_in_another_module_is_that_module_s_own():
     assert _check(m=method, b=local) == (["m.py:5 C._h (only caller: C.run)"], [])
 
 
-def test_a_class_base_keyword_or_decorator_is_a_class_level_reference():
+def test_a_class_base_keyword_or_decorator_is_a_class_level_reference() -> None:
     head = "def _make():\n    return object\n\n\n"
     tail = "\n\ndef f():\n    return _make()\n"
     for cls in (
@@ -814,7 +814,7 @@ def test_a_class_base_keyword_or_decorator_is_a_class_level_reference():
         assert _check(m=head + cls + tail) == ([], []), cls
 
 
-def test_another_thing_imported_under_the_name_is_no_reference():
+def test_another_thing_imported_under_the_name_is_no_reference() -> None:
     source = (
         "def _h():\n    return 1\n\n\n"
         "def f():\n    return _h()\n\n\n"
@@ -823,7 +823,7 @@ def test_another_thing_imported_under_the_name_is_no_reference():
     assert _check(m=source) == (["m.py:1 _h (only caller: f)"], [])
 
 
-def test_an_async_method_counts_as_a_definition_in_a_class():
+def test_an_async_method_counts_as_a_definition_in_a_class() -> None:
     source = (
         "class A:\n"
         "    def run(self):\n"
@@ -840,13 +840,13 @@ def test_an_async_method_counts_as_a_definition_in_a_class():
     assert _check(m=source) == ([], [])
 
 
-def test_an_async_override_in_a_test_class_is_a_hook():
+def test_an_async_override_in_a_test_class_is_a_hook() -> None:
     base = "class Log:\n    def recover(self):\n        return self._replay()\n\n    def _replay(self):\n        return 0\n"
     seam = "class Interleaved(Log):\n    async def _replay(self):\n        return 1\n"
     assert violations({"log.py": base}, {"tests/t.py": seam}) == ([], [])
 
 
-def test_an_annotation_holds_no_reference():
+def test_an_annotation_holds_no_reference() -> None:
     source = (
         "from typing import Annotated\n\n\n"
         "def _h():\n    return 1\n\n\n"
@@ -856,7 +856,7 @@ def test_an_annotation_holds_no_reference():
     assert _check(m=source) == (["m.py:4 _h (only caller: f)"], [])
 
 
-def test_a_def_under_a_module_level_if_or_try_is_not_a_candidate():
+def test_a_def_under_a_module_level_if_or_try_is_not_a_candidate() -> None:
     # Deliberate: a def chosen at import time (a platform branch, an optional
     # import's fallback) is not a module body's def; folding it would move
     # the choice into the caller.
@@ -868,7 +868,7 @@ def test_a_def_under_a_module_level_if_or_try_is_not_a_candidate():
         assert _check(m=guarded + tail) == ([], []), guarded
 
 
-def test_a_test_class_with_a_private_method_names_its_bases():
+def test_a_test_class_with_a_private_method_names_its_bases() -> None:
     src = {"log.py": "class Log:\n    pass\n"}
 
     def refused(test: str) -> list[str]:
@@ -905,7 +905,7 @@ def test_a_test_class_with_a_private_method_names_its_bases():
     )
 
 
-def test_an_attribute_reaches_what_mypy_resolves_its_receiver_to():
+def test_an_attribute_reaches_what_mypy_resolves_its_receiver_to() -> None:
     helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
     method = "class C:\n    def run(self):\n        return self._h()\n\n    def _h(self):\n        return 1\n"
     found_helper = "a.py:1 _h (only caller: f)"
