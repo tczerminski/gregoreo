@@ -51,17 +51,6 @@ def block_bytes(block: Block) -> int:
 
 
 @dataclass
-class _Hot:
-    """A segment of the hot tail: its samples by series, and the definitions and
-    drops it holds (LSN first, as the catalog's)."""
-
-    series: dict[int, Columns] = field(default_factory=dict)
-    definitions: list[tuple[int, int, Labels]] = field(default_factory=list)
-    drops: list[tuple[int, tuple[int, ...]]] = field(default_factory=list)
-    newest: int | None = None
-
-
-@dataclass
 class Cold:
     """A cold segment in the LRU: a `.seg`'s series (`series`; every one when
     `whole`, else those asked for so far), or a `.col`'s index (`blocks`) and
@@ -92,13 +81,23 @@ class State:
     few KB. A `.seg` read whole holds every series the `.col` does: it stays.
     """
 
+    @dataclass
+    class Hot:
+        """A segment of the hot tail: its samples by series, and the definitions and
+        drops it holds (LSN first, as the catalog's)."""
+
+        series: dict[int, Columns] = field(default_factory=dict)
+        definitions: list[tuple[int, int, Labels]] = field(default_factory=list)
+        drops: list[tuple[int, tuple[int, ...]]] = field(default_factory=list)
+        newest: int | None = None
+
     def __init__(self, budget: int) -> None:
         self.budget = budget
         self.catalog_definitions: list[tuple[int, int, Labels]] = []
         self.catalog_drops: list[tuple[int, tuple[int, ...]]] = []
         self.manifest: dict[int, ManifestEntry] = {}
         # The hot tail, oldest first: at most two segments, the last active.
-        self.hot: dict[int, _Hot] = {}
+        self.hot: dict[int, State.Hot] = {}
         self.active: int | None = None
         self.cold: OrderedDict[int, Cold] = OrderedDict()
         self.cold_bytes = 0
@@ -128,7 +127,7 @@ class State:
                 series = self.hot.pop(old).series
                 if old in self.manifest:
                     self.insert(old, Cold(series, size=sum(map(columns_bytes, series.values()))))
-            self.hot[start] = _Hot()
+            self.hot[start] = State.Hot()
             self.active = start
 
         match change:

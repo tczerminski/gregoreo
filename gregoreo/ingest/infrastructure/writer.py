@@ -170,21 +170,19 @@ def exit_process() -> None:  # pragma: no cover (it would end the test run)
     os._exit(70)
 
 
-@dataclass(slots=True)
-class _Request:
-    samples: Samples
-    future: Future[BatchResult]
-
-
-@dataclass(slots=True)
-class _Posted:
-    """A posted item on the queue: told from a request by its type."""
-
-    work: Work
-
-
 class Writer:
     """The one thread that calls the store. See the module docstring."""
+
+    @dataclass(slots=True)
+    class Request:
+        samples: Samples
+        future: Future[BatchResult]
+
+    @dataclass(slots=True)
+    class Posted:
+        """A posted item on the queue: told from a request by its type."""
+
+        work: Work
 
     def __init__(
         self,
@@ -232,7 +230,7 @@ class Writer:
         # refused or block when requests fill it) or a second queue for
         # items (the writer then waits on two queues, and "in order with
         # batches" needs a sequence number across them).
-        self._queue: queue.Queue[_Request | _Posted] = queue.Queue()
+        self._queue: queue.Queue[Writer.Request | Writer.Posted] = queue.Queue()
         # Requests on the queue: counted when submitted, uncounted when the
         # writer (or a drain) takes one off. Under `_lock`.
         self._waiting = 0
@@ -251,7 +249,7 @@ class Writer:
         # as a request it needs no case of its own there (it adds no samples
         # and its answer goes nowhere). A marker would need a branch in each
         # place, taken only when stop() races the writer, so untestable.
-        self._wake = _Request((), Future())
+        self._wake = Writer.Request((), Future())
         # The view /status reads, the last one published: None until start()
         # (or the first pump_once) publishes one. See the module docstring.
         self.status: StatusView | None = None
@@ -278,7 +276,7 @@ class Writer:
             if self._waiting >= self.max_queue:
                 raise QueueFull(f"the writer's queue is full ({self.max_queue} requests wait)")
             self._waiting += 1
-            self._queue.put_nowait(_Request(samples, future))
+            self._queue.put_nowait(Writer.Request(samples, future))
         return future
 
     def post(self, work: Work) -> None:
@@ -294,7 +292,7 @@ class Writer:
         """
         with self._lock:
             if self._refusal is None:
-                self._queue.put_nowait(_Posted(work))
+                self._queue.put_nowait(Writer.Posted(work))
 
     def start(self) -> None:
         """Start the writer thread; returns once it has published the first view
@@ -394,26 +392,26 @@ class Writer:
         self.durable_lsn = max(self.durable_lsn, view.durable_lsn)
         self.status = view
 
-    def _take(self, *, block: bool) -> _Request | _Posted:
+    def _take(self, *, block: bool) -> Writer.Request | Writer.Posted:
         """The next item off the queue (queue.Empty if none and not `block`); a
         request taken is no longer counted against `max_queue`."""
         item = self._queue.get(block=block)
-        if isinstance(item, _Request):
+        if isinstance(item, Writer.Request):
             with self._lock:
                 self._waiting -= 1
         return item
 
-    def _handle(self, item: _Request | _Posted) -> None:
-        if isinstance(item, _Posted):
+    def _handle(self, item: Writer.Request | Writer.Posted) -> None:
+        if isinstance(item, Writer.Posted):
             self._run_posted(item)
         else:
             self._write(item)
 
-    def _write(self, first: _Request) -> None:
+    def _write(self, first: Writer.Request) -> None:
         """`first` and whatever else waits, as one batch; every request answered.
         Then `after_batch`, then the posted item the batch stopped at, if any."""
 
-        def _gather() -> _Posted | None:
+        def _gather() -> Writer.Posted | None:
             """Add to `batch` whatever else waits, until it reaches the cap or meets a
             posted item, which it returns: that item runs after this batch and
             before anything queued behind it (in order with batches).
@@ -426,7 +424,7 @@ class Writer:
                     item = self._take(block=False)
                 except queue.Empty:
                     break
-                if isinstance(item, _Posted):
+                if isinstance(item, Writer.Posted):
                     return item
                 batch.append(item)
                 count += len(item.samples)
@@ -467,7 +465,7 @@ class Writer:
         if posted is not None:
             self._run_posted(posted)
 
-    def _run_posted(self, posted: _Posted) -> None:
+    def _run_posted(self, posted: Writer.Posted) -> None:
         # The same rule as a batch's: what an item raises is a log failure
         # (it may have changed the medium halfway), never a writer thread
         # that dies quietly. Then a view, as after a batch: an item may
@@ -478,7 +476,7 @@ class Writer:
         except Exception as error:
             self._fail([], error)
 
-    def _fail(self, batch: list[_Request], error: Exception) -> None:
+    def _fail(self, batch: list[Writer.Request], error: Exception) -> None:
         logger.critical("the writer failed under a batch or a posted item; exiting", exc_info=error)
         self._refuse(LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later")
         for request in batch:
@@ -508,5 +506,5 @@ class Writer:
                 item = self._take(block=False)
             except queue.Empty:
                 return
-            if isinstance(item, _Request):
+            if isinstance(item, Writer.Request):
                 item.future.set_exception(self._unavailable(cause))

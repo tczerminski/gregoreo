@@ -340,6 +340,64 @@ class TenantLog:
     next generation without them (docs/adr/0030).
     """
 
+    class Leaders:
+        """Each HA cluster's leader at each point of the log, to refuse a log whose
+        leader changes contradict it (docs/adr/0034). Seeded from the oldest
+        retained snapshot and fed every event recovery yields after it, the
+        same `apply` and `observe` the store makes, so it holds what the store
+        will. A log we wrote never fails these:
+          - a change whose `previous` is not the cluster's leader at that point
+            (None while it has one, or a replica that isn't it);
+          - a change to the leader the cluster has already;
+          - a later snapshot whose HA config or leaders are not the replay's.
+
+        Why here, as _Lineage is for series, and not in HALeaders.apply: this
+        knows the events came from a medium and reports WALCorrupted before the
+        store acted on any of them, and the domain keeps `apply` a plain
+        function of what it is told. The cost: the leaders are replayed twice
+        per start, here and in the store, a dict lookup per sample.
+        """
+
+        def __init__(self, first: Snapshot, lineage: _Lineage) -> None:
+            self._leaders = HALeaders(first.ha_config)
+            self._leaders.restore(first.ha_leaders, first.ha_config)
+            self._lineage = lineage
+
+        def check(self, entry: Recorded[DomainEvent]) -> None:
+            match entry.event:
+                case HALeaderChanged(cluster, previous, leader) as change:
+                    held = self._leaders.table().get(cluster)
+                    current = held[0] if held is not None else None
+                    if leader == current:
+                        raise WALCorrupted(
+                            f"leader change of {cluster!r} at LSN {entry.lsn} to {leader!r}, "
+                            "which leads it already"
+                        )
+                    if previous != current:
+                        raise WALCorrupted(
+                            f"leader change of {cluster!r} at LSN {entry.lsn} replaces "
+                            f"{previous!r}, but the leader is {current!r}"
+                        )
+                    self._leaders.apply(change)
+                case HAConfigApplied() as applied:
+                    self._leaders.apply(applied)
+                case SampleAppended(series_id, sample):
+                    # Checked by _Lineage first: the series is alive.
+                    self._leaders.observe(self._lineage.labels(series_id), sample.timestamp)
+
+        def agree(self, start: int, snapshot: Snapshot) -> None:
+            """WALCorrupted if segment `start`'s snapshot disagrees with the replay to it."""
+            if snapshot.ha_config != self._leaders.config:
+                raise WALCorrupted(
+                    f"the HA config in segment {start}'s snapshot disagrees with the log "
+                    "replayed up to it"
+                )
+            if snapshot.ha_leaders != self._leaders.table():
+                raise WALCorrupted(
+                    f"the HA leaders in segment {start}'s snapshot disagree with the log "
+                    "replayed up to it"
+                )
+
     def __init__(
         self,
         medium: Medium,
@@ -1291,7 +1349,7 @@ class TenantLog:
         where the next begins, and its hash is the next one's PREV_HASH; the
         first one's PREV_HASH is the chain hash its own snapshot's manifest
         lists last (_predecessor). The HA leader changes are held to the
-        leaders replayed from the first snapshot (_Leaders), and every later
+        leaders replayed from the first snapshot (TenantLog.Leaders), and every later
         replayed segment's snapshot is decoded in full and its HA section
         and manifest compared with that replay. A compacted segment is read
         through its `.col` (expanded, its hashes checked) when it is
@@ -1809,7 +1867,7 @@ class TenantLog:
             WALCorrupted, and it doesn't see records: a change at the end of one
             record would take the first sample of the next as its cause) or the
             log, which sees each record whole (this), before the store acts on any
-            of it, as _Leaders does. For every change, not only those the audit
+            of it, as TenantLog.Leaders does. For every change, not only those the audit
             lacks: a log we wrote never fails it, and damage is damage wherever.
             """
             for i, r in enumerate(events):
@@ -1868,7 +1926,7 @@ class TenantLog:
                 return isinstance(catalog, CatalogDrop) and catalog.series_ids == logged.series_ids
             return catalog == logged
 
-        leaders = _Leaders(self._first, lineage)
+        leaders = TenantLog.Leaders(self._first, lineage)
         # Leading segments may be gone (retention deleted them), or not read
         # (a local start's older ones); their series are known from the
         # catalog alone. Every entry there is held to the same rules as the
@@ -2484,65 +2542,6 @@ class _Lineage:
     def labels(self, series_id: SeriesId) -> Labels:
         """The labels of a series alive at this point of the log."""
         return self._alive[series_id]
-
-
-class _Leaders:
-    """Each HA cluster's leader at each point of the log, to refuse a log whose
-    leader changes contradict it (docs/adr/0034). Seeded from the oldest
-    retained snapshot and fed every event recovery yields after it, the
-    same `apply` and `observe` the store makes, so it holds what the store
-    will. A log we wrote never fails these:
-      - a change whose `previous` is not the cluster's leader at that point
-        (None while it has one, or a replica that isn't it);
-      - a change to the leader the cluster has already;
-      - a later snapshot whose HA config or leaders are not the replay's.
-
-    Why here, as _Lineage is for series, and not in HALeaders.apply: this
-    knows the events came from a medium and reports WALCorrupted before the
-    store acted on any of them, and the domain keeps `apply` a plain
-    function of what it is told. The cost: the leaders are replayed twice
-    per start, here and in the store, a dict lookup per sample.
-    """
-
-    def __init__(self, first: Snapshot, lineage: _Lineage) -> None:
-        self._leaders = HALeaders(first.ha_config)
-        self._leaders.restore(first.ha_leaders, first.ha_config)
-        self._lineage = lineage
-
-    def check(self, entry: Recorded[DomainEvent]) -> None:
-        match entry.event:
-            case HALeaderChanged(cluster, previous, leader) as change:
-                held = self._leaders.table().get(cluster)
-                current = held[0] if held is not None else None
-                if leader == current:
-                    raise WALCorrupted(
-                        f"leader change of {cluster!r} at LSN {entry.lsn} to {leader!r}, "
-                        "which leads it already"
-                    )
-                if previous != current:
-                    raise WALCorrupted(
-                        f"leader change of {cluster!r} at LSN {entry.lsn} replaces "
-                        f"{previous!r}, but the leader is {current!r}"
-                    )
-                self._leaders.apply(change)
-            case HAConfigApplied() as applied:
-                self._leaders.apply(applied)
-            case SampleAppended(series_id, sample):
-                # Checked by _Lineage first: the series is alive.
-                self._leaders.observe(self._lineage.labels(series_id), sample.timestamp)
-
-    def agree(self, start: int, snapshot: Snapshot) -> None:
-        """WALCorrupted if segment `start`'s snapshot disagrees with the replay to it."""
-        if snapshot.ha_config != self._leaders.config:
-            raise WALCorrupted(
-                f"the HA config in segment {start}'s snapshot disagrees with the log "
-                "replayed up to it"
-            )
-        if snapshot.ha_leaders != self._leaders.table():
-            raise WALCorrupted(
-                f"the HA leaders in segment {start}'s snapshot disagree with the log "
-                "replayed up to it"
-            )
 
 
 @contextlib.contextmanager

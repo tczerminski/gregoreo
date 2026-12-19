@@ -153,17 +153,6 @@ def spawn_pool() -> ProcessPoolExecutor:
     )
 
 
-@dataclass(eq=False)
-class _Job:
-    """One segment's compaction, from its build's submit to its commit."""
-
-    start: int
-    future: Future[Built]
-    timer: threading.Timer | None = None
-    built: Built | None = None
-    at: int = 0  # the first record of `built` not written yet
-
-
 class Compactor:
     """Starts a job when a segment is compactable, and drives it on the writer thread.
 
@@ -177,6 +166,16 @@ class Compactor:
     Event). `clock` is for the retry delay, `timer` for the timeout: both
     injected by tests that need them deterministic.
     """
+
+    @dataclass(eq=False)
+    class Job:
+        """One segment's compaction, from its build's submit to its commit."""
+
+        start: int
+        future: Future[Built]
+        timer: threading.Timer | None = None
+        built: Built | None = None
+        at: int = 0  # the first record of `built` not written yet
 
     def __init__(
         self,
@@ -207,7 +206,7 @@ class Compactor:
         # Made at the first job, not here: a store with nothing to compact
         # (a fresh tenant, every test without compaction) starts no process.
         self._executor: Executor | None = None
-        self._job: _Job | None = None
+        self._job: Compactor.Job | None = None
         self._retry_at = float("-inf")
         self._closed = False
 
@@ -235,7 +234,7 @@ class Compactor:
         # defined once there is a job to run (most calls return above):
         # the timeout (_expired) or the build's answer (_built), each slice,
         # the commit; any of them may give the job up (_given_up).
-        def _expired(job: _Job) -> None:
+        def _expired(job: Compactor.Job) -> None:
             """The timeout's item: kill the build and give up, unless it answered already."""
             if job.future.done():
                 # The build finished as the timer fired: its answer is posted (or
@@ -248,7 +247,7 @@ class Compactor:
             self._discard_executor()
             _given_up(job.start, f"ran past its timeout of {self._timeout_s}s; its child killed")
 
-        def _built(job: _Job) -> None:
+        def _built(job: Compactor.Job) -> None:
             """The build's answer: open the job and queue its first slice, or give up."""
             assert job.timer is not None
             job.timer.cancel()
@@ -273,7 +272,7 @@ class Compactor:
             job.built = built
             self._post(self._step(job, _slice))
 
-        def _slice(job: _Job) -> None:
+        def _slice(job: Compactor.Job) -> None:
             """Append the next slice: as many records as fit in `slice_bytes`, at least one.
 
             At least one, so a record larger than the slice (up to 64 KiB plus
@@ -293,7 +292,7 @@ class Compactor:
             job.at = end
             self._post(self._step(job, _slice if end < len(records) else _commit))
 
-        def _commit(job: _Job) -> None:
+        def _commit(job: Compactor.Job) -> None:
             assert job.built is not None
             if not self._store.compaction_commit(job.start, job.built.physical_hash):
                 # Retention deleted the segment, or the `.col` did not seal: not
@@ -368,7 +367,7 @@ class Compactor:
             self._discard_executor()
             _given_up(start, f"could not start its build ({error!r})")
             return
-        job = _Job(start, future)
+        job = Compactor.Job(start, future)
         self._job = job
         # The timeout's watchdog: a timer thread that, when it fires, only
         # posts; the writer then decides (see _expired). Options were a
@@ -398,7 +397,9 @@ class Compactor:
 
     # --- the steps, on the writer thread --------------------------------------------
 
-    def _step(self, job: _Job, step: Callable[[_Job], None]) -> Callable[[], None]:
+    def _step(
+        self, job: Compactor.Job, step: Callable[[Compactor.Job], None]
+    ) -> Callable[[], None]:
         """`step(job)` as a writer item, which does nothing once `job` is not the
         current job any more (given up, timed out, or closed): its late items,
         a killed build's answer for one, are dropped here, in one place."""

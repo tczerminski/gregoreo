@@ -354,6 +354,16 @@ class TimeSeriesStore:
     identity not configured is a no-op (problems as facts, "Recovery").
     """
 
+    @dataclass(frozen=True)
+    class Held:
+        """Checks sitting out of replay until the snapshot is restored, and the
+        configured order of projections and checks to put them back in."""
+
+        snapshot: Snapshot
+        checks: list[SeriesCheck]
+        projections: list[Projection]
+        all_checks: list[DecidingProjection]
+
     def __init__(
         self,
         log: EventLog,
@@ -450,7 +460,7 @@ class TimeSeriesStore:
             ]
             return facts, set(in_force) - self._configured, removed, left_out
 
-        def _hold() -> _Held | None:
+        def _hold() -> TimeSeriesStore.Held | None:
             """Take the checks the snapshot has a section for out of dispatch until it is
             restored; None without a snapshot. `removed` (_prepass's): identities a
             ConfigApplied after the snapshot left out, whose sections are not
@@ -497,7 +507,7 @@ class TimeSeriesStore:
                 and c.identity not in removed
             ]
             ids = {id(c) for c in taken}
-            kept = _Held(
+            kept = TimeSeriesStore.Held(
                 snapshot,
                 taken,
                 list(self._projections),
@@ -531,7 +541,7 @@ class TimeSeriesStore:
                 crossed += 1
 
         # `held` is passed: the replay sets it to None once restored.
-        def _restore(held: _Held) -> tuple[int, list[Notification]]:
+        def _restore(held: TimeSeriesStore.Held) -> tuple[int, list[Notification]]:
             """Replay reached the snapshot: take its state; returns (delivered, decided)."""
             snapshot = held.snapshot
             # Decisions of checks warming up are about a past the snapshot already
@@ -2444,14 +2454,3 @@ class TimeSeriesStore:
 
     def __exit__(self, *exc) -> None:
         self.close()
-
-
-@dataclass(frozen=True)
-class _Held:
-    """Checks sitting out of replay until the snapshot is restored, and the
-    configured order of projections and checks to put them back in."""
-
-    snapshot: Snapshot
-    checks: list[SeriesCheck]
-    projections: list[Projection]
-    all_checks: list[DecidingProjection]

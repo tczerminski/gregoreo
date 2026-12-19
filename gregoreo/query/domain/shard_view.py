@@ -108,30 +108,6 @@ class CheckSummary:
     periods: tuple[tuple[int, int | None], ...]
 
 
-@dataclass(slots=True)
-class _Check:
-    """A check while it is folded."""
-
-    # A dict as an ordered set: first named first.
-    identities: dict[str, None] = field(default_factory=dict)
-    live: str | None = None
-    periods: list[tuple[int, int | None]] = field(default_factory=list)
-    facts: list[Held] = field(default_factory=list)
-    episodes: list[EpisodeRecord] = field(default_factory=list)
-
-
-@dataclass(frozen=True, slots=True)
-class _Placed:
-    """A timeline entry and where it is in the audit: (offset, index) is the write's
-    offset and the entry's place in that write, which `lsn` alone can't give a
-    reader of the file (entries of one write share an offset)."""
-
-    lsn: int
-    offset: int
-    index: int
-    entry: AuditEntry
-
-
 def _name(identity: str) -> str:
     # The store's own split (CheckRemoved from an identity): a version is a
     # hash and holds no "@", a name may.
@@ -152,12 +128,34 @@ class ShardView:
     refuses nothing: what is valid is the scanner's to decide, once.
     """
 
+    @dataclass(slots=True)
+    class CheckRecord:
+        """A check while it is folded."""
+
+        # A dict as an ordered set: first named first.
+        identities: dict[str, None] = field(default_factory=dict)
+        live: str | None = None
+        periods: list[tuple[int, int | None]] = field(default_factory=list)
+        facts: list[Held] = field(default_factory=list)
+        episodes: list[EpisodeRecord] = field(default_factory=list)
+
+    @dataclass(frozen=True, slots=True)
+    class Placed:
+        """A timeline entry and where it is in the audit: (offset, index) is the write's
+        offset and the entry's place in that write, which `lsn` alone can't give a
+        reader of the file (entries of one write share an offset)."""
+
+        lsn: int
+        offset: int
+        index: int
+        entry: AuditEntry
+
     def __init__(self) -> None:
         self._lsn = -1
         self._offset = -1
         self._index = -1
         self._problems = Problems()
-        self._checks: dict[str, _Check] = {}
+        self._checks: dict[str, ShardView.CheckRecord] = {}
         # name -> identity in the newest config: what the next config is
         # compared with, so a config costs its own size, not every check ever.
         self._live: dict[str, str] = {}
@@ -193,7 +191,7 @@ class ShardView:
         # size is the number `/status` says is pending.
         self._owed: dict[_Notice, list[EpisodeRecord]] = {}
         self._owed_from: int | None = None
-        self._timeline: list[_Placed] = []
+        self._timeline: list[ShardView.Placed] = []
 
     @property
     def lsn(self) -> int:
@@ -463,10 +461,10 @@ class ShardView:
 
     # Folding.
 
-    def _check(self, name: str, identity: str) -> _Check:
+    def _check(self, name: str, identity: str) -> ShardView.CheckRecord:
         check = self._checks.get(name)
         if check is None:
-            check = self._checks[name] = _Check()
+            check = self._checks[name] = ShardView.CheckRecord()
         check.identities.setdefault(identity)
         return check
 
@@ -474,7 +472,7 @@ class ShardView:
         return Held(entry, self._offset, self._index)
 
     def _place(self, entry: AuditEntry) -> None:
-        self._timeline.append(_Placed(entry.lsn, self._offset, self._index, entry))
+        self._timeline.append(ShardView.Placed(entry.lsn, self._offset, self._index, entry))
 
     def _config(self, entry: ConfigEntry) -> None:
         # One identity per name in a config: names are unique within a store
@@ -520,7 +518,7 @@ class ShardView:
     def checks(self) -> Mapping[str, CheckSummary]:
         """Every check a fact named, by name."""
 
-        def _summary(name: str, check: _Check) -> CheckSummary:
+        def _summary(name: str, check: ShardView.CheckRecord) -> CheckSummary:
             # Quarantined wins over live: a live check that is blind is the news.
             # Any identity of the name, not only the live one: a quarantine of
             # an identity no config lists (a subscribed check's) is open until the
@@ -593,7 +591,7 @@ class ShardView:
         """The same page as `timeline`, as (offset, index) in audit.log."""
         return [(placed.offset, placed.index) for placed in self._page(before, limit)]
 
-    def _page(self, before: int | None, limit: int) -> list[_Placed]:
+    def _page(self, before: int | None, limit: int) -> list[ShardView.Placed]:
         # The cursor is a SOURCE_LSN, which every entry carries and a page can
         # hand on, not an offset, which the entries don't. It is exact: the
         # timeline holds facts only, and a sample's LSN carries a PhaseEntry
