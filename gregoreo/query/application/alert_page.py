@@ -87,61 +87,6 @@ def fitted(evidence: JSON, chart: JSON, newest: int | None = None) -> tuple[int,
     return max(opened - lead, chart["start"]), end
 
 
-def _chart_marks(evidence: JSON, end: int):
-    """The chart's threshold lines (per version band, when its definition
-    records one), its decision dots (inputs with a finite value) and, by
-    each dot's time, what the readout's label says of its decision."""
-    facts = placed(evidence)
-    thresholds = []
-    for band in version_spans(evidence, facts, end):
-        definition = evidence["definitions"].get(band.kind, {}).get("definition")
-        value = None if definition is None else definition.get("threshold")
-        if isinstance(value, int | float) and not isinstance(value, bool):
-            thresholds.append(
-                (band.start, band.end, float(value), f"{band.kind}: threshold {value}")
-            )
-    decided = [
-        (s, row)
-        for _, row in facts
-        if row["kind"] == "transition"
-        for s in row["inputs"]
-        if isinstance(s["value"], int | float)
-    ]
-    markers = [
-        (s["timestamp"], float(s["value"]), row["to"], f"{title(row)} · {words(row)}")
-        for s, row in decided
-    ]
-    # The label's decision line: the transition, its fact and its cause, as
-    # the fact's own row says them (an arrow drawn, not typed).
-    decisions = {
-        s["timestamp"]: f"{row['from']} → {row['to']} ({row['cause']}) · LSN {row['lsn']}"
-        for s, row in decided
-    }
-    closed = evidence["closed"]
-    until = end if closed is None or closed["clock"] != "data" else closed["at"]
-    return thresholds, markers, decisions, (evidence["opened"]["at"], until)
-
-
-def _charts(evidence: JSON, chart: JSON, start: int, end: int) -> str:
-    """The chart twice, laid out for a wide screen and for a phone (shard.css
-    shows one): one picture scaled to a phone has unreadable text."""
-    window = {**chart, "start": start, "end": end}
-    window["points"] = [p for p in chart["points"] if start <= p[0] < end]
-    thresholds, markers, decisions, shade = _chart_marks(evidence, end)
-    marks = {"thresholds": thresholds, "markers": markers, "decisions": decisions, "shade": shade}
-    marks["open_end"] = evidence["closed"] is None
-    wide = chart_svg(window, CHART_WIDTH, CHART_HEIGHT, ident="chart-wide", **marks)
-    narrow = chart_svg(window, PHONE_WIDTH, PHONE_HEIGHT, ident="chart-narrow", **marks)
-    # The axis' zone, once, under both layouts: on the last tick's label a
-    # phone's axis has no room for " UTC+01:00" (static/zone.js says it in
-    # the zone chosen, at the chart's start: a chart spans minutes).
-    return (
-        f'<section id="chart"><div class="wide">{wide}</div>'
-        f'<div class="narrow">{narrow}</div>'
-        f'<p class="sub">time axis in <span data-zone-at="{start}">UTC</span></p></section>'
-    )
-
-
 def _changed_inside(evidence: JSON, start: int, end: int) -> bool:
     """Whether a config changed the episode's version inside [start, end): the
     only case its strip draws a version lane. Two definitions known is not
@@ -213,6 +158,64 @@ def episode_page(
             f'<div class="narrow">{narrow}</div></section>'
         )
 
+    def _charts() -> str:
+        """The chart twice, laid out for a wide screen and for a phone (shard.css
+        shows one): one picture scaled to a phone has unreadable text."""
+        window = {**chart, "start": start, "end": end}
+        window["points"] = [p for p in chart["points"] if start <= p[0] < end]
+        thresholds, markers, readouts, shade = _chart_marks()
+        marks = {
+            "thresholds": thresholds,
+            "markers": markers,
+            "decisions": readouts,
+            "shade": shade,
+        }
+        marks["open_end"] = evidence["closed"] is None
+        wide = chart_svg(window, CHART_WIDTH, CHART_HEIGHT, ident="chart-wide", **marks)
+        narrow = chart_svg(window, PHONE_WIDTH, PHONE_HEIGHT, ident="chart-narrow", **marks)
+        # The axis' zone, once, under both layouts: on the last tick's label a
+        # phone's axis has no room for " UTC+01:00" (static/zone.js says it in
+        # the zone chosen, at the chart's start: a chart spans minutes).
+        return (
+            f'<section id="chart"><div class="wide">{wide}</div>'
+            f'<div class="narrow">{narrow}</div>'
+            f'<p class="sub">time axis in <span data-zone-at="{start}">UTC</span></p></section>'
+        )
+
+    def _chart_marks():
+        """The chart's threshold lines (per version band, when its definition
+        records one), its decision dots (inputs with a finite value) and, by
+        each dot's time, what the readout's label says of its decision."""
+        facts = placed(evidence)
+        thresholds = []
+        for band in version_spans(evidence, facts, end):
+            definition = evidence["definitions"].get(band.kind, {}).get("definition")
+            value = None if definition is None else definition.get("threshold")
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                thresholds.append(
+                    (band.start, band.end, float(value), f"{band.kind}: threshold {value}")
+                )
+        decided = [
+            (s, row)
+            for _, row in facts
+            if row["kind"] == "transition"
+            for s in row["inputs"]
+            if isinstance(s["value"], int | float)
+        ]
+        markers = [
+            (s["timestamp"], float(s["value"]), row["to"], f"{title(row)} · {words(row)}")
+            for s, row in decided
+        ]
+        # The label's decision line: the transition, its fact and its cause, as
+        # the fact's own row says them (an arrow drawn, not typed).
+        readouts = {
+            s["timestamp"]: f"{row['from']} → {row['to']} ({row['cause']}) · LSN {row['lsn']}"
+            for s, row in decided
+        }
+        closed = evidence["closed"]
+        until = end if closed is None or closed["clock"] != "data" else closed["at"]
+        return thresholds, markers, readouts, (evidence["opened"]["at"], until)
+
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
     # The path is the heading: status, the check, the group, then the h1,
     # which names the episode by its opening and its state. The check is
@@ -270,7 +273,7 @@ def episode_page(
         + '<div class="cards">'
         f"{why(evidence, href)}"
         f"{status(evidence, href, newest)}{who_knows(evidence, href)}</div>"
-        f"{_charts(evidence, chart, start, end)}"
+        f"{_charts()}"
         f"{_strips()}"
         # The marble diagrams stay full width, between the chart and the two
         # columns; under them, what happened beside what it was checked by.
