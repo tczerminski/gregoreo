@@ -20,6 +20,7 @@ import pytest
 
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
+from gregoreo.deliver.domain.owed import AuditedNotification, AuditPosition
 from gregoreo.facts.domain import DropReason, Labels
 from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,
@@ -35,10 +36,10 @@ VERSION = "943957419da6c4e1"
 UNICODE = Labels.of({"__name__": "temp", "host": "zażółć-🔥", "rack": "東京"})
 
 
-def line_of(notification, position) -> str:
+def line_of(notification: AuditedNotification, position: AuditPosition) -> str:
     """The journal line `notification` at `position` must be: the reference encoder."""
     offset, index = position
-    head = {
+    head: dict[str, object] = {
         "notification": (
             "check_removed" if isinstance(notification, CheckRemovedEntry) else "alert_transition"
         ),
@@ -67,7 +68,7 @@ def line_of(notification, position) -> str:
     return json.dumps(head, separators=(",", ":"), ensure_ascii=False) + "\n"
 
 
-def _one_line(tmp_path: Path, notification, position) -> bytes:
+def _one_line(tmp_path: Path, notification: AuditedNotification, position: AuditPosition) -> bytes:
     path = tmp_path / "journal"
     journal = Journal(path)
     journal.notify(notification, position)
@@ -165,7 +166,7 @@ def test_a_check_removal_is_its_own_shape(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("value", "spelled"), [(math.inf, "+Inf"), (-math.inf, "-Inf")])
 def test_a_non_finite_value_is_written_as_prometheus_spells_it(
-    tmp_path: Path, value, spelled: str
+    tmp_path: Path, value: float, spelled: str
 ) -> None:
     entry = transition(7, value=value)
     raw = _one_line(tmp_path, entry, (100, 0))
@@ -184,10 +185,10 @@ def test_labels_keep_their_unicode(tmp_path: Path) -> None:
 
 
 def test_each_notification_is_synced_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    synced = []
+    synced: list[int] = []
     real = os.fsync
 
-    def counting(fd) -> None:
+    def counting(fd: int) -> None:
         synced.append(fd)
         real(fd)
 

@@ -10,6 +10,7 @@ cluster exactly as the live store did.
 import dataclasses
 import functools
 import struct
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -17,13 +18,16 @@ import pytest
 
 from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
+    DomainEvent,
     HAConfigApplied,
     HALeaderChanged,
     Labels,
     OutOfOrderSample,
+    Projection,
     Sample,
     SampleAppended,
     SeriesDefined,
+    SeriesId,
 )
 from gregoreo.facts.domain.audit import HAConfigEntry, HALeaderEntry
 from gregoreo.facts.domain.checks import Alert, Check, Samples
@@ -35,7 +39,8 @@ from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import TextParser, answer, to_samples
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
-from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from gregoreo.ingest.application.store import EventLog
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import delete_oldest, open_disk_store, whole_records
@@ -58,12 +63,12 @@ def _stored(cluster: str, **extra: str) -> Labels:
 def _open(
     m: MemoryMedium,
     ha: HAConfig | None = HA,
-    checks=(),
-    notifier=None,
+    checks: Iterable[Projection] = (),
+    notifier: Notifier | None = None,
     *,
     segment_size: int = 1 << 20,
-    log=TenantLog,
-    clock=lambda: 7,
+    log: Callable[..., EventLog] = TenantLog,
+    clock: Callable[[], int] = lambda: 7,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG_ID)
     try:
@@ -552,7 +557,9 @@ def test_a_change_without_its_sample_in_the_log_refuses_to_open() -> None:
     snap._refuses(m, f"an HA leader change at LSN {lsn} without its sample", opener=_open)
 
 
-def _change_then(change: HALeaderChanged, after) -> MemoryMedium:
+def _change_then(
+    change: HALeaderChanged, after: Callable[[SeriesId, SeriesId], tuple[list[DomainEvent], ...]]
+) -> MemoryMedium:
     """A leads eu, then a record of `change` and the first list `after(series, unused)`
     gives, then a record of each of the rest: written as the store never would.
     `series` is eu's series ID, `unused` one no series has."""
@@ -560,7 +567,7 @@ def _change_then(change: HALeaderChanged, after) -> MemoryMedium:
     with _open(m) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         [series] = s._registry.labels()
-        first, *rest = after(series, series + 1)
+        first, *rest = after(series, SeriesId(series + 1))
         # One write per record: a write of several is one record (group commit).
         for events in [[change, *first], *rest]:
             list(s._log.append_encoded([s._log.encode(events)]))
@@ -581,7 +588,9 @@ def _change_then(change: HALeaderChanged, after) -> MemoryMedium:
     ],
     ids=["sample-in-next-record", "definition-alone", "another-change-between"],
 )
-def test_a_change_not_followed_by_its_sample_in_its_record_is_refused(after) -> None:
+def test_a_change_not_followed_by_its_sample_in_its_record_is_refused(
+    after: Callable[[SeriesId, SeriesId], tuple[list[DomainEvent], ...]],
+) -> None:
     change = HALeaderChanged("eu", "a", "b", 2)
     m = _change_then(change, after)
     snap._refuses(
@@ -599,7 +608,7 @@ def _rolled() -> MemoryMedium:
     return m
 
 
-def _damage_newest_snapshot(m: MemoryMedium, **change) -> None:
+def _damage_newest_snapshot(m: MemoryMedium, **change: Any) -> None:
     """Rewrite the newest segment's snapshot with `change`, at the same size: the
     records after it keep their LSNs, and no later segment hashes it."""
     name = snap._segments(m)[-1]

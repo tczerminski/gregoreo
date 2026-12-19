@@ -22,6 +22,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import encode_record
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.query import open_series_cache
 from gregoreo.query.application.chart import LogMoved, LogRefused
 from gregoreo.query.application.series_cache import SeriesCache
@@ -450,7 +451,7 @@ class _FailingFrom(FileOps):
         self._names: dict[int, str] = {}
 
     @override
-    def open(self, path, flags: int, mode: int = 0o644) -> int:
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         fd = super().open(path, flags, mode)
         self._names[fd] = os.path.basename(path)
         return fd
@@ -463,7 +464,9 @@ class _FailingFrom(FileOps):
         return super().pread(fd, n, offset)
 
 
-def _doubting(data: Path, clock: Clock, store) -> tuple[DiskMedium, _FailingFrom, SeriesCache]:
+def _doubting(
+    data: Path, clock: Clock, store: TimeSeriesStore
+) -> tuple[DiskMedium, _FailingFrom, SeriesCache]:
     """A cache that folded A and B at 0, 10 and 20, its reads failable."""
     _fill(store, clock, range(0, 30, 10))
     ops = _FailingFrom()
@@ -505,7 +508,9 @@ def test_the_same_failure_at_a_new_place_is_doubted_again(data: Path) -> None:
             assert cache.doubt == EIO
 
 
-def _doubt_past_c(data: Path, clock: Clock, store) -> tuple[DiskMedium, _FailingFrom, SeriesCache]:
+def _doubt_past_c(
+    data: Path, clock: Clock, store: TimeSeriesStore
+) -> tuple[DiskMedium, _FailingFrom, SeriesCache]:
     """A cache whose last poll failed at the catalog's and the active segment's
     ends of before C was written: C is defined past the failure."""
     medium, ops, cache = _doubting(data, clock, store)
@@ -536,7 +541,7 @@ class _NoOpen(_FailingFrom):
     error: OSError | None = None
 
     @override
-    def open(self, path, flags: int, mode: int = 0o644) -> int:
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         if self.error is not None:
             raise self.error
         return super().open(path, flags, mode)

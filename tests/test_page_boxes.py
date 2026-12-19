@@ -158,7 +158,7 @@ def serve(live: LiveShard) -> HTTPServer:
             self.wfile.write(reply.body)
 
         @override
-        def log_message(self, *args) -> None:
+        def log_message(self, *args: object) -> None:
             pass
 
     return HTTPServer(("127.0.0.1", 0), Handler)
@@ -587,7 +587,13 @@ def readouts(run: Mapping[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any
     return found
 
 
-def expected_words(run, m, chart, t, zone) -> list[str]:
+def expected_words(
+    run: Mapping[str, Any],
+    m: Mapping[str, Any],
+    chart: Mapping[str, Any],
+    t: int,
+    zone: timezone | ZoneInfo,
+) -> list[str]:
     """What the label of the point at `t` must say: its series, its value
     and its moment, from the board's own samples and the query API's
     evidence; a decision's transition, LSN and cause besides."""
@@ -829,7 +835,7 @@ def test_a_point_with_no_decision_says_no_decision(run: Mapping[str, Any]) -> No
     assert seen
 
 
-def _days(chart, zone) -> int:
+def _days(chart: Mapping[str, Any], zone: timezone | ZoneInfo) -> int:
     return len(
         {
             datetime.fromtimestamp(ms / 1000, zone).date()
@@ -1189,7 +1195,7 @@ def test_every_way_out_shows_again_what_the_label_hid(run: Mapping[str, Any]) ->
 CLOCK = re.compile(r"\d\d:\d\d:\d\d")
 
 
-def zone_label(ms: int, zone) -> str:
+def zone_label(ms: int, zone: timezone | ZoneInfo) -> str:
     """A zone's label at a moment, as the page writes it."""
     if zone is UTC:
         return "UTC"

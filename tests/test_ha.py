@@ -8,6 +8,7 @@ each accepted sample observed, as live and replay both do.
 """
 
 import time
+from typing import NoReturn
 
 import pytest
 from hypothesis import given
@@ -34,7 +35,9 @@ def _sample(replica: str | None, cluster: str | None = "prod", **extra: str) -> 
     return labels
 
 
-def _accept(leaders: HALeaders, labels: dict[str, str], t: int):
+def _accept(
+    leaders: HALeaders, labels: dict[str, str], t: int
+) -> tuple[dict[str, str] | None, HALeaderChanged | None]:
     """Decide one sample in a batch of its own; apply what is accepted, as the store does."""
     stripped, change = leaders.batch().decide(labels, t)
     if change is not None:
@@ -337,12 +340,12 @@ def _strip(labels: dict[str, str]) -> dict[str, str]:
 
 
 def _run(
-    timeout: int, stream, batch_size: int
+    timeout: int, stream: list[tuple[str, str, int]], batch_size: int
 ) -> tuple[list[tuple[dict[str, str] | None, HALeaderChanged | None]], HALeaders]:
     """Decide the stream in batches of `batch_size`, applying each batch afterwards
     as the store does. Returns the decisions and the leaders."""
     leaders = HALeaders(HAConfig(failover_timeout_ms=timeout))
-    decisions = []
+    decisions: list[tuple[dict[str, str] | None, HALeaderChanged | None]] = []
     for start in range(0, len(stream), batch_size):
         batch = leaders.batch()
         decided = [
@@ -411,7 +414,7 @@ def test_decisions_depend_on_sample_timestamps_only(
     assert leaders.table() == again_leaders.table() == merged_leaders.table()
 
 
-def _no_clock(*_args):
+def _no_clock(*_args: object) -> NoReturn:
     raise AssertionError("the HA policy read a clock")
 
 
@@ -486,13 +489,18 @@ def test_decide_then_undo_is_never_deciding(
     # writes nothing, so replay never sees it): decide, then undo, and drop
     # the change it returned. That must equal never having decided it, for
     # every later decision and for the leaders after the batch is applied.
-    def run(undo: bool):
+    def run(
+        undo: bool,
+    ) -> tuple[
+        list[tuple[dict[str, str] | None, HALeaderChanged | None]], dict[str, tuple[str, int]]
+    ]:
         # The same batches either way: a refused sample is decided and
         # undone, or skipped as if it had never been there.
         leaders = HALeaders(HAConfig(failover_timeout_ms=timeout))
-        decisions = []
+        decisions: list[tuple[dict[str, str] | None, HALeaderChanged | None]] = []
         for start in range(0, len(stream), batch_size):
-            batch, kept = leaders.batch(), []
+            batch = leaders.batch()
+            kept: list[tuple[tuple[dict[str, str] | None, HALeaderChanged | None], int]] = []
             for c, r, t, refused in stream[start : start + batch_size]:
                 if refused:
                     if undo:

@@ -135,7 +135,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         step=st.integers(1, 400),
         scrapes=st.integers(1, 6),
     )
-    def write(self, hosts, step: int, scrapes: int) -> None:
+    def write(self, hosts: list[str], step: int, scrapes: int) -> None:
         store = self._open()
         for _ in range(scrapes):
             self.clock.now += step
@@ -146,7 +146,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(steps=st.integers(5, 30), host=st.sampled_from(HOSTS))
-    def sleep(self, steps: int, host) -> None:
+    def sleep(self, steps: int, host: str) -> None:
         # Many scrapes while the live cache doesn't poll: the segment it
         # followed may be gone by the next poll, which folds again.
         store = self._open()
@@ -156,7 +156,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(host=st.sampled_from(HOSTS))
-    def live_briefly(self, host) -> None:
+    def live_briefly(self, host: str) -> None:
         store = self._open()
         self.clock.now += 1
         store.append_batch([(dict(_labels(host).pairs), self.clock.now, 2.0)])
@@ -171,7 +171,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             pass
 
     @rule(host=st.sampled_from(HOSTS))
-    def drop(self, host) -> None:
+    def drop(self, host: str) -> None:
         store = self._open()
         store.drop_series({"host": host}, "machine")
         self.lsns.append(store._log.segments()[-1].end)

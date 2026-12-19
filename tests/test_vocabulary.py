@@ -108,7 +108,7 @@ def _get(live: LiveShard, path: str) -> str:
     return reply.body.decode()
 
 
-def _caught_up(live) -> None:
+def _caught_up(live: LiveShard) -> None:
     for _ in range(10_000):
         live.tick()
         if live.shard()["reader"]["caught_up"]:
@@ -120,13 +120,13 @@ class Closings:
     """A shard with an episode closed by each `closed_by` value, an open one,
     and a dead check: its pages by path, and each episode's `closed_by`."""
 
-    def __init__(self, live) -> None:
+    def __init__(self, live: LiveShard) -> None:
         self.by_path: dict[str, str] = {"/": _get(live, "/")}
         self.closed_by: dict[str, str | None] = {}
         """Each episode's alert page path: its `closed_by` (None while open)."""
         for name in ("hot", "warm"):
             self.by_path[check_href(name)] = _get(live, check_href(name))
-            episodes, _, _ = live.snapshot(lambda view, n=name: list(view.episodes(n)))
+            episodes, _, _ = live.snapshot(lambda view: list(view.episodes(name)))  # noqa: B023 (called at once)
             for e in episodes:
                 href = alert_href(name, e.group_key, e.opening_lsn)
                 self.by_path[href] = _get(live, href)
@@ -159,7 +159,7 @@ def closings(tmp_path_factory: pytest.TempPathFactory) -> Closings:
     return found
 
 
-def every_page(board, closings) -> dict[str, str]:  # noqa: F811
+def every_page(board: Board, closings: Closings) -> dict[str, str]:  # noqa: F811
     pages = {f"board {path}": html for path, html in board.by_path.items()}
     pages |= {f"closings {path}": html for path, html in closings.by_path.items()}
     assert any("/timeline?" in path for path in pages), "no timeline page among the pages"
@@ -436,7 +436,7 @@ def test_the_sprite_holds_circle_pause_and_no_snowflake() -> None:
     assert '<symbol id="snowflake"' not in sprite  # only the symbols the pages use
 
 
-def quarantined_episodes(board) -> list[dict[str, Any]]:  # noqa: F811
+def quarantined_episodes(board: Board) -> list[Board.Alert]:  # noqa: F811
     held = [
         a
         for a in board.alerts
