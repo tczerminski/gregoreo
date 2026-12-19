@@ -573,7 +573,7 @@ def test_a_series_loaded_meanwhile_is_not_loaded_again(monkeypatch: pytest.Monke
     assert len(script.calls) == calls + 1
     state = cache._state
     entry = state.cold[0]
-    assert entry.series is not None  # a .seg's entry holds series
+    assert isinstance(entry, series_state.Cold.Seg)  # a .seg's entry holds series
     held = sum(series_state.columns_bytes(c) for c in entry.series.values())
     assert entry.size == state.cold_bytes == held
 
@@ -604,8 +604,8 @@ def test_a_block_decoded_meanwhile_is_not_decoded_again(monkeypatch: pytest.Monk
     assert script.calls.count(("block", 0)) == 2  # series a's two blocks, each read once
     state = cache._state
     entry = state.cold[0]
+    assert isinstance(entry, series_state.Cold.Col)  # a .col's entry holds blocks
     held = sum(series_state.columns_bytes(c) for c in entry.decoded.values())
-    assert entry.blocks is not None  # a .col's entry holds blocks
     held += sum(series_state.block_bytes(b) for found in entry.blocks.values() for b in found)
     assert entry.size == state.cold_bytes == held
 
