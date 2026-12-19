@@ -170,7 +170,7 @@ sense only.
 | phase machine | `ThresholdPhase`, `TRANSITIONS` | OK, PENDING, FIRING, RESOLVING per key (Section 10). |
 | debounce | `Debounce`, `Samples`, `Duration` | How long the condition must hold: a count or a duration. |
 | decision | `SeriesPhaseChanged`, `AlertChanged` | What a check decides at an event; a fact in the log. |
-| alert | `AlertState` | What a check tells the world: one per check, or one per `independent_by` group. |
+| alert | `Alert` | What a check tells the world: one per check, or one per `independent_by` group. |
 | evidence | `query/application/evidence.py` | What explains a decision, in the explain format. |
 | quarantine | `CheckQuarantined` | A check taken out of evaluation by a fact. |
 | replay | `TenantLog.replay` | Reading the log again and deciding again. |

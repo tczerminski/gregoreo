@@ -40,10 +40,14 @@ duplicates dropped by it, and global checks (*`all_firing`*,
 of checks. Not a query over other shards: it reads only its own log.
 See *leaf shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
-**Alert.** What a check tells the world about: one per check, or one per
+**Alert (`Alert`).** What a check tells the world about: one per check, or one per
 group with `independent_by`. It is `firing` while at least one series of
 its group fires, `ok` otherwise (its *alert state*). Not a series' state:
-a series can be `pending`, an alert never is. → [ADR 0028](adr/0028-a-check-is-one-alert.md)
+a series can be `pending`, an alert never is. `Alert` holds one group's
+alert: its state and a series of the group that shows it, what a new
+identity announces (`DecidingProjection.alerts()`).
+→ [ADR 0028](adr/0028-a-check-is-one-alert.md),
+[`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
 **Alert state (`CheckState`; `ok`, `firing`).** The state an *alert* is
 in, as the pages show it: `ok` or `firing`, never `pending` (ADR 0028). An

@@ -30,7 +30,7 @@ __all__ = [
     "CODE_STATE",
     "STATE_CODE",
     "AlertChanged",
-    "AlertState",
+    "Alert",
     "AlertTransition",
     "Cause",
     "CheckRemoved",
@@ -134,7 +134,7 @@ class AlertTransition:
 
 
 @dataclass(frozen=True, slots=True)
-class AlertState:
+class Alert:
     """Where one group's alert is now, and a series of the group that shows it.
 
     What a new identity announces when it is applied (docs/adr/0026): warm-up
@@ -213,7 +213,7 @@ class DecidingProjection(Projection, Protocol):
         it was: `define`, `decide`, `undo` (see CheckBatch)."""
         ...
 
-    def alerts(self) -> list[AlertState]:
+    def alerts(self) -> list[Alert]:
         """Every alert (group) the check has a series in, and its state now, by group."""
         ...
 
@@ -532,8 +532,8 @@ class SeriesCheck[S: SeriesState](ABC):
         decided, self._decided = self._decided, []
         return decided
 
-    def alerts(self) -> list[AlertState]:
-        shown: dict[Labels, AlertState] = {}
+    def alerts(self) -> list[Alert]:
+        shown: dict[Labels, Alert] = {}
         for series_id in sorted(self._states):
             group = self._groups[series_id]
             firing = self._firing[group] > 0
@@ -542,7 +542,7 @@ class SeriesCheck[S: SeriesState](ABC):
             if group in shown or not shows:
                 continue
             state = CheckState.FIRING if firing else CheckState.OK
-            shown[group] = AlertState(group, state, series_id, self._labels[series_id])
+            shown[group] = Alert(group, state, series_id, self._labels[series_id])
         return [shown[group] for group in sorted(shown, key=lambda g: g.pairs)]
 
     def snapshot(self) -> bytes:

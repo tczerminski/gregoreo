@@ -1,6 +1,6 @@
 from gregoreo.facts.domain.checks.base import (
+    Alert,
     AlertChanged,
-    AlertState,
     AlertTransition,
     Cause,
     CheckRemoved,
@@ -18,7 +18,7 @@ from gregoreo.facts.domain.checks.threshold import ThresholdCheck, ThresholdStat
 __all__ = [
     "MAX_SAMPLES",
     "AlertChanged",
-    "AlertState",
+    "Alert",
     "AlertTransition",
     "Cause",
     "CheckRemoved",
