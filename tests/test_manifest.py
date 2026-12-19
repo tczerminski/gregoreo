@@ -42,7 +42,8 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from tests.stores import compact_inline, events_from, forge_snapshots
+from gregoreo.ingest.application.store import EventLog
+from tests.stores import compact_inline, events_from, forge_snapshots, holds, whole_records
 from tests.test_quarantine import _copy
 from tests.test_snapshots import _files
 from tests.test_tenant_log import _rolled
@@ -118,8 +119,9 @@ def _chain(log: TenantLog, start: int) -> bytes:
     return h.digest()
 
 
-def _agrees(log: TenantLog, m: MemoryMedium) -> None:
+def _agrees(log: EventLog, m: MemoryMedium) -> None:
     """`log.manifest()` is the head's advanced by the facts, the files, and the chain."""
+    assert isinstance(log, TenantLog)
     manifest = log.manifest()
     active = log.segments()[-1].start
     _, head = _head(m, active)
@@ -211,10 +213,10 @@ def test_ttl_deletion_is_a_fact_first() -> None:
         m.ops.clear()
         s.append(CPU, 1200, 1.0)  # rolls: the two oldest are past the TTL
         assert [x.start for x in s._log.segments()][0] == second.end
-        facts = []
+        facts: list[tuple[str, object]] = []
         for op, name, index in m.ops:
             if op == "append" and name.endswith(".seg"):
-                lsn, rtype, payload = m._files[name].entries[index]
+                lsn, rtype, payload = whole_records(m, name)[index]
                 if rtype == RecordType.RETENTION_FORCED:
                     (r,) = decode_record(lsn, rtype, payload)
                     facts.append(("fact", r.event))
@@ -341,11 +343,14 @@ def _fact_with_size(m: MemoryMedium, start: int, size: int) -> None:
     """The SegmentCompacted naming `start` rewritten in place with another size, the
     record's length kept: as the log would have written it had the fact said so."""
     for name in m.names():
-        entries = m._files[name].entries if name.endswith(".seg") else []
-        for i, (lsn, rtype, payload) in enumerate(entries):
+        if not name.endswith(".seg"):
+            continue
+        entries = m._files[name].entries
+        for i, (lsn, rtype, payload) in enumerate(whole_records(m, name)):
             if rtype != RecordType.SEGMENT_COMPACTED:
                 continue
             (r,) = decode_record(lsn, rtype, payload)
+            assert holds(r, SegmentCompacted)
             if r.event.start == start:
                 forged = dataclasses.replace(r.event, size=size)
                 new = encode_segment_compacted(forged)
@@ -366,11 +371,12 @@ def test_recovery_refuses_a_col_of_another_size_than_its_fact() -> None:
     with _store(m) as s:
         start = compact_inline(s)
         active = s._log.segments()[-1].start
+    assert start is not None
     size = m.size(compacted_name(start))
     _fact_with_size(m, start, size + 1)
     assert any(
         rtype == RecordType.SEGMENT_COMPACTED
-        for _, rtype, _ in m._files[segment_name(active)].entries
+        for _, rtype, _ in whole_records(m, segment_name(active))
     )
     _refused(
         m,
@@ -436,7 +442,7 @@ def test_recovery_refuses_a_snapshot_manifest_that_disagrees() -> None:
     )
     payloads = iter(snapshot_codec.encode(forged))
     entries = m._files[segment_name(rolled.active)].entries
-    for i, (lsn, rtype, payload) in enumerate(entries):
+    for i, (lsn, rtype, payload) in enumerate(whole_records(m, segment_name(rolled.active))):
         if rtype == RecordType.SNAPSHOT:
             new = next(payloads)
             assert len(new) == len(payload)
@@ -505,9 +511,10 @@ def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     assert log.manifest() == manifest
     assert len(log.segments()) == 1
     s.close()
-    with _store(m.crash()) as again:
+    crashed = m.crash()
+    with _store(crashed) as again:
         assert [x[2].timestamp for x in again.latest({})] == [1]
-        _agrees(again._log, again._log._medium)
+        _agrees(again._log, crashed)
 
 
 # --- the manifest is derivable at every LSN -------------------------------------------
