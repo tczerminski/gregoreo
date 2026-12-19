@@ -598,7 +598,7 @@ class _DecidesNothing:
 
 def test_a_check_without_a_codec_warms_up():
     class Plain:
-        """A Check that is no SeriesCheck: it has no section, so it replays everything."""
+        """A DecidingProjection that is no SeriesCheck: it has no section, so it replays everything."""
 
         name, version, identity = "plain", "v", "plain@v"
 

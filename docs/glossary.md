@@ -546,6 +546,16 @@ nothing.
 → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
+**Deciding projection (`DecidingProjection`).** The protocol a store
+tells checks from other projections by (`isinstance(p,
+DecidingProjection)`): a projection with a name, a version and an
+identity, which records decisions in outboxes (`drain`, `decided`),
+decides a batch before it is durable (`batch`) and says where its alerts
+stand (`alerts`). Every *check* is one; test doubles that decide without
+being a `SeriesCheck` are one too. Not a term of its own beside *check*:
+the protocol's name, kept apart from `ThresholdCheck`, the one kind of check.
+→ [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
+
 **Deciding sample (`DecidingSample`).** The audit's readable copy of the
 sample that decided a transition: its series' labels and its value, its
 time the transition's own. A readable copy of a cited fact (the

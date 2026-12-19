@@ -35,8 +35,8 @@ from gregoreo.facts.domain.checks import (
     AlertChanged,
     AlertTransition,
     Cause,
-    Check,
     CheckRemoved,
+    DecidingProjection,
     MalformedState,
     Notification,
     SeriesCheck,
@@ -395,20 +395,21 @@ class TimeSeriesStore:
         self._warned_delivery = False
         self._registry = SeriesRegistry()
         self._projections = list(projections)
-        self._checks = [p for p in self._projections if isinstance(p, Check)]
+        self._checks = [p for p in self._projections if isinstance(p, DecidingProjection)]
         # Checks that got an event since the last drain, in projection order:
         # only they can have new transitions. By id, since checks may compare
         # equal; a quarantined check leaves both.
         #
         # Why: after routing, draining every check after every append was 72%
         # of push's cost with 1,000 checks (a sample reached 13 of them, the
-        # drain all 1,000). Options were a "has transitions" flag on the Check
-        # protocol, which every check type would have to keep right, or the
+        # drain all 1,000). Options were a "has transitions" flag on the
+        # DecidingProjection protocol, which every check type would have to
+        # keep right, or the
         # store tracking whom it dispatched to, which it knows anyway. The
         # second keeps the protocol as it is, for the price of a set lookup
         # per dispatched event.
         self._check_ids = {id(c) for c in self._checks}
-        self._touched: dict[int, Check] = {}
+        self._touched: dict[int, DecidingProjection] = {}
         names = [c.name for c in self._checks]
         if duplicates := sorted({n for n in names if names.count(n) > 1}):
             raise ValueError(f"duplicate check names: {', '.join(duplicates)}")
@@ -759,7 +760,7 @@ class TimeSeriesStore:
         for quarantine in self._quarantined:
             check = quarantine.projection
             if (
-                isinstance(check, Check)
+                isinstance(check, DecidingProjection)
                 and self._problems.failed_lsn(check.identity) != quarantine.lsn
             ):
                 fact = CheckQuarantined(
@@ -1704,7 +1705,7 @@ class TimeSeriesStore:
         # way that start's ConfigApplied announces what is FIRING (or
         # resolves what receivers were told and is no longer so): at least
         # once, never an alert left open.
-        if isinstance(projection, Check) and projection.name in self._check_names():
+        if isinstance(projection, DecidingProjection) and projection.name in self._check_names():
             raise ValueError(f"duplicate check name: {projection.name}")
         # Routed during warm-up too, as on replay: the same samples reach the
         # projection either way, so warm-up costs what replay would.
@@ -1756,7 +1757,7 @@ class TimeSeriesStore:
                     | DeliveryRestored()
                     | SeriesPhaseChanged()
                     | AlertChanged()
-                ) if is_observer(projection) or isinstance(projection, Check):
+                ) if is_observer(projection) or isinstance(projection, DecidingProjection):
                     continue  # as live: to plain projections only, never to a check
                 case SeriesPhaseChanged() | AlertChanged() if inert(entry, self._quarantined):  # type: ignore[arg-type]
                     continue  # as live: an inert decision goes to no projection
@@ -1783,7 +1784,7 @@ class TimeSeriesStore:
         self._projections.append(projection)
         for series_id in wanted:
             self._routes[series_id] = (*self._routes[series_id], projection)
-        if isinstance(projection, Check):
+        if isinstance(projection, DecidingProjection):
             projection.drain()  # decisions about the past: discard
             projection.decided()  # as recorded too: none of them is
             self._checks.append(projection)
@@ -2057,8 +2058,9 @@ class TimeSeriesStore:
         if snapshot is None:
             return None
         # Only a SeriesCheck has a codec (snapshot/restore). Options for
-        # other Check types were a codec method on the Check protocol (every
-        # check, test doubles too, would need one) or this: one without a
+        # other deciding projections were a codec method on the
+        # DecidingProjection protocol (every check, test doubles too, would
+        # need one) or this: one without a
         # codec gets no section and warms up from the hot tail on every
         # start (see subscribe), which is correct, only slower, and forgets
         # what it saw before the hot tail.
@@ -2208,7 +2210,7 @@ class TimeSeriesStore:
         stopped = {
             q.projection.identity: q.lsn
             for q in self._quarantined
-            if isinstance(q.projection, Check)
+            if isinstance(q.projection, DecidingProjection)
         }
         return snapshot.delivered, [
             n
@@ -2277,14 +2279,14 @@ class TimeSeriesStore:
         # Options were writing it at the end of the batch (a crash in
         # between leaves no fact for a quarantine the batch's other records
         # already reflect) or this. Never on replay: replay only obeys
-        # facts. Only for a Check: a plain projection has no identity, so
+        # facts. Only for a DecidingProjection: a plain projection has no identity, so
         # its problem could be named by nothing and closed by nothing.
         name = getattr(projection, "name", type(projection).__name__)
         logger.error("projection %s quarantined at LSN %d", name, entry.lsn, exc_info=error)
         cause = _cause(entry, self._registry.labels_of if labels_of is None else labels_of)
         failure = ErrorValue.of(error)
         self._take_out(projection, entry.lsn, failure, cause)
-        if self._live and isinstance(projection, Check):
+        if self._live and isinstance(projection, DecidingProjection):
             self._record(
                 CheckQuarantined(projection.identity, entry.lsn, cause, failure, self._clock())
             )
@@ -2407,7 +2409,7 @@ class TimeSeriesStore:
         """Names of active and quarantined checks: a quarantined check's
         transitions may still be on their way, so its name stays taken."""
         quarantined = (q.projection for q in self._quarantined)
-        return {c.name for c in (*self._checks, *quarantined) if isinstance(c, Check)}
+        return {c.name for c in (*self._checks, *quarantined) if isinstance(c, DecidingProjection)}
 
     def _drain_checks(self) -> list[AlertTransition]:
         salvaged, self._salvaged = self._salvaged, []
@@ -2432,7 +2434,7 @@ class _Held:
     snapshot: Snapshot
     checks: list[SeriesCheck]
     projections: list[Projection]
-    all_checks: list[Check]
+    all_checks: list[DecidingProjection]
 
 
 def _ignore(lsn: int) -> None:

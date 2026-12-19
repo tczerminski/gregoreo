@@ -41,8 +41,8 @@ from typing import TypeIs
 
 from gregoreo.facts.domain.checks import (
     MAX_SAMPLES,
-    Check,
     Debounce,
+    DecidingProjection,
     Duration,
     Samples,
     ThresholdCheck,
@@ -66,7 +66,7 @@ class Retention:
 class Config:
     retention: Retention
     segment_size: int
-    checks: tuple[Check, ...]
+    checks: tuple[DecidingProjection, ...]
     # None: HA off, every sample passes as it is (docs/adr/0034).
     ha: HaConfig | None = None
 
@@ -90,7 +90,7 @@ def load_config(directory: str | Path) -> Config:
     max_disk = _optional_positive_int(values, "max_disk_bytes", tenant)
     segment_size = _optional_positive_int(values, "segment_size", tenant) or DEFAULT_SEGMENT_SIZE
 
-    checks: list[Check] = []
+    checks: list[DecidingProjection] = []
     names: dict[str, Path] = {}
     for path in sorted((directory / "checks").glob("*.json")):
         check = _build_check(path)
@@ -257,7 +257,7 @@ def _optional_positive_int(values: Mapping[str, object], key: str, path: Path) -
     return value
 
 
-def _build_check(path: Path) -> Check:
+def _build_check(path: Path) -> DecidingProjection:
     values = _read_object(path)
     kind = values.get("type")
     spec = _CHECK_TYPES.get(kind) if isinstance(kind, str) else None
@@ -351,7 +351,7 @@ _PARSERS: dict[str, Callable[[object, str, Path], object]] = {
 _RENAMED_KEYS = {"for_duration": "debounce", "resolve_for": "resolve_debounce"}
 
 # type -> (constructor, required parameters, optional ones), each with its type test.
-_CHECK_TYPES: dict[str, tuple[Callable[..., Check], dict, dict]] = {
+_CHECK_TYPES: dict[str, tuple[Callable[..., DecidingProjection], dict, dict]] = {
     "threshold": (
         _threshold_check,
         {"threshold": _is_number},

@@ -148,7 +148,7 @@ sense only.
 | sample | `Sample`, `SampleAppended` | A timestamp and a value of one series. |
 | series | `SeriesId`, `SeriesDefined` | A set of labels and its samples. |
 | labels | `Labels` | A series' name/value pairs, `__name__` included, sorted. |
-| check | `Check`, `ThresholdCheck` | A definition that decides: this document's subject. |
+| check | `DecidingProjection`, `ThresholdCheck` | A definition that decides: this document's subject. |
 | check type | `"type"` | There is one: `threshold`. |
 | definition | `definition()` | The canonical expression tree of a check (Section 7). |
 | identity | `Check.identity` | `name@version`: the name and a hash of the definition. |

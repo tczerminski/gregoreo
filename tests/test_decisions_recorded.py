@@ -1194,7 +1194,7 @@ def test_the_decisions_outbox_stays_empty_between_writes():
 
 
 def test_decided_is_part_of_the_check_protocol():
-    from gregoreo.facts.domain.checks import Check
+    from gregoreo.facts.domain.checks import DecidingProjection
 
     class Without:
         name, version, identity = "plain", "v", "plain@v"
@@ -1218,9 +1218,9 @@ def test_decided_is_part_of_the_check_protocol():
     class NoBatch(With):
         batch = None  # a member that is not there
 
-    assert not isinstance(Without(), Check)
-    assert isinstance(With(), Check)
-    assert not isinstance(NoBatch(), Check)
+    assert not isinstance(Without(), DecidingProjection)
+    assert isinstance(With(), DecidingProjection)
+    assert not isinstance(NoBatch(), DecidingProjection)
 
 
 # --- who sees a recorded decision --------------------------------------------------------

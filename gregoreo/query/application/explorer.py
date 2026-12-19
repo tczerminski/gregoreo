@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks import DecidingProjection
 from gregoreo.query.domain.shard_view import ShardView
 
 
@@ -40,7 +40,7 @@ class AuditSource(Protocol):
 class ConfiguredChecks(Protocol):
     """The checks a config gives: what `ingest`'s `Config` has."""
 
-    checks: Sequence[Check]
+    checks: Sequence[DecidingProjection]
 
 
 @dataclass(frozen=True)
@@ -55,7 +55,7 @@ class AuditRead:
 def config_definitions(config: ConfiguredChecks | None) -> dict[str, Mapping[str, object]]:
     """Each check's identity (name@version) in `config` to its definition.
     `definition()` is SeriesCheck's, which every check a config builds is;
-    the Check protocol doesn't name it."""
+    the DecidingProjection protocol doesn't name it."""
     checks = () if config is None else config.checks
     return {
         check.identity: check.definition()  # type: ignore[attr-defined]

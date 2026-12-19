@@ -33,9 +33,9 @@ __all__ = [
     "AlertState",
     "AlertTransition",
     "Cause",
-    "Check",
     "CheckRemoved",
     "CheckState",
+    "DecidingProjection",
     "MalformedState",
     "Notification",
     "SeriesCheck",
@@ -185,7 +185,7 @@ type Notification = AlertTransition | CheckRemoved
 
 
 @runtime_checkable
-class Check(Projection, Protocol):
+class DecidingProjection(Projection, Protocol):
     """A projection that decides. Decisions wait in an outbox until drained.
 
     `apply` stays pure: it only records decisions. Whoever drains decides

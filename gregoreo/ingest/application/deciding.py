@@ -27,7 +27,13 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.audit import Audited, DecidingSample
-from gregoreo.facts.domain.checks import AlertTransition, Cause, Check, CheckRemoved, Notification
+from gregoreo.facts.domain.checks import (
+    AlertTransition,
+    Cause,
+    CheckRemoved,
+    DecidingProjection,
+    Notification,
+)
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.events import DomainEvent, ErrorValue, SeriesDropped
@@ -62,7 +68,7 @@ class Deciding:
 
     def __init__(
         self,
-        checks: Sequence[Check],
+        checks: Sequence[DecidingProjection],
         ids: Collection[int],
         applied: Collection[str],
         routes: Mapping[SeriesId, Sequence[Projection]],
@@ -76,9 +82,9 @@ class Deciding:
         self._checks, self._ids, self._applied = checks, ids, applied
         self._routes = routes
         self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
-        self._defined: dict[SeriesId, list[Check]] = {}  # series defined in this batch
+        self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
         self._silent: set[int] = set()
-        self._raised: dict[SampleAppended, list[tuple[Check, Exception]]] = {}
+        self._raised: dict[SampleAppended, list[tuple[DecidingProjection, Exception]]] = {}
         # The last unit's definition, sample and the batches that decided it: undo's.
         self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = None
 
@@ -144,14 +150,14 @@ class Deciding:
             del self._defined[defined]
         self._last = None
 
-    def raised(self, sample: SampleAppended) -> list[tuple[Check, Exception]]:
+    def raised(self, sample: SampleAppended) -> list[tuple[DecidingProjection, Exception]]:
         """The checks whose `decide` raised at this sample, now durable, and why."""
         return self._raised.pop(sample, [])
 
     def _decides(self, projection: Projection) -> bool:
         return id(projection) in self._ids and projection.identity in self._applied  # type: ignore[attr-defined]
 
-    def _batch(self, check: Check) -> CheckBatch:
+    def _batch(self, check: DecidingProjection) -> CheckBatch:
         if (batch := self._batches.get(id(check))) is None:
             batch = self._batches[id(check)] = check.batch()
         return batch
@@ -341,8 +347,8 @@ class DecisionMismatch(Exception):
 
 def mismatched(
     found: Iterable[Mismatch | None],
-    checks: Iterable[Check],
-    quarantine: Callable[[Check, Recorded[SampleAppended], Exception], None],
+    checks: Iterable[DecidingProjection],
+    quarantine: Callable[[DecidingProjection, Recorded[SampleAppended], Exception], None],
 ) -> None:
     """Quarantine the check of each mismatch at its sample (`quarantine`, the
     store's), once: a check already out, or out by an earlier one of `found`,
@@ -357,7 +363,7 @@ def mismatched(
     # dispatched entry and every batch's end, and almost always finds
     # nothing, so reading every check's identity first was work per sample
     # for every check configured.
-    running: dict[str, Check] | None = None
+    running: dict[str, DecidingProjection] | None = None
     for m in found:
         if m is None:
             continue
@@ -369,7 +375,7 @@ def mismatched(
 
 def closings(
     drop: Recorded[SeriesDropped],
-    checks: Iterable[Check],
+    checks: Iterable[DecidingProjection],
     applied: Collection[str],
     labels: Mapping[SeriesId, Labels],
 ) -> list[Audited]:
