@@ -6,13 +6,13 @@ never imported from the code: a table compared with itself proves nothing.
 """
 
 import itertools
-from typing import Any, override
+from typing import override
 
 import pytest
 
 from gregoreo.facts.domain import CheckQuarantined, Sample
-from gregoreo.facts.domain.checks import Cause, Check, SeriesPhase, SeriesState
-from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.checks import Cause, Check, SeriesPhase, SeriesState, phases
+from gregoreo.facts.domain.checks.phases import PhaseEdge, Window
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from tests.stores import memory_events
@@ -20,16 +20,9 @@ from tests.stores import memory_events
 P = SeriesPhase
 
 
-def _phases():
-    """The module under test, imported here so that collection never fails on it."""
-    from gregoreo.facts.domain.checks import phases
-
-    return phases
-
-
-def _expected() -> dict[str, Any]:
+def _expected() -> dict[tuple[SeriesPhase, SeriesPhase, Cause], PhaseEdge]:
     """The 13 rows of the diagram: 10 a sample makes, 3 a dropped series makes."""
-    E = _phases().PhaseEdge
+    E = phases.PhaseEdge
     SAMPLE, DROPPED = Cause.SAMPLE, Cause.SERIES_DROPPED
     # fmt: off
     return {
@@ -51,7 +44,7 @@ def _expected() -> dict[str, Any]:
 
 
 def test_edges_are_named_as_the_diagram_names_them() -> None:
-    E = _phases().PhaseEdge
+    E = phases.PhaseEdge
     assert {e.name: e.value for e in E} == {
         "PENDING_ENTERED": "pending_entered",
         "PENDING_CANCELLED": "pending_cancelled",
@@ -65,11 +58,10 @@ def test_edges_are_named_as_the_diagram_names_them() -> None:
 
 
 def test_table_is_exactly_the_diagram() -> None:
-    assert dict(_phases().TRANSITIONS) == _expected()
+    assert dict(phases.TRANSITIONS) == _expected()
 
 
 def test_edge_of_names_every_row_and_a_sample_is_the_default_cause() -> None:
-    phases = _phases()
     for (before, after, cause), edge in _expected().items():
         assert phases.edge_of(before, after, cause) is edge
     assert phases.edge_of(P.OK, P.PENDING) is phases.PhaseEdge.PENDING_ENTERED
@@ -77,7 +69,6 @@ def test_edge_of_names_every_row_and_a_sample_is_the_default_cause() -> None:
 
 
 def test_every_other_pair_is_refused() -> None:
-    phases = _phases()
     assert issubclass(phases.IllegalTransition, ValueError)
     expected = _expected()
     # Every cause, CONFIG too: a config never moves a series, so no row names it.
@@ -100,13 +91,12 @@ def test_every_other_pair_is_refused() -> None:
     ],
 )
 def test_the_named_illegal_moves_are_refused_for_a_sample(before, after) -> None:
-    phases = _phases()
     with pytest.raises(phases.IllegalTransition):
         phases.edge_of(before, after)
 
 
 def test_edge_of_a_state_pair() -> None:
-    E = _phases().PhaseEdge
+    E = phases.PhaseEdge
     edge = Check.edge
     ok, firing = SeriesState.OK(10), SeriesState.Firing(10)
     # No phase change and no window restarted: no fact.
@@ -128,9 +118,9 @@ def test_edge_of_a_state_pair() -> None:
     assert edge(resolving, ok) is E.RESOLVED
     assert edge(firing, ok) is E.RESOLVED
     # And a pair the table lacks is refused, not ignored.
-    with pytest.raises(_phases().IllegalTransition):
+    with pytest.raises(phases.IllegalTransition):
         edge(ok, resolving)
-    with pytest.raises(_phases().IllegalTransition):
+    with pytest.raises(phases.IllegalTransition):
         edge(firing, pending)
 
 
@@ -152,7 +142,7 @@ def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks() -> None:
     check = SkipsToResolving()
     # A legal move still goes through: the table is asked, not a blanket refusal.
     assert check.evaluate(SeriesState.OK(), Sample(1, 0.1)) == SeriesState.OK(1)
-    with pytest.raises(_phases().IllegalTransition):
+    with pytest.raises(phases.IllegalTransition):
         check.evaluate(SeriesState.OK(), Sample(2, 1.0))
 
 
@@ -175,11 +165,10 @@ def test_a_window_holds_at_least_one_sample() -> None:
         with pytest.raises(ValueError):
             Window(1_000, count)
     with pytest.raises(AttributeError):
-        window.count = 2  # frozen
+        window.count = 2  # type: ignore[misc]  # frozen: refused at run time too
 
 
 def test_phase_codes_are_pinned() -> None:
-    phases = _phases()
     assert phases.PHASE_CODE == {P.OK: 0, P.PENDING: 1, P.FIRING: 2, P.RESOLVING: 3}
     assert phases.CODE_PHASE == {0: P.OK, 1: P.PENDING, 2: P.FIRING, 3: P.RESOLVING}
 
@@ -187,8 +176,8 @@ def test_phase_codes_are_pinned() -> None:
 def test_the_phase_is_one_enum_wherever_it_is_imported_from() -> None:
     from gregoreo.facts.domain.checks import check
 
-    assert _phases().SeriesPhase is P
-    assert check.SeriesPhase is P
+    assert phases.SeriesPhase is P
+    assert vars(check)["SeriesPhase"] is P
 
 
 # PHASE u8 | HAS_SINCE u8 | SINCE u64 | COUNT u32 | HAS_LAST_SEEN u8 | LAST_SEEN u64,

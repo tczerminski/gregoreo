@@ -6,8 +6,10 @@ bare IDs; and a crash between the WAL and the audit loses nothing and
 repeats nothing.
 """
 
+import dataclasses
 import struct
 import typing
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -25,12 +27,14 @@ from gregoreo.facts.domain import (
     HALeaderChanged,
     Labels,
     QuarantineCause,
+    Recorded,
     SeriesDropped,
     SeriesId,
     events,
 )
 from gregoreo.facts.domain.audit import (
     Audited,
+    AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -42,6 +46,7 @@ from gregoreo.facts.domain.audit import (
     HAConfigEntry,
     HALeaderEntry,
     OperatorDropEntry,
+    PhaseEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TransitionEntry,
@@ -66,29 +71,29 @@ from gregoreo.facts.infrastructure.audit_codec import (
     AuditKind,
     decode_body,
     decode_write,
+    encode_audit_header,
     encode_audit_record,
     encode_body,
     encode_write,
+    write_records,
 )
 from gregoreo.facts.infrastructure.audit_log import (
     AUDIT,
     AUDITED,
     DATA_EVENTS,
-    AuditScanner,
-    encode_audit_header,
     encode_entry,
-    write_records,
 )
+from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType, encode_ha_leader_changed
-from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests import audit_entries as ae
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import events_from, forget
+from tests.stores import events_from, forget, whole_records
 from tests.test_drop_series import _store, host
 from tests.test_event_log import FAILING, QUARANTINED, RESTORED
 from tests.test_retention import Clock
@@ -170,7 +175,7 @@ def test_a_drop_closing_is_audited_with_reason_and_note() -> None:
         drop, closing = [
             e for e in s.audit() if isinstance(e, OperatorDropEntry | TransitionEntry)
         ][1:]
-    assert isinstance(drop, OperatorDropEntry)
+    assert isinstance(drop, OperatorDropEntry) and isinstance(closing, TransitionEntry)
     assert closing.lsn == drop.lsn
     assert (closing.from_state, closing.to_state, closing.cause) == (
         FIRING,
@@ -326,7 +331,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries() -> None:
 
 # --- crashes ------------------------------------------------------------------------
 
-_CONFIGS = {
+_CONFIGS: dict[str, Callable[[], list[Check]]] = {
     "both": lambda: [_hot(), Check("flap", CPU, 50.0, debounce=Samples(2))],
     "hot": lambda: [_hot()],
 }
@@ -374,7 +379,8 @@ def _config_in_force(m: MemoryMedium):
     finally:
         log.close()
     identities = applied[-1].identities if applied else ()
-    for make in (*_CONFIGS.values(), list):
+    makers: list[Callable[[], list[Check]]] = [*_CONFIGS.values(), list]
+    for make in makers:
         if tuple(sorted(c.identity for c in make())) == identities:
             return make
     raise AssertionError(f"no config for {identities}")
@@ -615,7 +621,7 @@ def test_records_of_one_write_are_cut_at_the_chunk_size() -> None:
         None,
         DropCause(DropReason.OPERATOR, "x" * 0xFFFF, Labels(())),
     )
-    entries = [CheckRemovedEntry(5, "c", "v"), closing]
+    entries: list[AuditEntry] = [CheckRemovedEntry(5, "c", "v"), closing]
     stream = encode_write(entries)
     records = write_records(entries)
     assert [len(r) for r in records[:-1]] == [MAX_PAYLOAD_SIZE] * (len(records) - 1)
@@ -691,7 +697,7 @@ def test_a_segment_the_audit_has_not_reached_is_not_deleted() -> None:
     log.audit([])
     for t in (1, 2):
         list(log.append_encoded([log.encode([*_defined(t), *_sampled(t)])]))
-        log.roll(lambda lsn: snap.empty_snapshot(lsn))
+        log.roll(lambda lsn: empty_snapshot(lsn))
     first = log.segments()[0].start
     forget(log, first)  # its fact durable, as retention writes it
     with pytest.raises(RuntimeError, match="audit"):
@@ -746,7 +752,7 @@ def test_an_audit_header_of_another_log_is_refused() -> None:
 
 def test_an_audit_not_beginning_with_its_header_is_refused() -> None:
     m = _audited_medium()
-    lsn, _, payload = m._files[AUDIT].entries[0]
+    lsn, _, payload = whole_records(m, AUDIT)[0]
     m._files[AUDIT].entries[0] = (lsn, RecordType.AUDIT, payload)
     snap._refuses(m, "audit log does not begin with a header", checks=[_hot()])
 
@@ -815,7 +821,7 @@ def test_a_repeated_decision_is_refused() -> None:
 def test_a_decision_without_the_fact_that_caused_it_is_refused(decision) -> None:
     m = _audited_medium()
     end = _wal_end_of_snap(m)
-    _append_audit(m, *write_records([snap.dataclasses.replace(decision, lsn=end - 1)]))
+    _append_audit(m, *write_records([dataclasses.replace(decision, lsn=end - 1)]))
     snap._refuses(m, "without the record that caused it", checks=[_hot()])
 
 
@@ -841,7 +847,7 @@ def test_a_drop_closing_whose_reason_is_not_its_drop_s_is_refused() -> None:
 def _wal_end_of_snap(m: MemoryMedium) -> int:
     """The end of the newest segment's last record, read without recovering."""
     newest = max(n for n in m.names() if n.startswith("wal/"))
-    lsn, _, payload = m._files[newest].entries[-1]
+    lsn, _, payload = whole_records(m, newest)[-1]
     return lsn + HEADER_SIZE + len(payload)
 
 
@@ -991,7 +997,7 @@ def test_a_refused_log_keeps_its_torn_audit_tail() -> None:
     m = _audited_medium()
     m.tear(AUDIT)
     _append_audit_raw = m._files[AUDIT].entries
-    assert _append_audit_raw[-1] is snap._TORN
+    assert _append_audit_raw[-1] is _TORN
     del m._files[AUDIT].entries[0]  # and a damage that refuses it
     snap._refuses(m, "audit log does not begin with a header", checks=[_hot()])
 
@@ -1010,7 +1016,7 @@ def test_a_torn_audit_tail_is_cut_and_caught_up() -> None:
         audit = list(s.audit())
     m = m.crash()
     *_, last = _audit_records(m)
-    m._files[AUDIT].entries[-1] = snap._TORN  # the last entry's write was torn
+    m._files[AUDIT].entries[-1] = _TORN  # the last entry's write was torn
     with snap._open(m, [_hot()], snap._down(), segment_size=1 << 20) as s:
         assert list(s.audit()) == audit
     assert _audit_records(m)[-1] == last
@@ -1355,7 +1361,11 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries() -> None
     log.finish_recovery()
     # A quarantine failed at LSN 0, below its own (refused otherwise).
     facts = [QUARANTINED[2], FAILING[0], RESTORED[0]]
-    recorded = [r for fact in facts for r in log.append(fact)]
+    recorded: list[Recorded[DomainEvent]] = [
+        *log.append(QUARANTINED[2]),
+        *log.append(FAILING[0]),
+        *log.append(RESTORED[0]),
+    ]
     log.audit([Audited(r.lsn, r.event) for r in recorded])
     log.close()
 
@@ -1363,7 +1373,10 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries() -> None
     try:
         _, events = again.recover()
         assert [r.event for r in events] == facts
-        assert [(e.lsn, e.fact) for e in again.read_audit()] == [(r.lsn, r.event) for r in recorded]
+        problems = CheckQuarantinedEntry | DeliveryFailingEntry | DeliveryRestoredEntry
+        assert [(e.lsn, e.fact) if isinstance(e, problems) else e for e in again.read_audit()] == [
+            (r.lsn, r.event) for r in recorded
+        ]
         assert again.audited_to() == recorded[-1].lsn
     finally:
         again.close()
@@ -1376,7 +1389,7 @@ def test_a_segment_compacted_is_audited_whole_and_read_back() -> None:
     entry = encode_entry(Audited(4096, fact))
     assert entry == SegmentCompactedEntry(4096, fact)
     # Stored code 12: changing it would change what an existing audit means.
-    assert AuditKind.SEGMENT_COMPACTED == 12
+    assert AuditKind.SEGMENT_COMPACTED.value == 12
     assert decode_body(AuditKind.SEGMENT_COMPACTED, encode_body(entry), 4096) == entry
 
 
@@ -1450,10 +1463,8 @@ _DROP_BODY = bytes.fromhex(
 )  # fmt: skip
 
 
-def _phase_entry(**changes):
+def _phase_entry(**changes: Any) -> PhaseEntry:
     """The PhaseEntry _SAMPLE_BODY holds at SOURCE_LSN 4096, with `changes`."""
-    from gregoreo.facts.domain.audit import PhaseEntry
-
     entry = PhaseEntry(
         lsn=4096,
         check="cpu",
@@ -1467,10 +1478,10 @@ def _phase_entry(**changes):
         sample=DecidingSample(_SERIES, 97.5),
         drop=None,
     )
-    return snap.dataclasses.replace(entry, **changes)
+    return dataclasses.replace(entry, **changes)
 
 
-def _drop_entry(**changes):
+def _drop_entry(**changes: Any) -> PhaseEntry:
     """The PhaseEntry _DROP_BODY holds at SOURCE_LSN 4096, with `changes`."""
     fields = dict(
         from_phase=_P_FIRING,
@@ -1488,8 +1499,8 @@ def test_the_phase_entry_kind_and_fields_are_the_ones_the_spec_fixes() -> None:
     from gregoreo.facts.domain.audit import PhaseEntry
 
     # A stored code: changing it would change what an existing audit means.
-    assert AuditKind.SERIES_PHASE_CHANGED == 13
-    assert [f.name for f in snap.dataclasses.fields(PhaseEntry)] == [
+    assert AuditKind.SERIES_PHASE_CHANGED.value == 13
+    assert [f.name for f in dataclasses.fields(PhaseEntry)] == [
         "lsn",
         "check",
         "version",
@@ -1587,7 +1598,7 @@ def test_a_damaged_phase_entry_is_corruption(control, damaged) -> None:  # fmt: 
 def test_a_phase_entry_refuses_what_no_check_decides() -> None:
     _phase_entry()  # the controls: valid
     _drop_entry()
-    for changes in [
+    sampled: list[dict[str, Any]] = [
         dict(from_phase=_P_OK, to_phase=_RESOLVING),  # not in the table
         dict(from_phase=_P_FIRING, to_phase=_P_FIRING),  # staying in FIRING is no fact
         dict(cause=Cause.CONFIG, sample=None),  # a config moves no series
@@ -1597,16 +1608,18 @@ def test_a_phase_entry_refuses_what_no_check_decides() -> None:
         dict(drop=DropCause(DropReason.OPERATOR, "gone", _SERIES)),  # and a drop as well
         dict(sample=DecidingSample(_SERIES, float("nan"))),  # a NaN decides nothing
         dict(series=Labels.of({"host": "b"})),  # another series than its sample's
-    ]:
+    ]
+    for changes in sampled:
         with pytest.raises(ValueError):
             _phase_entry(**changes)
-    for changes in [
+    dropped: list[dict[str, Any]] = [
         dict(window=Window(40_000, 2)),  # out of FIRING, nothing was open
         dict(from_phase=_PENDING),  # out of PENDING, its window was open
         dict(drop=None),  # a drop's closing without its drop
         dict(sample=DecidingSample(_SERIES, 1.0)),  # and a sample as well
         dict(series=Labels.of({"host": "b"})),  # another series than the dropped one
-    ]:
+    ]
+    for changes in dropped:
         with pytest.raises(ValueError):
             _drop_entry(**changes)
 
