@@ -28,7 +28,6 @@ from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, _File
 from gregoreo.facts.infrastructure.tenant_log import (
     ColFound,
     TenantLog,
-    _Compaction,
     base_of,
     segment_name,
 )
@@ -220,7 +219,7 @@ class KeepingLog(TenantLog):
             raise ValueError(f"segment {start} is not the compactable one ({compactable})")
         # No file: TenantLog's write path is replaced below, and its seal
         # reads only the hash and the end kept here.
-        self._compaction = _Compaction(start, None)  # type: ignore[arg-type]
+        self._compaction = TenantLog.Compaction(start, None)  # type: ignore[arg-type]
         self._col_sizes[start] = 0
 
     def write_compaction(self, records) -> None:
