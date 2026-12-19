@@ -87,6 +87,7 @@ from tests.audit_entries import (
     delivery,
     firing,
     fold,
+    phase,
     quarantined,
     removed,
     resolved,
@@ -746,6 +747,16 @@ def test_every_audit_entry_kind_is_a_fact_row_or_named_as_none() -> None:
         assert row["lsn"] == entry.lsn
         assert words.setdefault(type(entry), row["kind"]) == row["kind"]
     assert len(set(words.values())) == len(words), words
+
+
+def test_a_lifecycle_edge_handed_to_fact_is_refused() -> None:
+    """Callers leave NOT_FACT_ROWS out before they build rows, so only a direct
+    call hands `fact` a PhaseEntry: it is refused with ValueError (a
+    contract, not an assert that `python -O` would strip), whether the edge
+    is a sample's or a drop's."""
+    for edge in (phase(5), phase(6, dropped=DropReason.TTL)):
+        with pytest.raises(ValueError, match="a phase entry is no fact row"):
+            fact(edge, Position(0, 0))
 
 
 def test_the_default_live_delta_has_one_row_for_every_entry_but_a_lifecycle_edge() -> None:
