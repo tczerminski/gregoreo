@@ -33,7 +33,7 @@ from gregoreo.facts.domain.audit import HAConfigEntry, HALeaderEntry
 from gregoreo.facts.domain.checks import Alert, Check, Samples
 from gregoreo.facts.domain.ha import HAConfig, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.facts.infrastructure import snapshot_codec
-from gregoreo.facts.infrastructure.event_log import RecordType, decode_record
+from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, decode_record
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
@@ -67,7 +67,7 @@ def _open(
     notifier: Notifier | None = None,
     *,
     segment_size: int = 1 << 20,
-    log: Callable[..., EventLog] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = TenantLog,
     clock: Callable[[], int] = lambda: 7,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG_ID)
@@ -496,9 +496,12 @@ def test_two_changes_in_one_record_are_caught_up_as_live() -> None:
 def _with_change(change: HALeaderChanged) -> MemoryMedium:
     """A log where a leads eu, then holds `change`, written as the store never would."""
     m = MemoryMedium()
-    with _open(m) as s:
+    # The log held here, not read back from the store: the store holds it
+    # without its encoding (its port, Log), and this writes past the store.
+    tenant = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)
+    with TimeSeriesStore(tenant, clock=lambda: 7, ha=HA) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
-        list(s._log.append_encoded([s._log.encode([change])]))
+        list(tenant.append_encoded([tenant.encode([change])]))
     return m.crash()
 
 
@@ -564,13 +567,14 @@ def _change_then(
     gives, then a record of each of the rest: written as the store never would.
     `series` is eu's series ID, `unused` one no series has."""
     m = MemoryMedium()
-    with _open(m) as s:
+    tenant = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)  # held, as in _with_change
+    with TimeSeriesStore(tenant, clock=lambda: 7, ha=HA) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         [series] = s._registry.labels()
         first, *rest = after(series, SeriesId(series + 1))
         # One write per record: a write of several is one record (group commit).
         for events in [[change, *first], *rest]:
-            list(s._log.append_encoded([s._log.encode(events)]))
+            list(tenant.append_encoded([tenant.encode(events)]))
     return m.crash()
 
 

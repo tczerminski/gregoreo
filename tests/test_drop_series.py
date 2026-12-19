@@ -26,7 +26,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, Check, Duration, SeriesPhase
 from gregoreo.facts.domain.ha import HAConfig
-from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import (
     CatalogDrop,
@@ -74,7 +74,7 @@ def _store(
     *,
     segment_size: int = 1 << 20,
     retention: Retention | None = None,
-    log: Callable[..., EventLog] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = TenantLog,
     ha: HAConfig | None = None,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG)

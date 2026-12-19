@@ -52,6 +52,7 @@ from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.compacted import Built, Skimmed
+from gregoreo.facts.infrastructure.event_log import Encoded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentInfo,
@@ -101,7 +102,7 @@ def _store(
     clock: Callable[[], int] | None = None,
     retention: Retention | None = None,
     projections: Iterable[Projection] = (),
-    log: Callable[..., EventLog] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = TenantLog,
 ) -> TimeSeriesStore:
     tenant = log(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
     return TimeSeriesStore(tenant, projections, clock=clock or Clock(0), retention=retention)
@@ -686,12 +687,15 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
     # replay expands it) with every decision at its LSN and with its cause,
     # then deleted by the TTL, which skims it for its definitions and drops.
     m, clock = MemoryMedium(), Clock(0)
-    store = _store(m, clock=clock, retention=Retention(ttl_ms=10))
+    # The log held here, not read back from the store, which holds it without
+    # its encoding (its port, Log): this writes past the store.
+    tenant = TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
+    store = TimeSeriesStore(tenant, clock=clock, retention=Retention(ttl_ms=10))
     store.append_batch(_batch(1))
     # Into the active segment, past the store's admission: the write path
     # does not record decisions yet, and the log holds them as it will. After
     # a batch: the series' ID, above the batch's, is then defined after theirs.
-    list(store._log.append_encoded([TenantLog.encode(_decided_unit(t)) for t in (1, 2)]))
+    list(tenant.append_encoded([TenantLog.encode(_decided_unit(t)) for t in (1, 2)]))
     for t in (2, 3):
         store.append_batch(_batch(t))
     before = list(store._log.replay(0))

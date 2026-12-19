@@ -36,6 +36,7 @@ from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, Check, S
 from gregoreo.facts.domain.series import Series
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import (
+    Encoded,
     RecordType,
     decode_record,
     encode_retention_forced,
@@ -124,7 +125,7 @@ def _store(
     notifier: Notifier | None = None,
     *,
     segment_size: int = 32,
-    log: Callable[..., EventLog] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = TenantLog,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG)
     return TimeSeriesStore(tenant, projections, notifier, clock=clock, retention=retention)
@@ -1075,7 +1076,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     @override
     def _start(self) -> None:
         checks = self._checks()  # the reference's held to their start's hot tail
-        logs: tuple[EventLog, EventLog] = (
+        logs: tuple[EventLog[Encoded], EventLog[Encoded]] = (
             TenantLog(self.media[0], snap._SIZE, new_log_id=lambda: LOG),
             KeepAll(
                 self.media[1],

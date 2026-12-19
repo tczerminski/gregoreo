@@ -43,7 +43,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from gregoreo.ingest.application.store import EventLog
+from gregoreo.ingest.application.store import Log
 from tests.stores import compact_inline, events_from, forge_snapshots, holds, whole_records
 from tests.test_quarantine import _copy
 from tests.test_snapshots import _files
@@ -124,7 +124,7 @@ def _chain(log: TenantLog, start: int) -> bytes:
     return h.digest()
 
 
-def _agrees(log: EventLog, m: Medium) -> None:
+def _agrees(log: Log, m: Medium) -> None:
     """`log.manifest()` is the head's advanced by the facts, the files, and the chain."""
     assert isinstance(log, TenantLog)
     manifest = log.manifest()

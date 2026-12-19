@@ -32,7 +32,7 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_codec import decode_audit_record, decode_write
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.event_log import RecordType, hash_record
+from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, hash_record
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, _File
 from gregoreo.facts.infrastructure.tenant_log import (
     ColFound,
@@ -44,7 +44,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import _open
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.ingest.application.store import EventLog, Quarantine, Segment
+from gregoreo.ingest.application.store import Log, Quarantine, Segment
 
 
 def open_disk_store(
@@ -180,7 +180,7 @@ def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:
         log.close()
 
 
-def events_from(log: EventLog, lsn: int = 0) -> Generator[Recorded[DomainEvent]]:
+def events_from(log: Log, lsn: int = 0) -> Generator[Recorded[DomainEvent]]:
     """Every retained event at or after `lsn`, as the log replays its whole
     retained history (`replay(0)`): the catalog's definitions and drops of
     deleted segments, then every segment's events."""
@@ -401,10 +401,10 @@ class FullReplay:
 
     # The rest of the port: the log inside's, as they are.
 
-    def encode(self, events: Sequence[DomainEvent]) -> Any:
+    def encode(self, events: Sequence[DomainEvent]) -> Encoded:
         return self.log.encode(events)
 
-    def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]:
+    def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
         return self.log.append_encoded(batch)
 
     def append[

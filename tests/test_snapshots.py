@@ -53,6 +53,7 @@ from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.event_log import (
+    Encoded,
     RecordType,
     SegmentHeader,
     decode_segment_header,
@@ -156,7 +157,7 @@ def _open(
     *,
     segment_size: int = 32,
     log_id: bytes = LOG_A,
-    log: Callable[..., EventLog] = TenantLog,
+    log: Callable[..., EventLog[Encoded]] = TenantLog,
     ha: HAConfig | None = None,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: log_id)

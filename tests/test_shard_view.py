@@ -265,7 +265,17 @@ def test_a_firing_opens_an_episode() -> None:
     view = fold(config(3, "cpu@v1"), firing(7))
     (episode,) = view.open_alerts()
     assert episode == Episode(
-        "cpu", "v1", WEB, group_key(WEB), 7, None, None, (firing(7),), (Position(101, 0),), (), ()
+        "cpu",
+        "v1",
+        WEB,
+        group_key(WEB),
+        firing(7),
+        None,
+        None,
+        (firing(7),),
+        (Position(101, 0),),
+        (),
+        (),
     )
     assert view.episodes("cpu") == [episode]
     assert view.episode("cpu", group_key(WEB), 7) == episode
@@ -395,7 +405,7 @@ def test_a_version_change_continues_the_episode() -> None:
         "v2",
         WEB,
         group_key(WEB),
-        7,
+        firing(7),
         None,
         None,
         (
