@@ -256,9 +256,10 @@ Projections that decide. Each tracks the series matching its labels
 (including series that appear later, with no reload) and keeps a
 per-series state of OK, PENDING or FIRING as plain data. Every state change
 is a transition that names the LSN of the sample that caused it, so any
-decision can be reproduced by replaying the log up to that point. A new
-check type only defines its initial state and how one sample moves it.
-One type exists (ADR [0043](adr/0043-one-check-type.md)):
+decision can be reproduced by replaying the log up to that point. There
+is one kind of check (ADR [0043](adr/0043-one-check-type.md), ADR
+[0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md)); new expressiveness
+comes from operators feeding it, never from a new kind:
 
 - `Check` (`"type": "threshold"`) fires once the value has stayed
   above a threshold for `debounce`, and resolves once it has stayed at or

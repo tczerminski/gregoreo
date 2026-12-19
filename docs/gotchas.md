@@ -487,7 +487,7 @@ test here, and to the Rust port, which is tested against this version.
   identity, so the same n). `>=` stays because it states the rule ("at
   least n") rather than relying on that argument.
 - **Rule:** before adding a test for a surviving mutant, ask whether any
-  input can tell it apart; if none can for that check type, record why
+  input can tell it apart; if none can, record why
   rather than write a test that can't fail.
 - **Where:** the time-lapse in `tests/test_compaction_store.py`
   (`_against_full_read`, whose comment says what each comparison catches).

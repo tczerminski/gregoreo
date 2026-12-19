@@ -543,7 +543,7 @@ def handler(
         # Content-Length included; _reply leaves the body out.
         do_HEAD = do_GET  # noqa: N815 (http.server's name)
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:  # noqa: N802 (http.server's name)
             path, _, query = self.path.partition("?")
             if path == PATH:
                 # The same limits as remote write: the writer's queue bounds

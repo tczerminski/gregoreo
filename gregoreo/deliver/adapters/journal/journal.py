@@ -114,7 +114,7 @@ class Journal:
 
         # Append mode: every write goes to the end, whatever was read. Not a
         # `with`: the file stays open until `close`.
-        self._file = open(path, "a+b")  # noqa: SIM115
+        self._file = open(path, "a+b")  # noqa: SIM115 (open until close, not a with)
         self._file.seek(0)
         held = self._file.read()
         # The whole file is read once, at open: the reference reads plainly

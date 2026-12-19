@@ -2260,8 +2260,8 @@ class TenantLog:
         newest segment without a whole snapshot and the catalog's other
         generations deleted, the definitions and drops the catalog lacks
         appended. Deferred to here, out of the read, so that a log refused
-        by its reader (the store, for a snapshot section that is not its
-        check type's, say: what only a replay up to the snapshot can tell)
+        by its reader (the store, for a snapshot section that is not what its
+        check writes, say: what only a replay up to the snapshot can tell)
         is left exactly as found too, as one refused by this log's own
         checks is (docs/adr/0024, docs/adr/0030). Options were making them
         at the end of the read (what this log did: a reader refusing after
