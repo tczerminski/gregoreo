@@ -210,8 +210,10 @@ def encode_values(values: Sequence[float]) -> bytes:
             return None
         sign, digits, exponent = decimal.Decimal(repr(value)).as_tuple()
         # A finite value (refused otherwise above): its exponent is a number,
-        # never the 'n', 'N' or 'F' of a NaN or an infinity.
-        assert isinstance(exponent, int)
+        # never the 'n', 'N' or 'F' of a NaN or an infinity. Decimal's type
+        # can't say so, so the check stays, as a raise that never runs.
+        if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)
+            raise ValueError(f"no decimal form for {value!r}")
         mantissa = int("".join(map(str, digits)))
         if mantissa == 0:
             return 0, 0
