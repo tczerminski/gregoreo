@@ -250,7 +250,7 @@ def _imports(name: str, targets: list[str], source: str) -> list[str]:
         match node:
             case ast.Import(names=names) if id(node) not in lazy:
                 eager |= {alias.name for alias in names}
-            case ast.ImportFrom(module=module, level=0) if id(node) not in lazy:
+            case ast.ImportFrom(module=str(module), level=0) if id(node) not in lazy:
                 eager.add(module)
     wrong = []
     for target in targets:
@@ -359,7 +359,7 @@ def _col(modules: dict[str, Path], targets: dict[str, list[str]]) -> list[str]:
     for start in (name for name in modules if _under(name, "gregoreo.ingest")):
         if start in allowed:
             continue
-        chains = {start: (start,)}
+        chains: dict[str, tuple[str, ...]] = {start: (start,)}
         todo = [start]
         while todo:
             here = todo.pop(0)

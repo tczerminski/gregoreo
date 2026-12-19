@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from gregoreo.facts.domain import SeriesId
 from gregoreo.facts.domain.events import SampleAppended, SeriesDefined
 from tests.ingest_process import IngestProcess, series
 from tests.stores import disk_events
@@ -85,7 +86,7 @@ def sent_batches(
 
 def recovered(data: Path) -> dict[int, set[tuple[str, int]]]:
     """The batches the log holds: value n -> {(host, timestamp)}."""
-    labels: dict[str, Any] = {}
+    labels: dict[SeriesId, dict[str, str]] = {}
     found: dict[int, set[tuple[str, int]]] = {}
     for recorded in disk_events(data):
         event = recorded.event

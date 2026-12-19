@@ -39,6 +39,7 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.query.application.chart import ChartAnswer, Point
 from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import Node, charts, placement, tree, view_box
@@ -356,10 +357,12 @@ def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip(
     would overprint each other at every width, so they are one tick, which
     stands for both times, says the earlier, and lists both, whole, in its
     tooltip. A third decision 200 s later keeps its own tick."""
-    window = {
+    window: ChartAnswer = {
+        "series": None,
         "start": T,
         "end": T + 1_000 * SECOND,
-        "points": [[T + i * 10 * SECOND, 0.5 + 0.5 * (i % 2)] for i in range(100)],
+        "points": [(T + i * 10 * SECOND, 0.5 + 0.5 * (i % 2)) for i in range(100)],
+        "beyond_retention": False,
         "note": None,
     }
     markers = [
@@ -399,13 +402,20 @@ def test_a_generated_episodes_axis_ticks_each_event_and_no_label_overprints_anot
     markers = [(t + offset, v, s, title) for t, v, s, title in markers]
     crosses = offset and any(t >= MIDNIGHT for t, *_ in markers)
     event("decisions across a midnight" if crosses else "decisions on one day")
-    points = [
-        [t + offset, 0.95 if any(m[0] <= t + offset for m in markers) else 0.5]
+    drawn = [
+        (t + offset, 0.95 if any(m[0] <= t + offset for m in markers) else 0.5)
         for t in range(0, last + 1, 7)
     ]
-    points += [[m[0], m[1]] for m in markers]
-    points = sorted({t: [t, v] for t, v in points}.values())
-    window = {"start": offset, "end": offset + 1000, "points": points, "note": None}
+    drawn += [(m[0], m[1]) for m in markers]
+    points: list[Point] = sorted({t: (t, v) for t, v in drawn}.values())
+    window: ChartAnswer = {
+        "series": None,
+        "start": offset,
+        "end": offset + 1000,
+        "points": points,
+        "beyond_retention": False,
+        "note": None,
+    }
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         html = chart_svg(
             window,
