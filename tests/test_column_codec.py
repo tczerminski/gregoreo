@@ -6,6 +6,7 @@ payload or a zero's sign.
 """
 
 import struct
+from collections.abc import Callable, Iterable
 from compression import zstd
 
 import pytest
@@ -31,12 +32,12 @@ _FLOATS = st.floats(allow_nan=True, allow_infinity=True, allow_subnormal=True) |
 ).map(lambda bits: struct.unpack("<d", struct.pack("<Q", bits))[0])
 
 
-def _bits(values) -> list[bytes]:
+def _bits(values: Iterable[float]) -> list[bytes]:
     return [struct.pack("<d", v) for v in values]
 
 
 @given(st.lists(_FLOATS, max_size=50))
-def test_values_round_trip_bit_for_bit(values) -> None:
+def test_values_round_trip_bit_for_bit(values: list[float]) -> None:
     data = encode_values(values)
     assert _bits(decode_values(data, len(values))) == _bits(values)
 
@@ -86,7 +87,7 @@ def test_a_regular_scrape_takes_one_byte_per_timestamp() -> None:
         lambda pairs: ([t for t, _ in pairs], [v for _, v in pairs])
     )
 )
-def test_block_round_trip(columns) -> None:
+def test_block_round_trip(columns: tuple[list[int], list[float]]) -> None:
     timestamps, values = columns
     decoded_timestamps, decoded_values = decode_block(encode_block(timestamps, values))
     assert decoded_timestamps == timestamps
@@ -181,6 +182,6 @@ _VALUES = encode_values([1.5, float("nan"), 2.5])
         lambda: decode_block(zstd.compress(b"\x05\x02")),
     ],
 )
-def test_malformed_raises_walcorrupted(decode) -> None:
+def test_malformed_raises_walcorrupted(decode: Callable[[], object]) -> None:
     with pytest.raises(WALCorrupted):
         decode()

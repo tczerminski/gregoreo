@@ -4,11 +4,13 @@ the live list held to PAGE_ROWS; the alert cards' comparison and delivery
 count; the header's problem count; links for any check name."""
 
 import re
+from collections.abc import Sequence
 
 import pytest
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.facts.domain.audit import (
+    AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -30,6 +32,7 @@ from gregoreo.query.application.evidence import shard, timeline
 from gregoreo.query.application.fragments import delta_fragments, problem_count
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.application.timeline_html import timeline_page
+from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -51,7 +54,7 @@ FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30)
 DEFINITIONS = {"cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
 
 
-def patched(*entries, last: int = 1) -> tuple[str, str, str]:
+def patched(*entries: AuditEntry, last: int = 1) -> tuple[str, str, str]:
     """The page before the last `last` writes, patched by their delta, and a
     fresh render after them: equal when the delta re-sent what changed."""
     before = fold(*entries[: len(entries) - last])
@@ -70,7 +73,7 @@ def _group(pattern: str, html: str) -> str:
 
 
 def rows_after(
-    view, entries, kept: int
+    view: ShardView, entries: Sequence[AuditEntry], kept: int
 ) -> list[
     tuple[
         tuple[int, int],
@@ -155,7 +158,7 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
     ],
 )
 def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(
-    entries, sections: set[str]
+    entries: tuple[AuditEntry, ...], sections: set[str]
 ) -> None:
     # A config and its removal share an LSN: one write, sent as one delta.
     last = 2 if entries[-2].lsn == entries[-1].lsn else 1
@@ -218,12 +221,12 @@ def three(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fragments, "PAGE_ROWS", 3)
 
 
-def leaders(first: int, last: int):
+def leaders(first: int, last: int) -> list[HALeaderEntry]:
     return [leader(lsn) for lsn in range(first, last + 1)]
 
 
 def test_a_full_list_drops_its_oldest_row_for_each_new_one(three: None) -> None:
-    entries = (config(1, "cpu@v1"), *leaders(2, 6))
+    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 6))
     page, fresh, delta = patched(*entries, last=2)
     # 4, 3, 2 on the page; 6 and 5 come: 3 and 2 fall out.
     assert re.findall(r'<li hx-swap-oob="delete" id="f-(\d+)-\d+">', delta) == ["3", "2"]
@@ -239,7 +242,7 @@ def test_a_list_not_yet_full_deletes_nothing(three: None) -> None:
 
 
 def test_more_new_rows_than_a_page_send_the_timeline_whole(three: None) -> None:
-    entries = (config(1, "cpu@v1"), *leaders(2, 3), *leaders(4, 9))
+    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 3), *leaders(4, 9))
     page, fresh, delta = patched(*entries, last=6)
     assert 'hx-swap-oob="true" id="timeline"' in delta
     assert 'hx-swap-oob="delete"' not in delta
@@ -253,7 +256,7 @@ def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three: None) -> None:
     page = page_of(before)
     page = apply_swaps(page, timeline_page(timeline(before, 6, 3)))
     assert re.search(r'<ol id="timeline-older" class="facts"><li id="f-5-0"', page)
-    entries = (config(1, "cpu@v1"), *leaders(2, 9))
+    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 9))
     view, _ = folded(*entries)
     delta = delta_fragments(view, rows_after(view, entries, len(entries) - 1))
     patched_page = apply_swaps(page, delta)

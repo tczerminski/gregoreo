@@ -65,12 +65,12 @@ def _replica(
     return sender
 
 
-def _up_test(gregoreo: Gregoreo, target) -> tuple[Any, ...]:
+def _up_test(gregoreo: Gregoreo, target: MetricsTarget) -> tuple[Any, ...]:
     instance = f"{gregoreo.host_alias}:{target.port}"
     return key({"__name__": "up_test", "job": JOB, "instance": instance, **CLUSTER})
 
 
-def _changes(contents) -> list[tuple[str | None, str]]:
+def _changes(contents: WALContents) -> list[tuple[str | None, str]]:
     return [(c.previous, c.leader) for c in contents.of(HALeaderChanged)]
 
 
@@ -82,7 +82,7 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
     rolled, and the audit agrees with the WAL."""
     changes = contents.of(HALeaderChanged)
 
-    def from_the_leader(labels, timestamp) -> bool:
+    def from_the_leader(labels: dict[str, str], timestamp: int) -> bool:
         leaders = [c.leader for c in changes if c.at <= timestamp]
         return bool(leaders) and labels.get("__replica__") == leaders[-1]
 
@@ -176,7 +176,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     _replica(prometheus, metrics_target, gregoreo, "p1")
 
-    def states():
+    def states() -> list[Alert.State]:
         return [n.to_state for n in gregoreo.notifier.sent if n.check == "hot"]
 
     metrics_target.gauge = 5.0

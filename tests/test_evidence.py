@@ -126,7 +126,7 @@ def explored(data: Path, config: Config | None = None) -> Iterator[Explorer]:
         yield explorer
 
 
-def only_episode(explorer: Explorer, name: str = "hot"):
+def only_episode(explorer: Explorer, name: str = "hot") -> Episode:
     [episode] = explorer.view.episodes(name)
     return episode
 
@@ -161,7 +161,7 @@ def _change(row: EpisodeFact) -> Change:
     return row["change"]
 
 
-def assert_one_cause_vocabulary(answer) -> None:
+def assert_one_cause_vocabulary(answer: object) -> None:
     """One key, one shape: wherever an answer's facts and decisions say `cause`,
     it is a word of CAUSES, never an object (a quarantine fact's failing
     sample is `failure`). Problem rows are `/status`'s, whose `cause` is
@@ -177,12 +177,12 @@ def assert_one_cause_vocabulary(answer) -> None:
             assert_one_cause_vocabulary(value)
 
 
-def position(episode, i: int) -> dict[str, Any]:
+def position(episode: Episode, i: int) -> dict[str, Any]:
     p = episode.positions[i]
     return {"offset": p.offset, "index": p.index}
 
 
-def delivery_position(episode, i: int) -> dict[str, Any]:
+def delivery_position(episode: Episode, i: int) -> dict[str, Any]:
     p = episode.delivery_positions[i]
     return {"offset": p.offset, "index": p.index}
 

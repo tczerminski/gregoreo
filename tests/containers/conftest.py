@@ -41,9 +41,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from email.message import Message
+from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +83,7 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     decode_write_request,
     serve,
 )
+from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.store import TimeSeriesStore
@@ -401,7 +403,7 @@ class Gregoreo:
         """Answer every write 503 for `seconds`, before it reaches the store."""
         self.unavailable_until = time.monotonic() + seconds
 
-    def _after_write(self, result) -> None:
+    def _after_write(self, result: BatchResult) -> None:
         self._written.result = result
         if time.monotonic() < self.drop_answers_until:
             raise Unavailable("written, but the answer is dropped by a test")
@@ -425,7 +427,9 @@ class Gregoreo:
             raise
         started = threading.Event()
 
-        def ready(server) -> None:
+        def ready(server: HTTPServer) -> None:
+            # Typed a factory; serve passes its handler class, which is subclassed.
+            assert isinstance(server.RequestHandlerClass, type)
             server.RequestHandlerClass = _logging(server.RequestHandlerClass, self)
             self._server = server
             started.set()
@@ -560,7 +564,7 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
             self._body = body
             return body
 
-        def _reply(self, status: int, body: bytes, headers=()) -> None:
+        def _reply(self, status: int, body: bytes, headers: Iterable[tuple[str, str]] = ()) -> None:
             path, _, query = self.path.partition("?")
             encoding = self.headers.get("Content-Encoding")
             logged = LoggedRequest(path, query, encoding, status, len(self._body or b""))
@@ -582,7 +586,7 @@ def gregoreo_server(tmp_path: Path, host_alias: str) -> Iterator[Callable[..., G
     """`gregoreo_server(**options) -> Gregoreo`, started; see `Gregoreo` for the options."""
     made: list[Gregoreo] = []
 
-    def make(**options) -> Gregoreo:
+    def make(**options: Any) -> Gregoreo:
         directory = tmp_path / f"gregoreo{len(made)}"
         directory.mkdir()
         server = Gregoreo(directory, host_alias, **options)

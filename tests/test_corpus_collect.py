@@ -12,7 +12,7 @@ import struct
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import cramjam
@@ -346,7 +346,14 @@ def test_a_failed_write_leaves_the_file_that_was_there(tmp_path: Path) -> None:
 class FakeContainer:
     """A container as `collect` sees it; `statuses` is what it reports on each check."""
 
-    def __init__(self, *, statuses=(), exit_code: int = 0, log=None, name: str = "") -> None:
+    def __init__(
+        self,
+        *,
+        statuses: Iterable[str] = (),
+        exit_code: int = 0,
+        log: list[str] | None = None,
+        name: str = "",
+    ) -> None:
         self.statuses = list(statuses)
         self.exit_code = exit_code
         self.log = log if log is not None else []
@@ -377,7 +384,7 @@ class FakeRuntime:
     def host(self) -> str:
         return "host.test"
 
-    def start(self, image, exposed, files) -> FakeContainer:
+    def start(self, image: str, exposed: int, files: dict[str, bytes]) -> FakeContainer:
         return self.started["node-exporter" if "node-exporter" in image else "prometheus"]
 
 
@@ -399,7 +406,13 @@ class FakeClock:
         return self.now
 
 
-def run_collect(tmp_path: Path, exporter, prometheus, clock, duration_s: float = 100.0):
+def run_collect(
+    tmp_path: Path,
+    exporter: FakeContainer,
+    prometheus: FakeContainer,
+    clock: FakeClock,
+    duration_s: float = 100.0,
+) -> tuple[Path, Corpus | None, Exception | None]:
     from bench.corpus_collect import collect
 
     out = tmp_path / "c.jsonl.zst"
@@ -482,7 +495,7 @@ def test_a_refusal_partway_through_aborts_at_the_next_check(
     clock = FakeClock(on_sleep=refuse_on_second_sleep)
     original = Recording
 
-    def capture(interval_s):
+    def capture(interval_s: int) -> Recording:
         holder.append(original(interval_s))
         return holder[0]
 
