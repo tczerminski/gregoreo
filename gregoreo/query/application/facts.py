@@ -118,23 +118,24 @@ def fact(entry: AuditEntry, position: Position | None = None, role: str | None =
     kind is a new row type here (and its test), or a name in that set.
     """
 
-    def _transition() -> JSON:
-        return {
-            "identity": identity(entry.check, entry.version),
-            "from": entry.from_state.value,
-            "to": entry.to_state.value,
-            "cause": cause_of(entry),
-            "inputs": inputs(entry),
-            "drop": drop_object(entry.drop),
-        }
-
     def _fields() -> tuple[int | None, str | None, JSON]:
         """(at, clock, the kind's own fields) of one entry."""
         match entry:
             case TransitionEntry():
-                return entry.timestamp, transition_clock(entry), _transition()
+                return (
+                    entry.timestamp,
+                    transition_clock(entry),
+                    {
+                        "identity": identity(entry.check, entry.version),
+                        "from": entry.from_state.value,
+                        "to": entry.to_state.value,
+                        "cause": cause_of(entry),
+                        "inputs": inputs(entry),
+                        "drop": drop_object(entry.drop),
+                    },
+                )
             case CheckRemovedEntry():
-                fields = {
+                fields: JSON = {
                     "identity": identity(entry.check, entry.version),
                     "cause": cause_of(entry),
                 }
@@ -149,7 +150,11 @@ def fact(entry: AuditEntry, position: Position | None = None, role: str | None =
                 series = [labels_object(labels) for labels in entry.labels]
                 return entry.at, "wall", {"note": entry.note, "series": series}
             case TTLDropEntry():
-                span = {"count": entry.count, "lowest": entry.lowest, "highest": entry.highest}
+                span: JSON = {
+                    "count": entry.count,
+                    "lowest": entry.lowest,
+                    "highest": entry.highest,
+                }
                 return entry.at, "wall", span
             case RetentionEntry(forced=forced):
                 return (
@@ -222,10 +227,12 @@ def fact(entry: AuditEntry, position: Position | None = None, role: str | None =
                         "error": error_text(failing.error),
                     },
                 )
-            case _:
-                # The last kind: a DeliveryRestored says when, and nothing else.
-                assert isinstance(entry, DeliveryRestoredEntry)
+            case DeliveryRestoredEntry():
+                # A DeliveryRestored says when, and nothing else.
                 return entry.fact.at, "wall", {}
+            case PhaseEntry():
+                # Refused, not shown: an edge is no fact row (NOT_FACT_ROWS).
+                raise ValueError("a phase entry is no fact row")
 
     def _delivered_row(delivery: Delivery) -> JSON:
         """One Delivery inside a `delivered` fact (a check's or the timeline's)."""

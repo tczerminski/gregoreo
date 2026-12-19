@@ -162,7 +162,7 @@ def evidence(
         from the identity it removed to the one it runs, or to none.
 
         A config is in an episode only with the removal it made at its LSN, right
-        after it (ShardView.apply's `_removed`), and the facts keep the audit's order,
+        after it (ShardView.apply's case for a removal), and the facts keep the audit's order,
         which is the truth. So: rows before the change read under `from`; the
         removal the change makes names `from` (it is the change's own effect,
         closing the alert under the old identity); rows after it read under

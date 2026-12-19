@@ -257,30 +257,8 @@ class ShardView:
                     return Recorded(entry.lsn, entry.fact)
                 case ConfigEntry():
                     return Recorded(entry.lsn, entry.config)
-            return None
-
-        def _removed() -> None:
-            identity = f"{entry.check}@{entry.version}"
-            held = self._held(entry)
-            self._check(entry.check, identity).facts.append(held)
-            closed = list(self._open_by_identity.pop(identity, {}).values())
-            # The config that made the removal explains it, in the episode before
-            # the removal, where the audit has it: whether it closed the alert or
-            # changed its version (a FIRING of the new one then continues it). The
-            # newest config: a removal comes only from the config at its LSN.
-            # Options were the config only on a version change (an alert closed
-            # by a config would show a removal and not the change that made it)
-            # or every closing (this).
-            assert self._last_config is not None and self._last_config.entry.lsn == entry.lsn
-            for episode in closed:
-                del self._open[(episode.check, episode.group)]
-                episode.closing_lsn, episode.closed_by = entry.lsn, "removed"
-                episode.facts.append(self._last_config)
-                episode.facts.append(held)
-            self._removals[(entry.check, entry.version, entry.lsn)] = closed
-            # One closing notice per identity, whatever it closed (none at all
-            # when nothing was open), as ingest sends it.
-            _decision(entry.lsn, (entry.check, entry.version, None, entry.lsn), closed)
+                case _:
+                    return None
 
         # `from_lsn` is passed: `fact` is rebound in the match below.
         def _start_owing(from_lsn: int) -> None:
@@ -298,8 +276,8 @@ class ShardView:
         # Entries of one write share its offset; their index tells them apart.
         self._index = self._index + 1 if offset == self._offset else 0
         self._lsn, self._offset = entry.lsn, offset
-        if (fact := _problem_fact()) is not None:
-            self._problems.apply(fact)
+        if (problem := _problem_fact()) is not None:
+            self._problems.apply(problem)
         match entry:
             case ConfigEntry():
                 self._config(entry)
@@ -366,7 +344,27 @@ class ShardView:
 
                 _transition()
             case CheckRemovedEntry():
-                _removed()
+                identity = f"{entry.check}@{entry.version}"
+                held = self._held(entry)
+                self._check(entry.check, identity).facts.append(held)
+                closed = list(self._open_by_identity.pop(identity, {}).values())
+                # The config that made the removal explains it, in the episode before
+                # the removal, where the audit has it: whether it closed the alert or
+                # changed its version (a FIRING of the new one then continues it). The
+                # newest config: a removal comes only from the config at its LSN.
+                # Options were the config only on a version change (an alert closed
+                # by a config would show a removal and not the change that made it)
+                # or every closing (this).
+                assert self._last_config is not None and self._last_config.entry.lsn == entry.lsn
+                for episode in closed:
+                    del self._open[(episode.check, episode.group)]
+                    episode.closing_lsn, episode.closed_by = entry.lsn, "removed"
+                    episode.facts.append(self._last_config)
+                    episode.facts.append(held)
+                self._removals[(entry.check, entry.version, entry.lsn)] = closed
+                # One closing notice per identity, whatever it closed (none at all
+                # when nothing was open), as ingest sends it.
+                _decision(entry.lsn, (entry.check, entry.version, None, entry.lsn), closed)
             case DeliveredEntry() if entry.delivered.deliveries:
                 # Defined here: only a delivered entry pays for the closure.
                 def _deliver(delivery: Delivery) -> list[Held]:
@@ -397,7 +395,7 @@ class ShardView:
                     return held
 
                 for delivery in entry.delivered.deliveries:
-                    identity = (
+                    told = (
                         delivery.check,
                         delivery.version,
                         delivery.group,
@@ -406,9 +404,9 @@ class ShardView:
                         delivery.channel,
                         delivery.target,
                     )
-                    kept = self._delivered.get(identity)
+                    kept = self._delivered.get(told)
                     if kept is None:
-                        self._delivered[identity] = _deliver(delivery)
+                        self._delivered[told] = _deliver(delivery)
                     else:
                         # The same notification told the same receiver again: folded
                         # into the first, with when it was repeated. Options were
@@ -429,15 +427,17 @@ class ShardView:
                     episode.facts.append(held)
                 self._place(entry)
             case DeliveryFailingEntry():
-                fact = entry.fact
+                failing = entry.fact
                 held = self._held(entry)
-                for episode in self._decided(fact.check, fact.version, fact.group, fact.lsn):
+                for episode in self._decided(
+                    failing.check, failing.version, failing.group, failing.lsn
+                ):
                     episode.facts.append(held)
                     self._failing.append(episode)
                 # `ingest` writes one DeliveryFailing per outage; were a second
                 # one written inside it, starting again adds nothing new (a
                 # set, and every decision since the first is in it already).
-                _start_owing(fact.lsn)
+                _start_owing(failing.lsn)
                 self._place(entry)
             case DeliveryRestoredEntry():
                 held = self._held(entry)

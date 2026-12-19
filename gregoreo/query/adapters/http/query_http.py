@@ -101,6 +101,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from typing import override
 
 from gregoreo.query.adapters.http.static_files import FILES, url
 from gregoreo.query.application.fragments import (
@@ -509,6 +510,7 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
                 return lambda: self.answer(name.removeprefix("do_"))
             raise AttributeError(name)
 
+        @override
         def send_error(self, code: int, message: str | None = None, explain=None) -> None:
             """The standard library's own refusals, before a request reaches a
             route (a target past 64 KiB: 414; too many or too long headers:
@@ -539,6 +541,7 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        @override
         def log_message(self, *args) -> None:
             pass  # a line per request is noise; the answers say what went wrong
 
@@ -562,12 +565,14 @@ class _Server(ThreadingHTTPServer):
         self.live = live
         super().__init__(address, handler_class)
 
+    @override
     def server_bind(self) -> None:
         # No reverse DNS for server_name (http_ingest.py's _Server says why).
         socketserver.TCPServer.server_bind(self)
         host, port = self.server_address[:2]
         self.server_name, self.server_port = str(host), int(port)
 
+    @override
     def handle_error(self, request, client_address) -> None:
         # A client that went away is everyday, not a traceback; anything else is a bug.
         if isinstance(sys.exception(), ConnectionError | TimeoutError):
