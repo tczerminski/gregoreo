@@ -536,7 +536,7 @@ class _NoOpen(_FailingFrom):
     error: OSError | None = None
 
     @override
-    def open(self, path, flags, mode: int = 0o644):
+    def open(self, path, flags: int, mode: int = 0o644) -> int:
         if self.error is not None:
             raise self.error
         return super().open(path, flags, mode)

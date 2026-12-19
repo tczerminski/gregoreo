@@ -24,6 +24,8 @@ from typing import override
 import pytest
 
 from gregoreo.__main__ import main
+from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.tenant_log import base_of
@@ -445,7 +447,7 @@ def test_verify_reports_each_quarantine_its_replay_finds(
 
     class Numb(Check):
         @override
-        def evaluate(self, current, sample):
+        def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
             return current if sample.value == 0.95 else super().evaluate(current, sample)
 
     [configured] = load_config(config).checks

@@ -30,6 +30,7 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.delivery import NotifierUnavailable
@@ -395,7 +396,7 @@ class Down(Receipts):
         self.text, self.up = text, True
 
     @override
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         if not self.up:
             raise NotifierUnavailable(self.text)
         return super().notify(notification)

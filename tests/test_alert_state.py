@@ -38,7 +38,7 @@ from gregoreo.facts.domain.checks import (
     base,
     kinds,
 )
-from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
+from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE, Notification
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.audit_codec import (
@@ -144,7 +144,7 @@ def test_whether_a_series_fires_is_its_phase_alone(state: SeriesState.Variant) -
 class Receiving:
     """A notifier that sends everything to one person, so a delivery is recorded."""
 
-    def notify(self, notification) -> tuple[Receipt]:
+    def notify(self, notification: Notification) -> tuple[Receipt]:
         return (ONCALL,)
 
 

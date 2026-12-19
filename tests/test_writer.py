@@ -23,8 +23,9 @@ import threading
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
+from http.server import HTTPServer
 from pathlib import Path
 from typing import Any, override
 
@@ -36,6 +37,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 import gregoreo.facts.infrastructure.wal as wal_module
 from gregoreo.facts.domain import HAConfigApplied, HALeaderChanged, SampleAppended, SeriesDefined
 from gregoreo.facts.domain.checks import Check, Notification, Samples
+from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.problems import StatusView
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -48,6 +50,7 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     serve,
 )
 from gregoreo.ingest.application.admission import BatchResult
+from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.writer import (
     MAX_BATCH_SAMPLES,
     MAX_QUEUE,
@@ -57,7 +60,7 @@ from gregoreo.ingest.infrastructure.writer import (
     Unavailable,
     Writer,
 )
-from tests.stores import disk_events, fd_path, open_disk_store
+from tests.stores import disk_events, fd_path, open_disk_store, tenant_log
 from tests.test_snapshots import _files as snapshots_files
 
 
@@ -72,7 +75,7 @@ CPU = {"__name__": "cpu"}
 WAIT = 10  # seconds: only ever reached when a test is already failing
 
 
-def _checks():
+def _checks() -> list[Check]:
     return [
         Check("hot", CPU, 70.0, independent_by=["host"]),
         Check("late", CPU, 50.0, debounce=Samples(2)),
@@ -86,7 +89,7 @@ class _Recorder:
         self.sent: list[Notification] = []
         self.down = False
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> Sequence[Receipt]:
         if self.down:
             raise RuntimeError("notifier is down")
         self.sent.append(notification)
@@ -100,14 +103,14 @@ class _Gated:
     sent meanwhile wait in the queue, so the next batch merges them.
     """
 
-    def __init__(self, store, then=lambda: None) -> None:
+    def __init__(self, store: Writer.Store, then: Callable[[], None] = lambda: None) -> None:
         self.store = store
         self.entered = threading.Event()
         self.release = threading.Event()
         self._then = then
         self._first = True
 
-    def append_batch(self, samples):
+    def append_batch(self, samples: Iterable[tuple[Mapping[str, str], int, float]]) -> BatchResult:
         if not self._first:
             return self.store.append_batch(samples)
         self._first = False
@@ -117,10 +120,10 @@ class _Gated:
         self._then()
         return result
 
-    def status_view(self):
+    def status_view(self) -> StatusView:
         return self.store.status_view()
 
-    def on_durable(self, callback) -> None:
+    def on_durable(self, callback: Callable[[int], None]) -> None:
         self.store.on_durable(callback)
 
     def close(self) -> None:
@@ -142,22 +145,26 @@ def submitted(monkeypatch: pytest.MonkeyPatch) -> threading.Semaphore:
     return queued
 
 
-def _wait_for(semaphore, n) -> None:
+def _wait_for(semaphore: threading.Semaphore, n: int) -> None:
     for _ in range(n):
         assert semaphore.acquire(timeout=WAIT), "a request never reached the writer"
 
 
 @contextlib.contextmanager
-def _serving(store, **options):
+def _serving(store: object, **options: Any) -> Iterator[tuple[str, HTTPServer, threading.Thread]]:
     """`ingest` on a free port in a thread; shut down and joined on exit.
+
+    `store` is a store or a double of what the writer reads of one (a
+    `Writer.Store`, or a spy that answers any member): `serve` hands it to
+    its writer as it is, through the thread's arguments.
 
     `on_fatal` defaults to doing nothing here: a test that fails while it
     holds the writer must fail, not exit the test run (the default)."""
     options.setdefault("on_fatal", lambda: None)
     started = threading.Event()
-    box = {}
+    box: dict[str, HTTPServer] = {}
 
-    def ready(server) -> None:
+    def ready(server: HTTPServer) -> None:
         box["server"] = server
         started.set()
 
@@ -175,7 +182,7 @@ def _serving(store, **options):
         assert not thread.is_alive(), "serve did not return"
 
 
-def _post(url, body):
+def _post(url: str, body: str) -> tuple[int, str]:
     req = urllib.request.Request(url + PATH, data=body.encode(), method="POST")
     try:
         with urllib.request.urlopen(req, timeout=WAIT) as r:
@@ -185,15 +192,15 @@ def _post(url, body):
             return e.code, e.read().decode()
 
 
-def _in_thread(target, *args):
+def _in_thread[T](target: Callable[..., T], *args: object) -> tuple[threading.Thread, list[T]]:
     """Run `target(*args)` in a thread; returns (thread, a box its result lands in)."""
-    box = []
+    box: list[T] = []
     thread = threading.Thread(target=lambda: box.append(target(*args)), daemon=True)
     thread.start()
     return thread, box
 
 
-def _join(thread) -> None:
+def _join(thread: threading.Thread) -> None:
     thread.join(WAIT)
     assert not thread.is_alive(), "a request was never answered"
 
@@ -219,19 +226,19 @@ def _outcome(result: BatchResult) -> tuple[Any, ...]:
 _DATA = SeriesDefined | SampleAppended | HALeaderChanged | HAConfigApplied
 
 
-def _data(store) -> list[Any]:
+def _data(store: TimeSeriesStore) -> list[Any]:
     """The data events in order, the HA leader changes and configuration included
     (an HA configuration without its wall-clock time: when each store opened)."""
     return [
         dataclasses.replace(r.event, at=0) if isinstance(r.event, HAConfigApplied) else r.event
-        for r in store._log.replay(0)
+        for r in tenant_log(store).replay(0)
         if isinstance(r.event, _DATA)
     ]
 
 
-def _decided(store, recorder) -> list[Any]:
+def _decided(store: TimeSeriesStore, recorder: _Recorder) -> list[Any]:
     """Every transition decided so far (sent, then owed), each with the sample that caused it."""
-    caused_by = {r.lsn: r.event for r in store._log.replay(0)}
+    caused_by = {r.lsn: r.event for r in tenant_log(store).replay(0)}
     return [
         (dataclasses.replace(n, lsn=0), caused_by[n.lsn]) for n in (*recorder.sent, *store.pending)
     ]
@@ -359,14 +366,17 @@ def test_a_batch_takes_what_waits_up_to_the_cap() -> None:
     store = open_memory_store(MemoryMedium())
 
     class Counting:
-        def append_batch(self, samples):
-            calls.append(len(samples))
-            return store.append_batch(samples)
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult:
+            batch = list(samples)
+            calls.append(len(batch))
+            return store.append_batch(batch)
 
-        def status_view(self):
+        def status_view(self) -> StatusView:
             return store.status_view()
 
-        def on_durable(self, callback) -> None:
+        def on_durable(self, callback: Callable[[int], None]) -> None:
             store.on_durable(callback)
 
         def close(self) -> None:
@@ -428,13 +438,15 @@ def test_a_first_view_that_fails_fails_start() -> None:
     closed = threading.Event()
 
     class Store:
-        def append_batch(self, samples):
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult:
             raise AssertionError("no batch before the writer started")
 
-        def on_durable(self, callback) -> None:
+        def on_durable(self, callback: Callable[[int], None]) -> None:
             pass
 
-        def status_view(self):
+        def status_view(self) -> StatusView:
             raise RuntimeError("a bug in the view")
 
         def close(self) -> None:
@@ -454,13 +466,15 @@ def test_a_view_that_fails_after_a_batch_is_fail_stop() -> None:
     store = open_memory_store(MemoryMedium())
 
     class Store:
-        def append_batch(self, samples):
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult:
             return store.append_batch(samples)
 
-        def on_durable(self, callback) -> None:
+        def on_durable(self, callback: Callable[[int], None]) -> None:
             store.on_durable(callback)
 
-        def status_view(self):
+        def status_view(self) -> StatusView:
             raise RuntimeError("a bug in the view")
 
         def close(self) -> None:
@@ -501,7 +515,7 @@ def test_many_concurrent_clients_each_answered_once(
     synced: list[int] = []
     sync = wal_module.sync
 
-    def noting(fd) -> None:
+    def noting(fd: int) -> None:
         sync(fd)
         if fd_path(fd).endswith(".seg"):
             synced.append(os.fstat(fd).st_size)
@@ -512,7 +526,7 @@ def test_many_concurrent_clients_each_answered_once(
     answers: list[tuple[int, int, int, int]] = []  # client, request, status, synced then
     start = threading.Barrier(clients)
 
-    def client(url, c) -> None:
+    def client(url: str, c: int) -> None:
         start.wait(WAIT)
         for r in range(requests):
             status, _ = _post(url, f'load{{client="{c}"}} {r} {r + 1}\n')
@@ -576,7 +590,7 @@ def test_before_submit_refuses_a_request_without_queueing_it() -> None:
     # nothing of the request reaches the queue.
     refusing = True
 
-    def before_submit():
+    def before_submit() -> None:
         if refusing:
             raise Unavailable("held by a test")
 
@@ -596,7 +610,7 @@ def test_serve_answers_503_while_before_submit_refuses() -> None:
     refusing = threading.Event()
     refusing.set()
 
-    def before_submit():
+    def before_submit() -> None:
         if refusing.is_set():
             raise Unavailable("held by a test")
 
@@ -612,9 +626,9 @@ def test_serve_answers_503_after_the_write_while_after_write_refuses(tmp_path: P
     # the sender resends what is written already, which is a duplicate.
     refusing = threading.Event()
     refusing.set()
-    results = []
+    results: list[BatchResult] = []
 
-    def after_write(result):
+    def after_write(result: BatchResult) -> None:
         results.append(result)
         if refusing.is_set():
             raise Unavailable("answer dropped by a test")
@@ -709,7 +723,7 @@ def test_a_vanished_client_does_not_stop_the_writer(submitted: threading.Semapho
         held, held_answer = _in_thread(_post, url, "m 1 1")
         assert gated.entered.wait(WAIT)
         body = b"gone 1 1\n"
-        client = socket.create_connection(server.server_address[:2], timeout=WAIT)
+        client = socket.create_connection(("127.0.0.1", server.server_port), timeout=WAIT)
         client.sendall(
             b"POST " + PATH.encode() + b" HTTP/1.0\r\n"
             b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
@@ -747,9 +761,9 @@ def test_stop_drains_with_503() -> None:
     assert [s.timestamp for _, _, s in store.latest(CPU)] == [1]
 
 
-def _stalled(server, declared: int = 100, sent: int = 10):
+def _stalled(server: HTTPServer, declared: int = 100, sent: int = 10) -> socket.socket:
     """A connection that sends its headers and part of its body, then nothing more."""
-    client = socket.create_connection(server.server_address[:2], timeout=WAIT)
+    client = socket.create_connection(("127.0.0.1", server.server_port), timeout=WAIT)
     client.sendall(
         b"POST " + PATH.encode() + b" HTTP/1.0\r\n"
         b"Content-Length: " + str(declared).encode() + b"\r\n\r\n" + b"m" * sent
@@ -864,26 +878,30 @@ def test_an_error_outside_the_store_call_is_fail_stop_too() -> None:
     class Broken:
         """A result whose rejections can be read once: the second request's split raises."""
 
-        def __init__(self, result) -> None:
+        def __init__(self, result: BatchResult) -> None:
             self.lsns, self.duplicates, self._rejected = result.lsns, result.duplicates, result
             self.not_leader = result.not_leader
             self.reads = 0
 
         @property
-        def rejected(self):
+        def rejected(self) -> tuple[tuple[int, Exception], ...]:
             self.reads += 1
             if self.reads > 1:
                 raise RuntimeError("a bug in the split")
             return self._rejected.rejected
 
     class Store:
-        def append_batch(self, samples):
-            return Broken(store.append_batch(samples))
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult:
+            # A duck: BatchResult is a frozen dataclass, so no subclass of it
+            # can make one field raise when read a second time.
+            return Broken(store.append_batch(samples))  # type: ignore[return-value]
 
-        def status_view(self):
+        def status_view(self) -> StatusView:
             return store.status_view()
 
-        def on_durable(self, callback) -> None:
+        def on_durable(self, callback: Callable[[int], None]) -> None:
             store.on_durable(callback)
 
         def close(self) -> None:
@@ -918,13 +936,15 @@ def test_stop_twice_is_once() -> None:
     class Closing:
         """A store only stopped: the writer never started, so it is only closed."""
 
-        def append_batch(self, samples):
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult:
             raise AssertionError("a writer never started writes no batch")
 
-        def on_durable(self, callback) -> None:
+        def on_durable(self, callback: Callable[[int], None]) -> None:
             raise AssertionError("a writer never started registers nothing")
 
-        def status_view(self):
+        def status_view(self) -> StatusView:
             raise AssertionError("a writer never started reads no view")
 
         def close(self) -> None:
@@ -942,10 +962,10 @@ def test_no_store_call_off_the_writer_thread() -> None:
     calls: list[tuple[str, threading.Thread]] = []
 
     class Spy:
-        def __getattr__(self, name):
+        def __getattr__(self, name: str) -> Callable[..., object]:
             method = getattr(store, name)
 
-            def called(*args, **kwargs):
+            def called(*args: object, **kwargs: object) -> object:
                 calls.append((name, threading.current_thread()))
                 return method(*args, **kwargs)
 
@@ -975,7 +995,7 @@ def test_no_store_call_off_the_writer_thread() -> None:
         (HAConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
     ],
 )
-def test_cached_label_sets_are_not_changed_by_writing(ha, line: str) -> None:
+def test_cached_label_sets_are_not_changed_by_writing(ha: HAConfig | None, line: str) -> None:
     """The text parser's cache is shared by every HTTP thread, and its label dicts
     go to the store as they are: nothing on the way may change them, or the
     next request with that label set would get other labels."""
@@ -1003,7 +1023,7 @@ def test_concurrent_parses_share_the_cache_safely() -> None:
     start = threading.Barrier(threads)
     results: dict[int, list[Any]] = {}
 
-    def parse(i) -> None:
+    def parse(i: int) -> None:
         start.wait(WAIT)
         results[i] = [parser.parse(f'm{{t="{i}",n="{n}"}} {n} 1', 0)[0] for n in range(50)]
 
@@ -1029,18 +1049,19 @@ class _Calls:
     """A store that records each append_batch's size in `calls`, beside what the
     test's posted items record there."""
 
-    def __init__(self, store) -> None:
+    def __init__(self, store: Writer.Store) -> None:
         self.store = store
         self.calls: list[Any] = []
 
-    def append_batch(self, samples):
-        self.calls.append(len(samples))
-        return self.store.append_batch(samples)
+    def append_batch(self, samples: Iterable[tuple[Mapping[str, str], int, float]]) -> BatchResult:
+        batch = list(samples)
+        self.calls.append(len(batch))
+        return self.store.append_batch(batch)
 
-    def status_view(self):
+    def status_view(self) -> StatusView:
         return self.store.status_view()
 
-    def on_durable(self, callback) -> None:
+    def on_durable(self, callback: Callable[[int], None]) -> None:
         self.store.on_durable(callback)
 
     def close(self) -> None:
@@ -1127,7 +1148,7 @@ def test_a_posted_item_that_raises_is_fail_stop() -> None:
     store = open_memory_store(MemoryMedium())
     writer = Writer(store, on_fatal=lambda: fatal.append(True))
 
-    def broken():
+    def broken() -> None:
         raise OSError("the .col's append failed")
 
     writer.post(broken)
@@ -1148,7 +1169,7 @@ def test_an_item_after_a_batch_that_raises_is_fail_stop_with_the_batch_answered(
     writer = Writer(open_memory_store(MemoryMedium()), on_fatal=lambda: fatal.append(True))
     answered = writer.submit([(CPU, 1, 1.0)])
 
-    def broken():
+    def broken() -> None:
         raise RuntimeError("a bug in a compaction step")
 
     writer.post(broken)
@@ -1240,7 +1261,7 @@ def test_after_batch_runs_on_the_writer_after_every_batch_once_answered() -> Non
 def test_after_batch_that_raises_is_fail_stop() -> None:
     fatal = []
 
-    def after_batch():
+    def after_batch() -> None:
         raise RuntimeError("a bug in the compactor's trigger")
 
     writer = Writer(

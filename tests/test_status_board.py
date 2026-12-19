@@ -34,6 +34,7 @@ import pytest
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
 from gregoreo.ingest.application.delivery import NotifierUnavailable
@@ -552,7 +553,7 @@ class _Calls(Receipts):
         """The check of each notification told, in order: ingest's side."""
 
     @override
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         self.calls += 1
         if self.calls not in self.ok:
             raise NotifierUnavailable("pager down")

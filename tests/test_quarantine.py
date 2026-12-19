@@ -222,7 +222,7 @@ def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(
         broken = False
 
         @override
-        def evaluate(self, current, sample):
+        def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
             self.broken = sample.value == POISON
             return super().evaluate(current, sample)
 

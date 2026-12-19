@@ -59,6 +59,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
     SeriesState,
 )
+from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import Window
@@ -1242,17 +1243,17 @@ def test_decided_is_part_of_the_check_protocol() -> None:
         def apply(self, entry) -> None:
             pass
 
-        def drain(self):
+        def drain(self) -> list[AlertTransition]:
             return []
 
-        def alerts(self):
+        def alerts(self) -> list[Alert]:
             return []
 
         def batch(self):
             raise NotImplementedError
 
     class With(Without):
-        def decided(self):
+        def decided(self) -> list[Decision]:
             return []
 
     # A member that is not there: None, as for __hash__. Made with type():

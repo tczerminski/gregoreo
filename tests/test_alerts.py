@@ -34,6 +34,7 @@ from gregoreo.facts.domain.checks import (
     CheckRemoved,
     Duration,
 )
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
@@ -60,7 +61,7 @@ class Recorder:
         self.sent: list[Any] = []
         self.down = False
 
-    def notify(self, notification) -> list[Receipt]:
+    def notify(self, notification: Notification) -> list[Receipt]:
         if self.down:
             raise RuntimeError("notifier is down")
         self.sent.append(notification)
@@ -323,7 +324,7 @@ def test_duplicate_after_crash_has_the_same_key() -> None:
 
     class CrashAfterSending(Recorder):
         @override
-        def notify(self, notification) -> list[Receipt]:
+        def notify(self, notification: Notification) -> list[Receipt]:
             receipts = super().notify(notification)
             m.fail_after(1)  # the next write, the round's Delivered, never lands
             return receipts

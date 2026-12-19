@@ -46,6 +46,7 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesState,
 )
+from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
@@ -626,10 +627,10 @@ def test_quarantined_check_has_no_section_and_warms_up() -> None:
 class _DecidesNothing:
     """A check's batch (CheckBatch's three calls) for a check that decides nothing."""
 
-    def define(self, series_id, labels: Labels) -> None:
+    def define(self, series_id: SeriesId, labels: Labels) -> None:
         pass
 
-    def decide(self, series_id, sample) -> list[Any]:
+    def decide(self, series_id: SeriesId, sample: Sample) -> list[Any]:
         return []
 
     def undo(self) -> None:
@@ -648,16 +649,16 @@ def test_a_check_without_a_codec_warms_up() -> None:
         def apply(self, entry) -> None:
             self.seen.append(entry.lsn)
 
-        def drain(self):
+        def drain(self) -> list[AlertTransition]:
             return []
 
-        def decided(self):
+        def decided(self) -> list[Decision]:
             return []
 
         def batch(self):
             return _DecidesNothing()
 
-        def alerts(self):
+        def alerts(self) -> list[Alert]:
             return []
 
     # It replays the hot tail: a check warms up from the last two segments

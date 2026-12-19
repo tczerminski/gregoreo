@@ -17,6 +17,7 @@ import math
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from types import MappingProxyType
 from typing import Any, override
 
@@ -32,6 +33,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Check, Notification
 from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -284,7 +286,7 @@ class Notifier:
         self.down = False
         self.sent: list[Notification] = []
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> Sequence[Receipt]:
         if self.down:
             raise RuntimeError("notifier is down")
         self.sent.append(notification)
@@ -510,7 +512,7 @@ class Stuck:
         self.entered = threading.Event()
         self.release = threading.Event()
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> Sequence[Receipt]:
         self.entered.set()
         assert self.release.wait(WAIT), "never released"
         return ()
@@ -571,7 +573,7 @@ def test_the_store_says_a_batch_is_durable_before_its_round() -> None:
 
     class Watching(Notifier):
         @override
-        def notify(self, notification):
+        def notify(self, notification: Notification) -> Sequence[Receipt]:
             told.append(("notify", list(seen)))
             return super().notify(notification)
 

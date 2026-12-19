@@ -14,20 +14,23 @@ The reads on real stores are in tests/test_chart_reads.py.
 """
 
 import math
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import pytest
 
 from gregoreo.facts.domain import Labels
-from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks import Check, Debounce
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.query.application.chart import (
     DEFAULT_SPAN_MS,
     RETRIES,
+    ChartAnswer,
     LogMoved,
     LogRefused,
     Selector,
+    SeriesLog,
     SeriesPass,
     chart_series,
     chart_window,
@@ -44,25 +47,32 @@ WALL = 1_765_000_000_000
 # --- the window, from the evidence alone ------------------------------------------
 
 
-def _row(lsn, at, clock: str = "data", kind: str = "transition", inputs=()):
+def _row(
+    lsn: int,
+    at: int | None,
+    clock: str = "data",
+    kind: str = "transition",
+    inputs: Iterable[dict[str, Any]] = (),
+) -> dict[str, Any]:
     return {"kind": kind, "lsn": lsn, "at": at, "clock": clock, "inputs": list(inputs)}
 
 
 def _evidence(
     *,
     opened_at: int = 10_000,
-    closed=None,
-    facts=None,
-    definition=None,
+    closed: dict[str, Any] | None = None,
+    facts: list[dict[str, Any]] | None = None,
+    definition: Mapping[str, object] | None = None,
     recorded: bool = True,
-    group=None,
-):
+    group: dict[str, str] | None = None,
+) -> Any:
     """An evidence answer cut to what the window and the series read: opened,
     closed, facts, definitions, group. `definition` the opening identity's
-    (None: recorded as unknown when `recorded`, absent from the map if not)."""
+    (None: recorded as unknown when `recorded`, absent from the map if not).
+    Typed Any: a part of an EvidenceAnswer, which the reads take whole."""
     identity = "hot@1"
     opened = {"lsn": 5, "at": opened_at, "clock": "data", "identity": identity}
-    definitions = {}
+    definitions: dict[str, dict[str, Mapping[str, object] | None]] = {}
     if recorded:
         definitions[identity] = {"definition": definition}
     rows = facts if facts is not None else [_row(5, opened_at)]
@@ -75,7 +85,7 @@ def _evidence(
     }
 
 
-def _threshold(debounce):
+def _threshold(debounce: Debounce | None) -> Check.Definition:
     return Check("hot", CPU, 0.9, debounce=debounce).definition()
 
 
@@ -292,31 +302,47 @@ class Scripted:
     """A SeriesLog whose reads and layouts give, in turn, what the test lists: a
     SeriesPass, or an exception to raise. Counts both."""
 
-    def __init__(self, reads, layouts=()) -> None:
+    def __init__(
+        self,
+        reads: Iterable[SeriesPass | BaseException],
+        layouts: Iterable[Layout | BaseException] = (),
+    ) -> None:
         self._reads, self._layouts = list(reads), list(layouts)
         self.read_calls = self.layout_calls = 0
 
-    def read(self, selector, as_of_lsn, start, end):
+    def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
         self.read_calls += 1
         self.asked = (selector, as_of_lsn, start, end)
         return _give(self._reads.pop(0))
 
-    def layout(self):
+    def layout(self) -> Layout:
         self.layout_calls += 1
         return _give(self._layouts.pop(0))
 
 
-def _give(outcome):
+def _give[T](outcome: T | BaseException) -> T:
     if isinstance(outcome, BaseException):
         raise outcome
     return outcome
 
 
-def _found(points=((1, 1.0),), *, lost=None, gone=None, matches=(A,)):
+def _found(
+    points: Iterable[tuple[int, float]] = ((1, 1.0),),
+    *,
+    lost: int | None = None,
+    gone: Mapping[int, bool] | None = None,
+    matches: Iterable[dict[str, str]] = (A,),
+) -> SeriesPass:
     return SeriesPass(tuple(Labels.of(m) for m in matches), tuple(points), lost, gone or {})
 
 
-def _window(log, start: int = 0, end: int = 100, as_of=None, series=None):
+def _window(
+    log: SeriesLog,
+    start: int = 0,
+    end: int = 100,
+    as_of: int | None = None,
+    series: Labels | Selector | None = None,
+) -> ChartAnswer:
     return series_window(log, series or Labels.of(A), start, end, as_of_lsn=as_of)
 
 
@@ -380,7 +406,7 @@ def test_a_group_with_several_series_names_none_of_them() -> None:
 
 
 def test_a_refusal_of_a_group_names_no_series() -> None:
-    log = Scripted([LogRefused("bad")] * 2, [None, None])
+    log = Scripted([LogRefused("bad")] * 2, [LogRefused("bad")] * 2)
     assert _window(log, series=GROUPED)["series"] is None
 
 
@@ -410,7 +436,7 @@ def test_a_file_gone_when_the_pass_opened_it_is_read_again() -> None:
 
 
 def test_a_refusal_on_a_log_standing_still_is_a_note_not_an_exception() -> None:
-    log = Scripted([LogRefused("segment 0: WAL corrupted at LSN 9")] * 2, [None, None])
+    log = Scripted([LogRefused("segment 0: WAL corrupted at LSN 9")] * 2, [LogRefused("bad")] * 2)
     answer = _window(log)
     assert answer["points"] == [] and answer["beyond_retention"] is False
     assert answer["note"] == "the log refused the read: segment 0: WAL corrupted at LSN 9"
@@ -478,7 +504,7 @@ def test_a_segment_gone_with_no_fact_is_a_note() -> None:
 
 
 def test_a_segment_gone_and_a_layout_that_refuses_is_a_note() -> None:
-    log = Scripted([_found(gone={0: False})], [None])
+    log = Scripted([_found(gone={0: False})], [LogRefused("bad")])
     assert _window(log)["note"] == "segment 0: read, then gone, and no fact says it went"
 
 

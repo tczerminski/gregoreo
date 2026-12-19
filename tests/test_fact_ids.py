@@ -27,6 +27,7 @@ import pytest
 from gregoreo.facts.domain import CheckQuarantined, DeliveryFailing, SampleAppended
 from gregoreo.facts.domain.audit import AuditEntry, CheckQuarantinedEntry
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.delivery import NotifierUnavailable
@@ -261,7 +262,7 @@ class Once(Receipts):
         self.calls = 0
 
     @override
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         self.calls += 1
         if self.calls > 1:
             raise NotifierUnavailable("the pager went down")

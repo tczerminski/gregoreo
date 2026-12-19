@@ -10,6 +10,7 @@ from typing import override
 
 from gregoreo.facts.domain import Labels, SampleAppended
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.config import Config, Retention
@@ -39,14 +40,14 @@ def tenant(*checks: Check) -> Config:
 class Receipts:
     """A notifier that tells alice on Slack, with a reference per decision."""
 
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         return (Receipt("alice", "slack", "#ops", f"ref-{notification.lsn}"),)
 
 
 class Nobody:
     """A notifier that sends each decision to nobody: delivered, with no receipt."""
 
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         return ()
 
 
@@ -57,7 +58,7 @@ class Switch(Receipts):
         self.up = up
 
     @override
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         if not self.up:
             raise NotifierUnavailable("the pager is down")
         return super().notify(notification)

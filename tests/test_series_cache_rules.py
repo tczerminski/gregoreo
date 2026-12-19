@@ -9,7 +9,7 @@ import copy
 import threading
 import time
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from typing import Any, override
 
@@ -96,7 +96,9 @@ class Script:
         if action is not None:
             action()
 
-    def columns(self, start, series_ids=None):
+    def columns(
+        self, start: int, series_ids: Collection[int] | None = None
+    ) -> Mapping[int, Columns]:
         self._call("columns", start)
         self.wanted.append(series_ids)
         return {
@@ -105,7 +107,7 @@ class Script:
             if series_ids is None or sid in series_ids
         }
 
-    def blocks(self, start):
+    def blocks(self, start: int) -> Mapping[int, tuple[Block, ...]]:
         self._call("blocks", start)
         found = {}
         for sid, blocks in self.cols[start].items():
@@ -125,12 +127,12 @@ class Script:
             )
         return found
 
-    def block(self, start, block):
+    def block(self, start: int, block: Block) -> Columns:
         self._call("block", start)
         rows = self.cols[start][block.series_id][block.within]
         return array("Q", [t for t, _ in rows]), array("d", [v for _, v in rows])
 
-    def last_timestamps(self, start, compacted):
+    def last_timestamps(self, start: int, compacted: bool) -> Mapping[int, int]:
         self._call("head", start)
         return self.heads[start]
 

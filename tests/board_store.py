@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, override
 
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.problems import StatusView
@@ -112,7 +113,7 @@ class Pager(Receipts):
         self.up = True
 
     @override
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         if not self.up:
             raise NotifierUnavailable("pager down")
         return super().notify(notification)
