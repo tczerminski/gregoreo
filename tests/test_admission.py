@@ -84,7 +84,7 @@ def _refused(admitted) -> list[tuple[int, type, str]]:
     return [(i, type(e), str(e)) for i, e in admitted.rejected]
 
 
-def _outcomes(admitted) -> tuple[list[Any], list, list, int]:
+def _outcomes(admitted) -> tuple[list[Any], list[Any], list[Any], int]:
     """Everything `Admitted` says besides the accepted samples and their encodings."""
     return (
         [(i, type(e)) for i, e in admitted.rejected],
@@ -104,7 +104,9 @@ def test_admitted_is_a_frozen_value_with_the_outcome_fields() -> None:
 
     from gregoreo.ingest.application.admission import Admitted
 
-    assert dataclasses.is_dataclass(Admitted) and Admitted.__dataclass_params__.frozen
+    assert dataclasses.is_dataclass(Admitted)
+    # The class's own parameters: typeshed declares no __dataclass_params__.
+    assert vars(Admitted)["__dataclass_params__"].frozen
     assert [f.name for f in dataclasses.fields(Admitted)] == [
         "accepted",
         "encoded",
@@ -446,6 +448,7 @@ def test_admission_changes_neither_the_registry_nor_the_leaders() -> None:
         registry=registry,
         leaders=leaders,
     )
-    assert registry.get(Labels.of(CPU_A)).samples == [Sample(5, 0.1)]
+    held = registry.get(Labels.of(CPU_A))
+    assert held is not None and held.samples == [Sample(5, 0.1)]
     assert registry.get(Labels.of(CPU_B)) is None
     assert leaders.table() == {"eu": ("a", 1)}
