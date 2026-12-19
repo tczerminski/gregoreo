@@ -177,7 +177,7 @@ Four more markers are left out of the plain run too:
 - `process` starts and `kill -9`s real `python -m gregoreo ingest`
   processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it,
   in the gates' image.
-- `js` runs the status page's script (`gregoreo/infrastructure/static/shard.js`)
+- `js` runs the status page's script (`gregoreo/query/adapters/http/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about
   1 s): `uv run pytest -m js --no-cov`. Skipped without `node`, so a

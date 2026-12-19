@@ -45,12 +45,6 @@ from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
-from gregoreo import open_explorer
-from gregoreo.application.evidence import shard
-from gregoreo.application.explorer import Explorer
-from gregoreo.application.live_shard import LiveShard
-from gregoreo.application.series_cache import SeriesCache
-from gregoreo.domain.shard_view import ShardView
 from gregoreo.facts.domain import Delivered
 from gregoreo.facts.domain.audit import HaLeaderEntry, TransitionEntry
 from gregoreo.facts.domain.checks import ThresholdCheck
@@ -58,8 +52,14 @@ from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.series_follower import LogFollower
 from gregoreo.ingest.adapters.remote_write.status import render_status
+from gregoreo.query import open_explorer
+from gregoreo.query.application.evidence import shard
+from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.live_shard import LiveShard
+from gregoreo.query.application.series_cache import SeriesCache
+from gregoreo.query.domain.shard_view import ShardView
+from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
 from tests.stores import open_disk_store

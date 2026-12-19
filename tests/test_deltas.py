@@ -7,13 +7,13 @@ import re
 
 import pytest
 
-from gregoreo.application import fragments
-from gregoreo.application.evidence import timeline
-from gregoreo.application.fragments import delta_fragments, problem_count
-from gregoreo.application.page_parts import alert_href, check_href
-from gregoreo.application.timeline_html import timeline_page
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.query.application import fragments
+from gregoreo.query.application.evidence import timeline
+from gregoreo.query.application.fragments import delta_fragments, problem_count
+from gregoreo.query.application.page_parts import alert_href, check_href
+from gregoreo.query.application.timeline_html import timeline_page
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -259,7 +259,7 @@ def test_a_link_quotes_every_part_and_routes_dot_names_by_query():
 
 
 def test_a_duration_says_its_two_coarsest_units():
-    from gregoreo.application.pages import duration_text
+    from gregoreo.query.application.pages import duration_text
 
     assert duration_text(250) == "250 ms"
     assert duration_text(12_000) == "12s"

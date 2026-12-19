@@ -12,7 +12,7 @@ track, and the row its column.
 And the grids' counts at the boundaries a reader sees: the alert page's
 cards four in a row from 1440 px, and the groups of sections two side by
 side; a column never grows past its track for a long line (`.column`
-`min-width: 0`, the gotcha in docs/gotchas.md), its `<pre>` scrolling inside
+`min-width: 0`, the gotcha in gregoreo/query/docs/gotchas.md), its `<pre>` scrolling inside
 it instead.
 
 Read from the markup and the parsed stylesheet, at each of SCREENS, with
@@ -26,7 +26,7 @@ line; `minmax(0, <fixed>)` grows into the free space up to its limit; an
 
 import re
 
-from gregoreo.application.fragments import page_model, status_page
+from gregoreo.query.application.fragments import page_model, status_page
 from tests.board_tools import Node, one, tree
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.stores import open_disk_store

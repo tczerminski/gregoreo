@@ -30,8 +30,8 @@ What is enforced, exactly:
   can't reach the clock through a helper in gregoreo.facts.domain.
 - It scans the `__init__.py` of every ancestor package of a scanned
   module, up to and including gregoreo/facts/domain/, since Python runs them on
-  import. Not gregoreo/__init__.py: the library's facade, which imports
-  the store; see `_ANCESTORS_FROM`.
+  import. Not gregoreo/__init__.py: the package root, above the domain;
+  see `_ANCESTORS_FROM`.
 - Every import must be on the allowlist below or under gregoreo.facts.domain.
 - The names that load or run code without an import statement, or read
   a file, are refused wherever they appear as a name or an attribute:
@@ -80,11 +80,9 @@ ESCAPES = frozenset(
 )
 # The highest package whose __init__.py the scan runs. Python runs every
 # ancestor's __init__ on import, so gregoreo/__init__.py runs too; but it
-# is the library's facade (it imports the store, which reads the clock
-# and does I/O), and nothing a check calls goes through it. Options were
-# scanning it (the test then fails on the facade, not on a check) or
-# moving the facade out of the package root (a larger change, not made
-# here). Stopping at gregoreo.facts.domain keeps every domain __init__ held.
+# is the package root above the domain (a docstring, importing nothing
+# from gregoreo, docs/adr/0065), and nothing a check calls goes through
+# it. Stopping at gregoreo.facts.domain keeps every domain __init__ held.
 _ANCESTORS_FROM = "gregoreo.facts.domain"
 
 
@@ -353,7 +351,7 @@ def test_a_check_module_in_a_subpackage_is_scanned(tmp_path, monkeypatch):
 
 
 def test_the_facade_above_the_domain_is_not_scanned(tmp_path, monkeypatch):
-    # gregoreo/__init__.py imports the store; see _ANCESTORS_FROM.
+    # gregoreo/__init__.py is above the domain; see _ANCESTORS_FROM.
     _fake_tree(
         tmp_path,
         monkeypatch,

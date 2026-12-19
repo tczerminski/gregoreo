@@ -1,6 +1,6 @@
 """The evidence contract: one alert episode explained from its facts, and the check,
-shard and timeline answers built beside it (gregoreo/application/evidence.py),
-read through `Explorer` (gregoreo/application/explorer.py).
+shard and timeline answers built beside it (gregoreo/query/application/evidence.py),
+read through `Explorer` (gregoreo/query/application/explorer.py).
 
 Most tests drive a real store in `tmp_path` and read its `audit.log` back
 through `open_explorer`, read-only, as `gregoreo explain` and `query` do: the
@@ -24,29 +24,6 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_explorer
-from gregoreo.application import facts
-from gregoreo.application.evidence import (
-    PENDING,
-    Definitions,
-    check,
-    evidence,
-    shard,
-    timeline,
-)
-from gregoreo.application.explorer import Explorer
-from gregoreo.application.facts import (
-    CAUSES,
-    cause_of,
-    cause_of_closing,
-    error_text,
-    fact,
-    labels_object,
-    number,
-)
-from gregoreo.application.live_shard import delta_text
-from gregoreo.domain.episodes import ClosedBy, Position, group_key
-from gregoreo.domain.shard_view import ShardView
 from gregoreo.facts.domain import (
     Delivered,
     DeliveryFailing,
@@ -79,6 +56,29 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application.config import Config
+from gregoreo.query import open_explorer
+from gregoreo.query.application import facts
+from gregoreo.query.application.evidence import (
+    PENDING,
+    Definitions,
+    check,
+    evidence,
+    shard,
+    timeline,
+)
+from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.facts import (
+    CAUSES,
+    cause_of,
+    cause_of_closing,
+    error_text,
+    fact,
+    labels_object,
+    number,
+)
+from gregoreo.query.application.live_shard import delta_text
+from gregoreo.query.domain.episodes import ClosedBy, Position, group_key
+from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
     WEB,

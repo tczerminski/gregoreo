@@ -646,7 +646,7 @@ in `audit.log`, and a claim computed from facts (`quarantined_since`,
 `/status`'s rows without `impact` and `remedy`, which are `ingest`'s live
 queue state. Pending (a series over its threshold, waiting for its
 debounce) is not shown until a fact records it. What surprises:
-[docs/gotchas.md](gotchas.md#a-dead-check-keeps-its-history).
+[gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md#a-dead-check-keeps-its-history).
 
 ### As a library
 
@@ -694,19 +694,24 @@ query API in `query`, the MCP server that explains alerts to agents, the
 
 ## Layout
 
+One package per process (ADR [0065](adr/0065-one-directory-per-process.md)),
+each with its own README:
+
 ```
 gregoreo/
-├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection,
-│   │                  # ShardView and Episode (the shard folded from its audit)
-│   └── checks/        # Check, SeriesCheck, ThresholdCheck, Samples/Duration, AlertTransition
-├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), compaction (.col), HTTP ingestion, decoders,
-│                      # AuditFollower, LogFollower (read-only followers), query's HTTP and static files
-├── application/       # TimeSeriesStore (the write path), Notifier, Refusing,
-│                      # Explorer, evidence, SeriesCache, LiveShard, the page (fragments, pages, strips, svg)
-├── explain_cli.py     # explain's text
+├── facts/             # the shared language: events, the checks, the log's formats and its one reading
+├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the writer, remote write
+├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
+├── compact/           # the planned compaction process (compaction runs inside ingest today)
+├── verify/            # the read-only full check of a log, a tool, not a process
+├── __init__.py        # a docstring; imports nothing from gregoreo
 └── __main__.py        # python -m gregoreo ingest | verify | explain | query
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```
+
+[facts](../gregoreo/facts/README.md), [ingest](../gregoreo/ingest/README.md),
+[query](../gregoreo/query/README.md), [compact](../gregoreo/compact/README.md),
+[verify](../gregoreo/verify/README.md).
 
 How to test, benchmark and develop it: [docs/development.md](development.md).

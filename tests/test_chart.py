@@ -1,4 +1,4 @@
-"""An alert's chart, the pure part (gregoreo/application/chart.py): the window and
+"""An alert's chart, the pure part (gregoreo/query/application/chart.py): the window and
 the series from the evidence alone, labels to a series ID at an LSN, and the
 read rule against a scripted log.
 
@@ -17,7 +17,11 @@ import math
 
 import pytest
 
-from gregoreo.application.chart import (
+from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks.debounce import Duration, Samples
+from gregoreo.facts.domain.layout import Layout, went
+from gregoreo.query.application.chart import (
     DEFAULT_SPAN_MS,
     RETRIES,
     LogMoved,
@@ -29,10 +33,6 @@ from gregoreo.application.chart import (
     series_selected,
     series_window,
 )
-from gregoreo.facts.domain import Labels
-from gregoreo.facts.domain.checks import ThresholdCheck
-from gregoreo.facts.domain.checks.debounce import Duration, Samples
-from gregoreo.facts.domain.layout import Layout, went
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}

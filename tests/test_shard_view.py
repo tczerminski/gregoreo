@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
 from gregoreo.facts.domain import (
     Delivered,
     Delivery,
@@ -37,6 +36,7 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.base import Cause, CheckState
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.query.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
 from tests.audit_entries import (
     BOOM,
     DB,
@@ -676,7 +676,7 @@ def test_answers_are_values_not_views_of_the_fold():
 
 
 def test_the_fold_imports_only_pure_modules():
-    domain = Path(__file__).resolve().parent.parent / "gregoreo" / "domain"
+    domain = Path(__file__).resolve().parent.parent / "gregoreo" / "query" / "domain"
     allowed = {"bisect", "collections.abc", "dataclasses", "hashlib", "typing"}
     trees = [ast.parse((domain / name).read_text()) for name in ("shard_view.py", "episodes.py")]
     for node in (node for tree in trees for node in ast.walk(tree)):
@@ -688,7 +688,7 @@ def test_the_fold_imports_only_pure_modules():
             continue
         for name in names:
             assert name in allowed or name.startswith(
-                ("gregoreo.domain.", "gregoreo.facts.domain.")
+                ("gregoreo.query.domain.", "gregoreo.facts.domain.")
             ), name
 
 

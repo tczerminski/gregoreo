@@ -25,8 +25,8 @@ a monospace advance per character; no browser.
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
-from gregoreo.application.svg import chart_svg
+from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
+from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import (
     Node,
     charts,

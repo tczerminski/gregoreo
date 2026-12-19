@@ -25,10 +25,6 @@ import zstandard
 from hypothesis import assume, event, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_live_shard
-from gregoreo.application.live_shard import event_id, parse_event_id
-from gregoreo.domain.episodes import group_key
-from gregoreo.explain_cli import parse_group
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -166,13 +162,17 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
-from gregoreo.infrastructure.query_http import Stream, respond
 from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser, normalize_labels
 from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request as decode_request
 from gregoreo.ingest.adapters.remote_write.remote_write import ProtobufError, TimeSeries
 from gregoreo.ingest.adapters.remote_write.remote_write import decode as decode_write_request
 from gregoreo.ingest.adapters.remote_write.snappy import SnappyError, decompress
 from gregoreo.ingest.adapters.remote_write.status import series_text
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.cli.explain_cli import parse_group
+from gregoreo.query.adapters.http.query_http import Stream, respond
+from gregoreo.query.application.live_shard import event_id, parse_event_id
+from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.hypothesis_profiles import examples
 from tests.rw_reference import encode_write_request

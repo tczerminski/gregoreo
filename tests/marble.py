@@ -212,7 +212,7 @@ def _non_decreasing(times: tuple[str, ...], where: str) -> None:
 
     Data time only moves forward in a diagram, as in the log: the store
     refuses a sample older than its series' newest (strict order per
-    series, docs/gotchas.md), so a diagram with a decreasing time would
+    series, gregoreo/ingest/docs/gotchas.md), so a diagram with a decreasing time would
     show a sequence that can never happen. Equal times are allowed: two
     series scraped at once share a time. Options were checking per series
     (closer to the store's rule, but a diagram that jumps back for another

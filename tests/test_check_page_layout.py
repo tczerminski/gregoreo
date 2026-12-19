@@ -20,7 +20,7 @@ import threading
 
 import pytest
 
-from gregoreo import open_live_shard
+from gregoreo.query import open_live_shard
 from tests.test_check_page_pages import build, many
 from tests.test_page_boxes import (  # noqa: F401
     CHECK_SECTIONS,

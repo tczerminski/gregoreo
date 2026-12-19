@@ -1,0 +1,554 @@
+"""The shard as `gregoreo query` serves it: one `Explorer` and one `SeriesCache`,
+polled by one thread, read by many; and the changes since a position, for
+the live stream (docs/adr/0031).
+
+The threads. One poller (`run`) calls `tick` every 200 ms; request
+handlers call the answers (`shard`, `check`, `alert`, `timeline`,
+`series`) and the stream's followers call `follow`. They share one lock,
+which guards the view and the deltas kept:
+
+- `tick` reads one bounded poll of the audit (`writes_per_poll` whole
+  writes) and polls the series cache without it (the cache has its own
+  locks, and its reads never wait on its poll's disk reads:
+  series_cache.py), then holds it while it folds what it read. Why that
+  order: `tick`.
+- An answer holds it while it builds its dicts from the view, and nothing
+  else: a chart takes its episode's evidence under it, and reads its points
+  through the cache without it, so a cold read (up to seconds) holds up no
+  one.
+
+Options were a lock per answer kind (the view is one structure, and one
+fact moves several answers), immutable views swapped per poll (a copy of
+every episode per poll, or persistent structures the standard library has
+none of), or this one lock, held for one fold of a bounded chunk or one
+answer. Why the poll is bounded: the first is the whole audit, which is
+never deleted; unbounded, the readers would wait for all of it. Bounded,
+the first catch-up is a run of short folds, each answer whole as of its
+`lsn`, and `reader.caught_up` false until the poll reaches the file's end.
+
+Why the series cache is folded before the port opens and the audit is not
+(gregoreo.query.open_series_cache folds it once before giving it): a chart asked
+of a cache that never folded would answer "the log is not created yet",
+which is false, where a shard answer of a partly folded audit is true as of
+its `lsn` and says it is behind. The cache's fold is bounded by the hot
+tail (two segments: seconds, once per start); the audit's is not. Options
+were a "warming" answer for charts (a third answer shape for every client,
+and the poller blocked by the fold anyway, since it runs inside `poll`),
+or folding both before serving (a `query` that answers nothing for as long
+as the audit is long), or this.
+
+A known delay: a refold of the series cache (its `Reset`, after the reader
+slept past a retention) runs inside its `poll`, on the poller, for seconds;
+the audit is not folded meanwhile, so the stream's events wait that long.
+Kept there: one poller, and a refold is rare.
+
+The number of stream clients is not bounded: one thread each, as for any
+request. The default listen address is 127.0.0.1, the same host's.
+
+The stream. Each tick that folded live changes keeps a delta: the entries
+it folded, each with its place in audit.log (`ShardView.position`: the
+write's offset and the entry's index in it). An event is named by the
+position of the last entry it carries (`event_id`), so a client's
+`Last-Event-ID` says exactly what it has, and a reconnect gets exactly the
+entries after it (`changes_after`), or a `reset` when they are older than
+the deltas kept or the id is not one of this audit's. What is kept is
+bounded twice: the newest `kept_deltas` (1000) holding at most `kept_rows`
+(5000) entries, so a resume renders at most that many under the lock, at
+any audit length. A catch-up's chunks (the first fold, or a burst past one
+poll's bound) are not kept: they are history, which a `reset` serves.
+
+A position, not the LSN: one write holds entries of several LSNs, and an
+id that named an LSN could not say how far into a write the client got.
+Options for resuming were a second follower started at the client's
+offset (the scanner's ordering state needs the audit from its header, so a
+follower can't start mid-file) or the deltas the view's poller keeps (this).
+
+What an event carries is rendered by `render_delta` (the folded entries)
+and `render_reset` (the shard whole), both called under the lock with the
+view, and `render_reader` (the reader state): `delta_text`, `reset_text` and
+`reader_text` here, JSON lines; `query` gives the page's HTML fragments in
+their place (query/application/fragments.py). The stream itself only frames
+(query/adapters/http/query_http.py).
+
+The reader state. Besides the audit's entries, a client shows how this
+process follows the shard (`shard`'s `reader`: caught up, and why following
+stopped). It changes without an entry: a follower meets damage, the poller
+fails. Each tick compares it with the last, and a change wakes the
+followers, which send a `reader` event, named by the position they are at
+(it moves nothing). Every stream sends one first, once it caught up, so a
+change between a page's render and its stream's connect is not lost, nor
+one a browser's own reconnect (which keeps only the last event's id)
+missed. Options were a token of the state the page shows, sent only when it
+differs (a reconnect made by the browser carries no token, so a stale
+"catching up" could stay) or always one (this: a few dozen bytes a connect).
+"""
+
+import json
+import logging
+import re
+import threading
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.query.application.chart import SeriesLog, episode_chart, lead_window
+from gregoreo.query.application.evidence import check, evidence, shard, timeline
+from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.facts import NOT_FACT_ROWS, Json, fact
+from gregoreo.query.domain.episodes import Position as Place
+from gregoreo.query.domain.shard_view import ShardView
+
+logger = logging.getLogger(__name__)
+
+WRITES_PER_POLL = 1000
+"""Whole audit writes folded per tick at most. A write is a store batch's
+entries, a handful; 1000 of them fold in a few ms, which is how long a reader
+may wait for the lock during a catch-up."""
+
+KEPT_DELTAS = 1000
+"""Deltas kept for reconnects: at one per 200 ms tick with news, over three
+minutes of a busy shard; an id older than the oldest gets a `reset`."""
+
+KEPT_ROWS = 5000
+"""Entries kept in those deltas at most, and so the most a resume renders
+under the lock. Bounds the work of a reconnect and its event's size: 5000
+fact rows rendered are about 0.5 MB of JSON lines in about 14 ms (measured,
+one-fact entries), where a `reset` (the shard answer, whose size is the open
+alerts and problems, not the history) costs less past that. Kept, the rows
+are references to entries the view holds anyway: about 100 bytes each
+(measured), 0.5 MB at the bound.
+Options were the count of deltas alone (a tick folds up to 1000 writes, so
+1000 deltas could hold a million rows, and a resume render all of them under
+the lock) or a byte budget (the bytes are the rendered text's, known only
+once rendered)."""
+
+POLL_INTERVAL_S = 0.2
+COALESCE_S = 0.25
+KEEPALIVE_S = 15.0
+
+type Position = tuple[int, int]
+"""(offset of the write in audit.log, index of the entry in it)."""
+
+START: Position = (-1, -1)
+"""Before the first entry: the position of an empty view."""
+
+UNKNOWN: Position = (-2, -2)
+"""A client's position that can't be read: before every other, so it is
+older than any delta kept and gets a `reset`."""
+
+type Row = tuple[Position, AuditEntry]
+
+_EVENT_ID = re.compile(r"(0|[1-9][0-9]{0,18})-(0|[1-9][0-9]{0,18})")
+
+
+def event_id(position: Position) -> str:
+    """`offset-index`, the SSE id of the event ending at `position`; "" for
+    START, which SSE reads as "no id"."""
+    return "" if position == START else f"{position[0]}-{position[1]}"
+
+
+def parse_event_id(text: str) -> Position | None:
+    """The position an `event_id` wrote, None for any other text. Canonical
+    decimals only (no sign, no leading zero, at most 19 digits: an offset a
+    file can have), so a position has one spelling."""
+    match = _EVENT_ID.fullmatch(text)
+    return None if match is None else (int(match[1]), int(match[2]))
+
+
+@dataclass(frozen=True)
+class Event:
+    """What the stream sends: `delta` (entries folded after the client's
+    position) or `reset` (the shard whole), up to `position`; or `reader` (the
+    reader state, at the client's position)."""
+
+    kind: Literal["delta", "reset", "reader"]
+    position: Position
+    data: str
+
+    @property
+    def id(self) -> str:
+        return event_id(self.position)
+
+
+class PolledLog(SeriesLog, Protocol):
+    """The series cache as the poller sees it: a log to read, polled."""
+
+    @property
+    def problem(self) -> str | None: ...
+
+    @property
+    def doubt(self) -> str | None: ...
+
+    def poll(self) -> None: ...
+
+    @property
+    def newest(self) -> int | None: ...
+
+
+type RenderDelta = Callable[[ShardView, Sequence[Row]], str]
+type RenderReset = Callable[[ShardView], str]
+type RenderReader = Callable[[Json], str]
+
+
+def _line(answer: Json) -> str:
+    # One line each: json.dumps escapes every newline inside a string.
+    return json.dumps(answer, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def delta_text(view: ShardView, rows: Sequence[Row]) -> str:
+    """The folded entries as fact rows (facts.py), one JSON object per line.
+    Entries that are no fact row (NOT_FACT_ROWS) are skipped, so a write of
+    those alone is an empty delta."""
+    return "\n".join(
+        _line(fact(entry, Place(*position)))
+        for position, entry in rows
+        if type(entry) not in NOT_FACT_ROWS
+    )
+
+
+def reset_text(view: ShardView) -> str:
+    """The shard answer (evidence.py, `shard`), on one line."""
+    return _line(shard(view))
+
+
+def reader_text(reader: Json) -> str:
+    """The reader state, on one line."""
+    return _line(reader)
+
+
+class LiveShard:
+    """The explorer and series cache of one `query` process: see the module docstring."""
+
+    def __init__(
+        self,
+        explorer: Explorer,
+        series: PolledLog,
+        *,
+        writes_per_poll: int = WRITES_PER_POLL,
+        kept_deltas: int = KEPT_DELTAS,
+        kept_rows: int = KEPT_ROWS,
+        render_delta: RenderDelta = delta_text,
+        render_reset: RenderReset = reset_text,
+        render_reader: RenderReader = reader_text,
+    ) -> None:
+        self._explorer = explorer
+        self._series = series
+        self._writes_per_poll = writes_per_poll
+        self._render_delta = render_delta
+        self._render_reset = render_reset
+        self._render_reader = render_reader
+        self._lock = threading.Lock()
+        # Notified by every tick that folded something, and by stop.
+        self._changed = threading.Condition(self._lock)
+        # Each delta is the rows one tick folded, oldest first; `_base` is the
+        # position the oldest kept one follows (START while none was dropped).
+        self._deltas: deque[tuple[Row, ...]] = deque()
+        self._kept_deltas = kept_deltas
+        self._kept_rows = kept_rows
+        self._rows = 0  # in the kept deltas
+        self._base = START
+        self._halt = threading.Event()
+        self._followers = 0
+        self._poller_failure: str | None = None
+        # The reader state the followers last heard of, and how many times it
+        # changed: a follower that saw another count sends it.
+        self._reader_seen = self._reader()
+        self._reader_changes = 0
+
+    @property
+    def position(self) -> Position:
+        with self._lock:
+            return self._explorer.view.position
+
+    @property
+    def kept(self) -> int:
+        """How many deltas are kept for reconnects."""
+        with self._lock:
+            return len(self._deltas)
+
+    @property
+    def followers(self) -> int:
+        """How many `follow` calls are running: one per connected stream."""
+        with self._lock:
+            return self._followers
+
+    # The poller.
+
+    def tick(self) -> bool:
+        """One poll of both: at most `writes_per_poll` audit writes read, the
+        series cache's new records, then those writes folded. True when audit
+        writes may still wait.
+
+        The order: the audit read, then the cache polled, then the audit
+        applied. `ingest` writes a batch to the WAL before its audit entries,
+        so every audit entry folded was read before the cache poll began, and
+        its WAL record precedes it: the cache holds every series the view
+        names, and a chart read at any moment finds the series of every alert
+        the view shows; when the poll stopped short on a failure it doesn't
+        believe yet, such a chart says the series log could not be read on
+        the last poll (SeriesCache.read), never "no series". The other orders each leave
+        a gap where a chart says "no series" for an alert firing on one:
+        folding the audit before the
+        poll (a chart read between the two), or polling first and reading
+        the audit after (a batch landing between the poll and the read is
+        folded with its series not polled yet, until the next tick). Options
+        for the order were these three, or noting the audit's readable end
+        before the poll and folding only up to it (the same rule, with a
+        second pass over the same bytes); reading first costs nothing, the
+        follower having one consumer, this thread, and the lock is held only
+        to apply.
+        """
+        read = self._explorer.read(self._writes_per_poll)
+        self._series.poll()
+        with self._lock:
+            live = self._explorer.caught_up
+            try:
+                rows = self._explorer.apply(read)
+            except Exception:
+                # The view moved by the entries applied before the failure,
+                # with no delta of them: every client older than now is reset,
+                # never left with a gap it can't see, and woken to get it.
+                self._forget()
+                self._changed.notify_all()
+                raise
+            self._note_reader()
+            if rows:
+                if live:
+                    self._keep(tuple(rows))
+                else:
+                    # A catch-up's chunk is history, not a change: no client
+                    # can have seen part of it but one that connected during
+                    # the catch-up, which a reset serves as well.
+                    self._forget()
+                self._changed.notify_all()
+            return not self._explorer.caught_up
+
+    def _keep(self, delta: tuple[Row, ...]) -> None:
+        """Keep a live delta, dropping the oldest past `kept_deltas` or `kept_rows`."""
+        if len(delta) > self._kept_rows:
+            self._forget()
+            return
+        self._deltas.append(delta)
+        self._rows += len(delta)
+        while len(self._deltas) > self._kept_deltas or self._rows > self._kept_rows:
+            dropped = self._deltas.popleft()
+            self._rows -= len(dropped)
+            self._base = dropped[-1][0]
+
+    def _forget(self) -> None:
+        """Keep no delta: a client older than the view's position gets a reset."""
+        self._deltas.clear()
+        self._rows = 0
+        self._base = self._explorer.view.position
+
+    def run(self, interval: float = POLL_INTERVAL_S) -> None:
+        """Tick until `stop`: at once again while the audit is behind, else every
+        `interval` seconds.
+
+        A tick that raises is a bug (the followers never raise for what the
+        files do): logged, said in `shard`'s `reader`, and the poller stops,
+        so the answers stay those of the last good fold and say so. Options
+        were retrying (the same bug every 200 ms, in the log as often) or
+        ending the process (a dashboard gone for a bug in one of its parts).
+        """
+        while not self._halt.is_set():
+            try:
+                behind = self.tick()
+            except Exception as error:
+                logger.exception("query's poller stopped")
+                with self._lock:
+                    self._poller_failure = f"{type(error).__name__}: {error}"
+                    self._note_reader()
+                return
+            if not behind:
+                self._halt.wait(interval)
+
+    def stop(self) -> None:
+        """End `run` and every `follow`, at once."""
+        with self._lock:
+            self._halt.set()
+            self._changed.notify_all()
+
+    # The answers: the evidence contract's, built under the lock.
+
+    def _reader(self) -> Json:
+        """How this process follows the shard (under the lock)."""
+        return {
+            "caught_up": self._explorer.caught_up,
+            "audit_problem": self._explorer.problem,
+            "series_problem": self._series.problem,
+            "poller_failure": self._poller_failure,
+            "audit_doubt": self._explorer.doubt,
+            "series_doubt": self._series.doubt,
+        }
+
+    def _note_reader(self) -> None:
+        """Wake the followers if the reader state changed (under the lock)."""
+        now = self._reader()
+        if now != self._reader_seen:
+            self._reader_seen = now
+            self._reader_changes += 1
+            self._changed.notify_all()
+
+    def shard(self) -> Json:
+        """The shard answer, and `reader`: how this process follows the shard
+        (caught up, and why following stopped, if it did)."""
+        with self._lock:
+            answer = shard(self._explorer.view)
+            answer["reader"] = self._reader()
+            return answer
+
+    def snapshot[T](self, build: Callable[[ShardView], T]) -> tuple[T, Json, Position]:
+        """`build(view)`, the reader state and the view's position, all as of one
+        moment: what a page is rendered from, and the position its stream
+        starts at, so nothing between the render and the stream is lost."""
+        with self._lock:
+            view = self._explorer.view
+            return build(view), self._reader(), view.position
+
+    def definition(self, identity: str) -> Mapping[str, object] | None:
+        """An identity's definition from the config, None when not recorded."""
+        return self._explorer.definition(identity)
+
+    def check(self, name: str) -> Json | None:
+        with self._lock:
+            return check(self._explorer.view, name, self._explorer.definition)
+
+    def owed_episodes(self, name: str) -> set[tuple[str, int]]:
+        """The check's episodes with a notification owed: (group key, opening LSN)."""
+        with self._lock:
+            return self._explorer.view.owed_episodes(name)
+
+    def alert(self, name: str, group_key: str, opening_lsn: int) -> Json | None:
+        with self._lock:
+            return evidence(
+                self._explorer.view, name, group_key, opening_lsn, self._explorer.definition
+            )
+
+    def timeline(self, before: int | None, limit: int) -> Json:
+        with self._lock:
+            return timeline(self._explorer.view, before, limit)
+
+    def series(self, name: str, group_key: str, opening_lsn: int) -> Json | None:
+        """The episode's chart (chart.py, `episode_chart`) through the series cache,
+        with the `lsn` of the evidence it was placed by; None for no such
+        episode. Asked for, never computed per delta."""
+        found = self.alert_chart(name, group_key, opening_lsn)
+        return None if found is None else found[1]
+
+    def alert_chart(self, name: str, group_key: str, opening_lsn: int) -> tuple[Json, Json] | None:
+        """The episode's evidence and its chart (as `series`), the chart placed by
+        that very evidence: what the alert page draws. None for no such episode."""
+        with self._lock:
+            found = evidence(
+                self._explorer.view, name, group_key, opening_lsn, self._explorer.definition
+            )
+        if found is None:
+            return None
+        # The chart ends at the newest data time the log holds, never at the
+        # wall clock (chart.py, `chart_window`).
+        chart = episode_chart(self._series, found, self._series.newest)
+        return found, {"lsn": found["lsn"], **chart}
+
+    def lead_in(self, evidence: Json, chart: Json) -> list:
+        """The episode's series' samples just before its chart's window
+        (chart.py, `lead_window`): what the alert page's marble diagram reads
+        when its wait began before the chart does."""
+        window = lead_window(evidence, chart)
+        return episode_chart(self._series, evidence, None, window)["points"]
+
+    def newest(self) -> int | None:
+        """The newest sample time the series log holds (None before any): the
+        shard's data-time "now", where an open episode's chart ends."""
+        return self._series.newest
+
+    # The stream.
+
+    def changes_after(self, position: Position) -> Event | None:
+        """What a client at `position` lacks: None when it has everything, a
+        `delta` of the entries after it, or a `reset` when they are not all
+        kept (or `position` is not one of this audit's)."""
+        with self._lock:
+            view = self._explorer.view
+            now = view.position
+            if position == now:
+                return None
+            if position < self._base or position > now:
+                return Event("reset", now, self._render_reset(view))
+            missed: list[tuple[Row, ...]] = []
+            # Newest first, back to the delta the client is inside of: a
+            # reconnect costs what it missed, not every delta kept.
+            for delta in reversed(self._deltas):
+                missed.append(delta)
+                if delta[0][0] <= position:
+                    break
+            rows = [row for delta in reversed(missed) for row in delta if row[0] > position]
+            return Event("delta", now, self._render_delta(view, rows))
+
+    def follow(
+        self,
+        after: Position | None,
+        send: Callable[[Event | None], object],
+        *,
+        coalesce: float = COALESCE_S,
+        keepalive: float = KEEPALIVE_S,
+    ) -> None:
+        """Send a client at `after` (now, with None) what it lacks, then each change,
+        until `stop`. `send(None)` is a keepalive, every `keepalive` seconds
+        of quiet: a client that went away is found by the write, whose error
+        `send` raises, and which ends this.
+
+        Coalescing: a change seen is sent `coalesce` seconds later, with
+        whatever else came meanwhile, so a burst is one event, and two at
+        most when it straddles a window. Options were sending at once and
+        then at most one event per window (a burst over two polls becomes
+        three events: the first at once, the rest at each window's end),
+        or a delay after the first change (this): 250 ms more latency for a
+        lone change, against fewer events in a burst. The catch-up on
+        connect is sent at once: the client already waited.
+
+        A client that reads slowly is not spaced out: once a send returns,
+        what came during it is sent at once, as one event, since everything
+        after the client's position goes in each. Its own slowness is its
+        coalescing; a wait on top would only make it later. Options were
+        enforcing the window after every send (a lagging client lags more)
+        or this.
+
+        The reader state is sent once the client caught up, on every connect,
+        and each change of it after (module docstring).
+        """
+        with self._lock:
+            self._followers += 1
+            position = self._explorer.view.position if after is None else after
+            told = -1  # nothing told yet: the current state goes first
+        try:
+            while not self._halt.is_set():
+                event = self.changes_after(position)
+                if event is not None:
+                    send(event)
+                    position = event.position
+                    continue
+                with self._lock:
+                    changes, state = self._reader_changes, self._reader()
+                if changes != told:
+                    send(Event("reader", position, self._render_reader(state)))
+                    told = changes
+                    continue
+                with self._changed:
+                    moved = self._changed.wait_for(
+                        lambda at=position, seen=told: (
+                            self._halt.is_set()
+                            or self._explorer.view.position != at
+                            or self._reader_changes != seen
+                        ),
+                        keepalive,
+                    )
+                if not moved:
+                    send(None)
+                else:
+                    self._halt.wait(coalesce)
+        finally:
+            with self._lock:
+                self._followers -= 1

@@ -9,8 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.application.evidence import check, evidence
-from gregoreo.application.strips import (
+from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.status_json import iso_time
+from gregoreo.query.application.evidence import check, evidence
+from gregoreo.query.application.strips import (
     episode_strip,
     history_spans,
     placed,
@@ -18,9 +20,7 @@ from gregoreo.application.strips import (
     version_spans,
     when,
 )
-from gregoreo.application.svg import GLYPH_WIDTH
-from gregoreo.facts.domain.checks import ThresholdCheck
-from gregoreo.facts.domain.status_json import iso_time
+from gregoreo.query.application.svg import GLYPH_WIDTH
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.page_tools import segments
 from tests.stores import open_disk_store
@@ -434,7 +434,7 @@ def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span():
 
 
 def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail():
-    from gregoreo.application.strips import Span, _overlay
+    from gregoreo.query.application.strips import Span, _overlay
 
     spans = [Span(0, 250, "firing", "f"), Span(250, 1_000, "ok", "o")]
     laid = _overlay(spans, Span(200, 300, "quarantined", "z"))
@@ -478,7 +478,7 @@ def test_two_groups_taking_turns_are_a_lane_each_not_one_series_flapping():
 def test_the_dead_whole_history_strip_is_gone():
     """The check page draws its history as row strips (row_strips.py); the
     old one-figure strip of a lane per group had no caller left."""
-    from gregoreo.application import strips
+    from gregoreo.query.application import strips
 
     assert not hasattr(strips, "history_strip")
     assert not hasattr(strips, "GROUP_LANES")

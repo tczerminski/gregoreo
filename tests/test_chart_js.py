@@ -42,7 +42,7 @@ pytestmark = [
 ]
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "gregoreo" / "infrastructure" / "static" / "chart.js"
+SCRIPT = ROOT / "gregoreo" / "query" / "adapters" / "http" / "static" / "chart.js"
 HARNESS = ROOT / "tests" / "js" / "chart_harness.js"
 LABEL = "[data-readout-label]"
 """The readout's label, beside its dot: the point's series, value and time."""

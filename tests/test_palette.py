@@ -1,7 +1,7 @@
 """The palette is one coherent set, not a list of hex values: one source, one
 name per meaning, derived in OKLCH, and every pair used legible.
 
-- **One source.** The Python palette (application/svg_parts.py) holds every
+- **One source.** The Python palette (query/application/svg_parts.py) holds every
   token; shard.css's `:root` carries the same names (`LINK` is `--link`)
   with the same values. The stylesheet stays a static file (the CSP allows
   this server's files only), so equality is held by this test, not by
@@ -24,8 +24,9 @@ passes whatever its hex values.
 import math
 import re
 
-from gregoreo.application import svg_parts
-from gregoreo.application.svg_parts import (
+from gregoreo.query.adapters.http.static_files import DIRECTORY
+from gregoreo.query.application import svg_parts
+from gregoreo.query.application.svg_parts import (
     BACKGROUND,
     GRID,
     INFO,
@@ -37,7 +38,6 @@ from gregoreo.application.svg_parts import (
     TEXT,
     contrast,
 )
-from gregoreo.infrastructure.static_files import DIRECTORY
 from tests.board_tools import css_blocks
 
 CSS = DIRECTORY / "shard.css"

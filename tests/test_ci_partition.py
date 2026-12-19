@@ -82,7 +82,7 @@ REPLAY_PATHS = [
 OTHER_PATHS = [
     "docs/glossary.md",
     "README.md",
-    "gregoreo/application/explorer.py",
+    "gregoreo/query/application/explorer.py",
     "tests/test_page.py",
 ]
 

@@ -46,11 +46,11 @@ is tests/test_shard_js.py's, under node.
 
 import re
 
-from gregoreo.application.fragments import delta_fragments
-from gregoreo.domain.episodes import group_key
 from gregoreo.facts.domain import DeliveryFailing
 from gregoreo.facts.domain.audit import DeliveryFailingEntry
 from gregoreo.facts.domain.checks.base import CheckState
+from gregoreo.query.application.fragments import delta_fragments
+from gregoreo.query.domain.episodes import group_key
 from tests.audit_entries import (
     DB,
     DOWN,
@@ -75,7 +75,7 @@ and swaps the answer."""
 
 
 def _href(alert: dict) -> str:
-    from gregoreo.application.page_parts import alert_href
+    from gregoreo.query.application.page_parts import alert_href
 
     e = alert["evidence"]
     return alert_href(e["check"], e["group_key"], e["opened"]["lsn"])

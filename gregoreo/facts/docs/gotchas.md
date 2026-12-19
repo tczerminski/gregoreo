@@ -595,8 +595,8 @@ root [gotchas](../../../docs/gotchas.md).
   file made unreadable for good reads "retrying" for ever, never stopped.
 - **Where:** `judge` and `TRANSITIONS` in
   `gregoreo/facts/infrastructure/second_look.py`; `SeriesCache.read` in
-  `gregoreo/application/series_cache.py`, `LogInDoubt` and `series_window`
-  in `gregoreo/application/chart.py`.
+  `gregoreo/query/application/series_cache.py`, `LogInDoubt` and `series_window`
+  in `gregoreo/query/application/chart.py`.
 
 ## Testing
 

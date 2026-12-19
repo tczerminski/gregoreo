@@ -171,7 +171,7 @@ sense only.
 | debounce | `Debounce`, `Samples`, `Duration` | How long the condition must hold: a count or a duration. |
 | decision | `SeriesPhaseChanged`, `AlertChanged` | What a check decides at an event; a fact in the log. |
 | alert | `AlertState` | What a check tells the world: one per check, or one per `independent_by` group. |
-| evidence | `application/evidence.py` | What explains a decision, in the explain format. |
+| evidence | `query/application/evidence.py` | What explains a decision, in the explain format. |
 | quarantine | `CheckQuarantined` | A check taken out of evaluation by a fact. |
 | replay | `TenantLog.replay` | Reading the log again and deciding again. |
 | config compiler | planned | The library and process that turn config and templates into definitions (Section 13). |

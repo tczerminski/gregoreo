@@ -1,4 +1,4 @@
-"""The series cache's follower beside `ingest` (gregoreo/infrastructure/
+"""The series cache's follower beside `ingest` (gregoreo/query/infrastructure/
 series_follower.py): its rules for what the log does under it (damage and
 its second look, a shrink, another log, a roll under way, the segment it
 followed gone, the catalog's generations), and its cold reads, refused or
@@ -11,10 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_series_cache
-from gregoreo.application.chart import LogMoved, LogRefused
-from gregoreo.application.series_cache import SeriesCache
-from gregoreo.application.series_feed import Block
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
@@ -25,6 +21,10 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import encode_record
+from gregoreo.query import open_series_cache
+from gregoreo.query.application.chart import LogMoved, LogRefused
+from gregoreo.query.application.series_cache import SeriesCache
+from gregoreo.query.application.series_feed import Block
 from tests.stores import compact_inline
 from tests.test_chart_reads import CPU, A, B, _fill, _ingest
 from tests.test_retention import Clock
@@ -338,7 +338,7 @@ def test_a_fold_reads_no_compacted_segment_as_hot(data):
 
 
 def test_the_names_read_are_only_the_logs():
-    from gregoreo.infrastructure.series_follower import _starts
+    from gregoreo.query.infrastructure.series_follower import _starts
 
     names = ["audit.log", "wal/5.seg", segment_name(7), compacted_name(3), catalog_name(9)]
     assert _starts(names) == ({7}, {3}, [9])

@@ -26,9 +26,9 @@ import pytest
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application.fragments import checks_section, delta_fragments, page_model
-from gregoreo.application.page_parts import clock_text
-from gregoreo.application.svg import GLYPH_WIDTH
+from gregoreo.query.application.fragments import checks_section, delta_fragments, page_model
+from gregoreo.query.application.page_parts import clock_text
+from gregoreo.query.application.svg import GLYPH_WIDTH
 from tests.audit_entries import DB, config, firing, resolved
 from tests.board_tools import (
     Node,
@@ -237,8 +237,8 @@ def test_a_row_strip_column_shows_the_worst_state_it_holds():
     """A column shows the worst state among the spans it touches (quarantined,
     then firing, then ok), dead where none does: a flap shorter than a column
     still reads in it, a status board's whole point."""
-    from gregoreo.application.row_strips import columns
-    from gregoreo.application.strips import Span
+    from gregoreo.query.application.row_strips import columns
+    from gregoreo.query.application.strips import Span
 
     ok, firing_, quarantined = (
         Span(0, 10, "ok", ""),

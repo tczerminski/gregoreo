@@ -39,10 +39,10 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_live_shard
-from gregoreo.application import pages
-from gregoreo.application.fragments import PAGE_ROWS
-from gregoreo.infrastructure.query_http import respond
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.http.query_http import respond
+from gregoreo.query.application import pages
+from gregoreo.query.application.fragments import PAGE_ROWS
 from tests.board_tools import tree
 from tests.explain_store import WALL, Receipts, hot
 from tests.stores import open_disk_store

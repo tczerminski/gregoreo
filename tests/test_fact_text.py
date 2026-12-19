@@ -3,7 +3,7 @@ included, so a page never shows a fact as just its kind."""
 
 import re
 
-from gregoreo.application.fact_text import glyph, time_text, title, words
+from gregoreo.query.application.fact_text import glyph, time_text, title, words
 
 
 def test_a_drop_closing_names_the_series_and_why():

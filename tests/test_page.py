@@ -11,12 +11,12 @@ import urllib.parse
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_live_shard
-from gregoreo.application.fragments import PAGE_ROWS, page_renderers
-from gregoreo.application.live_shard import START, UNKNOWN, Event, event_id, parse_event_id
-from gregoreo.infrastructure import static_files
-from gregoreo.infrastructure.query_http import ASSETS, Stream, respond
-from gregoreo.infrastructure.static_files import COPIED, DIRECTORY, FILES, VENDORED
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.http import static_files
+from gregoreo.query.adapters.http.query_http import ASSETS, Stream, respond
+from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, FILES, VENDORED
+from gregoreo.query.application.fragments import PAGE_ROWS, page_renderers
+from gregoreo.query.application.live_shard import START, UNKNOWN, Event, event_id, parse_event_id
 from tests.board_tools import charts, series_lines, tree, view_box
 from tests.explain_store import WALL, A, B, Receipts, hot
 from tests.page_tools import (
@@ -63,7 +63,7 @@ def test_the_vendored_files_are_the_pinned_releases():
 def test_the_logo_files_are_copies_of_the_projects_own(tmp_path):
     """Copied from docs/assets, never redrawn: both the copy and its source hash
     to the one sha256 in static_files.COPIED."""
-    root = DIRECTORY.parents[2]
+    root = DIRECTORY.parents[4]
     assert {c.name for c in COPIED} == {"favicon.svg", "favicon.ico", "mark-dark.svg"}
     for copied in COPIED:
         for path in (DIRECTORY / copied.name, root / copied.source):

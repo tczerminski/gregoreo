@@ -5,9 +5,10 @@ Why it matters here: the application layer is the reference a reader and the
 Rust port take the rules from (docs/adr/0022), and `query` reuses it beside
 `ingest`; an application module that opened a file itself would tie the rule
 to the disk, and the fold or the chart could no longer be tested from
-scripted inputs. The composition roots, gregoreo/__init__.py and
-gregoreo/ingest/__init__.py (and the entry points beside them: __main__.py,
-explain_cli.py), are where the layers meet, and are not held to it.
+scripted inputs. The composition roots, gregoreo/ingest/__init__.py and
+gregoreo/query/__init__.py (and the entry points beside them: __main__.py,
+query/adapters/cli/explain_cli.py), are where the layers meet, and are not
+held to it.
 
 Why an AST scan, the same as tests/test_check_purity.py's (whose `imports`
 this reuses): it reads every `import` and `from`, inside functions and
@@ -20,16 +21,18 @@ What is enforced, exactly:
 - An import resolves to its absolute name (relative ones against their
   package); then:
   - from the domain: nothing under gregoreo.application,
-    gregoreo.ingest.application, gregoreo.infrastructure,
-    gregoreo.facts.infrastructure, gregoreo.ingest.infrastructure or
-    gregoreo.ingest.adapters;
+    gregoreo.ingest.application, gregoreo.query.application,
+    gregoreo.infrastructure, gregoreo.facts.infrastructure,
+    gregoreo.ingest.infrastructure, gregoreo.ingest.adapters,
+    gregoreo.query.infrastructure or gregoreo.query.adapters;
   - from the application: nothing under gregoreo.infrastructure,
-    gregoreo.facts.infrastructure, gregoreo.ingest.infrastructure or
-    gregoreo.ingest.adapters;
+    gregoreo.facts.infrastructure, gregoreo.ingest.infrastructure,
+    gregoreo.ingest.adapters, gregoreo.query.infrastructure or
+    gregoreo.query.adapters;
   - from either: not a facade itself (`import gregoreo`,
-    `from gregoreo import x`, `from gregoreo.ingest import x`), which
-    imports the infrastructure, and none of the entry points
-    (gregoreo.__main__, gregoreo.explain_cli).
+    `from gregoreo import x`, `from gregoreo.ingest import x`,
+    `from gregoreo.query import x`), which imports the infrastructure, and
+    none of the entry points (gregoreo.__main__, gregoreo.explain_cli).
 - gregoreo modules outside the layers are followed: what they import is
   held to the importer's rule, so a helper can't carry the infrastructure
   in. Ingest's config is no such helper: it is in ingest/application, a
@@ -49,6 +52,8 @@ LAYERS = (
     "gregoreo/facts/domain",
     "gregoreo/ingest/application",
     "gregoreo/ingest/domain",
+    "gregoreo/query/application",
+    "gregoreo/query/domain",
 )
 
 # What each layer must not reach: a module named so, or under it.
@@ -56,10 +61,13 @@ FORBIDDEN = {
     "gregoreo.domain": (
         "gregoreo.application",
         "gregoreo.ingest.application",
+        "gregoreo.query.application",
         "gregoreo.infrastructure",
         "gregoreo.facts.infrastructure",
         "gregoreo.ingest.infrastructure",
         "gregoreo.ingest.adapters",
+        "gregoreo.query.infrastructure",
+        "gregoreo.query.adapters",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
@@ -68,6 +76,8 @@ FORBIDDEN = {
         "gregoreo.facts.infrastructure",
         "gregoreo.ingest.infrastructure",
         "gregoreo.ingest.adapters",
+        "gregoreo.query.infrastructure",
+        "gregoreo.query.adapters",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
@@ -76,31 +86,62 @@ FORBIDDEN = {
         "gregoreo.facts.infrastructure",
         "gregoreo.ingest.infrastructure",
         "gregoreo.ingest.adapters",
+        "gregoreo.query.infrastructure",
+        "gregoreo.query.adapters",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
     "gregoreo.facts.domain": (
         "gregoreo.application",
         "gregoreo.ingest.application",
+        "gregoreo.query.application",
         "gregoreo.infrastructure",
         "gregoreo.facts.infrastructure",
         "gregoreo.ingest.infrastructure",
         "gregoreo.ingest.adapters",
+        "gregoreo.query.infrastructure",
+        "gregoreo.query.adapters",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
     "gregoreo.ingest.domain": (
         "gregoreo.application",
         "gregoreo.ingest.application",
+        "gregoreo.query.application",
         "gregoreo.infrastructure",
         "gregoreo.facts.infrastructure",
         "gregoreo.ingest.infrastructure",
         "gregoreo.ingest.adapters",
+        "gregoreo.query.infrastructure",
+        "gregoreo.query.adapters",
+        "gregoreo.__main__",
+        "gregoreo.explain_cli",
+    ),
+    "gregoreo.query.application": (
+        "gregoreo.infrastructure",
+        "gregoreo.facts.infrastructure",
+        "gregoreo.ingest.infrastructure",
+        "gregoreo.ingest.adapters",
+        "gregoreo.query.infrastructure",
+        "gregoreo.query.adapters",
+        "gregoreo.__main__",
+        "gregoreo.explain_cli",
+    ),
+    "gregoreo.query.domain": (
+        "gregoreo.application",
+        "gregoreo.ingest.application",
+        "gregoreo.query.application",
+        "gregoreo.infrastructure",
+        "gregoreo.facts.infrastructure",
+        "gregoreo.ingest.infrastructure",
+        "gregoreo.ingest.adapters",
+        "gregoreo.query.infrastructure",
+        "gregoreo.query.adapters",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
 }
-FACADES = ("gregoreo", "gregoreo.ingest")
+FACADES = ("gregoreo", "gregoreo.ingest", "gregoreo.query")
 
 
 def _under(name: str, prefix: str) -> bool:
@@ -172,8 +213,8 @@ def test_every_module_of_both_layers_is_scanned():
     names = {
         _module_name_in(ROOT, p) for directory in LAYERS for p in (ROOT / directory).rglob("*.py")
     }
-    assert "gregoreo.application.live_shard" in names
-    assert "gregoreo.domain.shard_view" in names
+    assert "gregoreo.query.application.live_shard" in names
+    assert "gregoreo.query.domain.shard_view" in names
     assert "gregoreo.facts.domain.checks.threshold" in names
 
 

@@ -1,4 +1,4 @@
-"""The series cache's own rules, over a scripted feed (gregoreo/application/
+"""The series cache's own rules, over a scripted feed (gregoreo/query/application/
 series_cache.py): which segment a read reads and stops at, what a roll, a
 compaction, a retention, a catalog and a reset do to what is held, the LRU
 and its byte count, and reads between polls (from another thread, or a poll
@@ -12,11 +12,6 @@ from dataclasses import replace
 
 import pytest
 
-from gregoreo.application import series_state
-from gregoreo.application.chart import LogMoved, LogRefused, Selector, series_window
-from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
-from gregoreo.application.series_feed import Block, Cataloged, Reset, Rolled
-from gregoreo.application.single_flight import Flights
 from gregoreo.facts.domain import (
     Delivered,
     Labels,
@@ -32,6 +27,11 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.events import DropReason
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.facts.domain.snapshot import ManifestEntry
+from gregoreo.query.application import series_state
+from gregoreo.query.application.chart import LogMoved, LogRefused, Selector, series_window
+from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
+from gregoreo.query.application.series_feed import Block, Cataloged, Reset, Rolled
+from gregoreo.query.application.single_flight import Flights
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}

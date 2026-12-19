@@ -1459,7 +1459,7 @@ class TenantLog:
         (LSN, definition or drop), in LSN order, the dropped series' included.
 
         For a reader that selects series by their labels at an LSN of its own
-        (application/chart.py, `series_selected`): a series dropped and
+        (query/application/chart.py, `series_selected`): a series dropped and
         written again has two definitions of the same labels, and an old
         episode means the first. Not `replay`, which gives only the series
         alive below the first segment it replays (_below). The catalog keeps
@@ -1480,7 +1480,7 @@ class TenantLog:
 
         What a reader asks of the oldest retained segment to know what
         retention deleted: its `last_timestamps` is each series' newest
-        sample time before it (application/chart.py, `lost_up_to`).
+        sample time before it (query/application/chart.py, `lost_up_to`).
 
         Through `read`, never a second `recover`: a recover resets the file's
         end until it is read to the end, and a hot-tail segment is read
@@ -2254,7 +2254,7 @@ class TenantLog:
         value) by series id, each series in log order; empty when the segment
         is skipped by its newest time, or the range or the IDs are empty.
 
-        For a reader that picks which segments to read (application/chart.py's
+        For a reader that picks which segments to read (query/application/chart.py's
         adapter: the hot tail it already decoded is not read again, and a
         segment a snapshot says the series is past is not read at all).
         """

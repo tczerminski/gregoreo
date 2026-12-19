@@ -28,7 +28,7 @@ ticks `0.0012`.
   gutter.
 
 Why a coarser step, and not a wider gutter or fewer digits: the gutter is
-the strip's too (application/svg.py, `plot_edges`): a chart and the strip
+the strip's too (query/application/svg.py, `plot_edges`): a chart and the strip
 under it start their time at one x, on every chart of a page, and a gutter
 sized per chart breaks that and still holds no 1e300. Fewer digits would
 round a tick away from its gridline (`0.8985` said `0.899`, 0.0005 off its
@@ -44,8 +44,8 @@ import pytest
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
-from gregoreo.application.svg import chart_svg
+from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
+from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import Node, charts, tree, view_box
 from tests.hypothesis_profiles import examples
 from tests.test_chart_words import (
@@ -58,7 +58,7 @@ from tests.test_chart_words import (
 from tests.test_status_board import board  # noqa: F401  (the module's fixture)
 
 GUTTER = 40.0
-"""The plot's left edge, units (application/svg.py): the y ticks' room."""
+"""The plot's left edge, units (query/application/svg.py): the y ticks' room."""
 CONTRACT_SCALES = (672 / 800, 3.0)
 """The least and the most a picture is stretched (chart_text.py)."""
 EPS = 0.01

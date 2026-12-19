@@ -38,8 +38,8 @@ import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
-from gregoreo.application.svg import chart_svg
+from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
+from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import Node, charts, placement, tree, view_box
 from tests.hypothesis_profiles import examples
 from tests.test_chart_words import THRESHOLD, _episodes, assert_no_text_overprints_another
@@ -92,7 +92,7 @@ def _shown(tick: Node, events: set[int], start: int, end: int) -> int:
 
 GUTTER, MARGIN = 40.0, 4.0
 """The chart's plot runs from GUTTER to its width less MARGIN, units (room
-for the y ticks' numbers on the left; application/svg.py)."""
+for the y ticks' numbers on the left; query/application/svg.py)."""
 AT = 0.5
 """How far a label's x may stand from its time's, CSS px."""
 
@@ -142,7 +142,7 @@ def assert_the_axis_ticks(svg: Node, events: list[int], said) -> None:
 
 def _events(evidence: dict) -> list[int]:
     """An episode's events on its chart: each decision with a finite input,
-    a dot (application/pages.py)."""
+    a dot (query/application/pages.py)."""
     return [
         s["timestamp"]
         for row in evidence["facts"]
@@ -218,7 +218,7 @@ def three_seconds_in(tmp_path_factory) -> dict:
     10:40:09. The chart ends half the episode after it, at 10:40:12. The
     start's label and the opening's would cross at the least width (672
     px), so the two are one tick, on the wide chart and on the phone."""
-    from gregoreo import open_live_shard
+    from gregoreo.query import open_live_shard
     from tests.explain_store import WALL, A, Receipts, hot, tenant
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
@@ -282,7 +282,7 @@ def over_midnight(tmp_path_factory) -> dict:
     00:05:20. The spacing leaves each label room at the least width (672 px
     of a 720 px screen): the start's and the opening's, dated, 33 px apart,
     the resolve's and the end's 9 px or more, with a clock word on the end's."""
-    from gregoreo import open_live_shard
+    from gregoreo.query import open_live_shard
     from tests.explain_store import WALL, A, Receipts, hot, tenant
     from tests.stores import open_disk_store
     from tests.test_status_board import Board

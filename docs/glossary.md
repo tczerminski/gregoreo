@@ -302,7 +302,7 @@ with a `quarantined` marker beside its check's name, never beside the
 alert's state: the quarantine is the check's state, not the alert's. `quarantined` is filled yellow, the palette's
 quarantine-only colour; `removed` and `dead` are muted. The check page's
 badge says `quarantined`, `dead`, `firing` with its count, or `ok`.
-→ `domain/shard_view.py` (`Section`), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
+→ `query/domain/shard_view.py` (`Section`), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Check type.** The rule a check follows, the `"type"` of a check's JSON
 file. There is one: `threshold` (`ThresholdCheck`). A type defines its
@@ -354,7 +354,7 @@ vocabulary (`facts.cause_of_closing`); the page writes it as
 "closed by sample", "closed by series_dropped" or "closed by removed",
 the same "<fact> by <what caused it>" form as "acked by hana". It names
 what did the closing, not a label beside it, which is why the page does
-not write "closed · sample". → `domain/episodes.py`, `application/facts.py`
+not write "closed · sample". → `query/domain/episodes.py`, `query/application/facts.py`
 
 **Closed episode (`closed`, `closed_by`).** An *episode* that ended: its
 badge says `closed` and its cause, `closed · <cause>`, the cause in the
@@ -513,7 +513,7 @@ some `ConfigApplied` listed an identity of it and the newest lists none
 (or only a fact outside any config named it). It stays listed, in the
 `dead` section, with its whole history, since the audit outlives
 retention. Not a removed *version*: a name with a newer version live is a
-live check. → `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+live check. → `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Debounce (`debounce`, `resolve_debounce`; `Samples`, `Duration`).** How
 long a `threshold` check's condition must hold before the series fires
@@ -634,7 +634,7 @@ rather than read from one: an object with `"derived": true` and `"fact"`,
 the LSN of the fact it rests on, so a reader can check it. Two exist:
 `quarantined_since` (a quarantine of the episode's identity: nothing evaluates
 it from the failed LSN on) and `blocked_by` (its decisions owed behind an
-open delivery problem). → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+open delivery problem). → `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Diagnostic (planned).** One finding of the config analyzer: a stable
 code (for example `GRG0102`), a severity (error, warning, info), a
@@ -661,7 +661,7 @@ follower doubts, a chart whose selection finds no series says `the series
 log could not be read on the last poll (<the error>); it is read again on
 the next one` (`LogInDoubt`), not "no series", and a series held answers
 its points with the note `…; the chart may end short`.
-→ `facts/infrastructure/second_look.py`, `application/series_cache.py`,
+→ `facts/infrastructure/second_look.py`, `query/application/series_cache.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Downsampling (`downsample`, planned).** Aggregating raw samples into
@@ -696,7 +696,7 @@ the FIRING that opens it to the transition or removal that closes it
 `group_key`, opening LSN). A version change while it is open (the old
 identity removed, the new one announcing FIRING at the config's LSN)
 continues it. `group_key` is the first 16 hex digits of the sha256 of the
-group's labels. → `domain/episodes.py`, `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+group's labels. → `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Episode timeline (`alert_cards.episode_timeline`).** An alert page's list of
 its episode's facts in audit order (`#episode-timeline`), each row with
@@ -705,7 +705,7 @@ Fact id), beside the
 definitions of the versions the episode ran under. What the shard
 timeline is to the status page, this is to one episode. Headed "timeline"
 on the alert page, where "episode" says nothing the page does not. →
-`application/alert_cards.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+`query/application/alert_cards.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Equivalence machine.** A Hypothesis state machine (`RuleBasedStateMachine`)
 that runs random sequences of operations on two things that must agree,
@@ -737,7 +737,7 @@ as JSON: what opened and closed it (each decision with its `cause` and
 deliveries, the `definitions` of every identity it names, and its
 *derived claims*. The one shape `gregoreo explain`, `query`'s API and page,
 and the planned MCP server all show, and the shape every future check
-operator's facts must read as. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+operator's facts must read as. → `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Evidence line (`alert_cards._evidence`).** The last line of an alert page's
 card that states a fact (why, status once closed, who knows when
@@ -745,7 +745,7 @@ someone was told or a failing delivery holds the decisions): `LSN n`, the
 fact's LSN, linked to its row in the episode timeline; a delivery, which
 has no row there, to the time strip; a fact older than the episode to the
 status page's shard timeline. The same in every card.
-→ `application/alert_cards.py`
+→ `query/application/alert_cards.py`
 
 **Eviction by position (`SeriesRegistry.roll`).** What keeps memory at the
 hot tail: at every roll each series drops its samples older than the new
@@ -767,13 +767,13 @@ local start expands no `.col`. Strict: any deviation is
 DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`: a check's
 episodes, or one episode's evidence, from the audit, read-only, beside
 `ingest`; as text, or with `--json` the answer `query`'s API serves. GROUP
-is a group key or the group's labels. → `gregoreo/explain_cli.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+is a group key or the group's labels. → `gregoreo/query/adapters/cli/explain_cli.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Explorer (`Explorer`).** The shard as a reader holds it: an *audit
 follower* folded into a `ShardView`, plus the definitions a config gives
 (`definition(identity)`). `gregoreo explain` and `query` each hold one;
-`gregoreo.open_explorer` builds it over a read-only medium.
-→ `application/explorer.py`
+`gregoreo.query.open_explorer` builds it over a read-only medium.
+→ `query/application/explorer.py`
 
 **Expression tree (planned).** The operators of one check as nested JSON
 objects: the canonical form of a definition, and what is hashed into the
@@ -989,7 +989,7 @@ every step of `LocalEqualsFullRead`.
 `SeriesCache`, polled by one thread (`tick`: read the audit, poll the
 series, apply the audit read) and read by many; it keeps the live deltas
 the stream resumes from and the *reader state*.
-→ `application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+→ `query/application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Local start.** How a start reads the log by default: the catalog, the
 hot tail and its snapshots, and every older segment checked against the
@@ -1042,7 +1042,7 @@ the diagram claims something the check does not do. →
 [`tests/test_marble_docs.py`](../tests/test_marble_docs.py).
 The same rows are drawn on an alert's page around each edge (its opening,
 and its resolving when a sample closed it), folded from the check's own
-`evaluate` over the chart's samples (`application/marbles.py`); `✗` there
+`evaluate` over the chart's samples (`query/application/marbles.py`); `✗` there
 is a decision not sent. Each edge's diagram comes in two layouts: the wide
 one (at most 12 columns, `MAX_COLUMNS`) and the **phone diagram**
 (`data-phone`, at most 5, `PHONE_COLUMNS`), whose text is 11 px on a
@@ -1081,7 +1081,7 @@ page's episode: its check (`data-fact-check`, beside the indicator's
 or no group key for a fact of every episode of the check (a removal, a
 quarantine; `fragments._fact_marker`). Nothing else is swapped: the page
 stays the evidence as of the LSN its header names. A closed episode's
-page opens no stream. → `application/alert_page.py`,
+page opens no stream. → `query/application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
@@ -1132,7 +1132,7 @@ view keeps them as it folds (cleared by `DeliveryRestored`); the failing
 delivery's banner counts them (`N notifications owed`, `data-owed`), a
 check page's episode one tells of says "not sent ✗". It equals `ingest`'s
 own pending count, not the sum of the episodes' `blocked_by`.
-→ `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+→ `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **On-call schedule (planned).** Who is on call when: layers, each a
 rotation of people with its hand-off times, combined into the final
@@ -1184,7 +1184,7 @@ semantic hues one lightness and one chroma, the definition versions' hues
 state's hue at a neutral's lightness; every pair used meets WCAG AA, and
 no colour is written in the stylesheet outside `:root`. A state is
 filled where settled, hatched where on its way, a muted outline where past.
-→ `application/svg_parts.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
+→ `query/application/svg_parts.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Path (`page_parts.path`, `.crumbs`).** The heading of every page:
 `status › <check> › <group> › <opening> <state>` on an alert's page (no
@@ -1195,7 +1195,7 @@ Each crumb above the page is muted, a link where there is a page to go to
 (`status` to `/`, the check to its page); the last crumb is the page
 itself (`aria-current="page"`) and its one h1. "status" is lowercase, as
 the rest of the path is. Its markup is ARIA's breadcrumb navigation
-(`nav aria-label="breadcrumb"`). → `application/page_parts.py`
+(`nav aria-label="breadcrumb"`). → `query/application/page_parts.py`
 
 **Pending (`store.pending`).** Notifications decided but not yet accepted by
 the notifier, in LSN order. Kept in every snapshot, so a restart still owes
@@ -1221,7 +1221,7 @@ itself. At one SOURCE_LSN, per check identity, its phase entries (by
 series) come before its alert's transitions, as in the WAL. A recorded
 *alert change* audits as the `TransitionEntry` (kind 0) its *alert
 transition* makes, byte for byte. A lifecycle edge is no fact row: `NOT_FACT_ROWS`
-(`application/facts.py`) names the audit kinds that have no row, and it holds
+(`query/application/facts.py`) names the audit kinds that have no row, and it holds
 this one alone. → [`facts/domain/audit.py`](../gregoreo/facts/domain/audit.py),
 [`facts/infrastructure/phase_entry_codec.py`](../gregoreo/facts/infrastructure/phase_entry_codec.py)
 
@@ -1237,7 +1237,7 @@ data-clocked fact before it in audit order, with a dashed tick, and
 "placed …" in its title next to its own time and clock. A quarantine is
 placed at its failing sample's time, or at the place before it when that is
 later (never back along the axis), and its title names that sample.
-→ `application/strips.py`
+→ `query/application/strips.py`
 
 **Point readout (`static/chart.js`, `[data-readout-dot]`,
 `[data-readout-label]`).** What the alert page's chart shows at the point
@@ -1327,7 +1327,7 @@ the sign of -0.0 are unchecked (the export writes `null` and `0`).
 why following stopped). Every stream gets one on connect, after its
 catch-up, and one at each change of the state after that. A browser's own
 reconnect carries only the last event's id, so the state can't be named in
-the URL: it is re-sent on every connect. → `application/live_shard.py`
+the URL: it is re-sent on every connect. → `query/application/live_shard.py`
 (`follow`)
 
 **Reader state (`reader`).** How `query` follows the shard, in
@@ -1335,7 +1335,7 @@ the URL: it is re-sent on every connect. → `application/live_shard.py`
 its end), `audit_problem` and `series_problem` (the followers' sticky
 problems), `audit_doubt` and `series_doubt` (their *doubts*: "retrying"),
 `poller_failure` (a bug in a tick; the answers stay those of
-the last good fold). → `application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+the last good fold). → `query/application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **`read_series`.** The range read: samples of some series within a time
 range. `TenantLog.read_series` takes series ids and is lazy (not held
@@ -1369,7 +1369,7 @@ those answers next change, because a *role* is a position of a *cause*
 and the old values collide with *cause* and *context*. Not the
 decision's `cause` key (`sample`, `config`, `series_dropped`,
 `removed`), which says what decided, and not a cause's *context*.
-→ `application/evidence.py`,
+→ `query/application/evidence.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
@@ -1518,8 +1518,8 @@ copy of the WAL's series for charts: the hot tail always in memory
 `--cache-bytes` (`cold_bytes`), followed by a `LogFollower` at O(new
 records) per poll. Answers exactly what a fresh read (`LogSeries`) of the
 same files answers. The fold of the log's changes into the state it
-holds is `application/series_state.py`. → `application/series_cache.py`,
-`infrastructure/series_follower.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+holds is `query/application/series_state.py`. → `query/application/series_cache.py`,
+`query/infrastructure/series_follower.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Series id (`SeriesId`).** A series' number, given once by its definition
 (`SeriesDefined`); samples carry it instead of their labels. Never reused,
@@ -1569,7 +1569,7 @@ lists it from below an LSN down (`timeline_html.timeline_from`), where a
 failing delivery's banner links once its row left the status page
 (`page_parts.timeline_place`), and an alert's who knows card always (a
 permalink: the log below an LSN never changes).
-→ `application/fragments.py`
+→ `query/application/fragments.py`
 
 **`ShardView`.** The shard as its audit tells it: checks by name (live,
 quarantined, dead), alert *episodes*, deliveries, problems (through
@@ -1577,13 +1577,13 @@ quarantined, dead), alert *episodes*, deliveries, problems (through
 `audit.log`. A pure fold of the audit entries applied so far: no clock, no
 file, no store, so a view followed live and one folded at a restart are
 equal. Derived and rebuilt at every start of `query`.
-→ `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+→ `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Stale older page.** An older page of the shard timeline
 (`/fragments/timeline?before=N`) whose `before` (carried as `data-before`)
 is no longer what the page's "older facts" button asks for: new rows
 trimmed the live list while it was in flight. The page drops it.
-→ `application/fragments.py` (`timeline_page`), `infrastructure/static/shard.js`
+→ `query/application/fragments.py` (`timeline_page`), `query/adapters/http/static/shard.js`
 
 **Signature (of a cause; today `Cause`, `closed_by`, the answers' string
 `cause` key; planned `cause.signature`).** One shape a fact kind's
@@ -1656,8 +1656,8 @@ evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-com
 at first glance (the status page: is anything wrong, and does anyone know?;
 a check's: how is it behaving?; an alert's: why, and who knows?), problems
 first with their impact, every state a colour, an icon and a word, every
-time with its clock. → `application/fragments.py`, `application/pages.py`,
-`application/alert_page.py`,
+time with its clock. → `query/application/fragments.py`, `query/application/pages.py`,
+`query/application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Status card (`alert_cards.status`, `data-card="status"`).** The alert page's
@@ -1666,7 +1666,7 @@ cards (why, status, who knows). Headed "current status" while the episode
 is open (how long it has fired so far), and "status" once it is closed
 (when, how long it lasted, and the closing's evidence line): its state
 will not change again.
-→ `application/alert_cards.py`
+→ `query/application/alert_cards.py`
 
 **Status page (`fragments.status_page`).** (named Shard page until
 2026-12-15) The explorer's page: open alerts, problems, checks by section,
@@ -1677,7 +1677,7 @@ new timeline rows prepended. The live timeline holds the newest
 `PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>-<index>`), the rows it pushes
 out. Rendered at a position its stream starts from (`/events?after=`); its
 own script (`static/shard.js`) moves that URL to each event's id. The
-header counts the open problems. → `application/fragments.py`
+header counts the open problems. → `query/application/fragments.py`
 
 **Stream (of the check language, planned).** What an operator produces:
 updates `(key, time, value or none)`, with a key schema and a *clock*.
@@ -1696,8 +1696,8 @@ what lies on the data's axes (rects, lines, the series); every word, icon
 and dot, and whatever is hatched, is in the outer SVG, at the page's size,
 its x a share (%) of the width (an icon's plus an offset in px, so its
 centre stays on its fact). A wider screen draws the picture wider, never
-taller. → `application/svg_parts.py`,
-[gotcha](gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
+taller. → `query/application/svg_parts.py`,
+[gotcha](../gregoreo/query/docs/gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
 
 **Tenant.** One log, one config, one TTL: a data directory and the config
 repo that goes with it. One `ingest` per tenant. Two retention policies
@@ -1740,8 +1740,8 @@ tick). No legend: each segment and each event icon is an image of its own
 *history strip* is by LSN instead. Never colour alone: every segment carries a title with
 its state, its LSN and its clock, and a word or a glyph where one fits; a
 narrower segment, and every row strip's column, says its state in its title
-(a row strip's also in its height). → `application/strips.py`,
-`application/row_strips.py`
+(a row strip's also in its height). → `query/application/strips.py`,
+`query/application/row_strips.py`
 
 **Time-lapse (test).** A scenario test that drives a store through
 simulated days on a fake clock (scrapes, rolls, compactions, retention,

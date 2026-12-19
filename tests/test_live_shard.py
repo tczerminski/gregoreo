@@ -1,6 +1,6 @@
 """LiveShard: the shard `query` serves, folded by one poller and read by many.
 
-Every answer is the evidence contract's (gregoreo/application/evidence.py)
+Every answer is the evidence contract's (gregoreo/query/application/evidence.py)
 over the view the poller keeps, with `lsn`; the live stream's changes are
 the entries the poller folded, named by their place in audit.log. Tests run
 over real data directories, written by a store or by an AuditLog in
@@ -19,22 +19,22 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_explorer, open_live_shard, open_series_log
-from gregoreo.application.chart import episode_chart
-from gregoreo.application.evidence import check, evidence, shard, timeline
-from gregoreo.application.explorer import Explorer
-from gregoreo.application.live_shard import (
-    LiveShard,
-)
-from gregoreo.application.series_cache import SeriesCache
-from gregoreo.domain.episodes import group_key
 from gregoreo.facts.domain import DeliveryRestored, Labels
 from gregoreo.facts.domain.audit import Audited
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.series_follower import LogFollower
+from gregoreo.query import open_explorer, open_live_shard, open_series_log
+from gregoreo.query.application.chart import episode_chart
+from gregoreo.query.application.evidence import check, evidence, shard, timeline
+from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.live_shard import (
+    LiveShard,
+)
+from gregoreo.query.application.series_cache import SeriesCache
+from gregoreo.query.domain.episodes import group_key
+from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, A, B, Receipts, hot, tenant
 from tests.stores import open_disk_store
 from tests.test_series_cache_follower import DOUBT_NOTE

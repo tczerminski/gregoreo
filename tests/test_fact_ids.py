@@ -22,15 +22,15 @@ import urllib.parse
 
 import pytest
 
-from gregoreo import open_live_shard
-from gregoreo.application import fragments
-from gregoreo.application.fragments import delta_fragments, page_renderers
-from gregoreo.application.page_parts import PAGE_ROWS
 from gregoreo.facts.domain import CheckQuarantined, DeliveryFailing, SampleAppended
 from gregoreo.facts.domain.audit import CheckQuarantinedEntry
 from gregoreo.facts.domain.checks import ThresholdCheck
-from gregoreo.infrastructure.query_http import respond
 from gregoreo.ingest.application.delivery import NotifierUnavailable
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.http.query_http import respond
+from gregoreo.query.application import fragments
+from gregoreo.query.application.fragments import delta_fragments, page_renderers
+from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm

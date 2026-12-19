@@ -38,11 +38,11 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.application.fragments import PAGE_ROWS, delta_fragments
-from gregoreo.application.timeline_html import timeline_page
-from gregoreo.domain.episodes import group_key
 from gregoreo.facts.domain import DeliveryFailing, Labels
 from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.query.application.fragments import PAGE_ROWS, delta_fragments
+from gregoreo.query.application.timeline_html import timeline_page
+from gregoreo.query.domain.episodes import group_key
 from tests.audit_entries import DOWN, WEB, config, firing, removed
 from tests.board_tools import Node, as_json, tree
 from tests.page_tools import arrive_older
@@ -55,7 +55,7 @@ pytestmark = [
 ]
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "gregoreo" / "infrastructure" / "static" / "shard.js"
+SCRIPT = ROOT / "gregoreo" / "query" / "adapters" / "http" / "static" / "shard.js"
 HARNESS = ROOT / "tests" / "js" / "shard_harness.js"
 
 

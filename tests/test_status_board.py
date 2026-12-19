@@ -30,14 +30,14 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_live_shard
-from gregoreo.application.fragments import delta_fragments
-from gregoreo.application.page_parts import alert_href, check_href
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
-from gregoreo.infrastructure.query_http import ASSETS, respond
-from gregoreo.infrastructure.static_files import COPIED, DIRECTORY, VENDORED
 from gregoreo.ingest.application.delivery import NotifierUnavailable
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.http.query_http import ASSETS, respond
+from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, VENDORED
+from gregoreo.query.application.fragments import delta_fragments
+from gregoreo.query.application.page_parts import alert_href, check_href
 from tests.audit_entries import DOWN, WEB, config, firing, quarantined, resolved
 from tests.board_store import (
     FLAPS,
@@ -440,7 +440,7 @@ def test_every_summary_is_a_target_at_least_24_px_high(board, tmp_path):
 def _version_change_page(tmp_path) -> str:
     """An alert page with two definitions (a version change): its definitions
     section is two `<summary>` rows."""
-    from gregoreo.application.pages import episode_page
+    from gregoreo.query.application.pages import episode_page
 
     found = two_versions(tmp_path)
     chart = {"series": None, "start": 0, "end": 400_000, "note": None}
@@ -730,7 +730,7 @@ def test_each_open_alert_row_says_its_value_against_its_threshold(board):
 
 
 def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path):
-    from gregoreo.application.fragments import page_model, status_page
+    from gregoreo.query.application.fragments import page_model, status_page
     from tests.explain_store import WALL, A, Receipts, hot, warm
     from tests.stores import open_disk_store
     from tests.test_evidence import explored
@@ -1084,7 +1084,7 @@ is the version lane's."""
 
 def fact_symbol(row: dict) -> str:
     """The symbol the facts list draws for a fact (a decision's: its state's)."""
-    from gregoreo.application.page_parts import KIND_ICONS, STATE_ICONS
+    from gregoreo.query.application.page_parts import KIND_ICONS, STATE_ICONS
 
     symbol = STATE_ICONS.get(row.get("to", ""), "") if row["kind"] == "transition" else ""
     return symbol or KIND_ICONS[row["kind"]]
@@ -1166,7 +1166,7 @@ def test_no_two_event_marks_overprint(board):
     """A decision's mark and its delivery's share a time, and drew one over the
     other. In each strip, each mark's icon starts at or past the end of the
     one before it, and every event is a mark of its own (its title in it)."""
-    from gregoreo.application.strips import events, placed
+    from gregoreo.query.application.strips import events, placed
 
     for alert in board.alerts:
         e = alert["evidence"]
@@ -1211,12 +1211,12 @@ def a_decision_its_delivery_and_a_quarantine(board) -> tuple[dict, int, int]:
 def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board):
     """Away from the edges: each icon is centred on its time; of two at one
     time, the later in audit order (a delivery after its decision) is nudged
-    right by an icon's width (docs/gotchas.md). So the decision's icon at
+    right by an icon's width (gregoreo/query/docs/gotchas.md). So the decision's icon at
     x(t1) − w/2, its delivery's at x(t1) + w/2, and the quarantine's at
     x(t2) − w/2, untouched."""
-    from gregoreo.application.pages import CHART_WIDTH
-    from gregoreo.application.strips import episode_strip
-    from gregoreo.application.svg import plot_x
+    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.strips import episode_strip
+    from gregoreo.query.application.svg import plot_x
 
     e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
     start, end = t1 - 60_000, t2 + 60_000
@@ -1234,8 +1234,8 @@ def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board):
 def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board):
     """A wall-clock fact's dashed tick is drawn at its icon's centre, x + w/2,
     at every scale the strip is shown at."""
-    from gregoreo.application.pages import CHART_WIDTH
-    from gregoreo.application.strips import episode_strip
+    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.strips import episode_strip
 
     e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
     strip = tree(episode_strip(e, t1 - 60_000, t2 + 60_000, CHART_WIDTH)).tagged("svg")[0]
@@ -1256,8 +1256,8 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board):
     a removal, a quarantine, a failing and a restored delivery, an HA
     leader change, a delivery) gets the facts list's symbol for it, and its
     icon's title names its fact."""
-    from gregoreo.application.pages import CHART_WIDTH
-    from gregoreo.application.strips import episode_strip, events, placed
+    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.strips import episode_strip, events, placed
 
     e = board.alert("hot", "a", open_=True)["evidence"]
     [decision] = [r for r in e["facts"] if r["kind"] == "transition"]
@@ -1289,8 +1289,8 @@ def test_no_event_mark_is_clipped(board):
     strip's edge, where the SVG cuts it off. On the board's strips, and on
     the alert with most events drawn with every event at its right edge
     (a window that ends at its first event: each is clamped there)."""
-    from gregoreo.application.pages import CHART_WIDTH, PHONE_WIDTH
-    from gregoreo.application.strips import episode_strip, events, placed
+    from gregoreo.query.application.pages import CHART_WIDTH, PHONE_WIDTH
+    from gregoreo.query.application.strips import episode_strip, events, placed
 
     for alert in board.alerts:
         for strip in strips(tree(alert["html"]).by_id("strip")):
@@ -1501,8 +1501,8 @@ def test_no_page_has_a_sentence_or_a_placeholder(board):
 
 
 def test_the_empty_shard_says_so_without_sentences(tmp_path):
-    from gregoreo.application.fragments import page_model, status_page
-    from gregoreo.domain.shard_view import ShardView
+    from gregoreo.query.application.fragments import page_model, status_page
+    from gregoreo.query.domain.shard_view import ShardView
 
     page = tree(status_page(page_model(ShardView()), _READER, ""))
     assert sentences(page) == []
@@ -2077,7 +2077,7 @@ def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board):
     """The machine forgets its window only past max_gap (`>`, facts/domain/checks/
     threshold.py): with max_gap exactly host e's 75 s gap, `patient`'s
     resolving stream is one line."""
-    from gregoreo.application.marbles import decisions_of, diagrams
+    from gregoreo.query.application.marbles import decisions_of, diagrams
 
     alert = board.alert("patient", "e")
     e = alert["evidence"]
@@ -2146,7 +2146,7 @@ def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board)
     """`slow` on host a, given a max_gap too: a few columns, and an operator
     of about fifty characters. The operator's box holds its text (its x
     plus its length at 0.6 em of FONT), and the viewBox holds the box."""
-    from gregoreo.application.marbles import decisions_of, diagrams
+    from gregoreo.query.application.marbles import decisions_of, diagrams
 
     alert = board.alert("slow", "a", open_=False)
     e = alert["evidence"]
@@ -2181,7 +2181,7 @@ def test_a_held_series_read_in_doubt_says_on_its_chart_that_it_may_end_short(boa
     """A page is a snapshot: a chart built while the series log could not be
     read stays on screen until a reload. Its points come with the cache's
     note, and each layout of the chart shows it."""
-    from gregoreo.application.pages import episode_page
+    from gregoreo.query.application.pages import episode_page
 
     alert = board.alert("hot", "a", open_=True)
     note = "the series log could not be read on the last poll (EIO); the chart may end short"
@@ -2201,7 +2201,7 @@ def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board):
     samples it is given can't reach the edge (a chart that holds the opening
     sample only), its edge column would say PEND where the audit says
     FIRING. Such a diagram is not drawn: the section is an empty state."""
-    from gregoreo.application.pages import episode_page
+    from gregoreo.query.application.pages import episode_page
 
     alert = board.alert("slow", "a", open_=False)
     e = alert["evidence"]
@@ -2277,8 +2277,8 @@ def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
     (`data-problem="log_unreadable"`) with its words and an icon, above the
     checks, and it comes in the reader's own fragment, so the `reader` event
     that reports it shows it."""
-    from gregoreo.application.fragments import page_model, reader_event, status_page
-    from gregoreo.domain.shard_view import ShardView
+    from gregoreo.query.application.fragments import page_model, reader_event, status_page
+    from gregoreo.query.domain.shard_view import ShardView
 
     trouble = {**_READER, "audit_problem": "crc mismatch at offset 42"}
     page = tree(status_page(page_model(ShardView()), trouble, ""))
@@ -2339,7 +2339,7 @@ def test_each_series_row_says_its_age_and_marks_flapping(board):
 def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board):
     """Given `newest` past the check's last edge, each series' age is
     measured to it, not to the check's own last edge."""
-    from gregoreo.application.pages import check_page
+    from gregoreo.query.application.pages import check_page
 
     answer, _ = board.checks["hot"]
     edges = [e["opened"]["at"] for e in answer["episodes"]]
@@ -2362,7 +2362,7 @@ def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board):
 def test_three_openings_in_eleven_minutes_are_not_flapping(board):
     """Flapping is FLAP_MIN openings within ten minutes of data time: three
     spread over eleven are not; the same three within nine are."""
-    from gregoreo.application.pages import check_page
+    from gregoreo.query.application.pages import check_page
 
     answer, _ = board.checks["hot"]
     key = next(e["group_key"] for e in answer["episodes"] if e["group"].get("host") == "d")
@@ -2396,7 +2396,7 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board):
     """Two definitions known (an identity before this one, say) but no config
     change among the episode's facts: one version held the whole window,
     and the header names it. The lane was drawn whenever two were known."""
-    from gregoreo.application.pages import episode_page
+    from gregoreo.query.application.pages import episode_page
 
     alert = board.alert("slow", "a", open_=False)
     e = alert["evidence"]
@@ -2411,7 +2411,7 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board):
 def two_versions(tmp_path) -> dict:
     """An episode of hot whose version changed after its opening: hot at 0.9
     opens it at 1 s, hot at 0.8 takes over with a sample at 2 s."""
-    from gregoreo.application.evidence import evidence
+    from gregoreo.query.application.evidence import evidence
     from tests.explain_store import WALL, A, Receipts, hot
     from tests.explain_store import tenant as tenant_of
     from tests.stores import open_disk_store
@@ -2428,7 +2428,7 @@ def two_versions(tmp_path) -> dict:
 
 
 def test_a_version_change_inside_the_window_draws_the_lane(tmp_path):
-    from gregoreo.application.pages import episode_page
+    from gregoreo.query.application.pages import episode_page
 
     found = two_versions(tmp_path)
     chart = {"series": None, "start": 0, "end": 400_000, "note": None}
@@ -2440,8 +2440,8 @@ def test_a_version_change_inside_the_window_draws_the_lane(tmp_path):
 def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path):
     """The window is [start, end): a change placed exactly at its end falls
     after it, and draws no lane; one unit later, the window holds it."""
-    from gregoreo.application.pages import _changed_inside
-    from gregoreo.application.strips import placed
+    from gregoreo.query.application.pages import _changed_inside
+    from gregoreo.query.application.strips import placed
 
     found = two_versions(tmp_path)
     [t] = [
@@ -2461,7 +2461,7 @@ def test_episode_page_takes_its_neighbours_and_newest_by_keyword_only():
     are named at every call, so a caller can't pass one for the other."""
     import inspect
 
-    from gregoreo.application.pages import episode_page
+    from gregoreo.query.application.pages import episode_page
 
     parameters = list(inspect.signature(episode_page).parameters.values())
     assert [p.name for p in parameters[:3]] == ["evidence", "chart", "assets"]
@@ -2472,7 +2472,7 @@ def test_episode_page_takes_its_neighbours_and_newest_by_keyword_only():
 
 def test_each_collapsed_run_has_its_own_name():
     """Two constants named MIN_RUN (3 episodes, 4 timeline rows) read as one."""
-    from gregoreo.application import pages, timeline_html
+    from gregoreo.query.application import pages, timeline_html
 
     assert pages.EPISODE_RUN == 3 and not hasattr(pages, "MIN_RUN")
     assert timeline_html.TIMELINE_RUN == 4 and not hasattr(timeline_html, "MIN_RUN")
@@ -2481,8 +2481,8 @@ def test_each_collapsed_run_has_its_own_name():
 def test_the_icons_url_is_the_one_query_serves(board):
     """One source for the sprite's version: the constant the fragments use is
     the URL `query` serves the vendored file under."""
-    from gregoreo.application.page_parts import ICONS
-    from gregoreo.infrastructure.static_files import url
+    from gregoreo.query.adapters.http.static_files import url
+    from gregoreo.query.application.page_parts import ICONS
 
     assert ICONS == url("icons.svg") == ASSETS.icons
     for html in board.pages():
@@ -2560,7 +2560,7 @@ def test_a_diagrams_width_in_view_box_units_is_not_called_columns():
     import ast
     import inspect
 
-    from gregoreo.application import marbles
+    from gregoreo.query.application import marbles
 
     tree_ = ast.parse(inspect.getsource(marbles._svg))
     assigned = {

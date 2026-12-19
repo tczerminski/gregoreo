@@ -1384,8 +1384,8 @@ def test_no_name_lives_in_the_code_only_for_the_tests():
     kept only for the tests (`_Scanner`, `PAGE_RENDERERS`, a re-export of the
     feed's changes from the cache) is code no caller runs and a second name
     for one thing."""
-    from gregoreo.application import fragments, series_cache
     from gregoreo.facts.infrastructure import audit_log
+    from gregoreo.query.application import fragments, series_cache
 
     assert not hasattr(audit_log, "_Scanner")
     # The codec lives in audit_codec; audit_log keeps none of it for callers.

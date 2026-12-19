@@ -1,6 +1,6 @@
 """The series cache of `query`: one long-lived reader whose chart answers are
-exactly a fresh read's (gregoreo/application/series_cache.py, followed by
-gregoreo/infrastructure/series_follower.py).
+exactly a fresh read's (gregoreo/query/application/series_cache.py, followed by
+gregoreo/query/infrastructure/series_follower.py).
 
 The oracle is a fresh read, `series_window` over `open_series_log`: a local
 start per chart. Every answer here is compared with it on real stores in
@@ -19,16 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_series_cache, open_series_log
-from gregoreo.application.chart import (
-    Selector,
-    episode_chart,
-    series_window,
-)
-from gregoreo.application.series_cache import (
-    DEFAULT_CACHE_BYTES,
-    SeriesCache,
-)
 from gregoreo.facts.domain import (
     Labels,
 )
@@ -36,8 +26,18 @@ from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMediu
 from gregoreo.facts.infrastructure.tenant_log import (
     base_of,
 )
-from gregoreo.infrastructure.series_follower import LogFollower
 from gregoreo.ingest.application.config import Retention
+from gregoreo.query import open_series_cache, open_series_log
+from gregoreo.query.application.chart import (
+    Selector,
+    episode_chart,
+    series_window,
+)
+from gregoreo.query.application.series_cache import (
+    DEFAULT_CACHE_BYTES,
+    SeriesCache,
+)
+from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.stores import compact_inline, open_disk_store
 from tests.test_chart_reads import CPU, A, B, Spying, _fill, _ingest, _tree
 from tests.test_retention import Clock

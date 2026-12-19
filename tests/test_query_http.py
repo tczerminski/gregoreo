@@ -20,12 +20,10 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_live_shard
-from gregoreo.application.live_shard import UNKNOWN, Event, event_id
-from gregoreo.domain.episodes import group_key
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import ThresholdCheck
-from gregoreo.infrastructure.query_http import (
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.http.query_http import (
     Reply,
     Stream,
     _Server,
@@ -34,6 +32,8 @@ from gregoreo.infrastructure.query_http import (
     serve_query,
     sse_frame,
 )
+from gregoreo.query.application.live_shard import UNKNOWN, Event, event_id
+from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts
 from tests.stores import open_disk_store
 from tests.test_live_shard import audit_writer, fired, lsns_of, restored, wait_until
@@ -434,7 +434,7 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(tmp_path, c
         # handler of errors as socketserver does, inside the except.
         server = _Server(("127.0.0.1", 0), handler(0.25, 15.0, 30.0), live)
         try:
-            with caplog.at_level("INFO", logger="gregoreo.infrastructure.query_http"):
+            with caplog.at_level("INFO", logger="gregoreo.query.adapters.http.query_http"):
                 try:
                     raise ConnectionResetError("reset by peer")
                 except ConnectionResetError:

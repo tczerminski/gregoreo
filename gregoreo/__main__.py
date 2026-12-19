@@ -62,7 +62,7 @@ the codec level only, and the line says so. Exit codes:
 
 `explain CHECK --data DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`
 explains a check's alerts from the audit in `--data` (Explorer, the evidence
-contract in gregoreo/application/evidence.py), read-only and without a
+contract in gregoreo/query/application/evidence.py), read-only and without a
 lock, as `verify` reads: it runs beside `ingest`. Without `--group` it lists
 the check's episodes, newest first, one line each with its group key; with
 `--group` it explains that group's newest episode, or the one that opened
@@ -88,7 +88,7 @@ identity, else a note saying it is not recorded. Exit codes:
 
 `query --data DIR [--config DIR] [--host 127.0.0.1] [--port 9091]
 [--cache-bytes N]` serves the shard explorer's API and live stream
-(infrastructure/query_http.py) from the audit and the log in `--data`,
+(query/adapters/http/query_http.py) from the audit and the log in `--data`,
 read-only and without a lock, as `explain` and `verify` read: it starts
 whether `ingest` runs or not, and before `ingest` ever wrote. `--config`
 gives definitions, as for `explain`; `--cache-bytes` bounds the decoded
@@ -117,26 +117,26 @@ from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
-from gregoreo import explain_cli as explain_text
-from gregoreo import open_explorer, open_live_shard
-from gregoreo.application.evidence import check as check_answer
-from gregoreo.application.evidence import evidence
-from gregoreo.application.explorer import Explorer, config_definitions
-from gregoreo.application.fragments import page_renderers
-from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES
-from gregoreo.domain.episodes import Episode
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, base_of
 from gregoreo.facts.infrastructure.wal import WalCorrupted
-from gregoreo.infrastructure.query_http import DEFAULT_PORT, serve_query
 from gregoreo.ingest import open_tenant_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import serve
 from gregoreo.ingest.application.config import Config, load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
+from gregoreo.query import open_explorer, open_live_shard
+from gregoreo.query.adapters.cli import explain_cli as explain_text
+from gregoreo.query.adapters.http.query_http import DEFAULT_PORT, serve_query
+from gregoreo.query.application.evidence import check as check_answer
+from gregoreo.query.application.evidence import evidence
+from gregoreo.query.application.explorer import Explorer, config_definitions
+from gregoreo.query.application.fragments import page_renderers
+from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES
+from gregoreo.query.domain.episodes import Episode
 from gregoreo.verify import LogKeptMoving, verify_log
 
 EXIT_USAGE = 2

@@ -8,8 +8,9 @@ import re
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from gregoreo.application import svg
-from gregoreo.application.svg import (
+from gregoreo.query.adapters.http.static_files import DIRECTORY
+from gregoreo.query.application import svg
+from gregoreo.query.application.svg import (
     BACKGROUND,
     GREEN,
     HATCHED,
@@ -29,7 +30,6 @@ from gregoreo.application.svg import (
     finite_runs,
     segment,
 )
-from gregoreo.infrastructure.static_files import DIRECTORY
 from tests.board_tools import css_blocks, tree
 from tests.page_tools import segments, structure
 

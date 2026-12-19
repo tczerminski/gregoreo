@@ -69,9 +69,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from gregoreo import open_live_shard
-from gregoreo.application.page_parts import alert_href
-from gregoreo.infrastructure.query_http import Reply, respond
+from gregoreo.query import open_live_shard
+from gregoreo.query.adapters.http.query_http import Reply, respond
+from gregoreo.query.application.page_parts import alert_href
 from tests.board_store import LONG, D, E, Pager, board_config, board_store, minute, patient, slow
 from tests.board_tools import tree
 from tests.explain_store import WALL, NanBuggy, hot, warm

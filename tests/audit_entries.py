@@ -9,7 +9,6 @@ scanner's ordering rule or the test that builds it fails at once.
 
 from collections.abc import Sequence
 
-from gregoreo.domain.shard_view import ShardView
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -36,6 +35,7 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.base import Cause, CheckState
 from gregoreo.facts.domain.checks.phases import ThresholdPhase, Window
 from gregoreo.facts.infrastructure.audit_log import AuditScanner
+from gregoreo.query.domain.shard_view import ShardView
 
 WEB = Labels.of({"instance": "web-1"})
 DB = Labels.of({"instance": "db-1"})

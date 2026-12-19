@@ -11,12 +11,16 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_explorer, open_live_shard
-from gregoreo.application import fragments
-from gregoreo.application.evidence import check, evidence, shard, timeline
-from gregoreo.application.fact_text import GLYPHS, glyph, words
-from gregoreo.application.facts import fact
-from gregoreo.application.fragments import (
+from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
+from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.ingest.application.delivery import NotifierUnavailable
+from gregoreo.query import open_explorer, open_live_shard
+from gregoreo.query.application import fragments
+from gregoreo.query.application.evidence import check, evidence, shard, timeline
+from gregoreo.query.application.fact_text import GLYPHS, glyph, words
+from gregoreo.query.application.facts import fact
+from gregoreo.query.application.fragments import (
     PAGE_ROWS,
     delta_fragments,
     page_model,
@@ -25,15 +29,11 @@ from gregoreo.application.fragments import (
     reset_fragments,
     status_page,
 )
-from gregoreo.application.page_parts import fact_row
-from gregoreo.application.pages import check_page, episode_page
-from gregoreo.application.timeline_html import timeline_page, timeline_rows
-from gregoreo.domain.episodes import Position
-from gregoreo.domain.shard_view import ShardView
-from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
-from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
-from gregoreo.facts.domain.checks import ThresholdCheck
-from gregoreo.ingest.application.delivery import NotifierUnavailable
+from gregoreo.query.application.page_parts import fact_row
+from gregoreo.query.application.pages import check_page, episode_page
+from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
+from gregoreo.query.domain.episodes import Position
+from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
 from tests.board_tools import one, segment_states, strips, tree
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
@@ -739,7 +739,7 @@ def test_the_page_modules_import_nothing_from_infrastructure():
     """Layering: the page is application code, dicts in and text out."""
     import ast
 
-    from gregoreo.application import fact_text, strips, svg
+    from gregoreo.query.application import fact_text, strips, svg
 
     for module in (fragments, svg, strips, fact_text):
         tree = ast.parse(Path(module.__file__).read_text())
@@ -752,10 +752,11 @@ def test_the_page_modules_import_nothing_from_infrastructure():
             for alias in node.names
         ]
         old_and_moved = (
-            "gregoreo.infrastructure",
             "gregoreo.facts.infrastructure",
             "gregoreo.ingest.infrastructure",
             "gregoreo.ingest.adapters",
+            "gregoreo.query.infrastructure",
+            "gregoreo.query.adapters",
         )
         assert not [n for n in names if n.startswith(old_and_moved)], module
 

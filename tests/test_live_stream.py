@@ -9,8 +9,10 @@ import threading
 
 import pytest
 
-from gregoreo.application.facts import fact
-from gregoreo.application.live_shard import (
+from gregoreo.facts.domain.audit import PhaseEntry
+from gregoreo.facts.domain.checks import Samples, ThresholdCheck, ThresholdPhase
+from gregoreo.query.application.facts import fact
+from gregoreo.query.application.live_shard import (
     UNKNOWN,
     Event,
     delta_text,
@@ -18,9 +20,7 @@ from gregoreo.application.live_shard import (
     parse_event_id,
     reset_text,
 )
-from gregoreo.domain.episodes import Position
-from gregoreo.facts.domain.audit import PhaseEntry
-from gregoreo.facts.domain.checks import Samples, ThresholdCheck, ThresholdPhase
+from gregoreo.query.domain.episodes import Position
 from tests.explain_store import TEMP, WALL, A, Receipts
 from tests.stores import audit_writes, open_disk_store
 from tests.test_live_shard import audit_writer, fresh, live_of, lsns_of, restored, wait_until

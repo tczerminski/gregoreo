@@ -628,8 +628,8 @@ def _alert_path(alert) -> tuple[list[Node], list[tuple[str, str | None, bool]]]:
     """An alert page's crumbs: status and the check as links (the board, the
     check's page), and last the current page, the page's one h1, with the
     opening's time (a `<time>` of its moment) and the state's badges."""
-    from gregoreo.application.page_parts import check_href
     from gregoreo.facts.domain.status_json import iso_time
+    from gregoreo.query.application.page_parts import check_href
 
     e = alert["evidence"]
     page = tree(alert["html"])
@@ -669,8 +669,8 @@ def one_group(tmp_path_factory) -> list[dict]:
     """The alert pages of `solo`, a check that groups nothing (no
     `independent_by`), as `query` serves them: an episode it resolved and
     one still open. The board's checks all group by host."""
-    from gregoreo import open_live_shard
     from gregoreo.facts.domain.checks import ThresholdCheck
+    from gregoreo.query import open_live_shard
     from tests.explain_store import TEMP, WALL, Receipts, tenant
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
@@ -723,7 +723,7 @@ def test_the_path_heads_every_page_above_its_content(board):  # noqa: F811
 
 QUIET = {"var(--muted)"}
 """The tone of the crumbs above the current page: the page's muted text, AA
-on the background (5.45:1, application/svg.py), quieter than the heading."""
+on the background (5.45:1, query/application/svg.py), quieter than the heading."""
 
 
 def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board):  # noqa: F811
@@ -938,9 +938,9 @@ def test_an_event_icon_is_centred_on_its_fact_at_every_width(board):  # noqa: F8
     shown at, an icon's centre is on its fact's x (a decision and the
     quarantine), and of two at one time the later is an icon's width right
     of it, in px (the delivery): the nudge is the page's, not the plot's."""
-    from gregoreo.application.pages import CHART_WIDTH
-    from gregoreo.application.strips import episode_strip
-    from gregoreo.application.svg import plot_x
+    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.strips import episode_strip
+    from gregoreo.query.application.svg import plot_x
     from tests.test_status_board import (
         SCALES,
         a_decision_its_delivery_and_a_quarantine,
@@ -988,8 +988,8 @@ def test_no_hatch_is_stretched_with_the_plot(board):  # noqa: F811
     aspect, and every pattern's tile is in user space
     (`patternUnits="userSpaceOnUse"`, never its box's): its lines keep
     their angle and spacing at every width."""
-    from gregoreo.application.pages import CHART_WIDTH
-    from gregoreo.application.strips import episode_strip
+    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.strips import episode_strip
     from tests.test_strips import fixture_evidence
 
     hatched = fixture_evidence(
@@ -1191,7 +1191,7 @@ def _alert_pages(board, tmp_path) -> list[tuple[dict, str]]:  # noqa: F811
     """Each alert page of the board, and one whose version changed inside
     the episode (hot at 0.9 opens it, hot at 0.8 takes over), with its
     evidence."""
-    from gregoreo.application.pages import episode_page
+    from gregoreo.query.application.pages import episode_page
     from tests.test_status_board import two_versions
 
     two = two_versions(tmp_path)
