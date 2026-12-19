@@ -19,6 +19,7 @@ assertion is on the log or the audit read back, or on a restarted store.
 """
 
 import shutil
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, override
@@ -30,6 +31,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     ErrorValue,
     Labels,
+    Projection,
     QuarantineCause,
     Recorded,
     Sample,
@@ -53,7 +55,7 @@ from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
-from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.deciding import (
     Deciding,
     DecisionLedger,
@@ -63,7 +65,7 @@ from gregoreo.ingest.application.deciding import (
     mismatched,
 )
 from tests import test_snapshots as snap
-from tests.stores import compact_inline, copied, memory_events
+from tests.stores import compact_inline, copied, memory_events, quarantined_check
 from tests.test_drop_series import _store
 from tests.test_quarantine import _files
 from tests.test_retention import Clock
@@ -79,7 +81,9 @@ def host(name: str) -> dict[str, str]:
     return {**CPU, "host": name}
 
 
-def _open(m: MemoryMedium, checks, notifier=None, **kwargs):
+def _open(
+    m: MemoryMedium, checks: Iterable[Projection], notifier: Notifier | None = None, **kwargs: Any
+) -> TimeSeriesStore:
     return _store(m, Clock(AT), list(checks), notifier, **kwargs)
 
 
@@ -104,8 +108,8 @@ def _samples(m: MemoryMedium) -> dict[tuple[str, int], int]:
     return out
 
 
-def _message(recorded, recomputed) -> str:
-    def said(decision):
+def _message(recorded: Decision | None, recomputed: Decision | None) -> str:
+    def said(decision: Decision | None) -> str:
         return "nothing" if decision is None else str(decision)
 
     return f"recorded {said(recorded)} / recomputed {said(recomputed)}"
@@ -114,7 +118,7 @@ def _message(recorded, recomputed) -> str:
 # --- the doubles: hot's identity, another evaluate ---------------------------------
 
 
-def hot(**kwargs) -> Check:
+def hot(**kwargs: Any) -> Check:
     return Check("hot", CPU, 50.0, independent_by=["host"], **kwargs)
 
 
@@ -152,14 +156,18 @@ def double(kind: type[Check], **kwargs: Any) -> Check:
     return made
 
 
-def _phase(series: int, frm, to, since, count, **kwargs) -> SeriesPhaseChanged:
+def _phase(
+    series: int, frm: SeriesPhase, to: SeriesPhase, since: int, count: int, **kwargs: Any
+) -> SeriesPhaseChanged:
     check = hot(**kwargs)
     return SeriesPhaseChanged(
         check.name, check.version, SeriesId(series), frm, to, Window(since, count)
     )
 
 
-def _alert(series: int, group: str, frm, to, **kwargs) -> AlertChanged:
+def _alert(
+    series: int, group: str, frm: Alert.State, to: Alert.State, **kwargs: Any
+) -> AlertChanged:
     check = hot(**kwargs)
     return AlertChanged(
         check.name, check.version, Labels((("host", group),)), SeriesId(series), frm, to
@@ -169,7 +177,14 @@ def _alert(series: int, group: str, frm, to, **kwargs) -> AlertChanged:
 # --- the three ways to differ --------------------------------------------------------
 
 
-def _mismatch(samples, kwargs, kind, at, recorded, recomputed) -> None:
+def _mismatch(
+    samples: list[tuple[dict[str, str], int, float]],
+    kwargs: dict[str, Any],
+    kind: type[Check],
+    at: tuple[str, int],
+    recorded: Decision | None,
+    recomputed: Decision | None,
+) -> None:
     """Write `samples` (one batch each) with a real hot, restart with the double
     `kind`: the check is quarantined at sample `at` (host, t), once, as a fact,
     obeyed at the next start, which writes nothing more."""
@@ -207,6 +222,7 @@ def _mismatch(samples, kwargs, kind, at, recorded, recomputed) -> None:
     assert audit == [*live_audit, CheckQuarantinedEntry(fact.lsn, fact.event)]
     at_k = [e for e in audit if isinstance(e, PhaseEntry | TransitionEntry) and e.lsn == k]
     if recorded is not None:
+        assert isinstance(recorded, SeriesPhaseChanged), recorded
         assert at_k and isinstance(at_k[0], PhaseEntry), at_k
         assert (at_k[0].from_phase, at_k[0].to_phase, at_k[0].window) == (
             recorded.from_phase,
@@ -335,7 +351,12 @@ def _audit_records(m: MemoryMedium) -> list[Any]:
 # --- what is never compared ----------------------------------------------------------
 
 
-def _full(m: MemoryMedium, checks, notifier=None, segment_size: int = 1 << 20):
+def _full(
+    m: MemoryMedium,
+    checks: Iterable[Projection],
+    notifier: Notifier | None = None,
+    segment_size: int = 1 << 20,
+) -> TimeSeriesStore:
     """The full read's start: every retained segment replayed, older ones included."""
     log = TenantLog(m, segment_size, full_read=True)
     try:
@@ -345,31 +366,46 @@ def _full(m: MemoryMedium, checks, notifier=None, segment_size: int = 1 << 20):
         raise
 
 
-def _restarts_change_nothing(m: MemoryMedium, checks, quarantined=(), **kwargs) -> None:
+def _restarts_change_nothing(
+    m: MemoryMedium,
+    checks: Callable[[], Sequence[Projection]],
+    quarantined: Sequence[tuple[str, int | None]] = (),
+    **kwargs: Any,
+) -> None:
     """A full read, a local start and a second one of the same log: none of them
     quarantines anything new (`quarantined`: the (identity, LSN) already in
     force), and the second local start writes nothing."""
     before = len(_facts(m))
     with _full(copied(m), checks(), **kwargs) as s:
-        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == list(quarantined)
+        assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == list(quarantined)
     m = m.crash()
     with _open(m, checks(), **kwargs) as s:
-        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == list(quarantined)
+        assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == list(quarantined)
     assert len(_facts(m)) == before
     found = _files(m)
     m = m.crash()
     with _open(m, checks(), **kwargs) as s:
-        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == list(quarantined)
+        assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == list(quarantined)
     assert _files(m) == found
 
 
-def _flapping(s, name: str, t0: int, n: int) -> int:
+def _flapping(s: TimeSeriesStore, name: str, t0: int, n: int) -> int:
     for t in range(t0, t0 + n):
         s.append_batch([(host(name), t, 99.0 if t % 2 else 10.0)])
     return t0 + n
 
 
-def _before_the_hot_tail():
+# A case of entries never compared: the log, the checks a start gets, the
+# (identity, LSN) of the quarantines in force, and the store's options.
+type _Case = tuple[
+    MemoryMedium,
+    Callable[[], Sequence[Projection]],
+    Sequence[tuple[str, int | None]],
+    dict[str, Any],
+]
+
+
+def _before_the_hot_tail() -> _Case:
     # hot records in the oldest segments, is removed by a config, rolls past
     # them, and comes back: it warms up from the hot tail. Its old entries,
     # compacted, are before it.
@@ -394,7 +430,7 @@ def _before_the_hot_tail():
     return m, lambda: [hot()], (), {}
 
 
-def _held_until_its_snapshot():
+def _held_until_its_snapshot() -> _Case:
     # Rolls every few batches: hot has a section in the newest snapshot and
     # sits out until it, over entries of its own in the newest closed segment.
     m = MemoryMedium()
@@ -404,10 +440,10 @@ def _held_until_its_snapshot():
     return m, lambda: [hot()], (), {"segment_size": 500}
 
 
-def _a_new_version_warming_up():
+def _a_new_version_warming_up() -> _Case:
     # v1 records; v2 (another threshold, another identity) warms up over the
     # same samples, deciding where the record holds only v1's entries.
-    def v2():
+    def v2() -> Check:
         return Check("hot", CPU, 20.0, independent_by=["host"])
 
     m = MemoryMedium()
@@ -419,7 +455,7 @@ def _a_new_version_warming_up():
     return m, lambda: [v2()], (), {}
 
 
-def _a_quarantined_check_s_later_entries():
+def _a_quarantined_check_s_later_entries() -> _Case:
     # nanny's apply raises on a NaN; its tentative decide does not, so its
     # decisions for b after the NaN in the batch are recorded, and inert.
     from tests.explain_store import A, B, NanBuggy
@@ -432,7 +468,7 @@ def _a_quarantined_check_s_later_entries():
     return m, lambda: [NanBuggy()], [(NanBuggy().identity, a2)], {"notifier": snap._down()}
 
 
-def _a_removed_identity():
+def _a_removed_identity() -> _Case:
     m = MemoryMedium()
     with _open(m, [hot()]) as s:
         _flapping(s, "a", 1, 6)
@@ -453,7 +489,9 @@ def _a_removed_identity():
     ],
     ids=["before-hot-tail", "held", "warming-up", "quarantined", "removed"],
 )
-def test_entries_of_a_check_that_did_not_apply_are_not_compared(case) -> None:
+def test_entries_of_a_check_that_did_not_apply_are_not_compared(
+    case: Callable[[], _Case],
+) -> None:
     m, checks, quarantined, kwargs = case()
     assert any(isinstance(e.event, SeriesPhaseChanged) for e in _log(m))
     _restarts_change_nothing(m, checks, quarantined, **kwargs)
@@ -475,7 +513,7 @@ def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absen
     # returned check to FIRED and quarantine a healthy check.
     big, tiny = 1 << 20, 64
 
-    def hot3():
+    def hot3() -> Check:
         return Check("hot", CPU, 50.0, debounce=Samples(3), independent_by=["host"])
 
     m = MemoryMedium()
@@ -517,7 +555,7 @@ def test_the_other_checks_keep_deciding() -> None:
     a2 = _samples(m)[("a", 2)]
     m = m.crash()
     with _open(m, [double(Numb77), sound()]) as s:
-        assert [(q.projection.name, q.lsn) for q in s.quarantined] == [("hot", a2)]
+        assert [(quarantined_check(q).name, q.lsn) for q in s.quarantined] == [("hot", a2)]
         s.append_batch([(host("a"), 4, 99.0)])
         s.append_batch([(host("a"), 5, 10.0)])
     a4, a5 = _samples(m)[("a", 4)], _samples(m)[("a", 5)]
@@ -552,6 +590,7 @@ def test_a_mismatch_at_a_dropped_series_last_sample_quarantines_at_it(then: str)
     m = MemoryMedium()
     with _open(m, [hot()]) as s:
         [a] = s.append_batch([(host("a"), 1_000, 33.0)]).lsns
+        assert a is not None
         s.drop_series({"host": "a"}, "gone")
         if then == "sample":
             s.append_batch([(host("b"), 1_200, 10.0)])
@@ -578,6 +617,7 @@ def test_a_check_quarantined_at_a_sample_has_not_applied_the_next() -> None:
     m = MemoryMedium()
     with _open(m, [hot()], snap._down()) as s:
         a, b = s.append_batch([(host("a"), 1, 33.0), (host("b"), 1, 99.0)]).lsns
+        assert a is not None and b is not None
     fresh = double(Eager33)
     for entry in _log(m):
         if entry.lsn <= a and entry.cause is None:
@@ -627,7 +667,7 @@ def test_a_mismatch_s_later_samples_stay_out_of_the_audit() -> None:
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_a_clean_log_quarantines_nothing_random_batches(seed) -> None:
+def test_a_clean_log_quarantines_nothing_random_batches(seed: int) -> None:
     from tests.test_decisions_recorded import _batches, _checks
 
     m = MemoryMedium()
@@ -652,14 +692,19 @@ def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
     from tests.test_local_recovery import Clock as VerifyClock
     from tests.test_verify import _built, _memory_store
 
-    def facts(directory) -> list[Any]:
+    def facts(directory: Path) -> list[Any]:
         read = tmp_path / f"{directory.name}-read"
         shutil.rmtree(read, ignore_errors=True)
         shutil.copytree(directory, read)
         # By LSN: a cause's NaN value is not equal to itself.
         return [e.lsn for e in disk_events(read) if isinstance(e.event, CheckQuarantined)]
 
-    def no_new_quarantine(directory, checks, notifier=None, quarantined=()) -> None:
+    def no_new_quarantine(
+        directory: Path,
+        checks: Callable[[], Sequence[Projection]],
+        notifier: Notifier | None = None,
+        quarantined: Sequence[tuple[str, str]] = (),
+    ) -> None:
         before = facts(directory)
         for _ in range(2):
             with open_disk_store(directory, checks(), notifier, lambda: WALL) as s:
@@ -677,7 +722,7 @@ def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
     for name, threshold in [("resolved", 0.9), ("version_changed", 0.8)]:
         data = tmp_path / name
         evidence_examples._example(data, threshold)
-        no_new_quarantine(data, lambda t=threshold: [temp_hot(t)], Receipts())
+        no_new_quarantine(data, lambda: [temp_hot(threshold)], Receipts())  # noqa: B023 (called at once)
     history = _built()
     for mark in ("before_ttl", "before_compaction", "quiet", "busy"):
         store = _memory_store(copied(getattr(history, mark)), VerifyClock())

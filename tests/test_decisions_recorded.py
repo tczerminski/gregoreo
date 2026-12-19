@@ -16,7 +16,7 @@ import os
 import random
 import shutil
 import struct
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, TypeIs, override
@@ -33,6 +33,7 @@ from gregoreo.facts.domain import (
     ErrorValue,
     HALeaderChanged,
     Labels,
+    Projection,
     QuarantineCause,
     Recorded,
     Sample,
@@ -42,6 +43,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.audit import (
+    Audited,
     DecidingSample,
     DropCause,
     OperatorDropEntry,
@@ -70,10 +72,17 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
-from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from tests import test_snapshots as snap
 from tests.hypothesis_profiles import examples
-from tests.stores import compact_inline, disk_events, holds, memory_events, open_disk_store
+from tests.stores import (
+    compact_inline,
+    disk_events,
+    holds,
+    memory_events,
+    open_disk_store,
+    quarantined_check,
+)
 from tests.test_drop_series import _store
 from tests.test_quarantine import _copy, _files
 from tests.test_retention import Clock
@@ -94,7 +103,12 @@ def host(name: str) -> dict[str, str]:
     return {**CPU, "host": name}
 
 
-def _open(m: MemoryMedium, checks=(), notifier=None, **kwargs):
+def _open(
+    m: MemoryMedium,
+    checks: Iterable[Projection] = (),
+    notifier: Notifier | None = None,
+    **kwargs: Any,
+) -> TimeSeriesStore:
     # A fixed clock and log id: two runs of the same inputs write the same bytes.
     return _store(m, Clock(1_000), list(checks), notifier, **kwargs)
 
@@ -130,17 +144,21 @@ def _record_of(m: MemoryMedium, lsn: int) -> int:
     return max(start for start, _, _ in _records(m) if start <= lsn)
 
 
-def _phase(check, series, frm, to, since, count: int) -> SeriesPhaseChanged:
+def _phase(
+    check: Check, series: int, frm: SeriesPhase, to: SeriesPhase, since: int, count: int
+) -> SeriesPhaseChanged:
     return SeriesPhaseChanged(
         check.name, check.version, SeriesId(series), frm, to, Window(since, count)
     )
 
 
-def _alert(check, group: Labels, series, frm, to) -> AlertChanged:
+def _alert(
+    check: Check, group: Labels, series: int, frm: Alert.State, to: Alert.State
+) -> AlertChanged:
     return AlertChanged(check.name, check.version, group, SeriesId(series), frm, to)
 
 
-def _per_host(name: str = "beta", **kwargs) -> Check:
+def _per_host(name: str = "beta", **kwargs: Any) -> Check:
     return Check(name, CPU, 50.0, independent_by=["host"], **kwargs)
 
 
@@ -412,7 +430,7 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
     names = [f"l{i:03}" for i in range(130)]
     big = {**CPU, **{name: "v" * 250 for name in names}}
 
-    def check():
+    def check() -> Check:
         return Check("big", CPU, 50.0, independent_by=names)
 
     batch = [(big, 1, 99.0), (big, 2, 10.0), (host("a"), 1, 99.0)]
@@ -480,7 +498,7 @@ def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> 
     # writes nothing more.
     restarted = [RaisesWhenDeciding("fragile", CPU, 50.0), _per_host("sound")]
     with _open(m.crash(), restarted) as s:
-        assert [(q.projection.name, q.lsn) for q in s.quarantined] == [("fragile", b1)]
+        assert [(quarantined_check(q).name, q.lsn) for q in s.quarantined] == [("fragile", b1)]
     assert [e.event for e in _log(m) if isinstance(e.event, CheckQuarantined)] == [fact]
 
 
@@ -521,7 +539,7 @@ _WIDE_NAMES = [f"l{i:03}" for i in range(130)]
 _WIDE = {**CPU, **{n: "v" * 250 for n in _WIDE_NAMES}}  # a group too big to share a record
 
 
-def _fold_agrees(m: MemoryMedium, checks) -> None:
+def _fold_agrees(m: MemoryMedium, checks: Iterable[Check]) -> None:
     """Each fresh check, fed the log, decides at each sample exactly what the
     log recorded of its identity there, and the log records nothing else."""
     events = _log(m)
@@ -579,7 +597,7 @@ def _decisions_by_sample(m: MemoryMedium) -> list[tuple[Labels, float, list[Any]
     ids=["unencodable", "too-big"],
 )
 def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(
-    refused: dict[str, str], checks
+    refused: dict[str, str], checks: Callable[[], list[Check]]
 ) -> None:
     # The raise came deciding a sample that never happened: the log refused
     # its unit. So the check is not silent for the rest of the batch: the
@@ -648,7 +666,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     # nothing says it resolved, live or after a restart.
     from tests.explain_store import A, B, NanBuggy
 
-    def run(m, seen):
+    def run(m: MemoryMedium, seen: Projection) -> TimeSeriesStore:
         return _open(m, [NanBuggy(), seen], snap._down())
 
     live = Seen()
@@ -656,7 +674,8 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     with run(m, live) as s:
         s.append_batch([(A, 1, 0.1), (B, 1, 0.95)])  # b fires
         a2, b2 = s.append_batch([(A, 2, float("nan")), (B, 2, 0.1)]).lsns
-        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == [
+        assert a2 is not None
+        assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == [
             (NanBuggy().identity, a2)
         ]
         audit = list(s.audit())
@@ -668,11 +687,15 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     ]  # kept: durable before the quarantine
     assert not [e for e in audit if isinstance(e, PhaseEntry | TransitionEntry) and e.lsn > a2]
     assert not [e for e in live.decisions if e.cause is not None and e.cause > a2]
-    assert not [n for n in pending if n.check == "nanny" and n.to_state is ALERT_OK]
+    assert not [
+        n
+        for n in pending
+        if isinstance(n, AlertTransition) and n.check == "nanny" and n.to_state is ALERT_OK
+    ]
     stream = _audit_stream(m)
     again = Seen()
     with run(m.crash(), again) as s:
-        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == [
+        assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == [
             (NanBuggy().identity, a2)
         ]
         assert s.pending == pending
@@ -802,7 +825,7 @@ class _Plain:
     def __init__(self) -> None:
         self.seen: list[int] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, SeriesPhaseChanged | AlertChanged):
             self.seen.append(entry.lsn)
 
@@ -853,7 +876,7 @@ def test_subscribe_warms_up_with_what_dispatch_would_hand_over() -> None:
         e.lsn
         for e in _log(m)
         if isinstance(e.event, SeriesPhaseChanged | AlertChanged)
-        and not (e.event.check == "bad" and e.cause >= stop.lsn)
+        and not (e.event.check == "bad" and e.cause is not None and e.cause >= stop.lsn)
     ]
     assert expected and len(expected) < len(
         [e for e in _log(m) if isinstance(e.event, SeriesPhaseChanged | AlertChanged)]
@@ -872,7 +895,7 @@ def _audit_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
     calls: list[list[Any]] = []
     original = TenantLog.audit
 
-    def audit(self, entries):
+    def audit(self: TenantLog, entries: Sequence[Audited]) -> None:
         calls.append(list(entries))
         return original(self, entries)
 
@@ -955,15 +978,20 @@ def test_audit_holds_phase_entries_and_unchanged_transitions() -> None:
         result = s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, 99.0), (host("a"), 3, 10.0)])
         audit = [e for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry)]
     one, two, three = result.lsns
+    assert one is not None and two is not None and three is not None
     a = Labels.of(host("a"))
 
-    def phase(lsn, frm, to, t, window, value):
+    def phase(
+        lsn: int, frm: SeriesPhase, to: SeriesPhase, t: int, window: Window, value: float
+    ) -> PhaseEntry:
         return PhaseEntry(
             lsn, "hot", hot.version, a, frm, to, t, window, Cause.SAMPLE,
             DecidingSample(a, value), None,
         )  # fmt: skip
 
-    def transition(lsn, frm, to, t, value):
+    def transition(
+        lsn: int, frm: Alert.State, to: Alert.State, t: int, value: float
+    ) -> TransitionEntry:
         return TransitionEntry(
             lsn, "hot", hot.version, NO_GROUP, frm, to, t, Cause.SAMPLE,
             DecidingSample(a, value), None,
@@ -1039,7 +1067,7 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     # alert's (FIRING -> OK) both. Derived at the drop's LSN, as every drop's
     # closings are, never written to the WAL; audited in the drop's write,
     # and derived again by a start that lost that write.
-    def check():
+    def check() -> Check:
         return Check("cooling", CPU, 50.0, resolve_debounce=Samples(3), independent_by=["host"])
 
     live = check()
@@ -1132,7 +1160,9 @@ def test_a_crash_before_the_audit_write_is_caught_up_whatever_the_config() -> No
     del m._files[AUDIT].entries[audited:]  # the crash came before the batch's audit write
     with _open(m, [], snap._down()):
         pass
-    caught = [e for e in _entries(_audit_stream(m)) if e[0] <= lsns[-1]]
+    newest = lsns[-1]
+    assert newest is not None
+    caught = [e for e in _entries(_audit_stream(m)) if e[0] <= newest]
     assert caught == _entries(whole)
     assert [(lsn, kind) for lsn, kind, _ in caught[-4:]] == [
         (lsns[0], 13),
@@ -1156,7 +1186,7 @@ def _batches(seed: int, count: int) -> list[list[tuple[dict[str, Any], int, floa
     return out
 
 
-def _checks():
+def _checks() -> list[Check]:
     return [
         Check(
             "held",
@@ -1240,7 +1270,7 @@ def test_decided_is_part_of_the_check_protocol() -> None:
     class Without:
         name, version, identity = "plain", "v", "plain@v"
 
-        def apply(self, entry) -> None:
+        def apply(self, entry: Recorded) -> None:
             pass
 
         def drain(self) -> list[AlertTransition]:
@@ -1249,7 +1279,7 @@ def test_decided_is_part_of_the_check_protocol() -> None:
         def alerts(self) -> list[Alert]:
             return []
 
-        def batch(self):
+        def batch(self) -> CheckBatch:
             raise NotImplementedError
 
     class With(Without):
@@ -1274,7 +1304,7 @@ class Seen:
     def __init__(self) -> None:
         self.decisions: list[Recorded] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         if _is_decision(entry):
             self.decisions.append(entry)
 
@@ -1413,7 +1443,7 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     # SINCE), replay decides (7, 1) again, and the comparison quarantines
     # the check at the sample, as a fact the start writes: the same for the
     # full read. A second start obeys the fact and writes nothing.
-    def checks():
+    def checks() -> list[Check]:
         return [Check("hot", CPU, 50.0, debounce=Samples(2))]
 
     m = MemoryMedium()
@@ -1445,9 +1475,9 @@ _VALUES = st.sampled_from([10.0, 50.0, 50.000001, 99.0, float("nan")])
 
 
 @st.composite
-def _series_runs(draw):
+def _series_runs(draw: st.DrawFn) -> dict[str, list[tuple[int, float]]]:
     """Per host, a run of (time step, value); hosts a, b, c."""
-    runs = {}
+    runs: dict[str, list[tuple[int, float]]] = {}
     for name in draw(st.lists(st.sampled_from("abc"), min_size=1, max_size=3, unique=True)):
         steps = draw(st.lists(st.sampled_from([1, 2, 5, 19, 21]), min_size=1, max_size=8))
         t, run = 0, []
@@ -1490,7 +1520,7 @@ def _by_sample(m: MemoryMedium) -> dict[tuple[Labels, int], list[tuple[Labels, s
     return out
 
 
-def _without_series(decision) -> tuple[Any, ...]:
+def _without_series(decision: Decision) -> tuple[Any, ...]:
     if isinstance(decision, SeriesPhaseChanged):
         return (decision.check, decision.from_phase, decision.to_phase, decision.window)
     return (decision.check, decision.group, decision.from_state, decision.to_state)
@@ -1503,7 +1533,7 @@ def _without_series(decision) -> tuple[Any, ...]:
     order=st.lists(st.sampled_from("abc"), max_size=24),
 )
 def test_shuffled_partitions_decide_the_same_records(
-    runs, permutation: list[int], order: list[str]
+    runs: dict[str, list[tuple[int, float]]], permutation: list[int], order: list[str]
 ) -> None:
     # Each (check, series) partition decides on its own (one alert per host
     # here, so no two series share a firing count): the order the checks are
@@ -1523,7 +1553,7 @@ def test_shuffled_partitions_decide_the_same_records(
     event("decided" if any(_by_sample(first).values()) else "nothing decided")
 
 
-def _checks_per_host():
+def _checks_per_host() -> list[Check]:
     return [
         Check("p", CPU, 50.0, debounce=Samples(2), independent_by=["host"]),
         Check("q", CPU, 50.0, debounce=Duration(4), max_gap=20, independent_by=["host"]),
@@ -1541,9 +1571,10 @@ _DEFINITIONS: list[dict[str, Any]] = [
 
 
 @st.composite
-def _ops(draw):
+def _ops(draw: st.DrawFn) -> tuple[int, bool, list[tuple[str, Any]]]:
     """A run: batches of samples, drops and restarts that change a check's version."""
-    ops, t = [], 0
+    ops: list[tuple[str, Any]] = []
+    t = 0
     for _ in range(draw(st.integers(2, 10))):
         kind = draw(st.sampled_from(["batch"] * 6 + ["drop", "restart", "cool", "cool"]))
         if kind == "cool":
@@ -1585,7 +1616,9 @@ def _fleet(definition: int, grouped: bool) -> list[Check]:
 
 @settings(max_examples=examples(60), deadline=None)
 @given(run=_ops())
-def test_recorded_decisions_equal_a_fresh_fold(run) -> None:
+def test_recorded_decisions_equal_a_fresh_fold(
+    run: tuple[int, bool, list[tuple[str, Any]]],
+) -> None:
     # The differential: a real store writes the run, over restarts that give
     # "moving" another definition (a new identity) while its windows are
     # open. Each identity's recorded decisions must be exactly what a fresh
@@ -1753,15 +1786,15 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
 # --- a crash at every byte of a record that holds decisions ---------------------------------
 
 
-def _disk_checks():
+def _disk_checks() -> list[Check]:
     return [Check("hot", CPU, 50.0, debounce=Samples(2)), _per_host()]
 
 
-def _disk_open(path):
+def _disk_open(path: Path) -> TimeSeriesStore:
     return open_disk_store(path, _disk_checks(), snap._down(), Clock(1_000))
 
 
-def _state(path) -> tuple[Any, ...]:
+def _state(path: Path) -> tuple[Any, ...]:
     """What a start of `path` makes of it: the events, the checks' states and the
     audit's entries; and `path`'s files as the start left them."""
     checks = _disk_checks()
@@ -1771,7 +1804,7 @@ def _state(path) -> tuple[Any, ...]:
     return disk_events(_copied(path)), [c.snapshot() for c in checks], audit, pending
 
 
-def _copied(path):
+def _copied(path: Path) -> Path:
     to = path.parent / f"{path.name}-read"
     shutil.rmtree(to, ignore_errors=True)
     shutil.copytree(path, to)

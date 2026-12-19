@@ -5,7 +5,7 @@ restart, and an alert it held open is closed by the drop, which says so.
 """
 
 import contextlib
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 import pytest
@@ -16,6 +16,7 @@ from gregoreo.facts.domain import (
     DomainEvent,
     DropReason,
     Labels,
+    Projection,
     Recorded,
     Sample,
     SampleAppended,
@@ -41,8 +42,9 @@ from gregoreo.facts.infrastructure.tenant_log import (
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
-from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
@@ -67,12 +69,12 @@ def host(name: str) -> dict[str, str]:
 def _store(
     m: MemoryMedium,
     clock: Clock,
-    checks=(),
-    notifier=None,
+    checks: Iterable[Projection] = (),
+    notifier: Notifier | None = None,
     *,
     segment_size: int = 1 << 20,
     retention: Retention | None = None,
-    log=TenantLog,
+    log: Callable[..., EventLog] = TenantLog,
     ha: HAConfig | None = None,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG)
@@ -199,7 +201,7 @@ def test_the_same_labels_after_a_drop_are_a_new_series() -> None:
 def test_an_undelivered_firing_then_a_drop_delivers_both_in_order() -> None:
     # The drop doesn't supersede the FIRING it closes, live or after a
     # restart on either path.
-    def hot():
+    def hot() -> list[Check]:
         return [Check("hot", CPU, 50.0)]
 
     m = MemoryMedium()
@@ -674,7 +676,7 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
 def test_a_snapshot_after_a_drop_that_still_holds_the_series_is_refused(
     stale: str, match: str
 ) -> None:
-    def opener(m, checks):
+    def opener(m: MemoryMedium, checks: Iterable[Projection]) -> TimeSeriesStore:
         return open_memory_store(m, checks, segment_size=1 << 20)
 
     snap._refuses(

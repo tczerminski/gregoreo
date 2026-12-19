@@ -5,6 +5,7 @@ now runs on the one write path, `TenantLog` over a `DiskMedium` in the
 test's directory.
 """
 
+from collections.abc import Mapping
 import os
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Sequence
 from typing import Any, ClassVar, TypeIs, override
@@ -145,6 +146,14 @@ def quarantined_check(quarantine: Quarantine) -> DecidingProjection:
     """A quarantine's projection, asserting it is a check (it has an identity)."""
     assert isinstance(quarantine.projection, DecidingProjection), quarantine.projection
     return quarantine.projection
+
+
+def written(store: TimeSeriesStore, labels: Mapping[str, str], timestamp: int, value: float) -> int:
+    """`store.append`'s LSN for a sample the test knows is new: None is only
+    an exact duplicate's answer."""
+    lsn = store.append(labels, timestamp, value)
+    assert lsn is not None, "a duplicate"
+    return lsn
 
 
 def tenant_log(store: TimeSeriesStore) -> TenantLog:
