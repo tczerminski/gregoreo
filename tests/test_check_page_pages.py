@@ -44,7 +44,7 @@ from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply
 from gregoreo.query.application import pages, row_strips
 from gregoreo.query.application.fragments import PAGE_ROWS
-from tests.board_tools import tree
+from tests.board_tools import Node, tree
 from tests.explain_store import WALL, Receipts, hot
 from tests.page_tools import answered
 from tests.stores import open_disk_store
@@ -127,11 +127,11 @@ def page(board: Board, **query: int) -> tuple[Any, ...]:
     return tree(html), html
 
 
-def section(doc, name: str):
+def section(doc: Node, name: str) -> Node:
     return doc.by_id(name)
 
 
-def series_hosts(doc) -> list[str]:
+def series_hosts(doc: Node) -> list[str]:
     rows = section(doc, "series").all(lambda n: n.tag == "li" and "data-group" in n.attrs)
     hosts = []
     for n in rows:
@@ -141,31 +141,31 @@ def series_hosts(doc) -> list[str]:
     return hosts
 
 
-def episode_lsns(doc) -> list[int]:
+def episode_lsns(doc: Node) -> list[int]:
     found = section(doc, "episodes").all(lambda n: "data-episode" in n.attrs)
     return [int(n.attrs["data-episode"]) for n in found]
 
 
-def pager(doc, name: str):
+def pager(doc: Node, name: str) -> Node:
     found = section(doc, name).all(lambda n: n.tag == "nav" and "pager" in n.classes())
     assert len(found) == 1, f"{name}: {len(found)} pagers"
     return found[0]
 
 
-def link(nav, rel: str):
+def link(nav: Node, rel: str) -> Node:
     """A pager's end: its first element (previous) or its last (next)."""
-    ends = [child for child in nav.children if not isinstance(child, str)]
+    ends = [child for child in nav.children if isinstance(child, Node)]
     return ends[0] if rel == "prev" else ends[-1]
 
 
-def enabled(end, rel: str, name: str) -> None:
+def enabled(end: Node, rel: str, name: str) -> None:
     """A link to the list's page next door, landing on the list's section."""
     assert end.tag == "a" and end.attrs.get("rel") == rel, (name, rel, end.tag, end.attrs)
     assert "aria-disabled" not in end.attrs, (name, rel, end.attrs)
     assert end.attrs.get("href", "").endswith(f"#{name}"), (name, rel, end.attrs)
 
 
-def disabled(end, rel: str, name: str) -> None:
+def disabled(end: Node, rel: str, name: str) -> None:
     """Nowhere to go: a span in the link's place, not an `<a>` with no href."""
     assert end.tag == "span", (name, rel, end.tag, end.attrs)
     assert end.attrs.get("aria-disabled") == "true", (name, rel, end.attrs)
@@ -433,7 +433,7 @@ def test_a_page_draws_at_most_page_rows_rows_and_strips(
     drawn = []
     strip = row_strips.row_strip
 
-    def counted(*args, **kwargs):
+    def counted(*args: Any, **kwargs: Any) -> str:
         drawn.append(1)
         return strip(*args, **kwargs)
 
@@ -470,7 +470,7 @@ def versioned(tmp_path_factory: pytest.TempPathFactory) -> Board:
     return Board(data)
 
 
-def fact_ids(doc) -> list[str]:
+def fact_ids(doc: Node) -> list[str]:
     """The ids of the facts' rows, in order: `f-<lsn>-<index>`, one per fact
     (a config change writes two facts at one LSN)."""
     found = section(doc, "audit").all(
@@ -483,7 +483,7 @@ def lsn_of(ident: str) -> int:
     return int(ident.split("-")[1])
 
 
-def total_of(doc, name: str) -> int:
+def total_of(doc: Node, name: str) -> int:
     return int(section(doc, name).tagged("h2")[0].text().split("·")[-1])
 
 

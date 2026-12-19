@@ -9,7 +9,7 @@ repeats nothing.
 import dataclasses
 import struct
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import pytest
@@ -26,6 +26,7 @@ from gregoreo.facts.domain import (
     HAConfigApplied,
     HALeaderChanged,
     Labels,
+    Projection,
     QuarantineCause,
     Recorded,
     SeriesDropped,
@@ -555,7 +556,7 @@ def test_a_crash_creating_the_log_leaves_one_audit_header() -> None:
     assert for_each_failure(lambda m: _store(m, Clock(0)).close(), check) > 2
 
 
-def _fragmented(checks=None) -> tuple[MemoryMedium, list[Any]]:
+def _fragmented(checks: Iterable[Projection] | None = None) -> tuple[MemoryMedium, list[Any]]:
     """A drop whose note makes its audit write span records (docs/adr/0031)."""
     m, clock = MemoryMedium(), Clock(1_000)
     with _store(m, clock, [_hot()] if checks is None else checks, snap._down()) as s:
@@ -836,7 +837,9 @@ def test_a_repeated_decision_is_refused() -> None:
         ),  # a drop's closing, no drop
     ],
 )
-def test_a_decision_without_the_fact_that_caused_it_is_refused(decision) -> None:
+def test_a_decision_without_the_fact_that_caused_it_is_refused(
+    decision: CheckRemovedEntry | TransitionEntry,
+) -> None:
     m = _audited_medium()
     end = _wal_end_of_snap(m)
     _append_audit(m, *write_records([dataclasses.replace(decision, lsn=end - 1)]))
@@ -1139,7 +1142,7 @@ def _patched(at: int, value: int) -> bytes:
         (99, b"x", "unknown audit kind"),
     ],
 )
-def test_a_damaged_entry_body_is_corruption(kind, body, match: str) -> None:
+def test_a_damaged_entry_body_is_corruption(kind: int, body: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
@@ -1193,7 +1196,7 @@ def test_ha_audit_kinds_are_the_ones_the_spec_fixes() -> None:
         (HAConfigApplied(None, 5), HAConfigEntry(4096, HAConfigApplied(None, 5))),
     ],
 )
-def test_ha_facts_are_audited_and_read_on_their_own(event, entry) -> None:
+def test_ha_facts_are_audited_and_read_on_their_own(event: DomainEvent, entry: AuditEntry) -> None:
     # "Why did this alert resolve at 03:12": replica a went silent, b took
     # over at 33 s. The entry says so without the WAL record it came from.
     assert encode_entry(Audited(4096, event, sample=_HA_SAMPLE)) == entry
@@ -1219,7 +1222,7 @@ def test_ha_facts_are_audited_and_read_on_their_own(event, entry) -> None:
         (AuditKind.HA_CONFIG_APPLIED, struct.pack("<qB", 0, 0) + b"x", "trailing bytes"),
     ],
 )
-def test_a_damaged_ha_entry_is_corruption(kind, body, match: str) -> None:
+def test_a_damaged_ha_entry_is_corruption(kind: int, body: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
@@ -1323,7 +1326,9 @@ _PROBLEMS = [
 
 
 @pytest.mark.parametrize(("fact", "entry_type"), _PROBLEMS)
-def test_problem_facts_are_audited_whole_and_read_on_their_own(fact, entry_type) -> None:
+def test_problem_facts_are_audited_whole_and_read_on_their_own(
+    fact: DomainEvent, entry_type: Callable[[int, DomainEvent], AuditEntry]
+) -> None:
     entry = encode_entry(Audited(4096, fact))
     assert entry == entry_type(4096, fact)
     # The body is the fact's own WAL payload, byte for byte: bytes, not
@@ -1364,7 +1369,7 @@ def test_a_quarantine_audit_entry_keeps_its_cause_nan_bit_for_bit() -> None:
         (AuditKind.DELIVERY_RESTORED, b"\x00" * 9, "trailing bytes in delivery restored"),
     ],
 )
-def test_a_damaged_problem_entry_is_corruption(kind, body, match: str) -> None:
+def test_a_damaged_problem_entry_is_corruption(kind: int, body: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
@@ -1606,7 +1611,7 @@ _PHASE_REFUSALS = [
 @pytest.mark.parametrize(
     ("control", "damaged"), [c[1:] for c in _PHASE_REFUSALS], ids=[c[0] for c in _PHASE_REFUSALS]
 )
-def test_a_damaged_phase_entry_is_corruption(control, damaged) -> None:  # fmt: skip
+def test_a_damaged_phase_entry_is_corruption(control: bytes, damaged: bytes) -> None:  # fmt: skip
     entry = decode_body(13, control, 4096)
     assert encode_body(entry) == control
     with pytest.raises(WALCorrupted):
@@ -1686,7 +1691,9 @@ def test_a_drop_s_phase_change_is_audited_with_its_drop_and_the_series_labels() 
 
 @pytest.mark.parametrize("group", [Labels(()), Labels.of({"host": "a"})])
 @pytest.mark.parametrize(("frm", "to"), [(OK, FIRING), (FIRING, OK)])
-def test_an_alert_change_makes_the_same_entry_as_its_transition(group: Labels, frm, to) -> None:
+def test_an_alert_change_makes_the_same_entry_as_its_transition(
+    group: Labels, frm: Alert.State, to: Alert.State
+) -> None:
     # The audit says what was recorded (AlertChanged), in the entry it has
     # always had for the decision as delivered (AlertTransition): kind 0,
     # byte for byte, so a reader of the audit sees no difference.
@@ -1712,7 +1719,7 @@ def test_an_alert_change_makes_the_same_entry_as_its_transition(group: Labels, f
 # drop's has its drop, of the same reason (and note).
 
 
-def _scanned(*entries) -> list[Any]:
+def _scanned(*entries: AuditEntry) -> list[Any]:
     scanner = AuditScanner()
     return [e for r in write_records(entries) for e in scanner.feed(0, RecordType.AUDIT, r)]
 
