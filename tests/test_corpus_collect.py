@@ -180,7 +180,8 @@ def post(url: str, data: bytes, headers: dict[str, str]) -> int:
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
-            return response.status
+            status: int = response.status
+            return status
     except urllib.error.HTTPError as error:
         with error:  # its body is a temporary file: closed, not left to the collector
             return error.code

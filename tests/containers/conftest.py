@@ -540,7 +540,7 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
     # ever folded away, the override would silently stop running.
     assert "_read_body" in vars(Handler) and "_reply" in vars(Handler), Handler
 
-    class Logged(Handler):  # type: ignore[misc, valid-type]
+    class Logged(Handler):  # type: ignore[misc]
         _body: bytes | None = None
 
         def do_POST(self) -> None:  # noqa: N802 (http.server's name)
@@ -554,8 +554,9 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
             super().do_POST()
 
         def _read_body(self) -> bytes:
-            self._body = super()._read_body()
-            return self._body
+            body: bytes = super()._read_body()
+            self._body = body
+            return body
 
         def _reply(self, status: int, body: bytes, headers=()) -> None:
             path, _, query = self.path.partition("?")
@@ -613,7 +614,8 @@ class Sender:
     def get(self, path: str, **params: str) -> bytes:
         url = self.api + path + ("?" + urllib.parse.urlencode(params) if params else "")
         with urllib.request.urlopen(url, timeout=5) as response:
-            return response.read()
+            body: bytes = response.read()
+            return body
 
     def metric(self, name: str, **labels: str) -> float:
         """The sum of a metric of the sender's own, from its `/metrics`."""
@@ -790,7 +792,9 @@ def prometheus_raw_samples(
 # --- assertions shared by the tests ----------------------------------------------------
 
 
-def assert_wal_equals_prometheus(contents: WALContents, oracle: dict[str, Any]) -> int:
+def assert_wal_equals_prometheus(
+    contents: WALContents, oracle: dict[LabelKey, list[tuple[int, float]]]
+) -> int:
     """gregoreo's samples equal Prometheus' own, exactly, over the steady window.
 
     The window is (start, cut]: `start` is the first scrape of the series
@@ -903,7 +907,9 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
         for r in contents.events
         if not isinstance(r.event, SeriesDefined | SeriesPhaseChanged | AlertChanged)
     ]
-    audited_facts, decisions, phases = [], [], []
+    audited_facts: list[tuple[int, Any]] = []
+    decisions: list[TransitionEntry] = []
+    phases: list[PhaseEntry] = []
     for entry in contents.audit:
         if isinstance(entry, TransitionEntry):
             decisions.append(entry)
@@ -935,7 +941,8 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
     assert recorded_alerts == [
         (d.lsn, d.check, d.version, d.group, d.from_state, d.to_state) for d in decisions
     ]
-    for decision in [*phases, *decisions]:
+    both: list[PhaseEntry | TransitionEntry] = [*phases, *decisions]
+    for decision in both:
         assert decision.cause is Cause.SAMPLE  # no config announced and nothing dropped here
         series, timestamp, value = contents.sample_at[decision.lsn]
         assert decision.sample is not None

@@ -17,7 +17,6 @@ import socket
 import struct
 import urllib.parse
 import zlib
-from collections.abc import Sequence
 from compression import zstd
 from email.message import Message
 from typing import Any, override
@@ -752,7 +751,7 @@ def test_drop_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     st.text(max_size=20),
     st.integers(-(2**63), 2**63 - 1),
 )
-def test_a_valid_series_dropped_record_round_trips(ids, reason: str, note, at) -> None:
+def test_a_valid_series_dropped_record_round_trips(ids, reason: DropReason, note, at) -> None:
     event = SeriesDropped(
         tuple(SeriesId(i) for i in ids), reason, "" if reason is DropReason.TTL else note, at
     )
@@ -2290,7 +2289,7 @@ def test_a_damaged_zstd_frame_decodes_or_is_refused(series, checksum, data) -> N
 
 @given(_U64, _HA_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
 def test_an_ha_leader_entry_keeps_any_value_bit_for_bit(
-    lsn, change, labels: Sequence[str], bits
+    lsn, change, labels: Labels, bits
 ) -> None:
     # NaN included, with any payload: a staleness marker can elect, so the
     # entry keeps it. Compared by bits, as NaN != NaN.

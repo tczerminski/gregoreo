@@ -11,6 +11,7 @@ that the traffic rolled a segment and that the audit agrees with the WAL
 election is known: `p0` leads until it stops.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -32,7 +33,7 @@ from tests.containers.conftest import (
     prometheus_config,
     prometheus_raw_samples,
 )
-from tests.containers.targets import GAUGE
+from tests.containers.targets import GAUGE, MetricsTarget
 
 pytestmark = pytest.mark.containers
 
@@ -55,7 +56,9 @@ def _acked_from(gregoreo: Gregoreo, replica: str) -> list[int]:
     return [t for labels, t, _ in gregoreo.acked("up_test") if labels.get("__replica__") == replica]
 
 
-def _replica(prometheus, target, gregoreo: Gregoreo, name: str) -> Sender:
+def _replica(
+    prometheus: Callable[[str], Sender], target: MetricsTarget, gregoreo: Gregoreo, name: str
+) -> Sender:
     labels = {**CLUSTER, "__replica__": name}
     sender = prometheus(prometheus_config(target, gregoreo, external_labels=labels))
     eventually(lambda: len(_acked_from(gregoreo, name)) >= 2, what=f"{name} acknowledged")
