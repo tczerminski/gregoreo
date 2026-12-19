@@ -1363,6 +1363,7 @@ def test_time_lapse_through_the_writer() -> None:
     @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
     def run(hours: list[Hour], limit: int | None, debounces: tuple[Debounce, Debounce]) -> None:
         lapse = _drawn(hours, limit, _WriterLapse, debounces)
+        assert isinstance(lapse, _WriterLapse)
         reached.append((lapse.compactions, lapse.retained_deleted))
         event("compacted" if lapse.compactions else "compacted nothing")
         event("retention deleted" if lapse.retained_deleted else "retention deleted nothing")

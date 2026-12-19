@@ -624,7 +624,7 @@ def _first_write_after_col(probe: _Traced) -> int:
     return next(n for n in writes if n > last)
 
 
-_POINTS = {
+_POINTS: dict[str, tuple[Callable[[_Traced], int], set[str]]] = {
     # A `.col` begun, its header written: unfinished, no fact; deleted.
     "mid-col": (lambda p: _second_write_after_create(p, _is_col, ""), {"unlink"}),
     # The `.col` complete and sealed, the fact not (clean) or torn (torn):

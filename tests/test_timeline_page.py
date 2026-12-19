@@ -30,7 +30,7 @@ from gregoreo.facts.domain import SeriesDropped
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import Reply
 from gregoreo.query.application.page_parts import PAGE_ROWS
-from tests.board_tools import tree
+from tests.board_tools import Node, tree
 from tests.explain_store import WALL, Receipts, hot
 from tests.page_tools import answered
 from tests.stores import open_disk_store
@@ -60,14 +60,14 @@ def get(data: str | PathLike[str], target: str) -> Reply:
         return answered(live, "GET", target)
 
 
-def page(data, before: int):
+def page(data: Path, before: int) -> Node:
     reply = get(data, f"/timeline?before={before}")
     assert reply.status == 200, (before, reply.status, reply.body[:200])
     assert reply.content_type == "text/html; charset=utf-8", reply.content_type
     return tree(reply.body.decode())
 
 
-def rows(doc) -> list[tuple[int, int]]:
+def rows(doc: Node) -> list[tuple[int, int]]:
     """The timeline's rows, in order: (LSN, index) from each row's id."""
     found = doc.by_id("timeline-rows").all(
         lambda n: n.tag == "li" and FACT_ID.fullmatch(n.attrs.get("id", ""))

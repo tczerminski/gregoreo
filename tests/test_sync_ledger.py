@@ -26,6 +26,7 @@ pytest's own files can't reach the ledger.
 """
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,7 @@ import pytest
 
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.facts.infrastructure.wal import encode_record
+from gregoreo.facts.infrastructure.wal import WriteAheadLog, encode_record
 
 FIRST = "wal/00000000000000000000.seg"
 
@@ -49,12 +50,12 @@ def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, s
     real = {"fdatasync": os.fdatasync, "fsync": os.fsync}
     root = os.path.realpath(tmp_path)
 
-    def recording(name):
-        def call(fd):
+    def recording(name: str) -> Callable[[int], None]:
+        def call(fd: int) -> None:
             path = os.readlink(f"/proc/self/fd/{fd}")
             if path == root or path.startswith(root + os.sep):
                 calls.append((name, os.path.relpath(path, root)))
-            return real[name](fd)
+            real[name](fd)
 
         return call
 
@@ -77,7 +78,7 @@ def _taken(ledger: list[Any]) -> list[Any]:
     return taken
 
 
-def _recovered(wal, **options):
+def _recovered(wal: WriteAheadLog, **options: bool) -> WriteAheadLog:
     for _ in wal.recover(**options):
         pass
     return wal

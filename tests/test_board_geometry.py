@@ -30,6 +30,7 @@ from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.query.application.fragments import checks_section, delta_fragments, page_model
 from gregoreo.query.application.page_parts import clock_text
 from gregoreo.query.application.svg import GLYPH_WIDTH
+from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import DB, config, firing, resolved
 from tests.board_tools import (
     Node,
@@ -202,7 +203,7 @@ def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board: Bo
 # Size: the checks section and a decision's delta stay bounded.
 
 
-def flapping(flaps: int):
+def flapping(flaps: int) -> tuple[ShardView, list[tuple[tuple[int, int], AuditEntry]]]:
     """A view of two checks: cpu fired and resolved `flaps` times on one
     series, then mem fires (the decision whose delta is measured)."""
     entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1")]
@@ -313,7 +314,7 @@ def column_counts(strip: Node) -> list[tuple[int, int, int]]:
     return out
 
 
-def strip_of(view, check: str) -> Node:
+def strip_of(view: ShardView, check: str) -> Node:
     section = tree(checks_section(page_model(view)["checks"]))
     [strip] = [s for row, s in row_strips(section) if row.attrs["data-check"] == check]
     return strip
@@ -340,7 +341,7 @@ def test_one_long_incident_reads_one_transition_and_the_quiet_after_none() -> No
     columns join into one FIRING segment, which counts its one transition.
     Then cpu resolved at once and mem's flaps after: the FIRING column counts
     two, and the OK stretch after it none (no count in its title)."""
-    entries = [config(1, "cpu@v1", "mem@v1"), firing(2)]
+    entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1"), firing(2)]
     lsn = 3
     for _ in range(100):
         entries += [firing(lsn, "mem", group=DB), resolved(lsn + 1, "mem", group=DB)]

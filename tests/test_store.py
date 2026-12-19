@@ -39,7 +39,7 @@ def path(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def _entries(path) -> list[Recorded]:
+def _entries(path: Path) -> list[Recorded]:
     return disk_events(path)
 
 
@@ -167,7 +167,7 @@ def test_latest_intersects_every_label_of_the_matcher(path: Path) -> None:
                 store.append({"job": job, "metric": metric}, timestamp=1, value=1.0)
         store.append({"job": "api", "metric": "cpu", "zone": "a"}, timestamp=1, value=2.0)
 
-        def matched(matcher):
+        def matched(matcher: dict[str, str]) -> list[dict[str, str]]:
             return [dict(labels.pairs) for _, labels, _ in store.latest(matcher)]
 
         assert matched({"job": "api", "metric": "cpu"}) == [

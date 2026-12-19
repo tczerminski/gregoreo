@@ -16,6 +16,7 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -102,15 +103,17 @@ class _Exited:
 
     returncode = 1
 
-    def poll(self):
+    def poll(self) -> int:
         return self.returncode
 
 
-def _started_with(driver, monkeypatch: pytest.MonkeyPatch, work: Path) -> tuple[str, Path]:
+def _started_with(
+    driver: ModuleType, monkeypatch: pytest.MonkeyPatch, work: Path
+) -> tuple[str, Path]:
     """The argument after `--config-path` and the directory LazyFS starts in."""
-    recorded = []
+    recorded: list[tuple[list[str], dict[str, Any]]] = []
 
-    def popen(argv, **kwargs):
+    def popen(argv: list[str], **kwargs: Any) -> _Exited:
         recorded.append((argv, kwargs))
         return _Exited()
 
