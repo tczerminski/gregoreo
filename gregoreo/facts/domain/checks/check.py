@@ -313,9 +313,10 @@ class Check:
             """The window a sample-caused edge records (decisions.SeriesPhaseChanged).
 
             A cancelled window is the one before the sample. A FIRED or RESOLVED one is
-            the window that held, the sample included: the one `_step` measured, from
-            `_continued`, so they can't disagree on a gap; out of OK or FIRING it is the
-            sample alone. An opened or restarted one is `after`'s window, (now, 1).
+            the window that held, the sample included: the same window `_step` measured,
+            from `_continued`, so the two can't disagree on a gap; out of OK or FIRING
+            (no wait) it is the sample alone. An opened or restarted window is the one
+            `after` holds, (now, 1).
             """
             # A cancelled edge leaves PENDING or RESOLVING, and an entered or
             # restarted one lands in one (the edge table): the window is
@@ -331,8 +332,9 @@ class Check:
                             SeriesState.OK() | SeriesState.Firing()
                         ):  # pragma: no branch (the four variants are every state)
                             return Window(now, 1)
-                # DROPPED is no sample's edge; it shares this arm so the match is
-                # exhaustive with no wildcard, and out of OK `after` has no window.
+                # DROPPED is no sample's edge (`edge` asks the table for a
+                # sample's); it shares this arm so the match is exhaustive with no
+                # wildcard, and out of OK `after` has no window.
                 case (
                     PhaseEdge.PENDING_ENTERED
                     | PhaseEdge.RESOLVING_ENTERED
