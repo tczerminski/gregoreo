@@ -147,9 +147,18 @@ def _on_disk(tmp_path: Path):
     return lambda start: str(_data(tmp_path) / segment_name(start))
 
 
+# The most items a test's pump takes before it calls the writer busy for good:
+# a compactor that reposts a failing job at once (no retry delay) keeps the
+# queue full forever, and an unbounded pump would hang instead of failing.
+# Far above any test's own count.
+PUMP_LIMIT = 10_000
+
+
 def _pump(writer: Writer) -> None:
-    while writer.pump_once():
-        pass
+    for _ in range(PUMP_LIMIT):
+        if not writer.pump_once():
+            return
+    raise AssertionError(f"the writer was still busy after {PUMP_LIMIT} items")
 
 
 def _roll(writer: Writer, store, first: int = 1) -> int:
@@ -174,8 +183,12 @@ def _pump_until(writer: Writer, condition, what: str) -> None:
     """Pump what reaches the writer's queue (from a timer or a pool's thread)
     until `condition` holds."""
     deadline = time.monotonic() + WAIT
+    pumped = 0
     while not condition():
-        if not writer.pump_once():
+        if writer.pump_once():
+            pumped += 1
+            assert pumped < PUMP_LIMIT, f"the writer was still busy waiting for {what}"
+        else:
             assert time.monotonic() < deadline, f"timed out waiting for {what}"
             time.sleep(0.01)
 
