@@ -17,7 +17,6 @@ The window an event carries, by edge:
 """
 
 import pytest
-from gregoreo.facts.domain.checks.base.Alert import State
 
 from gregoreo.facts.domain import (
     DropReason,
@@ -143,7 +142,7 @@ def test_window_by_edge(
     params,
     samples: list[tuple[int, float]],
     change: tuple[SeriesPhase, SeriesPhase, tuple[int, int]],
-    alert: tuple[State, State] | None,
+    alert: tuple[Alert.State, Alert.State] | None,
 ) -> None:
     check = _check(**params)
     expected = [_phase(check, 1, *change)]
