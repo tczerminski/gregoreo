@@ -106,7 +106,7 @@ def memory_events(medium: MemoryMedium) -> list[Recorded[DomainEvent]]:
     return _events(medium.crash())
 
 
-def holds[E](entry: Recorded, kind: type[E]) -> TypeIs[Recorded[E]]:
+def holds[E: DomainEvent](entry: Recorded, kind: type[E]) -> TypeIs[Recorded[E]]:
     """Whether the entry's event is a `kind`: `isinstance(entry.event, kind)`,
     said of the entry, so a test keeping the entry (its LSN, its cause) knows
     its event's type too."""
@@ -345,6 +345,7 @@ def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int
     if start is None:
         return None
     log = store._log
+    assert isinstance(log, TenantLog)  # the one log with segments to compact
     built = compacted.build(log.log_id, start, read_segment(log._medium, start))
     assert store.compaction_begin(start)
     n = len(built.records)

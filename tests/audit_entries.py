@@ -8,7 +8,7 @@ scanner's ordering rule or the test that builds it fails at once.
 """
 
 from collections.abc import Sequence
-from typing import override
+from typing import TypeGuard, override
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -209,7 +209,7 @@ class CheckedView(ShardView):
             self._scanner.feed(entry.lsn, RecordType.AUDIT, payload)
 
 
-def _unphased(entry: AuditEntry, last: AuditEntry | None) -> bool:
+def _unphased(entry: AuditEntry, last: AuditEntry | None) -> TypeGuard[TransitionEntry]:
     return (
         isinstance(entry, TransitionEntry)
         and entry.cause is Cause.SAMPLE

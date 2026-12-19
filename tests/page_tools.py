@@ -21,6 +21,7 @@ from gregoreo.facts.domain import (
     SegmentCompacted,
 )
 from gregoreo.facts.domain.audit import (
+    AuditEntry,
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
@@ -182,7 +183,9 @@ _TAG = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*?(/?)>")
 
 def element(text: str, start: int) -> int:
     """The end of the element whose start tag begins at `start` in `text`."""
-    name = _TAG.match(text, start)[2]
+    tag = _TAG.match(text, start)
+    assert tag is not None, f"no start tag at {start}"
+    name = tag[2]
     depth = 0
     for tag in _TAG.finditer(text, start):
         if tag[2] != name or tag[3]:
@@ -214,7 +217,9 @@ def apply_swaps(page: str, fragments: str) -> str:
         piece = fragments[start:end]
         how = found[2]
         if how in ("true", "delete"):
-            ident = re.search(r'\bid="([^"]*)"', piece)[1]
+            named = re.search(r'\bid="([^"]*)"', piece)
+            assert named is not None, piece
+            ident = named[1]
             swapped = "" if how == "delete" else piece.replace(' hx-swap-oob="true"', "", 1)
             s, e = by_id(page, ident)
             page = page[:s] + swapped + page[e:]
@@ -242,7 +247,7 @@ def shown(page: str) -> str:
 # Views to render.
 
 
-EVERY_KIND = (
+EVERY_KIND: tuple[AuditEntry, ...] = (
     HAConfigEntry(1, HAConfigApplied(HAConfig(), 10)),
     config(2, "cpu@v1", "mem@m1"),
     firing(3),

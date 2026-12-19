@@ -15,10 +15,10 @@ import json
 import math
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, get_args, override
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -51,6 +51,7 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks import Check, Samples
 from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.status_json import error_text, number
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -60,21 +61,23 @@ from gregoreo.query import open_explorer
 from gregoreo.query.application import facts
 from gregoreo.query.application.evidence import (
     PENDING,
+    Closed,
     Definitions,
+    EpisodeFact,
+    EvidenceAnswer,
     check,
     evidence,
     shard,
     timeline,
 )
-from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.explorer import AuditSource, Explorer
 from gregoreo.query.application.facts import (
     CAUSES,
+    Change,
     cause_of,
     cause_of_closing,
-    error_text,
     fact,
     labels_object,
-    number,
 )
 from gregoreo.query.application.live_shard import delta_text
 from gregoreo.query.domain.episodes import ClosedBy, Position, group_key
@@ -125,7 +128,7 @@ def only_episode(explorer: Explorer, name: str = "hot"):
     return episode
 
 
-def explain(explorer: Explorer, episode) -> dict[str, Any]:
+def explain(explorer: Explorer, episode) -> EvidenceAnswer:
     found = evidence(
         explorer.view, episode.check, episode.group_key, episode.opening_lsn, explorer.definition
     )
@@ -134,13 +137,25 @@ def explain(explorer: Explorer, episode) -> dict[str, Any]:
     assert json.loads(json.dumps(found, allow_nan=False)) == found
     # One vocabulary of causes, and every decision tied to the identity that
     # made it, with that identity's definition entry beside it.
-    decisions = [found["opened"], found["closed"] or found["opened"]]
+    decisions: list[Mapping[str, object]] = [found["opened"], found["closed"] or found["opened"]]
     decisions += [f for f in found["facts"] if f["kind"] in ("transition", "check_removed")]
     for decision in decisions:
         assert decision["cause"] in CAUSES
         assert decision["identity"] in found["definitions"]
     assert_one_cause_vocabulary(found)
     return found
+
+
+def _closed(found: EvidenceAnswer) -> Closed:
+    """The episode's closing: the episode must be closed."""
+    assert found["closed"] is not None, "the episode is still open"
+    return found["closed"]
+
+
+def _change(row: EpisodeFact) -> Change:
+    """A config row's change: the row must be an episode's config row."""
+    assert "change" in row, row
+    return row["change"]
 
 
 def assert_one_cause_vocabulary(answer) -> None:
@@ -311,7 +326,7 @@ def test_the_positions_point_at_the_writes_that_hold_the_facts(data) -> None:
     with DiskMedium(data, read_only=True) as medium:
         follower = AuditFollower(medium)
         entries = follower.poll()
-        by_place: dict[tuple[int, int], object] = {}
+        by_place: dict[tuple[int, int], AuditEntry] = {}
         last, index = -1, -1
         for entry, offset in zip(entries, follower.last_offsets, strict=True):
             index = index + 1 if offset == last else 0
@@ -337,7 +352,7 @@ def _several_checks() -> list[Check]:
 def _held(view: ShardView) -> list[tuple[AuditEntry, Position]]:
     """Every entry the view holds, with its position: each check's own facts,
     each episode's facts, and the timeline's."""
-    held = []
+    held: list[tuple[AuditEntry, Position]] = []
     for name in view.checks():
         held += zip(view.check_facts(name), view.check_positions(name), strict=True)
         for episode in view.episodes(name):
@@ -396,9 +411,9 @@ def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(b
         if any(isinstance(e, PhaseEntry) for e in written[: position.index]):
             event("a held entry after a lifecycle edge in its write")
     for entry, position in delivered:
-        written = writes[position.offset][position.index]
-        assert isinstance(written, DeliveredEntry) and written.lsn == entry.lsn
-        assert set(entry.delivered.deliveries) <= set(written.delivered.deliveries)
+        kept = writes[position.offset][position.index]
+        assert isinstance(kept, DeliveredEntry) and kept.lsn == entry.lsn
+        assert set(entry.delivered.deliveries) <= set(kept.delivered.deliveries)
 
 
 # Definitions: by identity, from a config only when it hashes to that identity.
@@ -469,15 +484,15 @@ def test_each_decision_names_the_identity_that_made_it_and_only_its_definition(d
     # The change is a step of the episode, between the opening and the closing.
     kinds = [(f["kind"], f.get("identity")) for f in found["facts"]]
     assert kinds == [("transition", old), ("config_applied", None), ("check_removed", old)]
-    change = found["facts"][1]["change"]
+    change = _change(found["facts"][1])
     assert change == {
         "from": old,
         "to": new,
         "difference": None,
         "note": f"definition before: not recorded ({old})",
     }
-    assert found["closed"]["cause"] == "removed"
-    assert found["closed"]["identity"] == old
+    assert _closed(found)["cause"] == "removed"
+    assert _closed(found)["identity"] == old
 
 
 def test_a_change_between_two_known_definitions_lists_what_changed() -> None:
@@ -489,14 +504,15 @@ def test_a_change_between_two_known_definitions_lists_what_changed() -> None:
         removed(3),
         firing(3, version="v2", cause=Cause.CONFIG),
     )
-    known = {
+    # Only the keys the difference reads: a definition is compared key by key.
+    known: dict[str, Any] = {
         "cpu@v1": {"type": "threshold", "threshold": 0.5, "max_gap": None, "matcher": {"a": "b"}},
         "cpu@v2": {"type": "threshold", "threshold": 0.9, "max_gap": 60_000, "matcher": {"a": "b"}},
     }
     [episode] = view.episodes("cpu")
     found = evidence(view, "cpu", episode.group_key, 2, known.get)
     assert found is not None
-    assert found["facts"][1]["change"] == {
+    assert _change(found["facts"][1]) == {
         "from": "cpu@v1",
         "to": "cpu@v2",
         "difference": [
@@ -519,14 +535,15 @@ def test_a_key_one_definition_omits_is_absent_not_null() -> None:
         removed(3),
         firing(3, version="v2", cause=Cause.CONFIG),
     )
-    known = {
+    # Definitions as an older config may have written them: keys missing.
+    known: dict[str, Any] = {
         "cpu@v1": {"threshold": 0.5, "debounce": None},
         "cpu@v2": {"threshold": 0.5, "independent_by": ["host"]},
     }
     [episode] = view.episodes("cpu")
     found = evidence(view, "cpu", episode.group_key, 2, known.get)
     assert found is not None
-    assert found["facts"][1]["change"]["difference"] == [
+    assert _change(found["facts"][1])["difference"] == [
         {"key": "debounce", "before": None, "after": None, "absent": "after"},
         {"key": "independent_by", "before": None, "after": ["host"], "absent": "before"},
     ]
@@ -535,9 +552,10 @@ def test_a_key_one_definition_omits_is_absent_not_null() -> None:
 def test_a_change_to_an_unrecorded_new_definition_says_so() -> None:
     view = fold(config(1, "cpu@v1"), firing(2), config(3, "cpu@v2"), removed(3))
     [episode] = view.episodes("cpu")
-    found = evidence(view, "cpu", episode.group_key, 2, {"cpu@v1": {"x": 1}}.get)
+    known: dict[str, Any] = {"cpu@v1": {"x": 1}}  # what it holds is not read
+    found = evidence(view, "cpu", episode.group_key, 2, known.get)
     assert found is not None
-    assert found["facts"][1]["change"] == {
+    assert _change(found["facts"][1]) == {
         "from": "cpu@v1",
         "to": "cpu@v2",
         "difference": None,
@@ -548,9 +566,10 @@ def test_a_change_to_an_unrecorded_new_definition_says_so() -> None:
 def test_a_config_that_drops_the_check_is_a_change_to_nothing() -> None:
     view = fold(config(1, "cpu@v1"), firing(2), config(3), removed(3))
     [episode] = view.episodes("cpu")
-    found = evidence(view, "cpu", episode.group_key, 2, {"cpu@v1": {"x": 1}}.get)
+    known: dict[str, Any] = {"cpu@v1": {"x": 1}}  # what it holds is not read
+    found = evidence(view, "cpu", episode.group_key, 2, known.get)
     assert found is not None
-    assert found["facts"][1]["change"] == {
+    assert _change(found["facts"][1]) == {
         "from": "cpu@v1",
         "to": None,
         "difference": None,
@@ -592,7 +611,7 @@ def test_a_config_opened_episode_has_no_inputs(data) -> None:
     }
     assert found["definitions"][identity]["definition"] == warm().definition()
     assert found["closed"] is None
-    assert [f["cause"] for f in found["facts"]] == ["config"]
+    assert [f.get("cause") for f in found["facts"]] == ["config"]
 
 
 def test_a_version_change_continues_the_episode_and_shows_the_config_that_made_it(data) -> None:
@@ -646,6 +665,7 @@ def test_a_version_change_continues_the_episode_and_shows_the_config_that_made_i
         "identity": old,
         "cause": "removed",
     }
+    assert announced["kind"] == "transition"
     assert (announced["cause"], announced["inputs"]) == ("config", [])
     # The removal's delivery (no group) and the announcement's, both on it.
     assert [(d["decision_lsn"], d["identity"], d["state"]) for d in found["deliveries"]] == [
@@ -664,7 +684,7 @@ def test_an_episode_closed_by_its_checks_removal(data) -> None:
         found = explain(explorer, only_episode(explorer))
     config_row, removal = found["facts"][-2:]
     # The config that removed the check is in the episode, then the removal.
-    assert (config_row["kind"], config_row["change"]["to"]) == ("config_applied", None)
+    assert (config_row["kind"], _change(config_row)["to"]) == ("config_applied", None)
     assert found["closed"] == {
         "lsn": removal["lsn"],
         "at": None,
@@ -708,7 +728,7 @@ def test_an_infinite_input_is_a_string(data) -> None:
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer))
     assert found["opened"]["inputs"][0]["value"] == "+Inf"
-    assert found["closed"]["inputs"][0]["value"] == "-Inf"
+    assert _closed(found)["inputs"][0]["value"] == "-Inf"
 
 
 def test_causes_are_one_closed_vocabulary() -> None:
@@ -856,7 +876,8 @@ def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer, "nanny"))
     held = found["quarantined_since"]
-    assert (held["failed_lsn"], held["until"]) == (failed, found["closed"]["lsn"])
+    assert held is not None
+    assert (held["failed_lsn"], held["until"]) == (failed, _closed(found)["lsn"])
 
 
 def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data) -> None:
@@ -966,8 +987,8 @@ def test_a_closed_episode_still_says_what_closed_it_after_later_facts(data) -> N
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer))
     assert [f["kind"] for f in found["facts"]][-2:] == ["delivery_failing", "delivery_restored"]
-    assert found["closed"]["lsn"] == closed
-    assert found["closed"]["inputs"][0]["value"] == 0.1
+    assert _closed(found)["lsn"] == closed
+    assert _closed(found)["inputs"][0]["value"] == 0.1
     assert found["blocked_by"] is None
 
 
@@ -994,9 +1015,10 @@ def test_a_removal_owed_behind_a_failure_is_a_blocked_decision(data) -> None:
         pass
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer))
-    removal = found["closed"]["lsn"]
+    removal = _closed(found)["lsn"]
     assert [d["decision_lsn"] for d in found["deliveries"]] == [opened]
-    assert found["blocked_by"]["decisions"] == [removal]
+    blocked = found["blocked_by"]
+    assert blocked is not None and blocked["decisions"] == [removal]
 
 
 # Deliveries: at least once stays visible.
@@ -1177,7 +1199,7 @@ def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
     """A check that raised on no sample (a config's announcement): its fact row
     still has `failure`, null, one shape whatever the quarantine."""
     row = fact(quarantined(3, sampled=False), Position(0, 0))
-    assert (row["kind"], row["failure"]) == ("check_quarantined", None)
+    assert row["kind"] == "check_quarantined" and row["failure"] is None
     assert "cause" not in row
 
 
@@ -1244,14 +1266,15 @@ def test_the_timeline_pages_newest_first_with_a_cursor(data) -> None:
     assert first["facts"] == whole["facts"][:1]
     assert rest["facts"] == whole["facts"][1:]
     assert rest["next"] is None  # nothing older
-    drop = whole["facts"][1]
+    drop, delivered = whole["facts"][1], whole["facts"][0]
+    assert drop["kind"] == "operator_drop" and delivered["kind"] == "delivered"
     assert {k: drop[k] for k in ("at", "clock", "note", "series")} == {
         "at": WALL,
         "clock": "wall",
         "note": "gone",
         "series": [A],
     }
-    assert whole["facts"][0]["deliveries"] == []
+    assert delivered["deliveries"] == []
     assert whole["lsn"] == explorer.view.lsn
 
 
@@ -1344,8 +1367,8 @@ def test_a_drop_closing_written_by_hand_reads_as_the_store_writes_it() -> None:
     )
     [episode] = view.episodes("cpu")
     found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
-    assert found is not None
-    assert found["closed"]["drop"] == {
+    assert found is not None and found["closed"] is not None
+    assert _closed(found)["drop"] == {
         "reason": DropReason.OPERATOR.value,
         "note": "gone",
         "series": {"instance": "web-1"},
@@ -1393,11 +1416,14 @@ def test_an_explorer_of_a_missing_directory_refuses(tmp_path: Path) -> None:
 def test_a_definition_is_the_configs_check_of_that_identity() -> None:
     config = tenant(hot(), warm())
 
-    class Quiet:
+    class Quiet(AuditSource):
         last_offsets: list[int] = []
+        behind = False
         problem = None
+        doubt = None
 
-        def poll(self):
+        @override
+        def poll(self, max_writes: int | None = None) -> list[AuditEntry]:
             return []
 
     explorer = Explorer(Quiet(), config)
