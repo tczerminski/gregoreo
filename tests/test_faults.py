@@ -6,7 +6,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from tests.faults import for_each_failure
 
 
-def _three_appends(m) -> None:
+def _three_appends(m: MemoryMedium) -> None:
     f = m.open("x")
     list(f.recover())
     for i in range(3):
@@ -16,7 +16,7 @@ def _three_appends(m) -> None:
 def test_for_each_failure_visits_every_write() -> None:
     seen = []
 
-    def check(m) -> None:
+    def check(m: MemoryMedium) -> None:
         f = m.open("x")
         seen.append([p for _, _, p in f.recover()])
 
@@ -27,7 +27,7 @@ def test_for_each_failure_visits_every_write() -> None:
 def test_torn_failures_run_after_each_clean_one() -> None:
     seen = []
 
-    def check(m) -> None:
+    def check(m: MemoryMedium) -> None:
         seen.append((m.size("x"), [p for _, _, p in m.open("x").recover()]))
 
     assert for_each_failure(_three_appends, check) == 3
@@ -42,7 +42,7 @@ def test_torn_failures_run_after_each_clean_one() -> None:
 def test_each_run_gets_a_fresh_medium() -> None:
     media = []
 
-    def scenario(m) -> None:
+    def scenario(m: MemoryMedium) -> None:
         media.append(m)
         _three_appends(m)
 
@@ -51,7 +51,7 @@ def test_each_run_gets_a_fresh_medium() -> None:
 
 
 def test_failures_count_writes_across_files() -> None:
-    def scenario(m) -> None:
+    def scenario(m: MemoryMedium) -> None:
         a, b = m.open("a"), m.open("b")
         list(a.recover())
         list(b.recover())
@@ -62,7 +62,7 @@ def test_failures_count_writes_across_files() -> None:
 
 
 def test_a_failing_check_names_the_write() -> None:
-    def check(m) -> None:
+    def check(m: MemoryMedium) -> None:
         assert len(list(m.open("x").recover())) != 1
 
     with pytest.raises(AssertionError, match="write 2"):
@@ -70,7 +70,7 @@ def test_a_failing_check_names_the_write() -> None:
 
 
 def test_a_scenario_that_swallows_the_crash_is_refused() -> None:
-    def scenario(m) -> None:
+    def scenario(m: MemoryMedium) -> None:
         f = m.open("x")
         list(f.recover())
         with contextlib.suppress(SimulatedCrash):  # the bug under test
@@ -91,7 +91,7 @@ def test_writes_after_the_crash_are_refused() -> None:
     # A scenario that lets the crash propagate but writes on the way out
     # (here in a finally, as a store's __exit__ might) must not make that
     # write durable: the medium refuses it, so the bug surfaces.
-    def scenario(m) -> None:
+    def scenario(m: MemoryMedium) -> None:
         f = m.open("x")
         list(f.recover())
         try:
@@ -103,7 +103,7 @@ def test_writes_after_the_crash_are_refused() -> None:
         for_each_failure(scenario, lambda m: None)
 
 
-def _two_deletes(m) -> None:
+def _two_deletes(m: MemoryMedium) -> None:
     for name in ("a", "b"):
         list(m.open(name).recover())
     m.delete("a")

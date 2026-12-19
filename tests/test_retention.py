@@ -9,6 +9,7 @@ with cause `series_dropped`.
 
 import dataclasses
 import math
+from collections.abc import Callable, Iterable
 from typing import Any, override
 
 import pytest
@@ -20,6 +21,7 @@ from gregoreo.facts.domain import (
     DropReason,
     HALeaderChanged,
     Labels,
+    Projection,
     Recorded,
     RetentionForced,
     Sample,
@@ -42,7 +44,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
-from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import SeriesRegistry
@@ -78,7 +80,7 @@ class Recorder:
 _LSN_FIELDS = {"lsn", "up_to", "failed_lsn"}
 
 
-def _placed(value, place: dict[int, int]):
+def _placed(value: object, place: dict[int, int]) -> object:
     """`value` with every LSN in it (a field named for one, at any depth) replaced by
     its record's place in the log (`place`), or kept tagged when it names none."""
     if isinstance(value, tuple | list):
@@ -118,11 +120,11 @@ def _store(
     m: MemoryMedium,
     clock: Clock,
     retention: Retention | None,
-    projections=(),
-    notifier=None,
+    projections: Iterable[Projection] = (),
+    notifier: Notifier | None = None,
     *,
     segment_size: int = 32,
-    log=TenantLog,
+    log: Callable[..., EventLog] = TenantLog,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG)
     return TimeSeriesStore(tenant, projections, notifier, clock=clock, retention=retention)
@@ -144,7 +146,7 @@ def _size(m: MemoryMedium) -> int:
 
 
 @pytest.mark.parametrize("seed", range(50))
-def test_retention_does_not_change_any_decision(seed) -> None:
+def test_retention_does_not_change_any_decision(seed: int) -> None:
     # The workload: 100 batches of 20 series around both checks'
     # threshold, a notifier failing one call in ten. The clock follows the
     # data, and a TTL of 10 ms keeps about ten batches: most segments are
@@ -199,7 +201,7 @@ def _reopened(
 
 
 @pytest.mark.parametrize("seed", range(20))
-def test_a_disk_limit_does_not_change_any_decision(seed) -> None:
+def test_a_disk_limit_does_not_change_any_decision(seed: int) -> None:
     # The same workload under a disk limit of about three segments, which
     # forces deletions the TTL would never make. RetentionForced records
     # shift LSNs, so notifications are compared without them.
@@ -612,7 +614,7 @@ def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns()
 
 def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause() -> None:
     clock, notifier, recorder = Clock(1000), snap.Notifier(), Recorder()
-    hot = [Check("hot", CPU, 50.0), recorder]
+    hot: list[Projection] = [Check("hot", CPU, 50.0), recorder]
     with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
         s.append(_host("a"), 1000, 99.0)
         s.append(_host("b"), 1000, 1.0)
@@ -768,7 +770,10 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
 def test_an_alert_resolves_after_its_series_history_is_gone() -> None:
     m = MemoryMedium()
     clock = Clock(1000)
-    hot = lambda: [Check("hot", CPU, 50.0)]  # noqa: E731
+
+    def hot() -> list[Check]:
+        return [Check("hot", CPU, 50.0)]
+
     notifier = snap.Notifier()
     with _store(m, clock, Retention(ttl_ms=100), hot(), notifier) as s:
         s.append(CPU, 1000, 99.0)  # FIRING, delivered
@@ -791,7 +796,10 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone() -> Non
     # from the snapshot (it has a section there), so the alert stays FIRING
     # and resolves with the next sample; a start that doesn't closes it.
     # Never left open either way.
-    sub = lambda: Check("sub", CPU, 50.0)  # noqa: E731
+
+    def sub() -> Check:
+        return Check("sub", CPU, 50.0)
+
     for configured, expected in (
         ([sub()], [("AlertTransition", Alert.State.OK)]),
         ([], [("CheckRemoved", Alert.State.OK)]),
@@ -844,7 +852,7 @@ _GOOD = encode_retention_forced(RetentionForced(0, 10, "x", 0))
         ),
     ],
 )
-def test_a_damaged_retention_forced_record_is_corruption(payload, match: str) -> None:
+def test_a_damaged_retention_forced_record_is_corruption(payload: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.RETENTION_FORCED, payload))
 
@@ -868,14 +876,23 @@ def _limit() -> int:
     return _size(m)
 
 
-def _forced_run(m, returned, clock, limit, notifier, recorder=None) -> TimeSeriesStore:
+def _forced_run(
+    m: MemoryMedium,
+    returned: list[tuple[int, int]],
+    clock: Clock,
+    limit: int,
+    notifier: snap.Notifier,
+    recorder: Recorder | None = None,
+) -> TimeSeriesStore:
     returned.clear()
     clock.now = 1
     checks = [*snap._checks(), *([recorder] if recorder else [])]
     store = _store(m, clock, Retention(_TTL, max_disk_bytes=limit), checks, notifier)
     for t, value in enumerate(_values(), 1):
         clock.now = t
-        returned.append((t, store.append(CPU, t, value)))
+        lsn = store.append(CPU, t, value)
+        assert lsn is not None
+        returned.append((t, lsn))
     return store
 
 
@@ -1428,7 +1445,7 @@ def test_the_retention_machine_deletes_an_older_col_under_an_open_job() -> None:
         for store in machine.stores:
             store.append_batch(batch)
 
-    def segments():
+    def segments() -> list[tuple[int, bool]]:
         return [(s.start, s.compacted) for s in machine.stores[0]._log.segments()]
 
     for _ in range(3):

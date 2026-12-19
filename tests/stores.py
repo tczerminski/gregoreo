@@ -5,9 +5,8 @@ now runs on the one write path, `TenantLog` over a `DiskMedium` in the
 test's directory.
 """
 
-from collections.abc import Mapping
 import os
-from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, TypeIs, override
 
 from gregoreo.facts.domain import (
@@ -273,7 +272,7 @@ class KeepingLog(TenantLog):
     machines, which leave jobs open across batches, set no limit.
     """
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # Start -> the bytes its `.col` would take: as the medium counts a
         # record file (HEADER_SIZE plus payload, per record).

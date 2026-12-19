@@ -14,7 +14,7 @@ import errno
 import math
 import os
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from os import PathLike
 from pathlib import Path
 from typing import Any, override
@@ -92,7 +92,12 @@ def _fill(
     return written
 
 
-def _expected(written, labels: Mapping[str, str], start: int, end: int) -> list[tuple[int, float]]:
+def _expected(
+    written: Iterable[tuple[Mapping[str, str], int, float]],
+    labels: Mapping[str, str],
+    start: int,
+    end: int,
+) -> list[tuple[int, float]]:
     return [(t, v) for lab, t, v in written if lab == labels and start <= t < end]
 
 
@@ -300,7 +305,7 @@ def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
     return oldest.start
 
 
-def _busy(data: Path):
+def _busy(data: Path) -> tuple[TimeSeriesStore, Clock]:
     clock = Clock()
     store = _ingest(data, clock)
     _fill(store, clock, range(0, 900, 10))
@@ -311,7 +316,7 @@ class Counting(LogSeries):
     passes = 0
 
     @override
-    def read(self, *args) -> SeriesPass:
+    def read(self, *args: Any) -> SeriesPass:
         Counting.passes += 1
         return super().read(*args)
 
@@ -444,8 +449,8 @@ def test_a_disk_error_is_a_note(data: Path) -> None:
 
     class Failing(FileOps):
         @override
-        def open(self, path, flags: int, mode: int = 0o644) -> int:
-            if path.endswith(".seg"):
+        def open(self, path: str | PathLike[str], flags: int, mode: int = 0o644) -> int:
+            if os.fspath(path).endswith(".seg"):
                 raise PermissionError(errno.EACCES, "denied", path)
             return super().open(path, flags, mode)
 
@@ -541,7 +546,7 @@ def segment_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     asked: list[int] = []
     real = TenantLog.segment_series
 
-    def spy(self, start, *args):
+    def spy(self: TenantLog, start: int, *args: Any) -> Iterator[tuple[int, int, float]]:
         asked.append(start)
         return real(self, start, *args)
 
@@ -656,11 +661,13 @@ def test_a_segment_without_a_whole_snapshot_is_refused_when_its_snapshot_is_aske
 
 
 @st.composite
-def _histories(draw):
+def _histories(
+    draw: st.DrawFn,
+) -> tuple[list[str], list[list[tuple[dict[str, str], int, float]]], int, int]:
     """Samples of up to three series, each series' times strictly increasing,
     values any float (NaN and the infinities included), and a window."""
     hosts = draw(st.lists(st.sampled_from("abc"), min_size=1, max_size=3, unique=True))
-    rows = []
+    rows: list[list[tuple[dict[str, str], int, float]]] = []
     t = 0
     for _ in range(draw(st.integers(1, 40))):
         t += draw(st.integers(1, 50))
@@ -672,25 +679,32 @@ def _histories(draw):
     return hosts, rows, start, end
 
 
-def _json(written, labels: Mapping[str, str], start: int, end) -> list[tuple[int, float | str]]:
+def _json(
+    written: Iterable[tuple[Mapping[str, str], int, float]],
+    labels: Mapping[str, str],
+    start: int,
+    end: int,
+) -> list[tuple[int, float | str]]:
     """The samples written in the window, as the answer spells them (NaN and the
     infinities as strings, whatever a NaN's payload)."""
     return [(t, number(v)) for t, v in _expected(written, labels, start, end)]
 
 
-def _written_hosts(rows) -> list[str]:
+def _written_hosts(rows: Iterable[Iterable[tuple[Mapping[str, str], int, float]]]) -> list[str]:
     return sorted({labels["host"] for batch in rows for labels, _, _ in batch})
 
 
 @settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(_histories())
-def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(history) -> None:
+def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(
+    history: tuple[list[str], list[list[tuple[dict[str, str], int, float]]], int, int],
+) -> None:
     _, rows, start, end = history
     hosts = _written_hosts(rows)
     with tempfile.TemporaryDirectory() as root:
         data = Path(root) / "data"
         clock = Clock()
-        written = []
+        written: list[tuple[dict[str, str], int, float]] = []
         with _ingest(data, clock, retention=False, segment_size=200) as store:
             for batch in rows:
                 clock.now = batch[0][1]
