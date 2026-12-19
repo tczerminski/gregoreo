@@ -11,9 +11,10 @@ and nothing else; `tests/test_lifecycle.py` compares them edge for edge.
 The use case in [deliverer.py](../application/deliverer.py). A
 `Deliverer` is built only once its sink is open, so it starts in
 `RESUMING`, before its first poll; `STOPPED` and `FAILED` are final, and a
-poll or a stop there is refused with nothing called. `after`, the last
-position handed on, is the extended variable: a notification is handed on
-only when its position is after it.
+poll or a stop there is refused with nothing called. A notification is
+handed on only when its position is after `after`, the position the sink
+held at start; the source never repeats a write, so later polls need no
+other guard.
 
 ```mermaid
 stateDiagram-v2

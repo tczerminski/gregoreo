@@ -74,7 +74,44 @@ class Journal:
         }
     )
 
+    class Refused(ValueError):
+        """The journal's last line is JSON but no notification line: a file this
+        writer did not write. Nothing in it was changed."""
+
     def __init__(self, path: Path) -> None:
+        def last_written(held: bytes) -> AuditPosition | None:
+            """The position on the last line that is JSON, the piece after the last
+            "\\n" included (a whole object missing only its newline counts, before
+            the seal as after it, so every open agrees); None for no such line.
+
+            What is no JSON is skipped, as a torn line is: a fragment cut before
+            its closing brace or inside a character, the empty piece after a
+            final "\\n", a number past Python's digit limit, nesting past its
+            recursion limit. Decoded as UTF-8 first: `json.loads` on bytes
+            guesses UTF-16 or UTF-32 from the byte pattern, and would read a line
+            no UTF-8 writer wrote. A line that is JSON but no notification line
+            (an object whose `audit_offset` and `audit_index` are integers in
+            [0, 2**64), booleans not counted) is refused: a file this writer did
+            not write, which resuming from would skip or repeat notifications at
+            random. Options were skipping it too (silently resuming from an
+            earlier line, or from the start) or refusing (this): an operator
+            pointed `--journal` at the wrong file. The bound is unsigned 64-bit,
+            as a Rust reader will hold positions.
+            """
+            pieces = held.split(b"\n")
+            for counted in range(len(pieces), 0, -1):
+                try:
+                    written = json.loads(pieces[counted - 1].decode("utf-8"))
+                except ValueError, RecursionError:  # UnicodeDecodeError is a ValueError
+                    continue
+                if isinstance(written, dict) and all(
+                    type(written.get(key)) is int and 0 <= written[key] < 2**64
+                    for key in ("audit_offset", "audit_index")
+                ):
+                    return written["audit_offset"], written["audit_index"]
+                raise Journal.Refused(f"line {counted} is not a notification")
+            return None
+
         # Append mode: every write goes to the end, whatever was read. Not a
         # `with`: the file stays open until `close`.
         self._file = open(path, "a+b")  # noqa: SIM115
@@ -88,20 +125,13 @@ class Journal:
             self._tail = Journal.Tail.COMPLETE
         else:
             self._tail = Journal.Tail.TORN
-        self._last: AuditPosition | None = None
-        # The last line whose bytes parse as a JSON object, the piece after the
-        # last "\n" included (a whole object missing only its newline counts,
-        # before the seal as after it, so every open agrees). What does not
-        # parse is skipped: a fragment cut before its closing brace, or inside
-        # a character, and the empty piece after a final "\n". Every line this
-        # writer starts is an object, so a piece that parses is one.
-        for line in reversed(held.split(b"\n")):
-            try:
-                written = json.loads(line)
-            except ValueError:
-                continue
-            self._last = (written["audit_offset"], written["audit_index"])
-            break
+        try:
+            self._last = last_written(held)
+        except Journal.Refused:
+            # Refused before the seal: a file this writer did not write keeps
+            # every byte it had, and the descriptor is not left open.
+            self._file.close()
+            raise
         if self._tail is Journal.Tail.TORN:
             self._file.write(b"\n")
             self._file.flush()

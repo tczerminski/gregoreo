@@ -17,7 +17,9 @@ Exit codes, one line on stderr for each but 0:
 - 2 for unusable arguments: a `--data` that is missing, not a directory or
   not ours to read, or a journal that can't be opened (its directory missing, a directory, no
   permission), as `query` refuses its `--data`.
-- 65 when audit.log can't be followed (damage): restarting can't repair it.
+- 65 when audit.log can't be followed (damage), or when the journal's last
+  line is no notification line (a file this writer did not write):
+  restarting can't repair either.
 - 70 when the journal fails while running (a write or a sync): fail-stop,
   and the restart resumes from the journal; also for any other OSError
   opening `--data` (EIO), as for `query`.
@@ -87,6 +89,13 @@ def run(data: Path, journal: Path, on_signal: Callable[[int, Any], object]) -> i
             # given can't work, which the operator must fix, so 2 and not 70
             # (a supervisor would restart into the same refusal forever).
             return refused(f"journal {journal}: {reason(error)}", EXIT_USAGE)
+        except ValueError as error:
+            # `Journal.Refused`, the one ValueError the open raises (a path from
+            # argv holds no NUL byte): a file this writer did not write. What
+            # it holds is data, not a path, and restarting can't repair it, so
+            # 65 as for audit damage. Caught by its base class because the
+            # tests wrap the `Journal` name this module imports.
+            return refused(f"journal {journal}: {error}", EXIT_CORRUPTED)
         opened.callback(sink.close)
         deliverer = Deliverer(FollowedAudit(AuditFollower(medium)), sink)
         stopping = threading.Event()

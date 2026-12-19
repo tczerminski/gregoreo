@@ -41,9 +41,9 @@ class AuditDamaged(Exception):
 class Deliverer:
     """Follows an `AuditSource` into a `NotificationSink`, resuming after what it holds.
 
-    An extended finite state machine: `Deliverer.State` is the state, `after`
-    (the last position handed on) the extended variable, and "a position
-    after `after`" the guard on each notification. It is built only once its
+    A finite state machine, `Deliverer.State`. It hands on what is owed after
+    the position its sink held at start (`after`); the source never repeats
+    a write, so later polls need no other guard. It is built only once its
     sink is open, so it starts in RESUMING; STOPPED and FAILED are final.
     """
 
@@ -104,7 +104,6 @@ class Deliverer:
         try:
             for position, notification in owed(self._source.poll(), self._after):
                 self._sink.notify(notification, position)
-                self._after = position
                 count += 1
         except Exception:
             self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.FAILED)
