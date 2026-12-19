@@ -26,6 +26,7 @@ import pytest
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.query.application.fragments import checks_section, delta_fragments, page_model
 from gregoreo.query.application.page_parts import clock_text
 from gregoreo.query.application.svg import GLYPH_WIDTH
@@ -183,7 +184,9 @@ def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board: Bo
     `data-to` (LSNs, half-open) on every row strip; the status page's ends
     after its newest entry (`#lsn`), a check page's after its answer's LSN."""
     page = tree(board.status_html)
-    lsn = int(re.search(r"\d+", page.by_id("lsn").text())[0])
+    shown = re.search(r"\d+", page.by_id("lsn").text())
+    assert shown is not None
+    lsn = int(shown[0])
     axes = {(attr(s, "data-from"), attr(s, "data-to")) for _, s in row_strips(page)}
     assert len(axes) == 1, axes
     [(_, to)] = axes
@@ -202,7 +205,7 @@ def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board: Bo
 def flapping(flaps: int):
     """A view of two checks: cpu fired and resolved `flaps` times on one
     series, then mem fires (the decision whose delta is measured)."""
-    entries = [config(1, "cpu@v1", "mem@v1")]
+    entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1")]
     lsn = 2
     for _ in range(flaps):
         entries += [firing(lsn), resolved(lsn + 1)]
@@ -429,7 +432,8 @@ def test_each_column_counts_its_own_transitions_in_any_history(steps: list[bool]
     LSNs, a decision on the first LSN past a column's end included in the
     next column only; together, every decision once. The decisions are the
     fixture's own, never read back from the page."""
-    entries, lsn, cpu, up = [config(1, "cpu@v1", "mem@v1")], 2, [], False
+    entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1")]
+    lsn, cpu, up = 2, [], False
     for decides in steps:
         if decides:
             entries.append((resolved if up else firing)(lsn))
