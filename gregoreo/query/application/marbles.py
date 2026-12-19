@@ -204,7 +204,9 @@ def fold(check: Check, points: Sequence[Point], first: int, phase: SeriesPhase) 
     state in `phase` with no window: a column per sample, as
     `SeriesCheck.apply` and the docs' engine make them."""
 
-    def _column(before: SeriesState, state: SeriesState, t: int, raw: Number) -> Column:
+    def _column(
+        before: SeriesState.Variant, state: SeriesState.Variant, t: int, raw: Number
+    ) -> Column:
         """One sample's column: the state after it and what it notified."""
         value = _value(raw)
         was, now = before.firing, state.firing
@@ -212,12 +214,21 @@ def fold(check: Check, points: Sequence[Point], first: int, phase: SeriesPhase) 
             "t": t,
             "value": raw if isinstance(raw, str) else repr(value),
             "above": value > check.threshold,
-            "count": str(state.count) if state.count else ".",
+            "count": (
+                str(state.window.count)
+                if isinstance(state, SeriesState.Pending | SeriesState.Resolving)
+                else "."
+            ),
             "phase": PHASES[state.phase],
             "notify": "●" if now and not was else "○" if was and not now else ".",
         }
 
-    state = SeriesState(phase)
+    # FIRING is entered by a sample, so its state names one: the fold's first
+    # point stands in. Its value is never read: the gap rule measures only a
+    # running window, and out of OK or FIRING a sample opens a new one.
+    state: SeriesState.Variant = (
+        SeriesState.OK() if phase is SeriesPhase.OK else SeriesState.Firing(points[first][0])
+    )
     out: list[Column] = []
     for t, raw in points[first:]:
         value = _value(raw)

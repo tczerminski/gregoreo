@@ -1,7 +1,7 @@
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, NotRequired, TypedDict, final, override
+from typing import ClassVar, Literal, NotRequired, TypedDict, final, override
 
 from gregoreo.facts.domain.checks.base import (
     Cause,
@@ -9,7 +9,7 @@ from gregoreo.facts.domain.checks.base import (
     SeriesCheck,
     finite_threshold,
 )
-from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration
+from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
 from gregoreo.facts.domain.checks.decisions import SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import (
     CODE_PHASE,
@@ -34,40 +34,76 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 EVALUATION_SEMANTICS = 1
 
 
-@dataclass(frozen=True, slots=True)
 class SeriesState:
-    """One series' place in the automaton, with its running window.
+    """One series' place in the automaton: one variant per phase, each
+    carrying only its own data.
 
-    The window of a PENDING or RESOLVING phase is `since` (the data time of
-    its first sample) and `count` (how many samples it holds, the latest
-    included). OK and FIRING have no window: `since` is None and `count` 0.
-    So `count` is 0 exactly when `since` is None, which the codec checks.
+    A namespace, not a base class: a check's state is the union `Variant`.
+    Options were one class with optional fields (`since` None and `count` 0
+    outside a window, a rule tying them together, and a check of it wherever
+    a window was read) or a variant per phase (chosen): the window exists
+    exactly where its phase has one, so a reader of a PENDING or RESOLVING
+    state needs no check that it is there, and the type checker refuses
+    reading one off OK or FIRING (AGENTS.md: never a lifecycle as optional
+    fields). `phase` and `firing` are class constants of each variant, so
+    `state.phase` and `state.firing` read the same on all four.
 
+    The window of a PENDING or RESOLVING phase is the data time of its first
+    sample and how many samples it holds, the latest included (`Window`).
     Both are kept whatever the debounce measures. Options were keeping only
     the one the check's debounce needs (`since` for Duration, `count` for
     Samples), or both. Both: a phase has one state shape whatever the
     definition says, so the state codec needs no definition to read a
     state, and a state never has to be migrated because the debounce form
     of a check changed. The price is 4 bytes per series in a snapshot.
+
+    `last_seen` is the series' previous sample, for the gap rule. It is
+    optional only in OK, the one state a series starts in before any sample;
+    every other phase is entered by a sample.
+
+    `firing` is whether the series fires, as its alert sees it: in FIRING,
+    and in RESOLVING, which is still firing until its window closes. It is
+    the phase's to say, not stored. A series used to have a three-valued
+    outward state (ok, pending, firing), but nothing asked it anything but
+    "firing?", so only that is kept; PENDING is asked of the phase itself.
     """
 
-    phase: SeriesPhase = SeriesPhase.OK
-    since: int | None = None  # when the window of a PENDING/RESOLVING phase started
-    count: int = 0  # samples in that window, this one included; 0 without a window
-    last_seen: int | None = None  # previous sample of the series, for the gap rule
+    @dataclass(frozen=True, slots=True)
+    class OK:
+        last_seen: int | None = None
+        phase: ClassVar[SeriesPhase] = SeriesPhase.OK
+        firing: ClassVar[bool] = False
 
-    @property
-    def firing(self) -> bool:
-        """Whether the series fires, as its alert sees it: in FIRING, and in
-        RESOLVING, which is still firing until its window closes.
+    @dataclass(frozen=True, slots=True)
+    class Pending:
+        window: Window
+        last_seen: int
+        phase: ClassVar[SeriesPhase] = SeriesPhase.PENDING
+        firing: ClassVar[bool] = False
 
-        Asked of the phase, not stored: it is the phase's to say. A series
-        used to have a three-valued outward state (ok, pending, firing), but
-        nothing asked it anything but "firing?", so only that is kept;
-        PENDING is asked of the phase itself. A three-valued type comes back
-        only when a measured use needs one.
-        """
-        return self.phase in (SeriesPhase.FIRING, SeriesPhase.RESOLVING)
+    @dataclass(frozen=True, slots=True)
+    class Firing:
+        last_seen: int
+        phase: ClassVar[SeriesPhase] = SeriesPhase.FIRING
+        firing: ClassVar[bool] = True
+
+    @dataclass(frozen=True, slots=True)
+    class Resolving:
+        window: Window
+        last_seen: int
+        phase: ClassVar[SeriesPhase] = SeriesPhase.RESOLVING
+        firing: ClassVar[bool] = True
+
+    type Variant = SeriesState.OK | SeriesState.Pending | SeriesState.Firing | SeriesState.Resolving
+
+
+def _window(state: SeriesState.Variant) -> Window | None:
+    """The window `state` holds: PENDING's and RESOLVING's, none in OK or FIRING."""
+    match state:
+        case SeriesState.Pending(window) | SeriesState.Resolving(window):
+            return window
+        case SeriesState.OK() | SeriesState.Firing():
+            return None
 
 
 # PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN. None is a flag byte
@@ -89,7 +125,7 @@ _COUNT_MAX = MAX_SAMPLES
 _WINDOWED = frozenset({SeriesPhase.PENDING, SeriesPhase.RESOLVING})
 
 
-class Check(SeriesCheck[SeriesState]):
+class Check(SeriesCheck[SeriesState.Variant]):
     """Fires once the value has stayed above `threshold` for `debounce`,
     and resolves once it has stayed at or below it for `resolve_debounce`.
 
@@ -178,8 +214,8 @@ class Check(SeriesCheck[SeriesState]):
                     return None
                 case Duration(ms):
                     return {"ms": ms}
-                case _:  # Samples
-                    return {"samples": debounce.n}
+                case Samples(n):
+                    return {"samples": n}
 
         definition: Check.Definition = {
             "type": "threshold",
@@ -201,25 +237,25 @@ class Check(SeriesCheck[SeriesState]):
         return definition
 
     @override
-    def initial(self) -> SeriesState:
-        return SeriesState()
+    def initial(self) -> SeriesState.Variant:
+        return SeriesState.OK()
 
     @override
     @staticmethod
-    def encode_state(state: SeriesState) -> bytes:
-        since, last_seen = state.since, state.last_seen
+    def encode_state(state: SeriesState.Variant) -> bytes:
+        window, last_seen = _window(state), state.last_seen
         return _STATE.pack(
             PHASE_CODE[state.phase],
-            since is not None,
-            since or 0,
-            state.count,
+            window is not None,
+            0 if window is None else window.since,
+            0 if window is None else window.count,
             last_seen is not None,
             last_seen or 0,
         )
 
     @override
     @staticmethod
-    def decode_state(data: bytes) -> SeriesState:
+    def decode_state(data: bytes) -> SeriesState.Variant:
         if len(data) != _STATE.size:
             raise MalformedState("threshold state has the wrong size")
         code, has_since, since, count, has_last, last_seen = _STATE.unpack(data)
@@ -248,28 +284,42 @@ class Check(SeriesCheck[SeriesState]):
         phase = CODE_PHASE[code]
         if bool(has_since) != (phase in _WINDOWED):
             raise MalformedState(f"threshold state's window does not fit phase {phase.name}")
-        return SeriesState(
-            phase,
-            since if has_since else None,
-            count,
-            last_seen if has_last else None,
-        )
+        # Only OK is a state before any sample: every other phase is entered
+        # by one, so it has a last sample. Without it the gap rule would
+        # measure from nothing; evaluate never makes such a state, so it is
+        # refused, not repaired, like the window above.
+        if phase is SeriesPhase.OK:
+            return SeriesState.OK(last_seen if has_last else None)
+        if not has_last:
+            raise MalformedState(f"threshold state in phase {phase.name} has no last sample")
+        # The checks above hold the window to its phase: here PENDING and
+        # RESOLVING have one, FIRING none.
+        match phase:
+            case SeriesPhase.PENDING:
+                return SeriesState.Pending(Window(since, count), last_seen)
+            case SeriesPhase.FIRING:
+                return SeriesState.Firing(last_seen)
+            case SeriesPhase.RESOLVING:
+                return SeriesState.Resolving(Window(since, count), last_seen)
 
     @staticmethod
-    def edge(before: SeriesState, after: SeriesState) -> PhaseEdge | None:
+    def edge(before: SeriesState.Variant, after: SeriesState.Variant) -> PhaseEdge | None:
         """The edge of the series lifecycle one sample took, or None for no fact.
 
         A sample that keeps the phase is a fact only when it restarted the
-        running window (a sample past `max_gap`): `since` moved. A count going
+        running window (a sample past `max_gap`): its start moved. A count going
         up is no fact; the next phase change carries the window. Every other
         pair is the table's to name or to refuse (phases.edge_of).
         """
-        if before.phase is after.phase and before.since == after.since:
+        before_window, after_window = _window(before), _window(after)
+        if before.phase is after.phase and (
+            None if before_window is None else before_window.since
+        ) == (None if after_window is None else after_window.since):
             return None
         return edge_of(before.phase, after.phase)
 
     @override
-    def evaluate(self, current: SeriesState, sample: Sample) -> SeriesState:
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         after = self._step(current, sample)
         # The table, not this match, says which moves exist. Options were
         # trusting the match (two places that could drift apart) or asking
@@ -283,8 +333,8 @@ class Check(SeriesCheck[SeriesState]):
     def phase_change(
         self,
         series_id: SeriesId,
-        before: SeriesState,
-        after: SeriesState | None,
+        before: SeriesState.Variant,
+        after: SeriesState.Variant | None,
         sample: Sample | None,
     ) -> SeriesPhaseChanged | None:
         if after is None:
@@ -292,14 +342,13 @@ class Check(SeriesCheck[SeriesState]):
             # window it had open (none out of FIRING).
             if before.phase is SeriesPhase.OK:
                 return None
-            window = None if before.since is None else Window(before.since, before.count)
             return SeriesPhaseChanged(
                 self.name,
                 self.version,
                 series_id,
                 before.phase,
                 SeriesPhase.OK,
-                window,
+                _window(before),
                 Cause.SERIES_DROPPED,
             )
         assert sample is not None  # a sample moved it: `after` is that sample's state
@@ -308,7 +357,7 @@ class Check(SeriesCheck[SeriesState]):
             return None
         now = sample.timestamp
 
-        def _window_of() -> Window:
+        def _window_of() -> Window | None:
             """The window a sample-caused edge records (decisions.SeriesPhaseChanged).
 
             A cancelled window is the one before the sample. A FIRED or RESOLVED
@@ -317,102 +366,107 @@ class Check(SeriesCheck[SeriesState]):
             gap; out of OK or FIRING (no wait) it is the sample alone. An opened
             or restarted window is the one `after` holds, (now, 1).
             """
+            # A cancelled edge leaves PENDING or RESOLVING, and an entered or
+            # restarted one lands in one (the edge table): the window is
+            # there, and SeriesPhaseChanged refuses an edge without its own.
             match edge:
                 case PhaseEdge.PENDING_CANCELLED | PhaseEdge.RESOLVING_CANCELLED:
-                    # Cancelled out of PENDING or RESOLVING: a windowed phase.
-                    assert before.since is not None
-                    return Window(before.since, before.count)
-                case PhaseEdge.FIRED | PhaseEdge.RESOLVED if before.phase in _WINDOWED:
-                    return Window(*self._continued(before, now))
+                    return _window(before)
                 case PhaseEdge.FIRED | PhaseEdge.RESOLVED:
-                    return Window(now, 1)
-                case _:  # PENDING_ENTERED, RESOLVING_ENTERED, WINDOW_RESTARTED
-                    # Each enters or restarts a window: `after` holds one.
-                    assert after.since is not None
-                    return Window(after.since, after.count)
+                    match before:
+                        case SeriesState.Pending() | SeriesState.Resolving():
+                            return Window(*self._continued(before, now))
+                        case SeriesState.OK() | SeriesState.Firing():
+                            return Window(now, 1)
+                # DROPPED is no sample's edge (`edge` asks the table for a
+                # sample's); it shares this arm so the match is exhaustive
+                # with no wildcard, and out of OK `after` has no window.
+                case (
+                    PhaseEdge.PENDING_ENTERED
+                    | PhaseEdge.RESOLVING_ENTERED
+                    | PhaseEdge.WINDOW_RESTARTED
+                    | PhaseEdge.DROPPED
+                ):
+                    return _window(after)
 
         return SeriesPhaseChanged(
             self.name, self.version, series_id, before.phase, after.phase, _window_of()
         )
 
-    def _continued(self, current: SeriesState, now: int) -> tuple[int, int]:
+    def _continued(
+        self, current: SeriesState.Pending | SeriesState.Resolving, now: int
+    ) -> tuple[int, int]:
         """The running window with the sample at `now` in it: (since, count).
 
         A gap restarts it here, start and count alike: the samples before the
         silence can't vouch for it, whichever measure the debounce uses.
         """
-        gap = (
-            self.max_gap is not None
-            and current.last_seen is not None
-            and now - current.last_seen > self.max_gap
-        )
+        gap = self.max_gap is not None and now - current.last_seen > self.max_gap
         if gap:
             return now, 1
-        # Only a windowed phase (PENDING, RESOLVING) has a window to continue.
-        assert current.since is not None
-        return current.since, min(current.count + 1, _COUNT_MAX)
+        return current.window.since, min(current.window.count + 1, _COUNT_MAX)
 
-    def _step(self, current: SeriesState, sample: Sample) -> SeriesState:
+    def _step(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         """The match of the diagram: the state one sample moves `current` to."""
         now = sample.timestamp
         above = sample.value > self.threshold
-        # By phase, then by `above`: a match on the pair can't be proved
-        # exhaustive by the type checker, one on the enum can, so a phase
+        # By variant, then by `above`: a match on the pair can't be proved
+        # exhaustive by the type checker, one on the variants can, so a phase
         # added later without its moves fails the gate, not a sample.
-        match current.phase:
-            case SeriesPhase.OK:
+        match current:
+            case SeriesState.OK():
                 if not above:
-                    return SeriesState(SeriesPhase.OK, last_seen=now)
+                    return SeriesState.OK(now)
                 return self._wait(
-                    SeriesPhase.PENDING, now, 1, now, self.debounce, then=SeriesPhase.FIRING
+                    SeriesState.Pending, now, 1, now, self.debounce, then=SeriesState.Firing
                 )
-            case SeriesPhase.PENDING:
+            case SeriesState.Pending():
                 if not above:
-                    return SeriesState(SeriesPhase.OK, last_seen=now)
+                    return SeriesState.OK(now)
                 # This and RESOLVING's wait continue a window; the others open
                 # one at (now, 1).
                 since, count = self._continued(current, now)
                 return self._wait(
-                    SeriesPhase.PENDING,
+                    SeriesState.Pending,
                     since,
                     count,
                     now,
                     self.debounce,
-                    then=SeriesPhase.FIRING,
+                    then=SeriesState.Firing,
                 )
-            case SeriesPhase.FIRING:
+            case SeriesState.Firing():
                 if above:
-                    return SeriesState(SeriesPhase.FIRING, last_seen=now)
+                    return SeriesState.Firing(now)
                 return self._wait(
-                    SeriesPhase.RESOLVING,
+                    SeriesState.Resolving,
                     now,
                     1,
                     now,
                     self.resolve_debounce,
-                    then=SeriesPhase.OK,
+                    then=SeriesState.OK,
                 )
-            case SeriesPhase.RESOLVING:
+            case SeriesState.Resolving():
                 if above:
-                    return SeriesState(SeriesPhase.FIRING, last_seen=now)
+                    return SeriesState.Firing(now)
                 since, count = self._continued(current, now)
                 return self._wait(
-                    SeriesPhase.RESOLVING,
+                    SeriesState.Resolving,
                     since,
                     count,
                     now,
                     self.resolve_debounce,
-                    then=SeriesPhase.OK,
+                    then=SeriesState.OK,
                 )
 
     @staticmethod
     def _wait(
-        phase: SeriesPhase,
+        phase: type[SeriesState.Pending | SeriesState.Resolving],
         since: int,
         count: int,
         now: int,
         debounce: Debounce | None,
-        then: SeriesPhase,
-    ) -> SeriesState:
+        then: type[SeriesState.OK | SeriesState.Firing],
+    ) -> SeriesState.Variant:
         """Stay in a windowed phase until the window has waited out `debounce`, then move on."""
 
         def _held() -> bool:
@@ -428,9 +482,9 @@ class Check(SeriesCheck[SeriesState]):
                     return True
                 case Duration(ms):
                     return now - since >= ms
-                case _:  # Samples; the last case is a wildcard so the match always ends in a case
-                    return count >= debounce.n
+                case Samples(n):
+                    return count >= n
 
         if _held():
-            return SeriesState(then, last_seen=now)
-        return SeriesState(phase, since, count, now)
+            return then(now)
+        return phase(Window(since, count), now)

@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 _ABSENT = object()
 
 
-class CheckBatch[S: SeriesState]:
+class CheckBatch[S: SeriesState.Variant]:
     """A check's decisions for one batch, on an overlay of what it touched.
 
     A unit is one `decide`, with the `define` right before it when its

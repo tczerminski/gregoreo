@@ -247,7 +247,7 @@ class DecidingProjection(Projection, Protocol):
         ...
 
 
-class SeriesCheck[S: SeriesState](ABC):
+class SeriesCheck[S: SeriesState.Variant](ABC):
     """A check that judges every matching series on its own, and alerts per group.
 
     Takes care of everything a check type has in common: which series it
