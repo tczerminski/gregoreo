@@ -35,7 +35,15 @@ from gregoreo.deliver.domain.lifecycle import IllegalTransition, step
 from gregoreo.facts.domain import DropReason, Labels
 from gregoreo.facts.domain.audit import CheckRemovedEntry, DropCause, TransitionEntry
 from gregoreo.facts.domain.checks.base import Alert, Cause
-from tests.deliver_fakes import MemorySink, ScriptedAuditSource, removal, transition, unowed
+from tests.deliver_fakes import (
+    JOURNAL_OPEN,
+    MemorySink,
+    ScriptedAuditSource,
+    WriteFailure,
+    removal,
+    transition,
+    unowed,
+)
 from tests.hypothesis_profiles import examples
 from tests.test_journal import UNICODE, line_of
 
@@ -302,7 +310,7 @@ class DelivererMachine(RuleBasedStateMachine):
         self.source = ScriptedAuditSource(self.script)
         self.deliverer = Deliverer(self.source, self.sink)
         self.state, self.bucket, self.offset = D.RESUMING, [], 0
-        self.damaged = False
+        self.damaged = self.source_raises = False
         # A sink that fails from the start: its first poll is RESUMING -FAILED-> FAILED.
         self.sink.fail_after = self.fail_after = fail_after
         if first:
@@ -328,15 +336,27 @@ class DelivererMachine(RuleBasedStateMachine):
     def sink_fails(self, n):
         self.sink.fail_after = self.fail_after = n
 
+    @precondition(lambda self: not self.source_raises)
+    @rule()
+    def source_fails(self):
+        self.source.raises = OSError(errno.EIO, "Input/output error")
+        self.source_raises = True
+
     @rule()
     def poll(self):
         items, self.bucket = self.bucket, []
-        self.script.append(items)
         if self.state in FINAL:
             event(f"deliverer: refused poll in {self.state.name}")
             with pytest.raises(IllegalTransition):
                 self.deliverer.poll()
             return
+        if self.source_raises:
+            # The source raises before it hands out anything: fail-stop.
+            self._edge(DE.FAILED, D.FAILED)
+            with pytest.raises(OSError):
+                self.deliverer.poll()
+            return
+        self.script.append(items)
         count, raised = 0, None
         for position, entry in items:
             if not _is_notification(entry) or (self.after is not None and position <= self.after):
@@ -400,6 +420,7 @@ class JournalMachine(RuleBasedStateMachine):
         super().__init__()
         self.directory = Path(tempfile.mkdtemp())
         self.failing = False
+        self.writes = WriteFailure()
         real = os.fsync
 
         def fsync(fd):
@@ -410,9 +431,12 @@ class JournalMachine(RuleBasedStateMachine):
 
         self.patch = mock.patch.object(os, "fsync", fsync)
         self.patch.start()
+        self.open_patch = mock.patch(JOURNAL_OPEN, self.writes.open, create=True)
+        self.open_patch.start()
 
     def teardown(self):
         self.patch.stop()
+        self.open_patch.stop()
         if hasattr(self, "journal"):
             self.journal.close()
         shutil.rmtree(self.directory)
@@ -433,6 +457,8 @@ class JournalMachine(RuleBasedStateMachine):
             self.path.write_bytes(initial)
         self.bytes = initial or b""
         self.last = None if start in ("missing", "empty") else (5, 0)
+        if start == "torn" and cut == len(TORN_FROM) - 1:
+            self.last = (6, 0)  # the whole object, only its newline missing
         self.offset = 10
         self.journal = Journal(self.path)
         if start == "torn":
@@ -444,7 +470,7 @@ class JournalMachine(RuleBasedStateMachine):
         event(f"journal: {self.tail.name} -{happened.name}-> {to.name}")
         self.tail = to
 
-    def _notify(self, entry, sync_fails: bool) -> None:
+    def _notify(self, entry, fails: str | None) -> None:
         position = (self.offset, 0)
         self.offset += 10
         if self.tail is J.UNSYNCED:
@@ -453,29 +479,42 @@ class JournalMachine(RuleBasedStateMachine):
                 self.journal.notify(entry, position)
             return
         self._edge(JE.APPENDED, J.UNSYNCED)
-        self.bytes += line_of(entry, position).encode()
-        self.last = position
-        self.failing = sync_fails
-        if sync_fails:
+        self.failing = fails == "sync"
+        self.writes.armed = fails == "write"
+        if fails is not None:
+            event(f"journal: the {fails} fails")
             with pytest.raises(OSError):
                 self.journal.notify(entry, position)
         else:
             self.journal.notify(entry, position)
             self._edge(JE.SYNCED, J.COMPLETE)
+        if fails == "write":
+            self.bytes += self.writes.written  # half a line: no notification
+        else:
+            self.bytes += line_of(entry, position).encode()
+            self.last = position
 
     @rule(entry=notifications(KINDS[:-1]))
     def notify(self, entry):
-        self._notify(entry, sync_fails=False)
+        self._notify(entry, None)
 
     @rule(entry=notifications(KINDS[:-1]))
     def notify_and_the_sync_fails(self, entry):
-        self._notify(entry, sync_fails=True)
+        self._notify(entry, "sync")
         self.failing = False
+
+    @rule(entry=notifications(KINDS[:-1]))
+    def notify_and_the_write_fails(self, entry):
+        self._notify(entry, "write")
+        self.writes.armed = False
 
     @rule()
     def reopen(self):
         self.journal.close()
         self.journal = Journal(self.path)
+        if self.bytes and not self.bytes.endswith(b"\n"):
+            event("journal: TORN -SEALED-> COMPLETE (a write that failed)")
+            self.bytes += b"\n"
         self.tail = J.EMPTY if not self.bytes else J.COMPLETE
         assert self.journal.last_position() == self.last
 
@@ -484,8 +523,9 @@ class JournalMachine(RuleBasedStateMachine):
         assert self.journal.tail is self.tail
         raw = self.path.read_bytes()
         assert raw == self.bytes
-        # Never glued onto a torn line: the file always ends a line.
-        assert raw == b"" or raw.endswith(b"\n")
+        # Never glued onto a torn line: the file ends a line, but after a
+        # write that failed partway, which only a reopen seals.
+        assert raw == b"" or raw.endswith(b"\n") or self.tail is J.UNSYNCED
 
 
 JournalMachine.TestCase.settings = settings(

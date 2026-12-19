@@ -3,7 +3,8 @@
 One `poll` reads the audit once (`AuditSource.poll`) and hands each owed
 notification to the sink, in order, resuming after the sink's last
 position. Damage the source believes is raised after what came before it
-was notified; a sink that fails stops the poll at once (fail-stop).
+was notified; a sink that fails, or a source whose poll raises, stops the
+poll at once (fail-stop).
 """
 
 import errno
@@ -11,6 +12,7 @@ import errno
 import pytest
 
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
+from gregoreo.deliver.domain.lifecycle import IllegalTransition
 from gregoreo.facts.domain.checks.base import Alert
 from tests.deliver_fakes import MemorySink, ScriptedAuditSource, removal, transition, unowed
 
@@ -82,3 +84,19 @@ def test_a_failing_sink_stops_the_poll_at_that_entry():
     assert sink.lines == [((10, 0), a), ((20, 0), b)]
     assert deliverer.state is Deliverer.State.FAILED
     assert source.polled == 1
+
+
+def test_a_source_that_raises_fails_the_deliverer():
+    # Fail-stop on the way in too: an error reading the audit is not a poll.
+    source = ScriptedAuditSource([[((10, 0), transition(1))]])
+    source.raises = OSError(errno.EIO, "Input/output error")
+    sink = MemorySink()
+    deliverer = Deliverer(source, sink)
+    with pytest.raises(OSError) as raised:
+        deliverer.poll()
+    assert raised.value.errno == errno.EIO
+    assert deliverer.state is Deliverer.State.FAILED
+    assert (source.polled, sink.lines) == (1, [])
+    with pytest.raises(IllegalTransition):
+        deliverer.poll()
+    assert (deliverer.state, source.polled, sink.lines) == (Deliverer.State.FAILED, 1, [])

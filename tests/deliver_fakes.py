@@ -11,10 +11,17 @@ pin by running the same tests on the fake and on the adapter:
 - `Journal` writes a line, then syncs it. A sync that fails leaves the line
   whole in the file, raises the `OSError`, and refuses every later
   `notify` (its tail stays unsynced) until it is reopened; a reopened
-  journal reports the failed line as its last position. The fake's
-  `fail_after` does the same at the notify it names.
+  journal reports the failed line as its last position. A write that fails
+  partway leaves half a line (no notification), raises, and refuses the
+  same way; reopened, the half line is sealed and the position is the
+  previous one. The fake's `fail_after` does either at the notify it names,
+  `fails` saying which (`WriteFailure` is the hook that makes a journal's
+  write fail).
+- A source whose `poll` raises (an `OSError` reading audit.log) propagates
+  it; the fake's `raises` does that at its next poll.
 """
 
+import builtins
 import errno
 
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
@@ -39,7 +46,9 @@ class ScriptedAuditSource:
     it between two polls. `problem_after`, a public attribute a test may set
     later too: `problem` is set once that many polls have returned, and from
     then on a poll returns nothing, as a follower that believed damage.
-    `polled` counts the calls of `poll`.
+    `raises`, when set, is raised by the next poll (once), which returns
+    nothing and consumes no scripted poll. `polled` counts the calls of
+    `poll`, a raising one included.
     """
 
     def __init__(
@@ -49,6 +58,7 @@ class ScriptedAuditSource:
     ) -> None:
         self.polls = polls
         self.problem_after = problem_after
+        self.raises: Exception | None = None
         self.polled = 0
         self._next = 0
 
@@ -61,6 +71,9 @@ class ScriptedAuditSource:
     def poll(self) -> list[tuple[AuditPosition, AuditEntry]]:
         stopped = self.problem is not None
         self.polled += 1
+        if self.raises is not None:
+            raised, self.raises = self.raises, None
+            raise raised
         if stopped or self._next >= len(self.polls):
             return []
         self._next += 1
@@ -71,9 +84,12 @@ class MemorySink:
     """A NotificationSink that keeps `lines`, the notifications it holds, in order.
 
     Re-created from another's `lines`, it is that sink reopened. `fail_after`,
-    when set: that many more notifies succeed, and the next one keeps its
-    line and raises `OSError(EIO)`, as a journal whose sync failed; from then
-    on every notify raises `IllegalTransition` and keeps nothing.
+    when set: that many more notifies succeed, and the next one fails. With
+    `fails` "sync" (the default) it keeps its line and raises `OSError(EIO)`,
+    as a journal whose sync failed; with "write" it keeps nothing and raises
+    `OSError(ENOSPC)`, as a journal whose write stopped partway (half a line
+    is no notification). From then on every notify raises
+    `IllegalTransition` and keeps nothing.
     """
 
     def __init__(
@@ -81,6 +97,7 @@ class MemorySink:
     ) -> None:
         self.lines = list(lines or [])
         self.fail_after: int | None = None
+        self.fails = "sync"
         self._unsynced = False
 
     def last_position(self) -> AuditPosition | None:
@@ -89,13 +106,53 @@ class MemorySink:
     def notify(self, notification: AuditedNotification, position: AuditPosition) -> None:
         if self._unsynced:
             raise IllegalTransition("the last line was never synced")
+        if self.fail_after == 0:
+            self._unsynced = True
+            self.fail_after = None
+            if self.fails == "write":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            self.lines.append((position, notification))
+            raise OSError(errno.EIO, "Input/output error")
         self.lines.append((position, notification))
         if self.fail_after is not None:
-            if self.fail_after == 0:
-                self._unsynced = True
-                self.fail_after = None
-                raise OSError(errno.EIO, "Input/output error")
             self.fail_after -= 1
+
+
+JOURNAL_OPEN = "gregoreo.deliver.adapters.journal.journal.open"
+"""The name the journal module opens its file by: `WriteFailure.open` goes there
+(monkeypatch.setattr(JOURNAL_OPEN, hook.open, raising=False))."""
+
+
+class WriteFailure:
+    """A hook on the journal's `open`: while `armed`, the next `write` writes the
+    first half of its bytes (flushed, so they are in the file), then raises
+    `OSError(ENOSPC)`, as a disk that filled up mid-line. `written` is what that
+    write left in the file."""
+
+    def __init__(self) -> None:
+        self.armed = False
+        self.written = b""
+
+    def open(self, *args, **kwargs):
+        return _HalfWriting(builtins.open(*args, **kwargs), self)
+
+
+class _HalfWriting:
+    def __init__(self, file, hook: WriteFailure) -> None:
+        self._file = file
+        self._hook = hook
+
+    def write(self, data):
+        if not self._hook.armed:
+            return self._file.write(data)
+        self._hook.armed = False
+        self._hook.written = bytes(data[: len(data) // 2])
+        self._file.write(self._hook.written)
+        self._file.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
 
 
 # --- entries, as the audit holds them -------------------------------------------

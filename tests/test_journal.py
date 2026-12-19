@@ -3,12 +3,14 @@
 What the sink contract (tests/test_notification_sink_contract.py) cannot
 say: the exact bytes of each line shape, one sync per notification, and the
 torn last line a killed `deliver` leaves (sealed with "\\n" at open, so the
-next line is never glued onto it, and never taken as the last position).
+next line is never glued onto it, and never taken as the last position
+unless its bytes are a whole JSON object), and a write that fails partway.
 
 The expected lines are built here from each entry's own values, by
 `line_of`, never from the journal's output.
 """
 
+import errno
 import json
 import math
 import os
@@ -17,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.deliver.adapters.journal.journal import Journal
+from gregoreo.deliver.domain.lifecycle import IllegalTransition
 from gregoreo.facts.domain import DropReason, Labels
 from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,
@@ -26,7 +29,7 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.status_json import number
-from tests.deliver_fakes import removal, transition
+from tests.deliver_fakes import JOURNAL_OPEN, WriteFailure, removal, transition
 
 VERSION = "943957419da6c4e1"
 UNICODE = Labels.of({"__name__": "temp", "host": "zażółć-🔥", "rack": "東京"})
@@ -269,3 +272,58 @@ def test_a_torn_last_line_is_not_the_last_position(tmp_path, cut):
     journal = Journal(path)
     assert journal.last_position() is None
     journal.close()
+
+
+def test_a_whole_object_missing_only_its_newline_is_the_last_position_on_every_open(tmp_path):
+    # A line is a notification when its bytes parse as a JSON object; "\n"
+    # ends a line, it does not commit one. Killed between the object and its
+    # newline, the object is whole: it is the last position, before the seal
+    # and after it.
+    path = tmp_path / "journal"
+    first = line_of(transition(1), (10, 0)).encode()
+    second = line_of(removal(2), (20, 3)).encode()
+    path.write_bytes(first + second[:-1])
+    journal = Journal(path)
+    assert journal.last_position() == (20, 3)
+    assert journal.tail is Journal.Tail.COMPLETE
+    journal.close()
+    assert path.read_bytes() == first + second
+    journal = Journal(path)
+    assert journal.last_position() == (20, 3)
+    journal.notify(transition(3), (30, 0))
+    journal.close()
+    assert Journal(path).last_position() == (30, 0)
+
+
+def test_a_write_that_fails_partway_refuses_the_next_line(tmp_path, monkeypatch):
+    hook = WriteFailure()
+    monkeypatch.setattr(JOURNAL_OPEN, hook.open, raising=False)
+    path = tmp_path / "journal"
+    first = line_of(transition(1), (10, 0)).encode()
+    journal = Journal(path)
+    journal.notify(transition(1), (10, 0))
+    hook.armed = True
+    with pytest.raises(OSError) as raised:
+        journal.notify(removal(2), (20, 0))
+    assert raised.value.errno == errno.ENOSPC
+    # The tail took UNSYNCED before the write: the line may be anywhere
+    # between nothing and whole, so nothing goes after it in this process.
+    assert journal.tail is Journal.Tail.UNSYNCED
+    half = hook.written
+    assert half and not half.endswith(b"\n")
+    held = path.read_bytes()
+    assert held == first + half
+    with pytest.raises(IllegalTransition):
+        journal.notify(transition(3), (30, 0))
+    assert (journal.tail, path.read_bytes()) == (Journal.Tail.UNSYNCED, held)
+    journal.close()
+    # Reopened: the half line is sealed, and it is no position.
+    journal = Journal(path)
+    assert journal.tail is Journal.Tail.COMPLETE
+    assert journal.last_position() == (10, 0)
+    journal.notify(removal(2), (20, 0))
+    journal.close()
+    raw = path.read_bytes()
+    assert raw == first + half + b"\n" + line_of(removal(2), (20, 0)).encode()
+    assert json.loads(raw.split(b"\n")[-2]) == json.loads(line_of(removal(2), (20, 0)))
+    assert Journal(path).last_position() == (20, 0)

@@ -6,7 +6,9 @@ position of the last one it holds (on start: where `Deliverer` resumes), and
 after a failed notify holds nothing later than that notification: on
 reopen, the position is the previous one, or the failed notification's if
 it reached the sink whole (a journal line written, its sync failed), never a
-later one. A failed notify also refuses the next notify until a reopen.
+later one. A write that fails partway may leave the notification held or
+not (half a journal line is none), never a later one. A failed notify also
+refuses the next notify until a reopen.
 """
 
 import errno
@@ -16,7 +18,7 @@ import pytest
 
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
-from tests.deliver_fakes import MemorySink, removal, transition
+from tests.deliver_fakes import JOURNAL_OPEN, MemorySink, WriteFailure, removal, transition
 
 
 class _Fake:
@@ -29,11 +31,16 @@ class _Fake:
     def fail_next(self, sink):
         sink.fail_after = 0
 
+    def fail_next_write(self, sink):
+        sink.fail_after, sink.fails = 0, "write"
+
 
 class _Real:
     def __init__(self, path, monkeypatch):
         self.path = path
         self.monkeypatch = monkeypatch
+        self.writes = WriteFailure()
+        monkeypatch.setattr(JOURNAL_OPEN, self.writes.open, raising=False)
 
     def open(self):
         return Journal(self.path)
@@ -51,6 +58,9 @@ class _Real:
             raise OSError(errno.EIO, "Input/output error")
 
         self.monkeypatch.setattr(os, "fsync", failing)
+
+    def fail_next_write(self, sink):
+        self.writes.armed = True
 
 
 @pytest.fixture(params=["fake", "real"])
@@ -99,5 +109,20 @@ def test_a_failed_notify_holds_nothing_new(kind):
     # The failed line reached the sink whole, so it is what the sink holds
     # last; the refused one is not there.
     assert sink.last_position() == (20, 0)
+    sink.notify(transition(4), (40, 0))
+    assert kind.reopen(sink).last_position() == (40, 0)
+
+
+def test_a_failed_write_holds_nothing_new(kind):
+    sink = kind.open()
+    sink.notify(transition(1), (10, 0))
+    kind.fail_next_write(sink)
+    with pytest.raises(OSError) as raised:
+        sink.notify(removal(2), (20, 0))
+    assert raised.value.errno == errno.ENOSPC
+    with pytest.raises(IllegalTransition):
+        sink.notify(transition(3), (30, 0))
+    sink = kind.reopen(sink)
+    assert sink.last_position() in ((10, 0), (20, 0))
     sink.notify(transition(4), (40, 0))
     assert kind.reopen(sink).last_position() == (40, 0)
