@@ -322,10 +322,6 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
     result doesn't expand to exactly `records` (the builder's own check,
     docs/adr/0040, "Lossless, proven by the builder").
     """
-    # As tuples of bytes, whatever sequence and buffer type the caller read
-    # them as: the check at the end compares with ==, and a list or a
-    # bytearray never equals the tuple or bytes `expand` gives back.
-    records = [(lsn, rtype, bytes(payload)) for lsn, rtype, payload in records]
     head_end = _head_end(records, 0)
     header = decode_segment_header(records[0][1], records[0][2])
     if header.log_id != log_id:
