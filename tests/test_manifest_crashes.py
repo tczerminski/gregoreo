@@ -47,7 +47,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import bounds, compact_inline, copied, forge_snapshots
+from tests.stores import bounds, compact_inline, copied, forge_snapshots, tenant_log
 from tests.test_compaction_crashes import _opened
 from tests.test_disk_crashes import _Unsynced
 from tests.test_manifest import _agrees
@@ -483,7 +483,7 @@ def test_the_sweep_catches_a_delete_before_its_fact(monkeypatch: pytest.MonkeyPa
     _models(name)
 
     def delete_first(store: TimeSeriesStore, segment, reason: str, now: int) -> None:
-        log = store._log
+        log = tenant_log(store)
         log._files[segment.start].close()
         log._medium.delete(segment_name(segment.start))
         log.append(RetentionForced(segment.start, segment.end, reason, now))

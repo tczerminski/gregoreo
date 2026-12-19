@@ -273,7 +273,8 @@ def banner_tints() -> list[tuple[str, str, str, str]]:
             for prop in ("border-left-color", "border-left"):
                 names = re.findall(r"var\(--([\w-]+)\)", rule.get(prop, ""))
                 if names:
-                    return names[0]
+                    name: str = names[0]
+                    return name
         raise AssertionError(f"{selector} has no accent")
 
     out = []
@@ -344,6 +345,7 @@ def test_every_badges_word_meets_aa_on_its_fill() -> None:
     assert {"ok", "firing", "quarantined", "closed", "pending", "resolving"} <= set(states)
     base_ink = _declared(".badge", "color")
     base_fill = _declared(".badge", "background")
+    assert base_ink is not None and base_fill is not None
     for state in states:
         ink = _colour(_declared(f".badge.st-{state}", "color") or base_ink)
         fill = _declared(f".badge.st-{state}", "background") or base_fill

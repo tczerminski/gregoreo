@@ -11,7 +11,7 @@ from typing import override
 
 import pytest
 
-from gregoreo.facts.domain.audit import PhaseEntry
+from gregoreo.facts.domain.audit import AuditEntry, PhaseEntry
 from gregoreo.facts.domain.checks import Check, Samples, SeriesPhase
 from gregoreo.query.application.facts import fact
 from gregoreo.query.application.live_shard import (
@@ -328,7 +328,9 @@ def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path
         live.tick()
         with pytest.raises(BrokenPipeError):
             live.follow(None, send, keepalive=0.01)
-        assert sent[0].kind == "reader" and sent[1:] == [None, None, None]
+        first = sent[0]
+        assert first is not None and first.kind == "reader"
+        assert sent[1:] == [None, None, None]
         assert live.followers == 0
 
 
@@ -462,12 +464,17 @@ def test_the_rows_kept_are_bounded_and_an_older_resume_is_a_reset(tmp_path: Path
 
 def _rows_rendered_for_an_old_resume(data, writes: int) -> list[int]:
     rendered: list[int] = []
+
+    def render_delta(view: object, rows: list[object]) -> str:
+        rendered.append(len(rows))
+        return ""
+
     with (
         audit_writer(data) as audit,
         live_of(
             data,
             kept_rows=100,
-            render_delta=lambda view, rows: rendered.append(len(rows)) or "",
+            render_delta=render_delta,
         ) as live,
     ):
         live.tick()
@@ -497,7 +504,7 @@ def test_a_fold_that_raises_resets_its_followers(tmp_path: Path) -> None:
         start = live.position
         audit.append(restored(1, 2))
         view = live._explorer.view
-        applied = []
+        applied: list[AuditEntry] = []
 
         def apply(entry, offset):
             if applied:
