@@ -9,8 +9,9 @@ import pytest
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.checks import Check
 from gregoreo.query.application import fragments
-from gregoreo.query.application.evidence import timeline
+from gregoreo.query.application.evidence import shard, timeline
 from gregoreo.query.application.fragments import delta_fragments, problem_count
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.application.timeline_html import timeline_page
@@ -32,7 +33,7 @@ from tests.page_tools import apply_swaps, every_kind, shown
 from tests.test_fragments import folded, page_of, sections_in
 
 FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
-DEFINITIONS = {"cpu@v1": {"type": "threshold", "threshold": 0.9}}
+DEFINITIONS = {"cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
 
 
 def patched(*entries, last: int = 1):
@@ -44,6 +45,13 @@ def patched(*entries, last: int = 1):
     delta = delta_fragments(view, rows, DEFINITIONS.get)
     page = apply_swaps(page_of(before, definition=DEFINITIONS.get), delta)
     return shown(page), shown(page_of(view, definition=DEFINITIONS.get)), delta
+
+
+def _group(pattern: str, html: str) -> str:
+    """The first group of `pattern`'s match in `html`, which must hold one."""
+    found = re.search(pattern, html)
+    assert found is not None, pattern
+    return found[1]
 
 
 def rows_after(view, entries, kept: int):
@@ -138,7 +146,7 @@ def test_a_delivered_alert_is_notified_on_its_row() -> None:
 def test_rows_of_one_delta_are_prepended_newest_first() -> None:
     entries = (config(1, "cpu@v1"), leader(2), leader(3), leader(4))
     page, fresh, delta = patched(*entries, last=2)
-    prepended = re.search(r'<ol hx-swap-oob="afterbegin:#timeline-rows">(.*?)</ol>', delta)[1]
+    prepended = _group(r'<ol hx-swap-oob="afterbegin:#timeline-rows">(.*?)</ol>', delta)
     assert re.findall(r'<li id="f-(\d+)-\d+"', prepended) == ["4", "3"]
     assert page == fresh
 
@@ -183,7 +191,7 @@ def test_a_full_list_drops_its_oldest_row_for_each_new_one(three: None) -> None:
     # 4, 3, 2 on the page; 6 and 5 come: 3 and 2 fall out.
     assert re.findall(r'<li hx-swap-oob="delete" id="f-(\d+)-\d+">', delta) == ["3", "2"]
     assert page == fresh
-    rows = re.search(r'<ol id="timeline-rows" class="facts">(.*?)</ol>', page)[1]
+    rows = _group(r'<ol id="timeline-rows" class="facts">(.*?)</ol>', page)
     assert re.findall(r'<li id="f-(\d+)-\d+"', rows) == ["6", "5", "4"]
     assert 'hx-get="/fragments/timeline?before=4"' in page
 
@@ -233,9 +241,10 @@ def test_an_alerts_card_compares_its_value_with_its_recorded_threshold() -> None
 
 def test_the_header_counts_the_open_problems() -> None:
     assert "1" in tree(page_of(every_kind())).by_id("problem-count").text()
-    two = tree(problem_count({"problems": [{}, {}]})).by_id("problem-count")
+    answer = shard(every_kind())
+    two = tree(problem_count(answer | {"problems": answer["problems"] * 2})).by_id("problem-count")
     assert re.search(r"\b2\b", two.text()) and two.attrs.get("href") == "#problems"
-    none = tree(problem_count({"problems": []})).by_id("problem-count")
+    none = tree(problem_count(answer | {"problems": []})).by_id("problem-count")
     assert not re.search(r"\d", none.text())
 
 
@@ -257,7 +266,7 @@ def test_a_link_quotes_every_part_and_routes_dot_names_by_query() -> None:
 
 
 def test_a_duration_says_its_two_coarsest_units() -> None:
-    from gregoreo.query.application.pages import duration_text
+    from gregoreo.query.application.page_parts import duration_text
 
     assert duration_text(250) == "250 ms"
     assert duration_text(12_000) == "12s"
