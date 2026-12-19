@@ -171,6 +171,49 @@ def main(
     of the process they run in, and only the main thread may install one.
     """
 
+    def _reason(error: OSError) -> str:
+        """The error's text, and the file it names if it names one (never "None")."""
+        reason = error.strerror or str(error)
+        return reason if error.filename is None else f"{reason}: {error.filename}"
+
+    def _grouping(episodes: Sequence[Episode]) -> str:
+        """What a label set must give to name one of the check's groups: every label
+        it groups by (its `independent_by`), `name=` for one a series lacks.
+
+        Learned from the episodes' groups, which hold every grouping label (a
+        missing one as ""): the audit records no definition, and `--config` may
+        be absent or drifted. Each version's labels when versions differ; nothing
+        when the check never fired, as there is no group to learn them from.
+        Options were saying only "no episode" (a reader who wrote `host=a` for a
+        check grouping by host and job is left guessing) or the labels (this).
+        """
+        sets = sorted({tuple(name for name, _ in e.group.pairs) for e in episodes})
+        if not sets:
+            return ""
+        named = " or ".join(", ".join(names) or "none: its one group is {}" for names in sets)
+        return (
+            f"; a group gives every label the check groups by ({named}),"
+            " name= for one a series lacks"
+        )
+
+    def _config(directory: Path) -> Config:
+        """`load_config(directory)`, or a refusal naming the path.
+
+        Missing and not-a-directory are checked here, since `load_config` reads
+        a missing directory as an empty config (no tenant.json, no checks): a
+        typo in --config would ingest with the defaults and no checks, silently.
+        """
+        if not directory.exists():
+            raise _Refused(f"config directory {directory}: No such file or directory")
+        if not directory.is_dir():
+            raise _Refused(f"config directory {directory}: Not a directory")
+        try:
+            return load_config(directory)
+        except ValueError as error:  # its messages name the file at fault
+            raise _Refused(f"config directory {directory}: {error}") from None
+        except OSError as error:  # a file it can't read, e.g. EACCES
+            raise _Refused(f"config directory {directory}: {_reason(error)}") from None
+
     def _answer(explorer: Explorer, data: Path, group: tuple[str, Labels | None] | None) -> str:
         name, opened, as_json = args.check, args.opened, args.json
         view = explorer.view
@@ -380,7 +423,7 @@ def main(
             def ready(server: HTTPServer) -> None:
                 nonlocal bound
                 bound = True
-                _ready(server, on_signal)
+                ready(server, on_signal)
 
             try:
                 serve_query(live, args.host, args.port, ready)
@@ -441,7 +484,7 @@ def main(
             def ready(server: HTTPServer) -> None:
                 nonlocal bound
                 bound = True
-                _ready(server, on_signal)
+                ready(server, on_signal)
 
             # Segment compaction in the background (compactor.py): a spawned
             # child builds each closed segment's `.col` from its file in
@@ -471,26 +514,6 @@ def main(
     return 0
 
 
-def _grouping(episodes: Sequence[Episode]) -> str:
-    """What a label set must give to name one of the check's groups: every label
-    it groups by (its `independent_by`), `name=` for one a series lacks.
-
-    Learned from the episodes' groups, which hold every grouping label (a
-    missing one as ""): the audit records no definition, and `--config` may
-    be absent or drifted. Each version's labels when versions differ; nothing
-    when the check never fired, as there is no group to learn them from.
-    Options were saying only "no episode" (a reader who wrote `host=a` for a
-    check grouping by host and job is left guessing) or the labels (this).
-    """
-    sets = sorted({tuple(name for name, _ in e.group.pairs) for e in episodes})
-    if not sets:
-        return ""
-    named = " or ".join(", ".join(names) or "none: its one group is {}" for names in sets)
-    return (
-        f"; a group gives every label the check groups by ({named}), name= for one a series lacks"
-    )
-
-
 # What an OSError opening the medium or the store says about --data. These
 # say the path can't work as given, which the operator must fix: 2, and a
 # supervisor that stops on usage errors stops. Missing and not-a-directory
@@ -513,32 +536,9 @@ def _code(error: OSError) -> int:
     return EXIT_USAGE if error.errno in _USAGE else EXIT_LOG_FAILURE
 
 
-def _reason(error: OSError) -> str:
-    """The error's text, and the file it names if it names one (never "None")."""
-    reason = error.strerror or str(error)
-    return reason if error.filename is None else f"{reason}: {error.filename}"
-
-
-def _config(directory: Path) -> Config:
-    """`load_config(directory)`, or a refusal naming the path.
-
-    Missing and not-a-directory are checked here, since `load_config` reads
-    a missing directory as an empty config (no tenant.json, no checks): a
-    typo in --config would ingest with the defaults and no checks, silently.
-    """
-    if not directory.exists():
-        raise _Refused(f"config directory {directory}: No such file or directory")
-    if not directory.is_dir():
-        raise _Refused(f"config directory {directory}: Not a directory")
-    try:
-        return load_config(directory)
-    except ValueError as error:  # its messages name the file at fault
-        raise _Refused(f"config directory {directory}: {error}") from None
-    except OSError as error:  # a file it can't read, e.g. EACCES
-        raise _Refused(f"config directory {directory}: {_reason(error)}") from None
-
-
-def _ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:
+# Public, not a closure in `main`: tests/lazyfs/driver.py, the crash harness,
+# calls it too, so the store it drives stops on signals as the real process does.
+def ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:
     """Bound: say where, and from now on stop on SIGTERM and SIGINT.
 
     The handlers are installed here, once there is a server to stop, and
