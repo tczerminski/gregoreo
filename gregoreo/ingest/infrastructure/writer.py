@@ -99,13 +99,12 @@ import logging
 import os
 import queue
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from gregoreo.facts.domain.problems import StatusView
-from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.admission import BatchResult
 
 logger = logging.getLogger(__name__)
@@ -173,6 +172,22 @@ def exit_process() -> None:  # pragma: no cover (it would end the test run)
 class Writer:
     """The one thread that calls the store. See the module docstring."""
 
+    class Store(Protocol):
+        """The port the writer reads its store through: the four members it
+        calls. A Protocol, not TimeSeriesStore itself: the store satisfies it
+        structurally, and a test's double needs only these four, not a whole
+        store. Nested: it is the writer's view of its store, no one else's."""
+
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult: ...
+
+        def close(self) -> None: ...
+
+        def on_durable(self, callback: Callable[[int], None]) -> None: ...
+
+        def status_view(self) -> StatusView: ...
+
     @dataclass(slots=True)
     class Request:
         samples: Samples
@@ -186,7 +201,7 @@ class Writer:
 
     def __init__(
         self,
-        store: TimeSeriesStore,
+        store: Writer.Store,
         max_queue: int = MAX_QUEUE,
         max_batch_samples: int = MAX_BATCH_SAMPLES,
         on_fatal: Callable[[], None] = exit_process,
