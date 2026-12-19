@@ -1325,6 +1325,19 @@ def test_begin_compaction_takes_only_the_compactable_segment() -> None:
         log.begin_compaction(0)
 
 
+@pytest.mark.parametrize("read", ["audited_to", "read_audit"])
+def test_reading_the_audit_before_recovery_is_refused(read: str) -> None:
+    # The audit is opened by `recover`: before it there is no audit to read,
+    # and the call says so instead of failing on a missing file object.
+    m = MemoryMedium()
+    _rolled(m)
+    before = snap._files(m)
+    log = TenantLog(m)
+    with pytest.raises(RuntimeError, match="recover first"):
+        getattr(log, read)()
+    assert snap._files(m) == before
+
+
 def test_begin_compaction_before_recovery_is_refused() -> None:
     with pytest.raises(RuntimeError, match="recovered"):
         TenantLog(MemoryMedium()).begin_compaction(0)

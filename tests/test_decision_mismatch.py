@@ -52,7 +52,14 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.deciding import DecisionMismatch, Mismatch, mismatched
+from gregoreo.ingest.application.deciding import (
+    Deciding,
+    DecisionLedger,
+    DecisionMismatch,
+    Mismatch,
+    inert,
+    mismatched,
+)
 from tests import test_snapshots as snap
 from tests.stores import compact_inline, copied, memory_events
 from tests.test_drop_series import _store
@@ -704,3 +711,45 @@ def test_a_mismatch_quarantines_the_check_it_names_once() -> None:
     assert check is b and at == sample
     assert isinstance(error, DecisionMismatch)
     assert str(error) == f"recorded nothing / recomputed {fired}"
+
+
+# --- refusals of the deciding helpers ----------------------------------------------
+
+
+def test_an_undo_without_a_decide_is_refused_and_changes_nothing() -> None:
+    # `undo` takes back the last unit `decide` made; with none, there is
+    # nothing it could take back, and it says so instead of undoing nothing.
+    deciding = Deciding([], [], [], {})
+    with pytest.raises(RuntimeError, match="undo follows a decide"):
+        deciding.undo()
+    with pytest.raises(RuntimeError, match="undo follows a decide"):
+        deciding.undo()  # still none: the refusal opened nothing
+
+
+def test_the_fact_of_a_decision_of_no_open_sample_is_refused() -> None:
+    ledger = DecisionLedger()
+    decision = Recorded(11, _phase(1, OK, PENDING, 10, 1), cause=10)
+    with pytest.raises(ValueError, match="another sample than the open one"):
+        ledger.fact(decision, Labels.of(CPU))
+    assert ledger.close() == []
+
+
+def test_the_fact_of_another_samples_decision_is_refused_and_changes_nothing() -> None:
+    # The audit names a decision's cause by the open sample: a decision of
+    # another sample would be audited at the wrong sample.
+    ledger = DecisionLedger()
+    sample = Recorded(10, SampleAppended(SeriesId(1), Sample(10, 1.0)))
+    expected = _phase(1, OK, PENDING, 10, 1)
+    identity = f"{expected.check}@{expected.version}"
+    ledger.applied(sample, {identity: [expected]})
+    with pytest.raises(ValueError, match="another sample than the open one"):
+        ledger.fact(Recorded(21, expected, cause=20), Labels.of(CPU))
+    # The open sample still expects its decision, unmatched.
+    assert ledger.close() == [Mismatch(identity, sample, None, expected)]
+
+
+def test_a_recorded_decision_without_its_sample_is_refused_as_inert_or_not() -> None:
+    # Whether a decision is inert depends on its sample's place against a
+    # quarantine: without a cause there is no place to compare.
+    with pytest.raises(ValueError, match="a recorded decision without its sample"):
+        inert(Recorded(11, _phase(1, OK, PENDING, 10, 1)), [])

@@ -485,6 +485,25 @@ def test_an_older_segment_of_another_log_is_found_by_its_first_reader() -> None:
     assert _files(m) == before
 
 
+def test_an_older_segment_emptied_after_the_start_is_refused_by_its_first_reader() -> None:
+    # A local start checks an older segment's size against the manifest and
+    # does not read it. Emptied afterwards (no record left where the
+    # manifest has a segment), its first read refuses it rather than serve
+    # nothing for it, and changes nothing.
+    base = _base()
+    start = next(s for s in base.older if segment_name(s) in base.m.names())
+    m = copied(base.m)
+    store = _store(m)
+    try:
+        m._files[segment_name(start)].entries.clear()
+        before = _files(m)
+        with pytest.raises(WALCorrupted, match="no record where the manifest has a segment"):
+            list(store.read_series({}, -(2**62), 2**62))
+        assert _files(m) == before
+    finally:
+        store.close()
+
+
 def test_a_damaged_older_segment_is_found_by_its_first_reader(tmp_path: Path) -> None:
     # A local start doesn't read an older segment, so a byte flipped in one
     # (its size unchanged) passes it; the first read of the segment recovers
