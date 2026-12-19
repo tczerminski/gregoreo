@@ -5,10 +5,11 @@ import threading
 import tracemalloc
 import urllib.error
 import urllib.request
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from email.message import Message
 from http.server import HTTPServer
 from pathlib import Path
+from typing import Any
 
 import cramjam
 import pytest
@@ -122,7 +123,7 @@ def server(tmp_path: Path) -> Iterator[tuple[str, TimeSeriesStore, _Recorder]]:
     assert not thread.is_alive()
 
 
-def _post(url, body):
+def _post(url: str, body: str) -> tuple[int, str]:
     req = urllib.request.Request(url + PATH, data=body.encode(), method="POST")
     try:
         with urllib.request.urlopen(req) as r:
@@ -211,7 +212,14 @@ def test_serve_without_a_ready_callback_just_serves(monkeypatch: pytest.MonkeyPa
 PROTOBUF = "application/x-protobuf"
 
 
-def _rw(url, body, *, content_type=PROTOBUF, encoding: str | None = "snappy", query: str = ""):
+def _rw(
+    url: str,
+    body: bytes,
+    *,
+    content_type: str = PROTOBUF,
+    encoding: str | None = "snappy",
+    query: str = "",
+) -> tuple[int, str]:
     """POST `body` to the remote write path with the headers Prometheus sends."""
     headers = {"X-Prometheus-Remote-Write-Version": "0.1.0", "Content-Type": content_type}
     if encoding is not None:
@@ -225,7 +233,9 @@ def _rw(url, body, *, content_type=PROTOBUF, encoding: str | None = "snappy", qu
             return e.code, e.read().decode()
 
 
-def _series(labels: Mapping[str, str], *samples, histograms: int = 0) -> TimeSeries:
+def _series(
+    labels: Mapping[str, str], *samples: tuple[int, float], histograms: int = 0
+) -> TimeSeries:
     return TimeSeries(tuple(labels.items()), tuple(samples), histograms)
 
 
@@ -234,7 +244,9 @@ def _wal_bytes(tmp_path: Path) -> int:
     return sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
 
 
-def _stored(store, matcher: dict[str, str]):
+def _stored(
+    store: TimeSeriesStore, matcher: dict[str, str]
+) -> list[tuple[dict[str, str], int, float]]:
     """(labels, timestamp, value) of the newest sample of each matching series, in label order."""
     rows = [(dict(labels.pairs), s.timestamp, s.value) for _, labels, s in store.latest(matcher)]
     return sorted(rows, key=lambda row: sorted(row[0].items()))
@@ -375,7 +387,9 @@ def test_a_content_length_that_is_not_a_size_is_400(
     conn.close()
 
 
-def _raw_post(url, path, headers, body: bytes = b""):
+def _raw_post(
+    url: str, path: str, headers: Mapping[str, str | int], body: bytes = b""
+) -> tuple[int, str]:
     """POST with exactly these headers: http.client adds no Content-Length of its own."""
     host, port = url.removeprefix("http://").split(":")
     conn = http.client.HTTPConnection(host, int(port), timeout=5)
@@ -444,7 +458,11 @@ def test_an_empty_content_type_is_remote_write_1_0(
     # read the same way, as 1.0; email's parser would report it as text/plain.
     url, store, _ = server
     body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))])
-    headers = {"Content-Type": "", "Content-Encoding": "snappy", "Content-Length": len(body)}
+    headers: dict[str, str | int] = {
+        "Content-Type": "",
+        "Content-Encoding": "snappy",
+        "Content-Length": len(body),
+    }
     assert _raw_post(url, WRITE_PATH, headers, body) == (204, "")
     assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
@@ -526,7 +544,7 @@ def _varint(value: int) -> bytes:
     return bytes(out)
 
 
-def _ld(number, payload):
+def _ld(number: int, payload: bytes) -> bytes:
     """A length-delimited protobuf field."""
     return _varint(number << 3 | 2) + _varint(len(payload)) + payload
 
@@ -710,7 +728,9 @@ def test_another_encoding_is_415(
     assert _wal_bytes(tmp_path) == before
 
 
-def _stored_in(tmp_path: Path, name, encoding, body):
+def _stored_in(
+    tmp_path: Path, name: str, encoding: str, body: bytes
+) -> list[tuple[int, int, bytes]]:
     """Write one request into a fresh store; return its segment's records, bytes and all.
 
     All but the segment's header: it holds the log's id, random per log
@@ -750,11 +770,11 @@ def test_zstd_matches_snappy_for_the_same_request(tmp_path: Path) -> None:
     assert via_snappy and via_snappy == via_zstd
 
 
-def _zstd(raw, **options) -> bytes:
+def _zstd(raw: bytes, **options: Any) -> bytes:
     return zstandard.ZstdCompressor(**options).compress(raw)
 
 
-def _frame_header(*, size):
+def _frame_header(*, size: int) -> bytes:
     """A zstd frame header that declares `size` bytes of content, and nothing after it."""
     # Magic, descriptor 0xC0 (an 8-byte content size, a window byte), window, size.
     return b"\x28\xb5\x2f\xfd\xc0\x00" + struct.pack("<Q", size)
@@ -892,7 +912,7 @@ def test_truncated_zstd_frame_is_400(
     assert _wal_bytes(tmp_path) == before
 
 
-def _dictionary_frame():
+def _dictionary_frame() -> tuple[zstandard.ZstdCompressionDict, bytes]:
     rng = random.Random(1)
     samples: list[bytes | bytearray | memoryview] = [
         f"sample {i} {rng.randrange(10**6)} hello world".encode() * 3 for i in range(2000)
@@ -1044,10 +1064,11 @@ def test_a_refused_head_is_never_cached() -> None:
     assert parser._labels == {}
 
 
-def _rule_before_adr_0037(pairs):
+def _rule_before_adr_0037(pairs: Iterable[tuple[str, str]]) -> str | dict[str, str]:
     """What to_samples computed per series before normalize_labels existed:
     the labels, or the refusal. The reference for the property below."""
-    labels, seen = {}, set()
+    labels: dict[str, str] = {}
+    seen: set[str] = set()
     for name, value in pairs:
         if name in seen:
             return f"duplicate label name {name!r}"

@@ -39,7 +39,7 @@ import shutil
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, override
 
@@ -48,7 +48,7 @@ from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
-from gregoreo.facts.domain import Delivered
+from gregoreo.facts.domain import Delivered, Recorded
 from gregoreo.facts.domain.audit import HALeaderEntry, TransitionEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.ha import HAConfig
@@ -83,7 +83,7 @@ VALUES = [0.1, 0.6, 0.95, 2.0, math.nan, math.inf, -math.inf]
 # in most, is removed by "none" and re-added after it, and changes version
 # in "hot@0.5" (the same name, another definition); "warm" comes and goes;
 # "nanny" raises on a NaN.
-CONFIGS = {
+CONFIGS: dict[str, Callable[[], list[Check]]] = {
     "hot": lambda: [hot()],
     "hot+warm": lambda: [hot(), warm()],
     "none": lambda: [],
@@ -137,7 +137,7 @@ class DeliveredNames:
     def __init__(self) -> None:
         self.names: set[str] = set()
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, Delivered):
             self.names.update(d.check for d in entry.event.deliveries)
 
@@ -152,7 +152,7 @@ def _without_impact(row: Mapping[str, Any]) -> dict[str, Any]:
 
 class ShardMachine(RuleBasedStateMachine):
     @initialize(chunk=st.sampled_from([1, 2, 1000]), config=st.sampled_from(CONFIG_DRAWS))
-    def start(self, chunk: int, config) -> None:
+    def start(self, chunk: int, config: str) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="shard-machine-"))
         self.data = self.root / "data"
         self.t = 0
@@ -253,7 +253,7 @@ class ShardMachine(RuleBasedStateMachine):
 
     # The store's steps; each followed by the live reader.
 
-    def _batch(self, samples) -> None:
+    def _batch(self, samples: Iterable[tuple[dict[str, str], float]]) -> None:
         self.t += 1
         self.store.append_batch([(labels, self.t, value) for labels, value in samples])
         self._track("sample")
@@ -262,13 +262,13 @@ class ShardMachine(RuleBasedStateMachine):
         hosts=st.lists(st.sampled_from(HOSTS), min_size=1, max_size=2, unique=True),
         values=st.lists(st.sampled_from(VALUES), min_size=2, max_size=2),
     )
-    def append(self, hosts, values) -> None:
+    def append(self, hosts: list[str], values: list[float]) -> None:
         self._batch([({**TEMP, "host": h}, v) for h, v in zip(hosts, values, strict=False)])
         self._follow()
 
     @precondition(lambda self: any(check.name == "nanny" for check in self.checks))
     @rule(host=st.sampled_from(HOSTS), before=st.sampled_from([0.1, 0.95]))
-    def nanny_raises(self, host, before: float) -> None:
+    def nanny_raises(self, host: str, before: float) -> None:
         # The rare path the frozen alerts hang on, made common: a value (an
         # alert that may be open), then the NaN that quarantines its check.
         self._batch([({**TEMP, "host": host}, before)])
@@ -276,13 +276,13 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(host=st.sampled_from(HOSTS))
-    def drop(self, host) -> None:
+    def drop(self, host: str) -> None:
         self.store.drop_series({**TEMP, "host": host}, "machine")
         self._track("drop")
         self._follow()
 
     @rule(config=st.sampled_from(CONFIG_DRAWS))
-    def restart_ingest(self, config) -> None:
+    def restart_ingest(self, config: str) -> None:
         # `ingest` restarted with a config: a ConfigApplied when its checks
         # differ, removals of the identities it leaves out.
         self.store.close()
@@ -292,7 +292,7 @@ class ShardMachine(RuleBasedStateMachine):
 
     @precondition(lambda self: any(check.name == "hot" for check in self.checks))
     @rule(host=st.sampled_from(HOSTS))
-    def hot_changes_version_while_firing(self, host) -> None:
+    def hot_changes_version_while_firing(self, host: str) -> None:
         # Another rare path made common: an alert open while its check gets a
         # new definition, which continues the episode (one alert, two versions).
         self._batch([({**TEMP, "host": host}, 0.95)])
@@ -308,7 +308,7 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(replica=st.sampled_from("xy"))
-    def ha_sample(self, replica) -> None:
+    def ha_sample(self, replica: str) -> None:
         # Past the failover timeout: a sample of the other replica takes over.
         self.t += 20
         labels = {"__name__": "up", "gregoreo_cluster": "eu", "__replica__": replica}
@@ -339,7 +339,7 @@ class ShardMachine(RuleBasedStateMachine):
         | st.integers(min_value=0, max_value=PREADS_PASSED),
         doubt_first=st.booleans(),
     )
-    def a_read_fails_after(self, host, passed, doubt_first: bool) -> None:
+    def a_read_fails_after(self, host: str, passed: int, doubt_first: bool) -> None:
         """New writes, then one tick whose audit read fails after `passed` preads
         that succeed: past one or more whole writes, or at the place it
         stopped before. Either way a doubt, however many polls fail in a row:

@@ -17,9 +17,10 @@ import math
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from http.server import HTTPServer
 from types import MappingProxyType
-from typing import Any, override
+from typing import Any, NoReturn, override
 
 import pytest
 
@@ -28,6 +29,7 @@ from gregoreo.facts.domain import (
     DeliveryFailing,
     ErrorValue,
     Labels,
+    Projection,
     QuarantineCause,
     SampleAppended,
 )
@@ -40,7 +42,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, serve
 from gregoreo.ingest.adapters.remote_write.status import StatusView, render_status, series_text
-from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application import TimeSeriesStore, delivery
 from tests.stores import memory_events
 
 WAIT = 10  # seconds: only ever reached when a test is already failing
@@ -57,7 +59,11 @@ DELIVERY_REMEDY = (
 
 
 def _view(
-    problems=(), quarantined=None, pending: int = 0, oldest=None, lsn: int = 918273
+    problems: Iterable[Problem] = (),
+    quarantined: dict[str, int] | None = None,
+    pending: int = 0,
+    oldest: int | None = None,
+    lsn: int = 918273,
 ) -> StatusView:
     return StatusView(
         durable_lsn=lsn,
@@ -72,11 +78,11 @@ def _view(
 CAUSE = QuarantineCause(Labels.of(LATENCY), 1765461731000, 0.42, 917004)
 
 
-def _quarantine(cause=CAUSE):
+def _quarantine(cause: QuarantineCause | None = CAUSE) -> Problem:
     return Problem(917005, "check_quarantined", "high_latency@3f9a1c", 917005, AT, BOOM, cause)
 
 
-def _failing(lsn: int = 917100):
+def _failing(lsn: int = 917100) -> Problem:
     return Problem(lsn, "delivery_failing", "notifier", lsn, AT + 5_000, DOWN, None)
 
 
@@ -207,8 +213,10 @@ def test_problems_keep_the_view_s_order() -> None:
     ("value", "shown"),
     [(math.nan, "NaN"), (math.inf, "+Inf"), (-math.inf, "-Inf"), (-0.5, -0.5), (3.0, 3.0)],
 )
-def test_a_value_that_is_no_json_number_is_prometheus_s_string(value, shown: float | str) -> None:
-    def refuse(name):
+def test_a_value_that_is_no_json_number_is_prometheus_s_string(
+    value: float, shown: float | str
+) -> None:
+    def refuse(name: str) -> NoReturn:
         raise ValueError(f"not JSON: {name}")
 
     cause = QuarantineCause(Labels.of(LATENCY), 1, value, 2)
@@ -261,7 +269,7 @@ def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at: int) -> N
         ({"__name__": "m", "v": 'a"b\\c\nd'}, 'm{v="a\\"b\\\\c\\nd"}'),
     ],
 )
-def test_series_text_is_prometheus_s_form(labels, text: str) -> None:
+def test_series_text_is_prometheus_s_form(labels: dict[str, str], text: str) -> None:
     assert series_text(Labels.of(labels)) == text
 
 
@@ -293,11 +301,13 @@ class Notifier:
         return ()
 
 
-def _store(medium, checks, notifier) -> TimeSeriesStore:
+def _store(
+    medium: MemoryMedium, checks: Iterable[Projection], notifier: delivery.Notifier
+) -> TimeSeriesStore:
     return open_memory_store(medium, checks, notifier, lambda: AT)
 
 
-def _sample(instance: str, timestamp: int, value: float):
+def _sample(instance: str, timestamp: int, value: float) -> tuple[dict[str, str], int, float]:
     return ({**LATENCY, "instance": instance}, timestamp, value)
 
 
@@ -383,11 +393,11 @@ def test_a_roll_is_durable_live_as_after_a_restart() -> None:
 
 
 @contextlib.contextmanager
-def _serving(store):
+def _serving(store: TimeSeriesStore) -> Iterator[str]:
     started = threading.Event()
-    box = {}
+    box: dict[str, HTTPServer] = {}
 
-    def ready(server) -> None:
+    def ready(server: HTTPServer) -> None:
         box["server"] = server
         started.set()
 
