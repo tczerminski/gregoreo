@@ -394,12 +394,13 @@ class Writer:
         writes: the writer thread, or a test's pumping one. Not in __init__,
         which runs on the caller's thread: the store is the writer's only
         from start() on."""
+
+        def _durable(lsn: int) -> None:
+            self.durable_lsn = lsn
+
         if not self._watching:
             self._watching = True
-            self._store.on_durable(self._durable)
-
-    def _durable(self, lsn: int) -> None:
-        self.durable_lsn = lsn
+            self._store.on_durable(_durable)
 
     def _publish(self) -> None:
         view = self._store.status_view()

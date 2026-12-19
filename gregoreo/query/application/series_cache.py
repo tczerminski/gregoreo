@@ -358,6 +358,19 @@ class SeriesCache:
                 window_points += _window(columns)[0]
             return window_points, blocks[-1].max_ts if blocks else None
 
+        def _grow(segment: int, entry: Cold.Variant, add: Callable[[], int]) -> None:
+            """Add to an entry still in the LRU (`add` returns the bytes it added)."""
+
+            def keep() -> None:
+                if state.cold.get(segment) is entry:
+                    size = add()
+                    entry.size += size
+                    state.cold_bytes += size
+                    state.cold.move_to_end(segment)
+                    state.evict()
+
+            self._keep(state, segment, keep)
+
         def _series(segment: int, entry: Cold.Seg) -> Columns:
             """One more series of a `.seg` read in part (its absence kept too)."""
             # Looked up again as the leader: a load for it may have ended and kept
@@ -372,7 +385,7 @@ class SeriesCache:
                 entry.series[series_id] = columns
                 return columns_bytes(columns)
 
-            self._grow(state, segment, entry, add)
+            _grow(segment, entry, add)
             return columns
 
         def _block(segment: int, entry: Cold.Col, block: Block) -> Columns:
@@ -386,7 +399,7 @@ class SeriesCache:
                 entry.decoded[(block.offset, block.within)] = columns
                 return columns_bytes(columns)
 
-            self._grow(state, segment, entry, add)
+            _grow(segment, entry, add)
             return columns
 
         points: list[tuple[int, float]] = []
@@ -425,18 +438,3 @@ class SeriesCache:
                 " the chart may end short"
             )
         return SeriesPass((labels,), tuple(points), lost_up_to, {}, note)
-
-    def _grow(
-        self, state: State, segment: int, entry: Cold.Variant, add: Callable[[], int]
-    ) -> None:
-        """Add to an entry still in the LRU (`add` returns the bytes it added)."""
-
-        def keep() -> None:
-            if state.cold.get(segment) is entry:
-                size = add()
-                entry.size += size
-                state.cold_bytes += size
-                state.cold.move_to_end(segment)
-                state.evict()
-
-        self._keep(state, segment, keep)

@@ -288,6 +288,53 @@ def series_window(
         except LogRefused:
             return None
 
+    # `found` and `note` passed: they vary per answer, and the loop rebinds
+    # `found`; the selector, window and LSN are read from series_window's scope.
+    def _answer(*, found: SeriesPass | None = None, note: str | None = None) -> ChartAnswer:
+        """The answer's one shape: every key, always. `series` is the series charted:
+        the one a selector selected, else exact labels as asked, else null. A
+        chart of no selector at all is `episode_chart`'s own (no read)."""
+
+        def _unselected(count: int) -> str:
+            """Why a selection charts nothing: no series, or several in one group."""
+            named = json.dumps(labels_object(selector.labels))
+            if selector.group is not None and count:
+                group = json.dumps(labels_object(selector.group))
+                return (
+                    f"the group {group} has {count} series of the check's matcher {named}, "
+                    "and no fact says which one decided"
+                )
+            at = "" if as_of_lsn is None else f" is defined at LSN {as_of_lsn}"
+            if selector.group is None:
+                return f"no series {named}{at} in the retained log"
+            group = json.dumps(labels_object(selector.group))
+            return (
+                f"no series of the check's matcher {named} in the group {group}{at}"
+                " in the retained log"
+            )
+
+        points: list[Point] = []
+        beyond = False
+        series: LabelsObject | None = None
+        if selector.group is None:
+            series = labels_object(selector.labels)
+        if found is not None:
+            if len(found.matches) == 1:
+                series = labels_object(found.matches[0])
+                points = [(t, number(value)) for t, value in found.points]
+                beyond = found.lost_up_to is not None and start <= found.lost_up_to
+                note = found.note
+            else:
+                note = _unselected(len(found.matches))
+        return {
+            "series": series,
+            "start": start,
+            "end": end,
+            "points": points,
+            "beyond_retention": beyond,
+            "note": note,
+        }
+
     selector = series if isinstance(series, Selector) else Selector(series)
     before: Layout | object | None = _UNREAD
     failure: Exception | None = None
@@ -316,9 +363,9 @@ def series_window(
                 if isinstance(error, LogInDoubt)
                 else f"the log refused the read: {error}"
             )
-            return _answer(selector, start, end, note=note)
+            return _answer(note=note)
         if not found.gone:
-            return _answer(selector, start, end, found=found, as_of_lsn=as_of_lsn)
+            return _answer(found=found)
         after = _layout_now()
         first = min(found.gone)
         if after is _MOVING:
@@ -327,64 +374,11 @@ def series_window(
             before = after
             continue
         if isinstance(after, Layout) and went(found.gone, after):
-            return _answer(selector, start, end, found=found, as_of_lsn=as_of_lsn)
+            return _answer(found=found)
         note = f"segment {first}: read, then gone, and no fact says it went"
-        return _answer(selector, start, end, note=note)
+        return _answer(note=note)
     note = f"the log changed under the read {RETRIES} times; ask again (the last pass: {failure})"
-    return _answer(selector, start, end, note=note)
-
-
-def _answer(
-    selector: Selector,
-    start: int,
-    end: int,
-    *,
-    found: SeriesPass | None = None,
-    as_of_lsn: int | None = None,
-    note: str | None = None,
-) -> ChartAnswer:
-    """The answer's one shape: every key, always. `series` is the series charted:
-    the one a selector selected, else exact labels as asked, else null. A
-    chart of no selector at all is `episode_chart`'s own (no read)."""
-
-    def _unselected(count: int) -> str:
-        """Why a selection charts nothing: no series, or several in one group."""
-        named = json.dumps(labels_object(selector.labels))
-        if selector.group is not None and count:
-            group = json.dumps(labels_object(selector.group))
-            return (
-                f"the group {group} has {count} series of the check's matcher {named}, "
-                "and no fact says which one decided"
-            )
-        at = "" if as_of_lsn is None else f" is defined at LSN {as_of_lsn}"
-        if selector.group is None:
-            return f"no series {named}{at} in the retained log"
-        group = json.dumps(labels_object(selector.group))
-        return (
-            f"no series of the check's matcher {named} in the group {group}{at} in the retained log"
-        )
-
-    points: list[Point] = []
-    beyond = False
-    series: LabelsObject | None = None
-    if selector.group is None:
-        series = labels_object(selector.labels)
-    if found is not None:
-        if len(found.matches) == 1:
-            series = labels_object(found.matches[0])
-            points = [(t, number(value)) for t, value in found.points]
-            beyond = found.lost_up_to is not None and start <= found.lost_up_to
-            note = found.note
-        else:
-            note = _unselected(len(found.matches))
-    return {
-        "series": series,
-        "start": start,
-        "end": end,
-        "points": points,
-        "beyond_retention": beyond,
-        "note": note,
-    }
+    return _answer(note=note)
 
 
 # The window and the series, from the evidence.

@@ -80,10 +80,6 @@ class _Changed(Exception):
     """The log is not what was followed: no second look needed."""
 
 
-def _end(record: Record) -> int:
-    return record[0] + HEADER_SIZE + len(record[2])
-
-
 @contextlib.contextmanager
 def _translated() -> Iterator[None]:
     """A cold read's failures as the chart's rule judges them (as LogSeries)."""
@@ -164,6 +160,23 @@ class LogFollower:
                 fresh,
             )
 
+        def _end(record: Record) -> int:
+            return record[0] + HEADER_SIZE + len(record[2])
+
+        def _after(name: str, base: int, anchor: Record, what: str) -> Iterator[Record]:
+            """The records of file `name` after `anchor`, the last one read of it;
+            _Changed if the file no longer holds it where it was read."""
+            if base + self._medium.size(name) < _end(anchor):
+                raise _Changed(f"{what} is shorter than what was read")
+            file = self._medium.open(name, base)
+            try:
+                records = file.follow(anchor[0])
+                if next(records, None) != anchor:
+                    raise _Changed(f"{what} changed where it was read")
+                yield from records
+            finally:
+                file.close()
+
         if self.look.look is Look.STOPPED:
             return
 
@@ -214,7 +227,7 @@ class LogFollower:
             name = catalog_name(self._generation)
             what = f"catalog generation {self._generation}"
             appended: list[tuple[int, object]] = []
-            for record in self._after(name, 0, self._catalog_anchor, what):
+            for record in _after(name, 0, self._catalog_anchor, what):
                 appended += catalog_record_entries(record[1], record[2])
                 self._catalog_anchor = record
             if appended:
@@ -263,7 +276,7 @@ class LogFollower:
         # `active` passed: the narrowing of `self._active` in _poll doesn't reach a closure.
         def _follow_active(active: int) -> Iterator[Change]:
             name, what = segment_name(active), f"segment {active}"
-            records = self._after(name, active, self._anchor, what)
+            records = _after(name, active, self._anchor, what)
             for record in records:
                 if record[1] in FRAMING:
                     raise WALCorrupted(f"framing record of type {record[1]} among events")
@@ -299,20 +312,6 @@ class LogFollower:
             self._log_id = log_id
         elif log_id != self._log_id:
             raise refusal(f"{what} belongs to another log")
-
-    def _after(self, name: str, base: int, anchor: Record, what: str) -> Iterator[Record]:
-        """The records of file `name` after `anchor`, the last one read of it;
-        _Changed if the file no longer holds it where it was read."""
-        if base + self._medium.size(name) < _end(anchor):
-            raise _Changed(f"{what} is shorter than what was read")
-        file = self._medium.open(name, base)
-        try:
-            records = file.follow(anchor[0])
-            if next(records, None) != anchor:
-                raise _Changed(f"{what} changed where it was read")
-            yield from records
-        finally:
-            file.close()
 
     # The segments.
 

@@ -36,7 +36,6 @@ from gregoreo.query.application.alert_page import CHART_HEIGHT as CHART_HEIGHT
 from gregoreo.query.application.alert_page import CHART_WIDTH as CHART_WIDTH
 from gregoreo.query.application.alert_page import PHONE_HEIGHT as PHONE_HEIGHT
 from gregoreo.query.application.alert_page import PHONE_WIDTH as PHONE_WIDTH
-from gregoreo.query.application.alert_page import _changed_inside as _changed_inside
 from gregoreo.query.application.alert_page import episode_page as episode_page
 from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
 from gregoreo.query.application.fact_text import title

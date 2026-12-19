@@ -93,17 +93,6 @@ def fitted(
     return max(opened - lead, chart["start"]), end
 
 
-def _changed_inside(evidence: EvidenceAnswer, start: int, end: int) -> bool:
-    """Whether a config changed the episode's version inside [start, end): the
-    only case its strip draws a version lane. Two definitions known is not
-    enough (one may be the identity before the window)."""
-    return any(
-        start <= t < end
-        for t, row in placed(evidence)
-        if "change" in row and row["change"]["from"] != row["change"]["to"]
-    )
-
-
 def episode_page(
     evidence: EvidenceAnswer,
     chart: ChartAnswer,
@@ -140,11 +129,21 @@ def episode_page(
     goes stale without a word). A closed episode's facts are all in: its
     page opens no stream."""
 
+    def _changed_inside() -> bool:
+        """Whether a config changed the episode's version inside [start, end): the
+        only case its strip draws a version lane. Two definitions known is not
+        enough (one may be the identity before the window)."""
+        return any(
+            start <= t < end
+            for t, row in placed(evidence)
+            if "change" in row and row["change"]["from"] != row["change"]["to"]
+        )
+
     def _strips() -> str:
         """The time strip under each layout of the chart, on its plot's edges: the
         wide one under the wide chart, the phone's (its text 11 px on a phone)
         under the phone's."""
-        versions = _changed_inside(evidence, start, end)
+        versions = _changed_inside()
         # The hatches once, in an SVG of their own that both layouts use: each
         # strip writing its own gave the page every hatch's id twice, and one
         # layout's is `display: none`, where a browser may not resolve a pattern.

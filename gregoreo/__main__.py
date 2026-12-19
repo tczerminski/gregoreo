@@ -176,6 +176,19 @@ def main(
         reason = error.strerror or str(error)
         return reason if error.filename is None else f"{reason}: {error.filename}"
 
+    def _code(error: OSError) -> int:
+        """2 if the error is the arguments' (see _USAGE), else 70: the disk failed.
+
+        Any other OSError (EIO, ENOSPC) is the log failing, as it does under a
+        batch, wherever it is met first: the root's sync, recovery's reads, the
+        first create. So the same code as fail-stop (70), and the supervisor
+        restarts as it would then. Options were splitting by where it happened
+        (what this did: EIO from the medium's open was 2, the same EIO a call
+        later 70, and a stray `wal` file 70, a restart loop for a bad --data),
+        or a traceback and Python's 1 (a code that says nothing).
+        """
+        return EXIT_USAGE if error.errno in _USAGE else EXIT_LOG_FAILURE
+
     def _grouping(episodes: Sequence[Episode]) -> str:
         """What a label set must give to name one of the check's groups: every label
         it groups by (its `independent_by`), `name=` for one a series lacks.
@@ -520,20 +533,6 @@ def main(
 # (`--data` itself, or a file where `wal/` should be), not ours to read or
 # write, a read-only file system (EROFS is no PermissionError in Python).
 _USAGE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.EROFS})
-
-
-def _code(error: OSError) -> int:
-    """2 if the error is the arguments' (see _USAGE), else 70: the disk failed.
-
-    Any other OSError (EIO, ENOSPC) is the log failing, as it does under a
-    batch, wherever it is met first: the root's sync, recovery's reads, the
-    first create. So the same code as fail-stop (70), and the supervisor
-    restarts as it would then. Options were splitting by where it happened
-    (what this did: EIO from the medium's open was 2, the same EIO a call
-    later 70, and a stray `wal` file 70, a restart loop for a bad --data),
-    or a traceback and Python's 1 (a code that says nothing).
-    """
-    return EXIT_USAGE if error.errno in _USAGE else EXIT_LOG_FAILURE
 
 
 # Public, not a closure in `main`: tests/lazyfs/driver.py, the crash harness,

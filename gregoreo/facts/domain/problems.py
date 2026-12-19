@@ -154,31 +154,32 @@ class Problems:
 
     def open(self) -> tuple[Problem, ...]:
         """The open problems, oldest first: the first is usually the cause of the rest."""
-        openings = sorted(self._open.values(), key=lambda entry: entry.lsn)
-        return tuple(self._problem(entry) for entry in openings)
 
-    def _problem(self, entry: Opening) -> Problem:
-        event = entry.event
-        if isinstance(event, CheckQuarantined):
-            # Since when: the opening fact, so the problem's id and `since`
-            # don't move while it is open. Why: the fact that failed
-            # earliest, the record the check now stops at. Options were
-            # the opening fact for both (/status naming a sample the check
-            # no longer reaches, for an error that is not what stops it) or
-            # this: one fact says when, the other why.
-            stop = self._earliest[event.identity].event
+        def _problem(entry: Opening) -> Problem:
+            event = entry.event
+            if isinstance(event, CheckQuarantined):
+                # Since when: the opening fact, so the problem's id and `since`
+                # don't move while it is open. Why: the fact that failed
+                # earliest, the record the check now stops at. Options were
+                # the opening fact for both (/status naming a sample the check
+                # no longer reaches, for an error that is not what stops it) or
+                # this: one fact says when, the other why.
+                stop = self._earliest[event.identity].event
+                return Problem(
+                    entry.lsn,
+                    "check_quarantined",
+                    event.identity,
+                    entry.lsn,
+                    event.at,
+                    stop.error,
+                    stop.cause,
+                )
             return Problem(
-                entry.lsn,
-                "check_quarantined",
-                event.identity,
-                entry.lsn,
-                event.at,
-                stop.error,
-                stop.cause,
+                entry.lsn, "delivery_failing", NOTIFIER, entry.lsn, event.at, event.error, None
             )
-        return Problem(
-            entry.lsn, "delivery_failing", NOTIFIER, entry.lsn, event.at, event.error, None
-        )
+
+        openings = sorted(self._open.values(), key=lambda entry: entry.lsn)
+        return tuple(_problem(entry) for entry in openings)
 
     def delivery_failing(self) -> bool:
         """Whether the delivery problem is open: what decides a round's fact."""
