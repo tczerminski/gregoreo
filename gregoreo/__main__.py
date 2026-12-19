@@ -420,13 +420,13 @@ def main(
                 raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
             bound = False
 
-            def ready(server: HTTPServer) -> None:
+            def on_bound(server: HTTPServer) -> None:
                 nonlocal bound
                 bound = True
                 ready(server, on_signal)
 
             try:
-                serve_query(live, args.host, args.port, ready)
+                serve_query(live, args.host, args.port, on_bound)
             except OSError as error:
                 if bound:
                     raise
@@ -481,7 +481,7 @@ def main(
             # medium (this `with`) closes after it, releasing the directory.
             bound = False
 
-            def ready(server: HTTPServer) -> None:
+            def on_bound(server: HTTPServer) -> None:
                 nonlocal bound
                 bound = True
                 ready(server, on_signal)
@@ -490,7 +490,7 @@ def main(
             # child builds each closed segment's `.col` from its file in
             # `data`, the writer appends it between batches.
             try:
-                serve(store, host, port, ready=ready, compactor=disk_compactor(store, data_root))
+                serve(store, host, port, ready=on_bound, compactor=disk_compactor(store, data_root))
             except OSError as error:
                 if bound:
                     raise
