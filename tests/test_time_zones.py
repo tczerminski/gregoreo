@@ -65,6 +65,7 @@ over the hand-picked offsets, never from gregoreo's output.
 
 import copy
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -128,7 +129,7 @@ def whole(ms: int, offset: int | None) -> str:
     return f"{wall(ms, offset):%Y-%m-%d %H:%M:%S} {zone_label(offset)}"
 
 
-def axis_labels(said: list[int], offset_of) -> list[str]:
+def axis_labels(said: list[int], offset_of: Callable[[int], int | None]) -> list[str]:
     """The axis' labels for the times its ticks say, in order: each its
     HH:MM:SS, the date (YYYY-MM-DD) before it where its day is not the one
     before it's (the first always), and the last ending in `data`.
@@ -177,12 +178,12 @@ def relabelled(svg: Node, labels: list[str]) -> Node:
     return out
 
 
-def assert_every_zones_labels_stand_clear(svg: Node, said) -> int:
+def assert_every_zones_labels_stand_clear(svg: Node, said: object) -> int:
     """For every offset, the labels the script would write overprint
     nothing; the number of distinct label widths tried."""
-    tried = set()
+    tried: set[tuple[int, ...]] = set()
     for offset in [None, *OFFSETS]:
-        labels = axis_labels(said_times(svg), lambda _, o=offset: o)
+        labels = axis_labels(said_times(svg), lambda _: offset)  # noqa: B023 (called at once)
         widths = tuple(len(label) for label in labels)
         if widths in tried:
             continue
@@ -194,7 +195,7 @@ def assert_every_zones_labels_stand_clear(svg: Node, said) -> int:
 # A moment with no script.
 
 
-def assert_moments_say_utc(root: Node, what) -> int:
+def assert_moments_say_utc(root: Node, what: object) -> int:
     """Every moment under `root` shows its UTC time of day, `UTC` and its
     clock, its tooltip starting with its ISO time; every age says no zone.
     The number of moments."""
@@ -239,14 +240,14 @@ def test_every_delta_says_its_moments_as_the_page_does() -> None:
 # The toggle and the script.
 
 
-def _pages(board) -> list[tuple[str, Node]]:  # noqa: F811
+def _pages(board: Board) -> list[tuple[str, Node]]:  # noqa: F811
     named = [("status", tree(board.status_html))]
     named += [(f"check {name}", tree(html)) for name, (_, html) in board.checks.items()]
     named += [(f"alert {a['check']}", tree(a["html"])) for a in board.alerts]
     return named
 
 
-def toggle_of(page: Node, what) -> Node:
+def toggle_of(page: Node, what: object) -> Node:
     """The page's one zone toggle, in its header bar."""
     found = [n for n in page.having("role") if n.attrs["role"] == "group"]
     groups = [g for g in found if [b.attrs.get("value") for b in g.tagged("button")]]
@@ -327,7 +328,7 @@ def _alert_charts(board: Board) -> list[tuple[Node, list[int], tuple[Any, ...]]]
     return out
 
 
-def assert_ticks_say_their_times(svg: Node, events: list[int], said) -> None:
+def assert_ticks_say_their_times(svg: Node, events: list[int], said: object) -> None:
     """Each tick's `data-said` is the time its label says, and its labels are
     the rule's, in UTC."""
     start, end = int(svg.attrs["data-start"]), int(svg.attrs["data-end"])
@@ -369,8 +370,8 @@ def test_no_axis_label_overprints_another_in_any_zone_on_the_board(board: Board)
 
 
 def test_a_3_s_start_and_a_midnight_say_their_times_and_stand_clear_in_any_zone(
-    three_seconds_in,  # noqa: F811
-    over_midnight,  # noqa: F811
+    three_seconds_in: Board.Alert,  # noqa: F811
+    over_midnight: Board.Alert,  # noqa: F811
 ) -> None:
     for name, fixture in (("3 s", three_seconds_in), ("midnight", over_midnight)):
         for svg in charts(tree(fixture["html"])):
@@ -381,7 +382,9 @@ def test_a_3_s_start_and_a_midnight_say_their_times_and_stand_clear_in_any_zone(
 
 @settings(deadline=None, max_examples=examples(40))
 @given(_episodes(), st.sampled_from([0, MIDNIGHT - 500, MIDNIGHT - 3_600_000 - 500]))
-def test_a_generated_episodes_ticks_stand_clear_in_any_zone(episode, offset) -> None:
+def test_a_generated_episodes_ticks_stand_clear_in_any_zone(
+    episode: tuple[list[Any], bool, int], offset: int
+) -> None:
     """The generated episodes of tests/test_chart_words.py, on a day of their
     own, across UTC's midnight, or across Warsaw's (an hour before)."""
     markers, open_end, last = episode

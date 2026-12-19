@@ -1,8 +1,8 @@
 import subprocess
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from email.message import Message
 from pathlib import Path
-from typing import Any, override
+from typing import Any, NoReturn, override
 
 import psutil
 import pytest
@@ -20,6 +20,7 @@ from bench.stack import (
 from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Check, Duration, Samples
 from gregoreo.ingest.adapters.remote_write import http_ingest
+from gregoreo.ingest.application import TimeSeriesStore
 
 
 def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds() -> None:
@@ -136,7 +137,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(
 
     served = {}
 
-    def serve(store, **options) -> None:
+    def serve(store: TimeSeriesStore, **options: Any) -> None:
         served.update(options)
         store.close()
 
@@ -162,7 +163,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(
 
 class _TreeTimes:
     def __init__(
-        self, user, system, children_user: float = 0.0, children_system: float = 0.0
+        self, user: float, system: float, children_user: float = 0.0, children_system: float = 0.0
     ) -> None:
         self.user, self.system = user, system
         self.children_user, self.children_system = children_user, children_system
@@ -174,13 +175,13 @@ class _TreeProc:
     def __init__(self, times: _TreeTimes, rss: int, children: Sequence[_TreeProc] = ()) -> None:
         self.times, self.rss, self._children = times, rss, list(children)
 
-    def cpu_times(self):
+    def cpu_times(self) -> _TreeTimes:
         return self.times
 
-    def memory_info(self):
+    def memory_info(self) -> object:
         return type("Mem", (), {"rss": self.rss})()
 
-    def children(self, recursive: bool = False):
+    def children(self, recursive: bool = False) -> list[_TreeProc]:
         assert recursive
         return self._children
 
@@ -197,11 +198,11 @@ def test_the_meter_counts_a_process_and_its_children() -> None:
 
     class Gone(_TreeProc):
         @override
-        def cpu_times(self):
+        def cpu_times(self) -> NoReturn:
             raise psutil.NoSuchProcess(1)
 
         @override
-        def memory_info(self):
+        def memory_info(self) -> NoReturn:
             raise psutil.NoSuchProcess(1)
 
     tree = _TreeProc(
@@ -261,7 +262,7 @@ class _Recorder:
                 self.end_headers()
 
             @override
-            def log_message(self, *args) -> None:
+            def log_message(self, *args: object) -> None:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -278,7 +279,7 @@ class _Proc:
 
     started: list[list[str]] = []
 
-    def __init__(self, args, **_) -> None:
+    def __init__(self, args: Iterable[object], **_: object) -> None:
         import os
 
         self.args = [str(a) for a in args]
@@ -286,13 +287,13 @@ class _Proc:
         self._stopped = False
         _Proc.started.append(self.args)
 
-    def poll(self):
+    def poll(self) -> int | None:
         return 0 if self._stopped else None
 
     def terminate(self) -> None:
         self._stopped = True
 
-    def wait(self, timeout=None) -> int:
+    def wait(self, timeout: float | None = None) -> int:
         return 0
 
     def kill(self) -> None:  # pragma: no cover (wait never times out here)
@@ -300,13 +301,13 @@ class _Proc:
 
 
 class _Meter:
-    def __init__(self, procs) -> None:
+    def __init__(self, procs: Mapping[str, int]) -> None:
         pass
 
     def start(self) -> None:
         pass
 
-    def stop(self):
+    def stop(self) -> dict[str, float]:
         return {"window_s": 0.0}
 
 
@@ -329,7 +330,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Recor
     rec.close()
 
 
-def _run_both(tmp_path: Path, workload, ticks, **cfg) -> None:
+def _run_both(tmp_path: Path, workload: Workload, ticks: int, **cfg: Any) -> None:
     import bench.stack as stack
 
     for system in ("vm", "gregoreo"):

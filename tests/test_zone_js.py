@@ -48,6 +48,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -89,7 +90,7 @@ by three and a half (two and a half in summer): a whole, a half-hour and a
 negative offset."""
 
 
-def run(tz: str, *scenarios: dict[str, Any], scripts=(ZONE,)) -> list[list[Any]]:
+def run(tz: str, *scenarios: dict[str, Any], scripts: Sequence[Path] = (ZONE,)) -> list[list[Any]]:
     for script in scripts:
         assert script.is_file(), f"no {script.name}"
     done = subprocess.run(
@@ -112,7 +113,10 @@ def body_of(page: Node) -> list[dict[str, Any]]:
 
 
 def scenario(
-    body: list[dict[str, Any]], steps: list[Any], storage=None, width: float = 800
+    body: list[dict[str, Any]],
+    steps: list[Any],
+    storage: dict[str, Any] | None = None,
+    width: float = 800,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "body": body,
@@ -123,7 +127,7 @@ def scenario(
     return out
 
 
-def offset_in(tz: str):
+def offset_in(tz: str) -> Callable[[int], int]:
     """A moment's offset from UTC in `tz`, minutes (zoneinfo's)."""
     zone = ZoneInfo(tz)
 
@@ -139,7 +143,7 @@ def words(text: str) -> str:
     return " ".join(text.split())
 
 
-def chosen(tz: str, choice: str):
+def chosen(tz: str, choice: str) -> tuple[Callable[[int], int | None], Callable[[int], int | None]]:
     """A moment's offset in the zone chosen (None: UTC), and in the other."""
     local = offset_in(tz)
     if choice == "utc":
@@ -148,7 +152,7 @@ def chosen(tz: str, choice: str):
 
 
 def assert_moments_in(
-    answer: list[dict[str, Any]], server: list[Node], tz: str, choice: str, what
+    answer: list[dict[str, Any]], server: list[Node], tz: str, choice: str, what: object
 ) -> None:
     """Each `<time>` of `answer` as the script left it, against the server's
     own (`server`, the same elements in order): a moment in the chosen zone
@@ -185,7 +189,9 @@ def toggle_steps() -> list[Any]:
     ]
 
 
-def assert_pressed(page: Node, answer: list[list[dict[str, Any]]], choice: str, what) -> None:
+def assert_pressed(
+    page: Node, answer: list[list[dict[str, Any]]], choice: str, what: object
+) -> None:
     """The toggle shown (its group's `hidden` taken off) and its chosen button
     pressed, the other not."""
     local, utc, groups = answer
@@ -196,7 +202,7 @@ def assert_pressed(page: Node, answer: list[list[dict[str, Any]]], choice: str, 
     assert [b["attrs"].get("aria-pressed") for b in utc] == [str(choice == "utc").lower()]
 
 
-def bare_page(board, inner: str) -> Node:  # noqa: F811
+def bare_page(board: Board, inner: str) -> Node:  # noqa: F811
     """A page of `inner` HTML under the board's own zone toggle."""
     from tests.test_shard_js import json_html
 
@@ -341,7 +347,7 @@ def test_a_choice_kept_is_read_on_the_next_load(board: Board) -> None:  # noqa: 
 # What the stream adds.
 
 
-def _stream():
+def _stream() -> tuple[Node, list[Node], list[Node]]:
     """A status page, then a delta's out-of-band sections (each without its
     `hx-swap-oob`, as htmx swaps it) and the new timeline rows it prepends,
     and the elements every swapped part holds."""
@@ -350,7 +356,8 @@ def _stream():
     failing = DeliveryFailingEntry(4, DeliveryFailing("cpu", "v1", WEB, 3, DOWN, 30))
     view, rows = folded(*configs, firing(3), failing)
     fragments = tree(delta_fragments(view, rows))
-    sections, prepended = [], []
+    sections: list[Node] = []
+    prepended: list[Node] = []
     for node in fragments.children:
         if not isinstance(node, Node):
             continue
@@ -441,7 +448,7 @@ def _ticks_steps(svgs: list[Node]) -> list[Any]:
     return [*steps, ["query", "[data-zone-at]"]]
 
 
-def assert_axes_in(answer: list[Any], svgs: list[Node], tz: str, choice: str, what) -> None:
+def assert_axes_in(answer: list[Any], svgs: list[Node], tz: str, choice: str, what: object) -> None:
     shown, other = chosen(tz, choice)
     *per_svg, zones = answer
     for i, svg in enumerate(svgs):
@@ -466,7 +473,10 @@ def _is_tick(n: Node) -> bool:
     return n.tag == "g" and "x-tick" in n.classes()
 
 
-def _axis_pages(board, over_midnight) -> list[tuple[str, Node]]:  # noqa: F811
+def _axis_pages(
+    board: Board,  # noqa: F811
+    over_midnight: Board.Alert,  # noqa: F811
+) -> list[tuple[str, Node]]:
     pages = [(f"alert {i}", tree(a["html"])) for i, a in enumerate(board.alerts[:4])]
     pages.append(("midnight", tree(over_midnight["html"])))
     start = MIDNIGHT - 3_600_000 - 200_000
@@ -487,7 +497,10 @@ def _axis_pages(board, over_midnight) -> list[tuple[str, Node]]:  # noqa: F811
     return pages
 
 
-def test_the_axis_says_its_ticks_in_the_zone_chosen(board: Board, over_midnight) -> None:  # noqa: F811
+def test_the_axis_says_its_ticks_in_the_zone_chosen(
+    board: Board,  # noqa: F811
+    over_midnight: Board.Alert,  # noqa: F811
+) -> None:
     pages = _axis_pages(board, over_midnight)
     for tz in ZONES:
         for choice in ("local", "utc"):
@@ -512,7 +525,11 @@ def test_after_a_switch_the_axis_says_the_other_zone(board: Board) -> None:  # n
 
 
 def _readout(
-    page: Node, steps_before: list[Any], scripts, tz: str, storage=None
+    page: Node,
+    steps_before: list[Any],
+    scripts: Sequence[Path],
+    tz: str,
+    storage: dict[str, Any] | None = None,
 ) -> tuple[int, str]:
     svg = charts(page)[0]
     width = view_box(svg)[2]

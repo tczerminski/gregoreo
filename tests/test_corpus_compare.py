@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
 from pathlib import Path
-from typing import Any, override
+from typing import Any, NoReturn, override
 
 import cramjam
 import pytest
@@ -266,7 +266,7 @@ def test_measure_gregoreo_fails_when_a_sample_is_missing(
 ) -> None:
     real = corpus_compare.requests
 
-    def one_request_short(corpus, max_samples: int = 2000):
+    def one_request_short(corpus: Corpus, max_samples: int = 2000) -> Iterator[bytes]:
         bodies = real(corpus, max_samples)
         next(bodies)  # the first scrape never arrives
         yield from bodies
@@ -460,7 +460,7 @@ class StubVictoriaMetrics:
                 self.wfile.write(text.encode())
 
             @override
-            def log_message(self, *args) -> None:
+            def log_message(self, *args: object) -> None:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -482,14 +482,16 @@ class StubRuntime:
     def host(self) -> str:
         return "localhost"
 
-    def start(self, image, exposed, files, command=None) -> StubRuntime:
+    def start(
+        self, image: str, exposed: int, files: dict[str, bytes], command: str | None = None
+    ) -> StubRuntime:
         self.started.append((image, exposed, command))
         return self
 
-    def url(self, exposed) -> str:
+    def url(self, exposed: int) -> str:
         return f"http://127.0.0.1:{self.stub.server.server_address[1]}"
 
-    def wait_ready(self, exposed, path, what) -> None:
+    def wait_ready(self, exposed: int, path: str, what: str) -> None:
         self.started.append((path, exposed, what))
 
     def remove(self) -> None:
@@ -505,7 +507,7 @@ class FakeTime:
     def clock(self) -> float:
         return self.now
 
-    def sleep(self, seconds) -> None:
+    def sleep(self, seconds: float) -> None:
         self.now += seconds
 
 
@@ -522,7 +524,7 @@ def stub() -> Iterator[Callable[..., StubVictoriaMetrics]]:
         s.close()
 
 
-def run_vm(corpus, stub, **kwargs) -> tuple[VmRow, StubRuntime]:
+def run_vm(corpus: Corpus, stub: StubVictoriaMetrics, **kwargs: Any) -> tuple[VmRow, StubRuntime]:
     runtime = StubRuntime(stub)
     time_ = FakeTime()
     row = measure_vm(corpus, runtime=runtime, clock=time_.clock, sleep=time_.sleep, **kwargs)
@@ -696,11 +698,11 @@ def test_measure_vm_reports_values_the_export_gives_back_rounded(
     ]
 
 
-def corpus_of(*series) -> Corpus:
+def corpus_of(*series: CorpusSeries) -> Corpus:
     return Corpus({}, tuple(sorted(series, key=lambda s: s.labels)))
 
 
-def lines(*objects) -> Generator[bytes]:
+def lines(*objects: object) -> Generator[bytes]:
     return iter(json.dumps(o).encode() + b"\n" for o in objects)
 
 
@@ -909,11 +911,15 @@ def stubbed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """`compare` with both measurements replaced; `seen` records what each was given."""
     seen: dict[str, list[Any]] = {"gregoreo": [], "vm": []}
 
-    def fake_gregoreo(corpus, target, work, now_ms=None):
+    def fake_gregoreo(
+        corpus: Corpus, target: int, work: Path, now_ms: int | None = None
+    ) -> GregoreoRow:
         seen["gregoreo"].append((target, work, now_ms))
         return GregoreoRow(target, 1000 * target, target * 0.9, 3, corpus.samples(), 2000, 5000)
 
-    def fake_vm(corpus, runtime=None, now_ms=None, **kwargs):
+    def fake_vm(
+        corpus: Corpus, runtime: object = None, now_ms: int | None = None, **kwargs: Any
+    ) -> VmRow:
         seen["vm"].append(now_ms)
         return VmRow(corpus.samples(), corpus.samples() - 2, 3000, 600)
 
@@ -1342,7 +1348,7 @@ def test_load_refuses_bad_inputs_with_the_exception_types_the_cli_catches(tmp_pa
 
 
 def run_cli(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], *argv
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], *argv: object
 ) -> tuple[str | int | None, str]:
     import bench.__main__ as cli
 
@@ -1392,7 +1398,7 @@ def test_the_cli_does_not_report_a_value_error_from_a_replay_as_a_usage_error(
 ) -> None:
     import bench.__main__ as cli
 
-    def broken(*args, **kwargs):
+    def broken(*args: object, **kwargs: object) -> NoReturn:
         raise ValueError("deep inside the replay")
 
     monkeypatch.setattr(corpus_compare, "measure_gregoreo", broken)

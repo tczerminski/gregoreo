@@ -5,6 +5,7 @@ as a fresh render of the same view."""
 
 import math
 import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, Literal, override
 
@@ -14,6 +15,7 @@ from hypothesis import strategies as st
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
 from gregoreo.facts.domain.audit import (
+    AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -592,7 +594,7 @@ def sections_in(delta: str) -> set[str]:
     }
 
 
-def folded(*entries):
+def folded(*entries: AuditEntry) -> tuple[ShardView, list[tuple[tuple[int, int], AuditEntry]]]:
     """A view and the rows of its last write, as the poller hands them over."""
     view = fold(*entries)
     last = entries[-1].lsn
@@ -601,7 +603,7 @@ def folded(*entries):
 
 
 def _placed(
-    view: ShardView, entries
+    view: ShardView, entries: Sequence[AuditEntry]
 ) -> list[
     tuple[
         TransitionEntry
@@ -730,7 +732,9 @@ def test_a_page_patched_write_by_write_reads_as_a_fresh_render(
     _drive(tmp_path_factory, steps, per_write=True)
 
 
-def _drive(tmp_path_factory: pytest.TempPathFactory, steps, per_write: bool = False) -> None:
+def _drive(
+    tmp_path_factory: pytest.TempPathFactory, steps: Iterable[str], per_write: bool = False
+) -> None:
     data = tmp_path_factory.mktemp("m") / "data"
     data.mkdir()
     notifier = Switch(up=True)
