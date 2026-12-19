@@ -72,12 +72,15 @@ class IngestProcess:
 
     def _read(self) -> None:
         assert self.proc.stderr is not None
-        for line in self.proc.stderr:
-            self.lines.append(line)
-            match = _LISTENING.fullmatch(line)
-            if match is not None and self.url is None:
-                self.url = f"http://{match[1]}:{match[2]}"
-                self._listening.set()
+        # The drain owns the pipe: it reads to EOF, then closes it, so no
+        # unclosed file is left to the collector (warnings are errors).
+        with self.proc.stderr:
+            for line in self.proc.stderr:
+                self.lines.append(line)
+                match = _LISTENING.fullmatch(line)
+                if match is not None and self.url is None:
+                    self.url = f"http://{match[1]}:{match[2]}"
+                    self._listening.set()
         self._listening.set()  # the process ended: stop waiting
 
     def kill9(self) -> None:
@@ -118,7 +121,8 @@ def write(url: str, series: list[TimeSeries], timeout: float = 10.0) -> int:
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as answer:
-            return answer.status
+            code: int = answer.status
+            return code
     except urllib.error.HTTPError as error:
         with error:  # its body is a temporary file: closed, not left to the collector
             return error.code

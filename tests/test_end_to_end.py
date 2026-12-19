@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -51,7 +51,7 @@ def data(tmp_path: Path) -> Path:
     return directory
 
 
-def start(*arguments: str) -> subprocess.Popen[Any]:
+def start(*arguments: str) -> subprocess.Popen[str]:
     """`python -m gregoreo` with `arguments`, its stderr kept for the report."""
     return subprocess.Popen(
         [sys.executable, "-m", "gregoreo", *arguments],
@@ -63,18 +63,18 @@ def start(*arguments: str) -> subprocess.Popen[Any]:
     )
 
 
-def start_deliver(data: Path, journal: Path) -> subprocess.Popen[Any]:
+def start_deliver(data: Path, journal: Path) -> subprocess.Popen[str]:
     return start("deliver", "--data", str(data), "--journal", str(journal))
 
 
-def terminate(process: subprocess.Popen[Any]) -> tuple[int, str]:
+def terminate(process: subprocess.Popen[str]) -> tuple[int, str]:
     """SIGTERM, then its exit code and what it wrote to stderr."""
     process.send_signal(signal.SIGTERM)
     _, err = process.communicate(timeout=DEADLINE)
     return process.returncode, err
 
 
-def killed(*processes: subprocess.Popen[Any] | IngestProcess) -> None:
+def killed(*processes: subprocess.Popen[str] | IngestProcess) -> None:
     """Kill whatever is still running: a failed test leaves no child behind."""
     for process in processes:
         # An IngestProcess's stderr is its drain thread's to close.
@@ -83,7 +83,13 @@ def killed(*processes: subprocess.Popen[Any] | IngestProcess) -> None:
             child.kill()
             child.wait(10)
         if not isinstance(process, IngestProcess):
-            child.stderr.close()
+            stderr(child).close()
+
+
+def stderr(process: subprocess.Popen[str]) -> IO[str]:
+    """A child's stderr: `start` always pipes it."""
+    assert process.stderr is not None
+    return process.stderr
 
 
 def lines(journal: Path) -> list[bytes]:
@@ -93,24 +99,24 @@ def lines(journal: Path) -> list[bytes]:
     return journal.read_bytes().split(b"\n")[:-1]
 
 
-def wait_for_lines(journal: Path, count: int, deliver: subprocess.Popen[Any]) -> list[bytes]:
+def wait_for_lines(journal: Path, count: int, deliver: subprocess.Popen[str]) -> list[bytes]:
     """Until the journal holds `count` complete lines, at most DEADLINE seconds."""
     deadline = time.monotonic() + DEADLINE
     while len(held := lines(journal)) < count:
         if deliver.poll() is not None:
             raise AssertionError(
-                f"deliver exited with {deliver.returncode}: {deliver.stderr.read()}"
+                f"deliver exited with {deliver.returncode}: {stderr(deliver).read()}"
             )
         assert time.monotonic() < deadline, f"the journal holds {held}, not {count} lines"
         time.sleep(0.05)
     return held
 
 
-def listening(query: subprocess.Popen[Any]) -> str:
+def listening(query: subprocess.Popen[str]) -> str:
     """`query`'s URL from the one line it prints once bound, at most DEADLINE seconds."""
-    ready, _, _ = select.select([query.stderr], [], [], DEADLINE)
+    ready, _, _ = select.select([stderr(query)], [], [], DEADLINE)
     assert ready, "query did not print its listening line"
-    line = query.stderr.readline()
+    line = stderr(query).readline()
     assert line.startswith("gregoreo listening on 127.0.0.1:"), line
     return "http://" + line.removeprefix("gregoreo listening on ").strip()
 
@@ -122,14 +128,15 @@ def opening_lsn(url: str) -> int:
         status, _, body = get(url, "/api/checks/hot")
         if status == 200 and (episodes := json.loads(body)["episodes"]):
             [episode] = episodes
-            return episode["opened"]["lsn"]
-        assert time.monotonic() < deadline, f"query shows no episode of hot: {status} {body}"
+            lsn: int = episode["opened"]["lsn"]
+            return lsn
+        assert time.monotonic() < deadline, f"query shows no episode of hot: {status} {body!r}"
         time.sleep(0.05)
 
 
 def transition(line: bytes) -> dict[str, Any]:
     """A journal line without its audit position, which no input determines."""
-    held = json.loads(line)
+    held: dict[str, Any] = json.loads(line)
     assert type(held.pop("audit_offset")) is int and type(held.pop("audit_index")) is int
     return held
 
@@ -238,7 +245,7 @@ def test_deliver_started_before_ingest_journals_its_first_write(
         # from then on it is running, before any audit exists.
         deadline = time.monotonic() + DEADLINE
         while not journal.exists():
-            assert deliver.poll() is None, deliver.stderr.read()
+            assert deliver.poll() is None, stderr(deliver).read()
             assert time.monotonic() < deadline, "deliver did not open its journal"
             time.sleep(0.05)
         ingest = IngestProcess(config, data)
