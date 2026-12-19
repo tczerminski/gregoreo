@@ -151,7 +151,7 @@ class _HalfWriting:
         self._file.flush()
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name):
         return getattr(self._file, name)
 
 

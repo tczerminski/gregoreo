@@ -5,7 +5,6 @@ import threading
 import tracemalloc
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
 from email.message import Message
 from pathlib import Path
 
@@ -211,7 +210,7 @@ def _rw(url, body, *, content_type=PROTOBUF, encoding: str = "snappy", query: st
             return e.code, e.read().decode()
 
 
-def _series(labels: Sequence[str], *samples, histograms: int = 0):
+def _series(labels, *samples, histograms: int = 0):
     return TimeSeries(tuple(labels.items()), tuple(samples), histograms)
 
 
@@ -336,7 +335,7 @@ def test_body_over_limit_is_413(server, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("length", ["many", "-1"])
-def test_a_content_length_that_is_not_a_size_is_400(server, length: int) -> None:
+def test_a_content_length_that_is_not_a_size_is_400(server, length) -> None:
     url, _, _ = server
     host, port = url.removeprefix("http://").split(":")
     conn = http.client.HTTPConnection(host, int(port), timeout=5)
@@ -378,7 +377,7 @@ def test_a_missing_content_length_is_400(server, tmp_path: Path, path) -> None:
 
 
 @pytest.mark.parametrize("length", ["many", "-1"])
-def test_a_text_content_length_that_is_not_a_size_is_400(server, length: int) -> None:
+def test_a_text_content_length_that_is_not_a_size_is_400(server, length) -> None:
     url, _, _ = server
     status, text = _raw_post(url, PATH, {"Content-Length": length})
     assert status == 400
@@ -482,7 +481,7 @@ def _varint(value):
     return bytes(out)
 
 
-def _ld(number: int, payload):
+def _ld(number, payload):
     """A length-delimited protobuf field."""
     return _varint(number << 3 | 2) + _varint(len(payload)) + payload
 
@@ -536,7 +535,7 @@ def test_duplicate_label_name_rejects_only_that_series(server) -> None:
 @pytest.mark.parametrize(
     "labels", [(("job", "api"),), (("__name__", ""), ("job", "api"))], ids=["absent", "empty"]
 )
-def test_a_series_without_a_name_rejects_only_that_series(server, labels: Sequence[str]) -> None:
+def test_a_series_without_a_name_rejects_only_that_series(server, labels) -> None:
     url, store, _ = server
     nameless = TimeSeries(labels, ((1000, 1.0),), 0)
     body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0)), nameless])
@@ -645,7 +644,7 @@ def test_another_encoding_is_415(server, tmp_path: Path) -> None:
     assert _wal_bytes(tmp_path) == before
 
 
-def _stored_in(tmp_path: Path, name: str, encoding, body):
+def _stored_in(tmp_path: Path, name, encoding, body):
     """Write one request into a fresh store; return its segment's records, bytes and all.
 
     All but the segment's header: it holds the log's id, random per log
@@ -689,7 +688,7 @@ def _zstd(raw, **options):
     return zstandard.ZstdCompressor(**options).compress(raw)
 
 
-def _frame_header(*, size: int):
+def _frame_header(*, size):
     """A zstd frame header that declares `size` bytes of content, and nothing after it."""
     # Magic, descriptor 0xC0 (an 8-byte content size, a window byte), window, size.
     return b"\x28\xb5\x2f\xfd\xc0\x00" + struct.pack("<Q", size)
@@ -870,9 +869,7 @@ def test_zstd_content_that_is_not_protobuf_is_400(server) -> None:
     ],
     ids=["with-an-empty-value", "without"],
 )
-def test_both_paths_give_one_series_for_an_empty_value(
-    server, tmp_path: Path, text: str, pairs
-) -> None:
+def test_both_paths_give_one_series_for_an_empty_value(server, tmp_path: Path, text, pairs) -> None:
     # The same series sent both ways is one series: m{a="1",b=""} is m{a="1"}
     # on the text endpoint too, as it always was on remote write.
     url, store, _ = server
@@ -890,7 +887,7 @@ def test_both_paths_give_one_series_for_an_empty_value(
     [('m{a="1",a="2"} 1', "a"), ('m{__name__="n"} 1', "__name__")],
     ids=["label", "metric-name-in-braces-too"],
 )
-def test_a_text_line_with_a_name_twice_is_refused(server, tmp_path: Path, line, name: str) -> None:
+def test_a_text_line_with_a_name_twice_is_refused(server, tmp_path: Path, line, name) -> None:
     # Before, the text parser built a dict as it went and the last value won
     # in silence: a series the sender never had. Now it is a line error.
     samples, errors = TextParser().parse(line, now_ms=0)

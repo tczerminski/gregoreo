@@ -47,7 +47,7 @@ class Signals:
         self.handlers: dict[int, object] = {}
         self.installed = threading.Event()
 
-    def __call__(self, number: int, handler) -> None:
+    def __call__(self, number, handler) -> None:
         self.handlers[number] = handler
         if len(self.handlers) == 2:
             self.installed.set()
@@ -55,7 +55,7 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_query_serves_until_a_signal_and_returns_0(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, number: int
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, number
 ) -> None:
     data = tmp_path / "data"
     fired(data)
@@ -145,7 +145,7 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
     class Bound:
         server_address = ("127.0.0.1", 1)
 
-    def serve(live, host: str, port: int, ready, **options):
+    def serve(live, host, port, ready, **options):
         ready(Bound())
         raise OSError(errno.EBADF, "Bad file descriptor")
 

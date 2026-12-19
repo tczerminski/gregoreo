@@ -1348,7 +1348,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.store.deliver()
 
     @rule(host=st.integers(0, 1))
-    def drop(self, host: str) -> None:
+    def drop(self, host) -> None:
         last = self.store._durable_lsn
         self.store.drop_series({"host": f"h{host}"}, "gone")
         self.dropped_next.add(last)

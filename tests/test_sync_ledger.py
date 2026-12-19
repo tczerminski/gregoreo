@@ -49,7 +49,7 @@ def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, s
     real = {"fdatasync": os.fdatasync, "fsync": os.fsync}
     root = os.path.realpath(tmp_path)
 
-    def recording(name: str):
+    def recording(name):
         def call(fd):
             path = os.readlink(f"/proc/self/fd/{fd}")
             if path == root or path.startswith(root + os.sep):
@@ -204,7 +204,7 @@ def test_a_recover_that_leaves_the_torn_tail_syncs_nothing(
 
 @pytest.mark.parametrize(("strict", "expected"), [(False, 1), (True, 0)])
 def test_reopening_a_segment_syncs_it_once_unless_it_is_closed(
-    ledger: list[tuple[str, str]], data: Path, strict: bool, expected
+    ledger: list[tuple[str, str]], data: Path, strict, expected
 ) -> None:
     with DiskMedium(data, base_of) as medium:
         wal = _recovered(medium.open(FIRST, 0))

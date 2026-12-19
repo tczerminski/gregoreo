@@ -86,7 +86,7 @@ def body_of(page) -> list[dict[str, Any]]:
     return [as_json(child) for child in body.children if not isinstance(child, str)]
 
 
-def scenario(page, steps: int, *, width: float, reduced: bool = False, body=None) -> dict[str, Any]:
+def scenario(page, steps, *, width: float, reduced: bool = False, body=None) -> dict[str, Any]:
     return {
         "body": body_of(page) if body is None else body,
         "rect": {"width": width * SCALE, "height": 440},

@@ -354,7 +354,7 @@ class _Counting(FileOps):
         self.preads = 0
 
     @override
-    def pread(self, fd, n, offset: int):
+    def pread(self, fd, n, offset):
         self.preads += 1
         return super().pread(fd, n, offset)
 

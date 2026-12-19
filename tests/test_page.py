@@ -658,7 +658,7 @@ OLDER_STEPS = st.lists(
 @example(steps=[("ask",), ("reset",), ("arrive", 0)])
 @example(steps=[("ask",), ("arrive", 0), ("ask",), ("reset",), ("arrive", 0), ("ask",)])
 def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(
-    tmp_path_factory: pytest.TempPathFactory, steps: int
+    tmp_path_factory: pytest.TempPathFactory, steps
 ) -> None:
     """The page-vs-fresh-render machine with older pages in flight: a real audit
     and LiveShard; steps write rows (each a delta the page swaps in), ask

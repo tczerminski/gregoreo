@@ -1,4 +1,3 @@
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, override
 
@@ -142,7 +141,7 @@ class BrokenSelects(Counting):
         super().__init__()
         self.observes = self._observes
 
-    def _observes(self, labels: Sequence[str]) -> bool:
+    def _observes(self, labels) -> bool:
         if dict(labels.pairs)["__name__"] == "mem":
             raise KeyError("bug in observes")
         return True

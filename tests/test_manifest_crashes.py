@@ -418,7 +418,7 @@ def _memory_check(state: State, restart: str):
 
 
 @pytest.mark.parametrize(("name", "restart"), _sweep_cases())
-def test_manifest_sweep_memory(name: str, restart) -> None:
+def test_manifest_sweep_memory(name, restart) -> None:
     state = State(SCENARIOS[name])
     _models(name)
     writes = for_each_failure(lambda m: _run(m, state), _memory_check(state, restart), deletes=True)
@@ -455,7 +455,7 @@ _CALLS = {"fsync", "sync_directory", "unlink"}
 
 
 @pytest.mark.parametrize(("name", "restart"), _sweep_cases())
-def test_manifest_sweep_syscalls(name: str, restart) -> None:
+def test_manifest_sweep_syscalls(name, restart) -> None:
     state = State(SCENARIOS[name])
     _models(name)
     calls = for_each_syscall_failure(_on_disk(state), _disk_check(state, restart))

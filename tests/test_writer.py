@@ -900,7 +900,7 @@ def test_no_store_call_off_the_writer_thread() -> None:
     calls: list[tuple[str, threading.Thread]] = []
 
     class Spy:
-        def __getattr__(self, name: str):
+        def __getattr__(self, name):
             method = getattr(store, name)
 
             def called(*args, **kwargs):

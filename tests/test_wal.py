@@ -551,7 +551,7 @@ class _Calls(FileOps):
         super().fsync(fd)
 
     @override
-    def truncate(self, fd, size: int) -> None:
+    def truncate(self, fd, size) -> None:
         self.calls.append("truncate")
         super().truncate(fd, size)
 

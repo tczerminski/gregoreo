@@ -299,7 +299,7 @@ def test_every_hatched_state_has_its_pattern() -> None:
 
 @settings(deadline=None)
 @given(st.text(min_size=1))
-def test_any_text_in_a_chart_stays_text(text: str) -> None:
+def test_any_text_in_a_chart_stays_text(text) -> None:
     """Labels, a note and titles of any text: the chart's structure is the same
     as with plain text, and the text comes back whole, decoded."""
     hostile = chart_svg(

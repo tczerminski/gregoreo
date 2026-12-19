@@ -42,7 +42,7 @@ def test_the_environment_selects_the_profile(environ, profile) -> None:
 
 
 @pytest.mark.parametrize("name", ["Deep", "deeper", "default", " deep"])
-def test_an_unknown_profile_name_is_refused_not_ignored(name: str) -> None:
+def test_an_unknown_profile_name_is_refused_not_ignored(name) -> None:
     # A typo in the pre-PR gate must not quietly run the fast gate.
     with pytest.raises(ValueError, match=f"{ENV}="):
         profile_for({ENV: name})

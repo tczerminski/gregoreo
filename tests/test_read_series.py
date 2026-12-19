@@ -19,7 +19,6 @@ written.
 import dataclasses
 import math
 import struct
-from collections.abc import Sequence
 from typing import Any, Literal
 
 import pytest
@@ -83,7 +82,7 @@ def _plain(rows) -> list[tuple[Any, ...]]:
     return [(sid, labels, s.timestamp, _bits(s.value)) for sid, labels, s in rows]
 
 
-def _key(labels: Sequence[str]) -> tuple[Any, ...]:
+def _key(labels) -> tuple[Any, ...]:
     """Labels as a model's key: from a dict as written, or a store's Labels."""
     return labels.pairs if isinstance(labels, Labels) else tuple(sorted(labels.items()))
 
@@ -551,7 +550,7 @@ _MATCHERS = st.sampled_from([{}, CPU, {"host": "a"}, {"host": "c"}, {"host": "no
     reads=st.lists(st.tuples(_MATCHERS, _RANGES), min_size=1, max_size=4),
 )
 @settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl: int, reads) -> None:
+def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl, reads) -> None:
     _differential(script, ttl, reads)
 
 
@@ -562,9 +561,7 @@ def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl: int, 
     block=st.integers(2, 4),
 )
 @settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_read_series_is_the_same_with_many_blocks_per_series(
-    script, ttl: int, reads, block
-) -> None:
+def test_read_series_is_the_same_with_many_blocks_per_series(script, ttl, reads, block) -> None:
     # The same differential with blocks of two to four samples (the bound
     # lowered, the format the same): a series holds several blocks in one
     # `.col`, next to other series' blocks, so the exact order of the `.col`
@@ -576,7 +573,7 @@ def test_read_series_is_the_same_with_many_blocks_per_series(
         _differential(script, ttl, reads, many_blocks=True)
 
 
-def _differential(script, ttl: int, reads, many_blocks: bool = False) -> None:
+def _differential(script, ttl, reads, many_blocks: bool = False) -> None:
     clock = Clock(1)
     retention = None if ttl is None else Retention(ttl_ms=ttl)
     subject_m, twin_m = MemoryMedium(), MemoryMedium()

@@ -344,7 +344,7 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
         class Hooked:
             problem = None
 
-            def __getattr__(self, name: str):
+            def __getattr__(self, name):
                 return getattr(cache, name)
 
             def poll(self) -> None:
@@ -378,7 +378,7 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
         class Racing:
             problem = None
 
-            def __getattr__(self, name: str):
+            def __getattr__(self, name):
                 return getattr(cache, name)
 
             def poll(self) -> None:
@@ -408,7 +408,7 @@ class _FailingReads(FileOps):
         self.fail = 0
 
     @override
-    def pread(self, fd, n, offset: int):
+    def pread(self, fd, n, offset):
         if self.fail:
             self.fail -= 1
             raise OSError(errno.EIO, "Input/output error")

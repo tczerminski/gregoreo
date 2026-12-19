@@ -143,7 +143,7 @@ def double(kind, **kwargs) -> Check:
     return made
 
 
-def _phase(series: int, frm, to, since, count: int, **kwargs) -> SeriesPhaseChanged:
+def _phase(series: int, frm, to, since, count, **kwargs) -> SeriesPhaseChanged:
     check = hot(**kwargs)
     return SeriesPhaseChanged(
         check.name, check.version, SeriesId(series), frm, to, Window(since, count)
@@ -613,7 +613,7 @@ def test_a_mismatch_s_later_samples_stay_out_of_the_audit() -> None:
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_a_clean_log_quarantines_nothing_random_batches(seed: int) -> None:
+def test_a_clean_log_quarantines_nothing_random_batches(seed) -> None:
     from tests.test_decisions_recorded import _batches, _checks
 
     m = MemoryMedium()

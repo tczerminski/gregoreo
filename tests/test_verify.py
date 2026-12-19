@@ -839,14 +839,14 @@ class _Shared(MemoryMedium):
         return super().names()
 
     @override
-    def open(self, name: str, base: int = 0):
+    def open(self, name, base: int = 0):
         self._on_open(name, self)
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return _Watched(super().open(name, base), name, self.read)
 
     @override
-    def size(self, name: str):
+    def size(self, name):
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return super().size(name)
@@ -904,7 +904,7 @@ class _Once:
         self.when, self.then = when, then
         self.fired: list[str] = []
 
-    def __call__(self, name: str, medium) -> None:
+    def __call__(self, name, medium) -> None:
         if not self.fired and self.when(name, medium):
             self.fired.append(name)
             self.then()
@@ -973,7 +973,7 @@ def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact() -> None:
 def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads: None) -> None:
     m, store, clock = _serving()
 
-    def under(name: str, medium) -> None:
+    def under(name, medium) -> None:
         # Each full read finds its oldest segment gone as it opens it.
         if medium.full and name == tenant_log(store).segments()[0].name:
             _goes(store, clock)
@@ -999,7 +999,7 @@ def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads: No
     first, second = (s.name for s in tenant_log(store).segments()[:2])
     gone: list[str] = []
 
-    def under(name: str, medium) -> None:
+    def under(name, medium) -> None:
         if (
             name == first
             and medium.full
@@ -1030,7 +1030,7 @@ def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_r
             gone.append(first)
             _goes(store, clock)
 
-    def on_open(name: str, medium) -> None:
+    def on_open(name, medium) -> None:
         if name == second and not medium.full and gone == [first]:
             gone.append(second)
             _goes(store, clock)
@@ -1054,7 +1054,7 @@ def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads: Non
     twin = copied(_built(value=3.0).quiet)._files[swapped.name]
     passes: list[str] = []
 
-    def under(name: str, medium) -> None:
+    def under(name, medium) -> None:
         if medium.full and name == oldest and not passes:
             passes.append(name)
             _goes(store, clock)

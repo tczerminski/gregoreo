@@ -447,7 +447,7 @@ class _FailingFrom(FileOps):
         return fd
 
     @override
-    def pread(self, fd, n, offset: int):
+    def pread(self, fd, n, offset):
         at = self.at.get(self._names.get(fd, ""))
         if at is not None and offset >= at:
             raise OSError(5, "Input/output error")

@@ -10,7 +10,6 @@ import errno
 import json
 import math
 import os
-from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -441,7 +440,7 @@ HOST_A = Labels.of({"host": "a"})
         ("host=žółw", {"host": "žółw"}),
     ],
 )
-def test_a_label_set_names_its_group(text: str, labels: Sequence[str]) -> None:
+def test_a_label_set_names_its_group(text, labels) -> None:
     expected = Labels.of(labels)
     assert parse_group(text) == (group_key(expected), expected)
 
@@ -464,7 +463,7 @@ def test_a_label_set_names_its_group(text: str, labels: Sequence[str]) -> None:
         ('host="a"}', "'host=\"a\"}' is not a label set"),
     ],
 )
-def test_a_malformed_label_set_is_refused_saying_why(text: str, reason: str) -> None:
+def test_a_malformed_label_set_is_refused_saying_why(text, reason) -> None:
     with pytest.raises(ValueError) as refused:
         parse_group(text)
     assert reason in str(refused.value)

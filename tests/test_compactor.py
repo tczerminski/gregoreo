@@ -426,7 +426,7 @@ def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_d
     now = [0.0]
     stuck = []
 
-    def fails_on_the_first(name: str, log_id, start):
+    def fails_on_the_first(name, log_id, start):
         stuck.append(start)
         if start == stuck[0]:
             raise compacted.CompactionFailed("does not expand to the segment")
@@ -954,7 +954,7 @@ def test_a_commit_whose_hash_is_not_the_builders_is_given_up(
     m = MemoryMedium()
     store = _store(m)
 
-    def wrong_hash(name: str, log_id, start):
+    def wrong_hash(name, log_id, start):
         built = _memory_build(m)(name, log_id, start)
         return Built(built.records, b"\x00" * 32)
 
@@ -1204,7 +1204,7 @@ class _ThroughWriter:
         compactor.append(self.compactor)
         self.writer.post(self.compactor.maybe_start)  # as serve does at start
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name):
         return getattr(self._store, name)
 
     def append_batch(self, samples):
@@ -1306,7 +1306,7 @@ def test_time_lapse_through_the_writer() -> None:
         debounces=_HOT_DEBOUNCES,
     )
     @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-    def run(hours, limit: int, debounces) -> None:
+    def run(hours, limit, debounces) -> None:
         lapse = _drawn(hours, limit, _WriterLapse, debounces)
         reached.append((lapse.compactions, lapse.retained_deleted))
         event("compacted" if lapse.compactions else "compacted nothing")

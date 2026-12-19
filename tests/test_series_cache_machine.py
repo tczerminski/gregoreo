@@ -21,7 +21,6 @@ windows the rules draw, inverted ones too.
 
 import shutil
 import tempfile
-from collections.abc import Sequence
 from pathlib import Path
 from typing import override
 
@@ -134,7 +133,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         step=st.integers(1, 400),
         scrapes=st.integers(1, 6),
     )
-    def write(self, hosts: Sequence[str], step, scrapes) -> None:
+    def write(self, hosts, step, scrapes) -> None:
         store = self._open()
         for _ in range(scrapes):
             self.clock.now += step
@@ -145,7 +144,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(steps=st.integers(5, 30), host=st.sampled_from(HOSTS))
-    def sleep(self, steps: int, host: str) -> None:
+    def sleep(self, steps, host) -> None:
         # Many scrapes while the live cache doesn't poll: the segment it
         # followed may be gone by the next poll, which folds again.
         store = self._open()
@@ -155,7 +154,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(host=st.sampled_from(HOSTS))
-    def live_briefly(self, host: str) -> None:
+    def live_briefly(self, host) -> None:
         store = self._open()
         self.clock.now += 1
         store.append_batch([(dict(_labels(host).pairs), self.clock.now, 2.0)])
@@ -170,7 +169,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             pass
 
     @rule(host=st.sampled_from(HOSTS))
-    def drop(self, host: str) -> None:
+    def drop(self, host) -> None:
         store = self._open()
         store.drop_series({"host": host}, "machine")
         self.lsns.append(store._log.segments()[-1].end)
@@ -199,7 +198,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             tail.write(b"\x00" + garbage)
 
     @rule(start=st.integers(-100, 40_000), width=st.integers(-3_000, 6_000), at=st.integers(0, 3))
-    def window(self, start, width: int, at) -> None:
+    def window(self, start, width, at) -> None:
         # Around now too, where the hot tail is.
         if at == 0:
             start = self.clock.now - width

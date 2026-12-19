@@ -497,7 +497,7 @@ def test_a_fold_that_raises_resets_its_followers(tmp_path: Path) -> None:
         view = live._explorer.view
         applied = []
 
-        def apply(entry, offset: int):
+        def apply(entry, offset):
             if applied:
                 raise RuntimeError("a bug in the fold")
             applied.append(entry)
@@ -521,7 +521,7 @@ def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path: Path) -> 
         audit.append(restored(1, 2))
         view = live._explorer.view
 
-        def apply(entry, offset: int):
+        def apply(entry, offset):
             type(view).apply(view, entry, offset)
             raise RuntimeError("a bug in the fold")
 

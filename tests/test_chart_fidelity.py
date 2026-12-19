@@ -113,7 +113,7 @@ def structure(svg: str) -> list[tuple[str, tuple[str, ...]]]:
 )
 @example('"><x y="', "decision")
 @example("</svg><script>x</script>", "note")
-def test_hostile_text_in_any_argument_parses_as_the_same_elements(text: str, where) -> None:
+def test_hostile_text_in_any_argument_parses_as_the_same_elements(text, where) -> None:
     """Hostile text in one argument, against plain text of the same length
     there (so nothing is laid out differently): the same elements, with the
     same attribute names."""

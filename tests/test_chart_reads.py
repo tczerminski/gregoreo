@@ -14,7 +14,7 @@ import errno
 import math
 import os
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
 
@@ -86,11 +86,11 @@ def _fill(store, clock: Clock, times, hosts: str = "ab") -> list[tuple[dict[str,
     return written
 
 
-def _expected(written, labels: Sequence[str], start, end):
+def _expected(written, labels, start, end):
     return [(t, v) for lab, t, v in written if lab == labels and start <= t < end]
 
 
-def _read(data: Path, labels: Sequence[str], start, end, as_of=None) -> ChartAnswer:
+def _read(data: Path, labels, start, end, as_of=None) -> ChartAnswer:
     with open_series_log(data) as log:
         return series_window(log, Labels.of(labels), start, end, as_of_lsn=as_of)
 
@@ -267,7 +267,7 @@ class Hooked(DiskMedium):
         self._hook = hook
 
     @override
-    def open(self, name: str, base: int = 0):
+    def open(self, name, base: int = 0):
         self._hook(name)
         return super().open(name, base)
 
@@ -654,7 +654,7 @@ def _histories(draw):
     return hosts, rows, start, end
 
 
-def _json(written, labels: Sequence[str], start, end) -> list[tuple[int, float | str]]:
+def _json(written, labels, start, end) -> list[tuple[int, float | str]]:
     """The samples written in the window, as the answer spells them (NaN and the
     infinities as strings, whatever a NaN's payload)."""
     return [(t, number(v)) for t, v in _expected(written, labels, start, end)]

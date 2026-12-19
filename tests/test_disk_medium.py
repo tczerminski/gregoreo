@@ -292,7 +292,7 @@ def test_the_wal_entry_as_a_file_is_refused_and_kept(tmp_path: Path) -> None:
     "name",
     ["f", "../outside", "wal/../audit.log", "wal/5.seg", "series.1.catalog", "audit.log/x"],
 )
-def test_a_name_the_log_would_not_write_is_refused(tmp_path: Path, name: str) -> None:
+def test_a_name_the_log_would_not_write_is_refused(tmp_path: Path, name) -> None:
     # Refused rather than created: names() would never list it, so the file
     # would be invisible to the log that wrote it, unlike on the model.
     with DiskMedium(tmp_path, base_of) as m:
@@ -354,7 +354,7 @@ def test_base_of_reads_a_segment_name_and_nothing_else() -> None:
         assert base_of(name) == 0
 
 
-def _store(m, clock, *, segment_size: int, retention=None) -> TimeSeriesStore:
+def _store(m, clock, *, segment_size, retention=None) -> TimeSeriesStore:
     log = TenantLog(m, segment_size)
     try:
         return TimeSeriesStore(log, [], clock=clock, retention=retention)

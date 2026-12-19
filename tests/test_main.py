@@ -694,7 +694,7 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
     class Bound:
         server_address = ("127.0.0.1", 1)
 
-    def serve(store, host: str, port: int, ready, **options):  # options: the compactor, say
+    def serve(store, host, port, ready, **options):  # options: the compactor, say
         store.close()
         ready(Bound())
         raise OSError(errno.EBADF, "Bad file descriptor")
@@ -714,7 +714,7 @@ class Signals:
         self.handlers: dict[int, object] = {}
         self.installed = threading.Event()
 
-    def __call__(self, number: int, handler) -> None:
+    def __call__(self, number, handler) -> None:
         self.handlers[number] = handler
         if len(self.handlers) == 2:
             self.installed.set()
@@ -722,7 +722,7 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_sigterm_closes_store_and_medium_and_returns_0(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path, number: int
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, number
 ) -> None:
     signals = Signals()
     result: list[int] = []

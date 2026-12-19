@@ -382,7 +382,7 @@ def test_a_takeover_happens_only_strictly_after_the_timeout(timeout, stream) -> 
 
 
 @given(_TIMEOUTS, _STREAM, st.integers(1, 8))
-def test_decisions_depend_on_sample_timestamps_only(timeout, stream, batch_size: int) -> None:
+def test_decisions_depend_on_sample_timestamps_only(timeout, stream, batch_size) -> None:
     # The same input in the same order gives the same decisions: twice, in
     # batches of any size (a merged batch decides as its samples one by one),
     # and with every clock the process has made unreadable.
@@ -440,7 +440,7 @@ _MIXED = st.lists(st.tuples(_MANY_CLUSTERS, _REPLICAS, st.integers(0, 200)), max
 
 
 @given(_TIMEOUTS, _MIXED, st.integers(1, 8))
-def test_each_cluster_decides_as_if_it_were_alone(timeout, stream, batch_size: int) -> None:
+def test_each_cluster_decides_as_if_it_were_alone(timeout, stream, batch_size) -> None:
     # Mixed in one stream, merged into batches of any size, each cluster's
     # decisions are exactly those of its own substream decided alone.
     mixed, _ = _run(timeout, stream, batch_size)
@@ -455,7 +455,7 @@ def test_each_cluster_decides_as_if_it_were_alone(timeout, stream, batch_size: i
     st.lists(st.tuples(_CLUSTERS, _REPLICAS, st.integers(0, 200), st.booleans()), max_size=60),
     st.integers(1, 8),
 )
-def test_decide_then_undo_is_never_deciding(timeout, stream, batch_size: int) -> None:
+def test_decide_then_undo_is_never_deciding(timeout, stream, batch_size) -> None:
     # The path of a sample the registry refuses, or finds a duplicate (it
     # writes nothing, so replay never sees it): decide, then undo, and drop
     # the change it returned. That must equal never having decided it, for

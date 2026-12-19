@@ -91,7 +91,7 @@ def _run(argv: list[str]) -> int | None:
     handlers: dict[int, object] = {}
     result: list[int] = []
 
-    def keep(number: int, handler) -> None:
+    def keep(number, handler) -> None:
         handlers[number] = handler
         if len(handlers) == 2:
             settled.set()

@@ -380,7 +380,7 @@ def test_a_3_s_start_and_a_midnight_say_their_times_and_stand_clear_in_any_zone(
 
 @settings(deadline=None, max_examples=examples(40))
 @given(_episodes(), st.sampled_from([0, MIDNIGHT - 500, MIDNIGHT - 3_600_000 - 500]))
-def test_a_generated_episodes_ticks_stand_clear_in_any_zone(episode, offset: int) -> None:
+def test_a_generated_episodes_ticks_stand_clear_in_any_zone(episode, offset) -> None:
     """The generated episodes of tests/test_chart_words.py, on a day of their
     own, across UTC's midnight, or across Warsaw's (an hour before)."""
     markers, open_end, last = episode
@@ -412,5 +412,5 @@ def test_a_generated_episodes_ticks_stand_clear_in_any_zone(episode, offset: int
     ("offset", "label"),
     [(None, "UTC"), (60, "UTC+01:00"), (-210, "UTC-03:30"), (0, "UTC+00:00"), (345, "UTC+05:45")],
 )
-def test_the_oracles_zone_label(offset: int, label: str) -> None:
+def test_the_oracles_zone_label(offset, label) -> None:
     assert zone_label(offset) == label
