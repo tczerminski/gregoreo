@@ -38,7 +38,6 @@ from gregoreo.facts.domain.series import (
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
@@ -46,7 +45,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import compact_inline, copied
+from tests.stores import bounds, compact_inline, copied, forge_snapshots
 from tests.test_compaction_crashes import _opened
 from tests.test_disk_crashes import _Unsynced
 from tests.test_manifest import _agrees
@@ -66,13 +65,12 @@ def _checks() -> list:
     return [Check("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))]
 
 
-class _BadSnapshot(TimeSeriesStore):
+def _bad_snapshot(log: TenantLog, *args, **kwargs) -> TimeSeriesStore:
     """A store whose snapshot the codec refuses (a newest sample of no series):
     every roll raises ValueError before anything of it is written."""
-
-    def _snapshot(self, lsn: int) -> Snapshot:
-        bad = {SeriesId(999): (Sample(0, 0.0), 0)}
-        return replace(super()._snapshot(lsn), newest_samples=bad)
+    bad = {SeriesId(999): (Sample(0, 0.0), 0)}
+    forge_snapshots(log, lambda taken: replace(taken, newest_samples=bad))
+    return TimeSeriesStore(log, *args, **kwargs)
 
 
 # --- the steps ------------------------------------------------------------------------
@@ -138,7 +136,7 @@ Resend = tuple[dict[str, str], int, float]
 class Scenario:
     steps: tuple[Step, ...]
     retention: Retention | None = None
-    store: type[TimeSeriesStore] = TimeSeriesStore
+    store: Callable[..., TimeSeriesStore] = TimeSeriesStore
     # Samples resent at each boundary, their answers compared like `latest`.
     resends: tuple[Resend, ...] = ()
 
@@ -184,7 +182,7 @@ SCENARIOS: dict[str, Scenario] = {
     # batch goes into the same segment, its roll refused again.
     "roll_refused": Scenario(
         (_clock(1000), _refused_roll(1000), _clock(1001), _refused_roll(1001)),
-        store=_BadSnapshot,
+        store=_bad_snapshot,
     ),
 }
 
@@ -220,7 +218,7 @@ def _resend(store: TimeSeriesStore, labels: dict[str, str], t: int, value: float
     (RecordBatch, with the store's bounds) but not written: a model is taken
     at every boundary of a run, and writing would change the run."""
     try:
-        events = store._registry.batch(*store._bounds()).record(Labels.of(labels), Sample(t, value))
+        events = store._registry.batch(*bounds(store)).record(Labels.of(labels), Sample(t, value))
     except (OutOfOrderSample, SampleConflict, TooOld, TooFarInFuture) as error:
         return type(error).__name__
     return "duplicate" if not events else "new"

@@ -33,7 +33,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.stores import KeepingLog, compact_inline, events_from
-from tests.test_compacted import _seal
+from tests.test_compacted import _seal, _stream_records
 from tests.test_quarantine import _copy
 from tests.test_retention import Clock
 
@@ -378,7 +378,7 @@ def _reindexed(col, entries):
     physical hash can't tell from the builder's, and a range read never checks it)."""
     parts = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_INDEX]
     stream = compacted._encode_index(entries)
-    return _seal([*parts, *compacted._stream_records(RecordType.COL_INDEX, stream)])
+    return _seal([*parts, *_stream_records(RecordType.COL_INDEX, stream)])
 
 
 @pytest.mark.parametrize("lie", ["duplicate", "reordered", "overlapping"])

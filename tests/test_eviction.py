@@ -29,7 +29,6 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks.base import MalformedState
-from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
@@ -37,6 +36,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
+from tests.stores import forge_snapshots
 from tests.test_manifest import _head
 from tests.test_snapshots import _files
 
@@ -534,16 +534,14 @@ def _undefined_newest() -> MemoryMedium:
     m = MemoryMedium()
     store = _store(m, retention=Retention(ttl_ms=10**9, max_disk_bytes=1), clock=Clock(10))
     newest, times = store._registry.newest_samples, store._registry.last_timestamps
-
-    def snapshot(lsn: int) -> Snapshot:
-        taken = TimeSeriesStore._snapshot(store, lsn)
-        return dataclasses.replace(
+    forge_snapshots(
+        store._log,
+        lambda taken: dataclasses.replace(
             taken,
             newest_samples={**newest(), SeriesId(99): (Sample(1, 1.0), 0)},
             last_timestamps={**times(), SeriesId(99): 1},
-        )
-
-    store._snapshot = snapshot  # type: ignore[method-assign]
+        ),
+    )
     for t in (1, 2):
         store.append(CPU, t, 1.0)
     assert len(store._log.segments()) == 1

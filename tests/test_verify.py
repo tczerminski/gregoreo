@@ -44,7 +44,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.verify import LogKeptMoving, VerifyReport, _verify_pass, verify_log
+from gregoreo.verify import LogKeptMoving, VerifyReport, verify_log
 from tests.stores import (
     compact_inline,
     copied,
@@ -1318,11 +1318,23 @@ def test_a_log_that_lost_every_segment_is_corrupted_not_no_log():
     assert _files(m) == before
 
 
-def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation():
+def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation(monkeypatch):
     # The manifest's read comes first and refuses it; the pass must too, for
-    # a directory that changed between the two (ingest creating its log).
-    m = _mid_creation()
-    before = _files(m)
+    # a directory that changed between the two (ingest creating its log):
+    # whole as the manifest is read, caught mid-creation as the pass opens it
+    # (segment 0 cut back to its header, as `_mid_creation` leaves it).
+    m = MemoryMedium()
+    log = TenantLog(m, SIZE, new_log_id=lambda: LOG)
+    list(log.recover()[1])
+    log.close()
+    created = m._files[segment_name(0)].entries
+
+    def caught(medium, *args, full_read: bool = False, **kwargs):
+        if full_read:  # the pass's log
+            del created[1:]
+        return TenantLog(medium, *args, full_read=full_read, **kwargs)
+
+    monkeypatch.setattr("gregoreo.verify.TenantLog", caught)
     with pytest.raises(LogNotCreated):
-        _verify_pass(m, None)
-    assert _files(m) == before
+        verify_log(m, None)
+    assert _files(m) == _files(_mid_creation())

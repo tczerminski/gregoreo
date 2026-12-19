@@ -34,7 +34,9 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
+from gregoreo.facts.infrastructure.audit_codec import write_records
 from gregoreo.facts.infrastructure.audit_log import AuditScanner
+from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.query.domain.shard_view import ShardView
 
 WEB = Labels.of({"instance": "web-1"})
@@ -171,9 +173,10 @@ class CheckedView(ShardView):
     writes (AuditLog.append: no two writes share one). So a shape the store
     can't write fails the test that builds it, at once.
 
-    `_order` is the scanner's private rule, called directly: the public path
-    (`feed`) takes encoded records, and the rule is what this guards, not the
-    codec, which tests/test_audit_log.py covers.
+    Each entry reaches the rule through the scanner's public path, `feed`, as
+    one write of its own, encoded by the audit's own codec: the rule is what
+    this guards, and the round trip through the codec costs nothing a test
+    here asserts on (tests/test_audit_log.py covers the codec).
     """
 
     def __init__(self) -> None:
@@ -190,14 +193,18 @@ class CheckedView(ShardView):
             # entry a fixture leaves out: the series crossing FIRING with no
             # wait, which the transition says happened. The view is not given
             # it: what the view makes of phase entries has tests of its own.
-            self._scanner._order(_phase_of(entry))
-        self._scanner._order(entry)
+            self._order(_phase_of(entry))
+        self._order(entry)
         self._last = entry
         assert offset >= self.offset, "writes come in file order"
         assert self._write_of.setdefault(entry.lsn, offset) == offset, (
             f"SOURCE_LSN {entry.lsn} split over two writes"
         )
         super().apply(entry, offset)
+
+    def _order(self, entry: AuditEntry) -> None:
+        for payload in write_records([entry]):
+            self._scanner.feed(entry.lsn, RecordType.AUDIT, payload)
 
 
 def _unphased(entry: AuditEntry, last: AuditEntry | None) -> bool:

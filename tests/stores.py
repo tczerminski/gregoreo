@@ -18,7 +18,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.ha import HAConfig
-from gregoreo.facts.domain.snapshot import ManifestEntry
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_codec import decode_audit_record, decode_write
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -411,3 +411,49 @@ def open_full_read_store(
     except BaseException:
         log.close()
         raise
+
+
+def bounds(store: TimeSeriesStore) -> tuple[int | None, int | None]:
+    """The sample times the store's batch accepts now, (oldest, newest), None for
+    no bound, as append_batch takes them: within the TTL and the future margin
+    of the store's clock."""
+    retention = store._retention
+    if retention is None:
+        return None, None
+    now = store._clock()
+    return now - retention.ttl_ms, now + retention.future_margin_ms
+
+
+def forge_snapshots(log: TenantLog, change: Callable[[Snapshot], Snapshot]) -> None:
+    """Every snapshot `log` takes at a roll from now on, the store's own passed
+    through `change`: a segment beginning with a snapshot the store never
+    makes. The log's `roll` is wrapped, since it is where the store hands
+    its snapshot over."""
+    roll = log.roll
+    log.roll = lambda snapshot: roll(lambda lsn: change(snapshot(lsn)))  # type: ignore[method-assign]
+
+
+def after_each_roll(log: TenantLog, act: Callable[[], None]) -> None:
+    """`act()` inside the writer right after each roll of `log`, before the
+    store's retention pass that follows it: the log's `roll` wrapped."""
+    roll = log.roll
+
+    def rolled(snapshot: Callable[[int], Snapshot]) -> bool:
+        done = roll(snapshot)
+        if done:
+            act()
+        return done
+
+    log.roll = rolled  # type: ignore[method-assign]
+
+
+def before_each_delete(log: TenantLog, act: Callable[[], None]) -> None:
+    """`act()` right before each segment `log` deletes: after the deletion's
+    fact is durable, before its file goes (`delete_segment` wrapped)."""
+    delete = log.delete_segment
+
+    def deleting(start: int) -> None:
+        act()
+        delete(start)
+
+    log.delete_segment = deleting  # type: ignore[method-assign]

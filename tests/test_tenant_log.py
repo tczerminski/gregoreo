@@ -52,6 +52,7 @@ from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import events_from, forget
+from tests.test_compacted import _stream_records, _with_offsets
 from tests.test_quarantine import _copy
 
 CPU = {"__name__": "cpu"}
@@ -1202,14 +1203,14 @@ def test_delete_of_a_col_with_a_damaged_index_deletes_nothing():
     entries = list(compacted.read_index(col).blocks)
     forged = [*entries, entries[-1]]  # a block named twice
     body = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_INDEX]
-    body += compacted._stream_records(RecordType.COL_INDEX, compacted._encode_index(forged))
+    body += _stream_records(RecordType.COL_INDEX, compacted._encode_index(forged))
     index_offset = sum(HEADER_SIZE + len(p) for t, p in body if t != RecordType.COL_INDEX)
     hasher = hashlib.sha256()
-    for record in compacted._with_offsets(body):
+    for record in _with_offsets(body):
         hash_record(hasher, *record)
     count = sum(1 for t, _ in body if t == RecordType.COL_INDEX)
     end = (RecordType.COL_END, struct.pack("<QI32s", index_offset, count, hasher.digest()))
-    m._files[compacted_name(0)].entries[:] = compacted._with_offsets([*body, end])
+    m._files[compacted_name(0)].entries[:] = _with_offsets([*body, end])
     _forget(log, 0)
     with pytest.raises(WALCorrupted, match="out of order"):
         log.delete_segment(0)

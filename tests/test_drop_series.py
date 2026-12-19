@@ -480,8 +480,7 @@ def test_a_catalog_lagging_by_definitions_and_drops_is_caught_up_in_lsn_order():
     # lacks: a definition, a drop, then a definition again.
     m = MemoryMedium()
     log = _log_only(m)
-    log._append_catalog = lambda entries: None
-    log._append_drop = lambda lsn, series_ids: None
+    kept = len(m._files[CATALOG].entries)
     a, b = Labels.of(host("a")), Labels.of(host("b"))
     for sid, labels in ((1, a), (2, b)):
         list(log.append_encoded([log.encode([SeriesDefined(SeriesId(sid), labels)])]))
@@ -489,6 +488,9 @@ def test_a_catalog_lagging_by_definitions_and_drops_is_caught_up_in_lsn_order():
             log.append(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0))
     log.close()
     m = m.crash()
+    # The catalog cut back to what it held before the writes: every entry lags.
+    assert len(m._files[CATALOG].entries) == kept + 3
+    del m._files[CATALOG].entries[kept:]
     with _store(m, Clock()) as s:
         assert [r.event for r in s._log.replay(0)][1:] == [
             SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0),

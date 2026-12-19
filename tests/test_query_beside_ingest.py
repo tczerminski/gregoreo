@@ -4,9 +4,9 @@ segments by retention: no exception, and no wrong state.
 One thread drives both sides and interleaves them explicitly: a tick of the
 `LiveShard` after every store call, between the steps of a compaction
 (begin, each write, commit), and inside the writer between a roll's
-RetentionForced and the delete of its segments (the store's `_retain`,
-hooked). No sleep and no thread: each interleaving is placed, so a failure
-replays exactly. Options were a writer thread and a reader thread racing
+RetentionForced and the delete of its segments (the log's `roll` and
+`delete_segment`, hooked). No sleep and no thread: each interleaving is
+placed, so a failure replays exactly. Options were a writer thread and a reader thread racing
 (real, but a failure seen once may never come back) or this, with the
 places where the two meet chosen from what each does: the writer's
 multi-step changes of files, and the reader's poll between them.
@@ -31,7 +31,7 @@ from gregoreo.query.application.chart import episode_chart
 from gregoreo.query.application.evidence import shard
 from gregoreo.query.application.live_shard import LiveShard
 from tests.explain_store import Receipts, hot, tenant
-from tests.stores import open_disk_store, read_segment
+from tests.stores import after_each_roll, before_each_delete, open_disk_store, read_segment
 from tests.test_live_shard import fresh
 from tests.test_retention import Clock
 
@@ -89,19 +89,17 @@ class Ingest:
             retention=Retention(ttl_ms=TTL),
         )
         self.tick = live_ticks
-        self.retentions = 0  # retention passes run (after a roll)
-        retain = self.store._retain
+        self.retentions = 0  # retention passes run (one after each roll)
 
-        def retained(settings, retain=retain):
+        def rolled() -> None:
             # Inside the writer: the roll is written, the retention's facts
             # and deletes not yet.
             self.tick()
-            done = retain(settings)
             self.retentions += 1
-            self.tick()
-            return done
 
-        self.store._retain = retained
+        after_each_roll(self.store._log, rolled)
+        # And between each deletion's RetentionForced and the delete of its segment.
+        before_each_delete(self.store._log, self.tick)
 
     def scrape(self, values: dict[str, float]) -> None:
         self.clock.now += 250

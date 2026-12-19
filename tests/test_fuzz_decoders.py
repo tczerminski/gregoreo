@@ -109,8 +109,6 @@ from gregoreo.facts.infrastructure.compacted import (
     _encode_index,
     _framed_blocks,
     _index_records,
-    _stream_records,
-    _to_int64,
     build,
     build_from_path,
     expand,
@@ -191,6 +189,7 @@ from tests.test_compacted import (
     _sample,
     _seal,
     _sections,
+    _stream_records,
 )
 from tests.test_query_http import serving
 
@@ -429,12 +428,14 @@ def test_the_torn_tail_search_finds_a_record_exactly_where_parse_records_does(
     tmp_path_factory, records, base, data
 ):
     # Recovery tells a torn tail from corruption by searching every byte
-    # after an invalid record for a valid one (_valid_record_after). A
-    # differential test against the strict parser, which shares its record
-    # check (wal._valid_at) but not its search: a record starts at a
-    # position exactly when parse_records reads some span from there as
-    # one record. Images with a record damaged, cut or followed by noise, so
-    # both answers are drawn.
+    # after an invalid record for a valid one. A differential test against
+    # the strict parser, which shares its record check (wal._valid_at) but
+    # not its search: a record starts at a position exactly when
+    # parse_records reads some span from there as one record. Reached the
+    # way a reader reaches it, `follow`: it reads records up to the first
+    # invalid one and is refused exactly when a valid record starts after
+    # it. Images with a record damaged, cut or followed by noise, so both
+    # answers are drawn.
     image, _ = _image(base, records)
     raw = bytearray(image + data.draw(st.binary(max_size=24), label="noise"))
     if raw:
@@ -444,20 +445,28 @@ def test_the_torn_tail_search_finds_a_record_exactly_where_parse_records_does(
     path.write_bytes(bytes(raw))
     wal = WriteAheadLog(path, base)
     try:
-        found = wal._valid_record_after(base, base + len(raw))
+        list(wal.follow(base))
+        refused = False
+    except WALCorrupted:
+        refused = True
     finally:
         wal.close()
 
-    def one_record_at(pos: int) -> bool:
+    def record_end(pos: int) -> int | None:
         for stop in range(pos + 1, len(raw) + 1):
             try:
                 if len(parse_records(bytes(raw[pos:stop]), base + pos)) == 1:
-                    return True
+                    return stop
             except WALCorrupted:
                 continue
-        return False
+        return None
 
-    assert found == any(one_record_at(pos) for pos in range(1, len(raw)))
+    invalid = 0
+    while invalid < len(raw) and (stop := record_end(invalid)) is not None:
+        invalid = stop
+    event("an invalid record" if invalid < len(raw) else "every record valid")
+    after = any(record_end(pos) is not None for pos in range(invalid + 1, len(raw)))
+    assert refused == after
 
 
 @settings(deadline=None)
@@ -2487,7 +2496,8 @@ def _col_exact_or_refused(col) -> None:
                 continue
             block = payload[within : within + length]
             assert struct.pack("<QI", series_id, length - 12) == block[:12]
-            again = encode_block([_to_int64(t) for t in ts], values)
+            # The u64 WAL timestamps as the int64 of the same bits the codec holds.
+            again = encode_block([t - 2**64 if t >= 2**63 else t for t in ts], values)
             assert zstd.decompress(again) == zstd.decompress(block[12:])
 
 
@@ -2512,7 +2522,7 @@ def _damaged_col(data, cols=_real_cols) -> list[tuple[int, int, bytes]]:
             # frame cut every COL_RECORD_TARGET bytes, so a record of one
             # that spans several (the big real `.col`'s INDEX spans two) is
             # a piece of a frame, which zstd alone can't open. Damaged under
-            # zstd, then cut again by the builder's own `_stream_records`
+            # zstd, then cut again as the builder cuts (tests/test_compacted.py's `_stream_records`)
             # and spliced in place of the stream's records (offsets from the
             # first on, as appended; later records keep theirs, as the
             # other cases leave them, for the reseal below to settle).

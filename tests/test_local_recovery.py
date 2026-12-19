@@ -45,6 +45,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.verify import verify_log
 from tests.stores import (
+    bounds,
     compact_inline,
     copied,
     open_disk_store,
@@ -92,7 +93,7 @@ def _resend(store: TimeSeriesStore, labels: dict, t: int, value: float) -> str:
     """What the store would answer a resend, decided as append_batch decides it but
     not written: "new", "duplicate", or why it is refused."""
     try:
-        events = store._registry.batch(*store._bounds()).record(Labels.of(labels), Sample(t, value))
+        events = store._registry.batch(*bounds(store)).record(Labels.of(labels), Sample(t, value))
     except (OutOfOrderSample, SampleConflict, TooOld, TooFarInFuture) as error:
         return type(error).__name__
     return "duplicate" if not events else "new"
@@ -995,10 +996,16 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
             # log may delete or compact an unread segment, never read one.
             # An assertion, not an event: a machine that read them would
             # otherwise lose its purpose without a word.
-            def first_read(file, start: int) -> None:
-                raise AssertionError(f"the live store read unread segment {start}")
+            # Every read of a segment's file goes through `_file`, which
+            # recovers an unread one first.
+            log, file_of = store._log, store._log._file
 
-            store._log._recover_unread = first_read  # type: ignore[method-assign]
+            def first_read(start: int):
+                if start in log._unread:
+                    raise AssertionError(f"the live store read unread segment {start}")
+                return file_of(start)
+
+            log._file = first_read  # type: ignore[method-assign]
         return store
 
     @invariant()

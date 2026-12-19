@@ -44,7 +44,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.faults import for_each_failure
-from tests.stores import memory_events, open_disk_store
+from tests.stores import forge_snapshots, memory_events, open_disk_store
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
@@ -913,14 +913,21 @@ def test_a_fact_for_an_unconfigured_identity_is_a_no_op():
 
 class _Watching(TimeSeriesStore):
     """A store that notes the open problems when recovery's ConfigApplied comes:
-    what replay left, before that config closes anything."""
+    what replay left, before that config closes anything. Noted as the start
+    hands the fact to its log, which it applies right after."""
 
     seen: list = []
 
-    def _apply_config(self, entry):
-        if self._live:
-            _Watching.seen.append(self.problems())
-        return super()._apply_config(entry)
+    def __init__(self, log: TenantLog, *args, **kwargs) -> None:
+        append = log.append
+
+        def noted(event):
+            if isinstance(event, ConfigApplied):
+                _Watching.seen.append(self.problems())
+            return append(event)
+
+        log.append = noted  # type: ignore[method-assign]
+        super().__init__(log, *args, **kwargs)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -1037,15 +1044,12 @@ def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored():
     store.append(CPU, 1, 0.5)
     with _bad_environment():
         poisoned = store.append(CPU, 2, 1.0)
-    taken = store._snapshot
-
-    def with_a_section(lsn):
-        snapshot = taken(lsn)
-        return dataclasses.replace(
-            snapshot, checks={**snapshot.checks, Flaky().identity: Flaky().snapshot()}
-        )
-
-    store._snapshot = with_a_section
+    forge_snapshots(
+        store._log,
+        lambda taken: dataclasses.replace(
+            taken, checks={**taken.checks, Flaky().identity: Flaky().snapshot()}
+        ),
+    )
     for t in range(3, 8):
         store.append(CPU, t, 1.0)
     store.close()

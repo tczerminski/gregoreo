@@ -404,12 +404,22 @@ def test_reads_one_block_without_its_neighbours(monkeypatch):
 def test_streams_fill_their_records():
     # A stream is one zstd frame cut into records of COL_RECORD_TARGET bytes,
     # the last one shorter: as few records (and syncs) as its size allows.
-    stream = random.Random(3).randbytes(3 * COL_RECORD_TARGET)  # incompressible
-    parts = compacted._stream_records(RecordType.COL_FRAME, stream)
-    sizes = [len(p) for _, p in parts]
-    assert all(size == COL_RECORD_TARGET for size in sizes[:-1]) and sizes[-1] > 0
-    assert compacted._unstreamed([p for _, p in parts], len(stream)) == stream
-    assert compacted._stream_records(RecordType.COL_FRAME, b"") == []
+    # Random values, so the index's value ranges don't compress away: its
+    # stream then needs several records.
+    rng = random.Random(3)
+    records = _closed_segment(
+        [[[*_defined(i)[:1], *_sample(i, 1, rng.random())] for i in range(20_000)]]
+    )
+    col = _compacted(records)
+    for rtype in _STREAMS:
+        sizes = [len(p) for _, t, p in col if t == rtype]
+        assert all(size == COL_RECORD_TARGET for size in sizes[:-1]) and sizes[-1] > 0
+    index = [p for _, t, p in col if t == RecordType.COL_INDEX]
+    assert len(index) > 1
+    assert zstd.decompress(b"".join(index)) == compacted._encode_index(read_index(col).blocks)
+    # An empty stream has no record at all: a segment without samples has no index.
+    col = _compacted(_closed_segment([ConfigApplied("", ("a@1",), 3)]))
+    assert _of(col, RecordType.COL_INDEX) == []
 
 
 def test_index_many_series():
@@ -523,10 +533,46 @@ def test_build_refuses_a_segment_without_its_head():
 _STREAMS = (RecordType.COL_RECORDS, RecordType.COL_FRAME, RecordType.COL_INDEX)
 
 
+# The writer's side of the format, written here from docs/adr/0040 and not
+# taken from the builder, so a forged `.col` doesn't depend on its internals.
+
+
+def _with_offsets(parts):
+    """(offset, type, payload) as a record file from 0 assigns them on append."""
+    out, offset = [], 0
+    for rtype, payload in parts:
+        out.append((offset, rtype, payload))
+        offset += HEADER_SIZE + len(payload)
+    return out
+
+
+def _pack(blocks):
+    """Blocks (heads included) into COL_BLOCK payloads as `build` packs them:
+    greedily, in order, each payload as full as COL_RECORD_TARGET allows."""
+    payloads: list[bytes] = []
+    for block in blocks:
+        if not payloads or len(payloads[-1]) + len(block) > COL_RECORD_TARGET:
+            payloads.append(b"")
+        payloads[-1] += block
+    return payloads
+
+
+def _stream_records(rtype, stream):
+    """A stream as `build` writes it: one zstd frame, cut every COL_RECORD_TARGET
+    bytes; no record for an empty stream."""
+    if not stream:
+        return []
+    frame = zstd.compress(stream)
+    return [
+        (rtype, frame[at : at + COL_RECORD_TARGET])
+        for at in range(0, len(frame), COL_RECORD_TARGET)
+    ]
+
+
 def _seal(parts, index=None):
     """`.col` records from (type, payload) parts and a COL_END with the right
     physical hash; it points at the COL_INDEX records unless `index` says where."""
-    col = compacted._with_offsets(parts)
+    col = _with_offsets(parts)
     end = sum(HEADER_SIZE + len(p) for _, p in parts)
     runs = [r for r in col if r[1] == RecordType.COL_INDEX]
     index_offset, count = index or ((runs[0][0] if runs else end), len(runs))
@@ -563,10 +609,10 @@ def _framed(series_id: int, block: bytes) -> bytes:
 def _assemble(head, blocks, streams, index=None, packed=None):
     """A `.col` from sections; blocks packed as `build` packs them unless `packed`
     gives the COL_BLOCK payloads."""
-    packed = compacted._pack(blocks) if packed is None else packed
+    packed = _pack(blocks) if packed is None else packed
     parts = [*head, *((RecordType.COL_BLOCK, p) for p in packed)]
     for rtype in _STREAMS:
-        parts += compacted._stream_records(rtype, streams[rtype])
+        parts += _stream_records(rtype, streams[rtype])
     return _seal(parts, index)
 
 
@@ -620,7 +666,7 @@ def _forged(how: str) -> tuple[list, str]:
             assert len(blocks) == 2
             return _assemble(head, blocks, streams, packed=blocks), "packed apart"
         case "empty block record":
-            packed = [b"", *compacted._pack(blocks)]
+            packed = [b"", *_pack(blocks)]
             return _assemble(head, blocks, streams, packed=packed), "holds no block"
         case "block past its record":
             longer = blocks[0][:8] + struct.pack("<I", 10**6) + blocks[0][12:]

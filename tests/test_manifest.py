@@ -31,7 +31,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_segment_compacted,
     hash_record,
 )
-from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.medium import MemoryMedium, MemoryRecordFile
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
@@ -41,7 +41,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from tests.stores import compact_inline, events_from
+from tests.stores import compact_inline, events_from, forge_snapshots
 from tests.test_quarantine import _copy
 from tests.test_snapshots import _files
 from tests.test_tenant_log import _rolled
@@ -126,7 +126,11 @@ def _agrees(log: TenantLog, m: MemoryMedium) -> None:
         if isinstance(r.event, RetentionForced | SegmentCompacted)
     ]
     assert manifest == derive(head.manifest, facts)
-    expected = {log._expected_file(e) for e in manifest}
+    # The file each entry names: its `.col` once compacted, its `.seg` otherwise.
+    expected = {
+        (compacted_name(e.start) if e.compacted else segment_name(e.start), e.size)
+        for e in manifest
+    }
     for name, size in expected:
         assert m.size(name) == size, name
     job = log._compaction
@@ -175,10 +179,17 @@ class Spy(MemoryMedium):
         super().__init__()
         self.ops: list[tuple[str, str, int]] = []
 
-    def _maybe_fail(self, file) -> None:
-        super()._maybe_fail(file)
-        name = next(n for n, f in self._files.items() if f is file)
-        self.ops.append(("append", name, len(file.entries)))
+    def open(self, name: str, base: int = 0) -> MemoryRecordFile:
+        file = super().open(name, base)
+        append = file.append
+
+        def noted(rtype: int, payload: bytes) -> int:
+            lsn = append(rtype, payload)
+            self.ops.append(("append", name, len(self._files[name].entries) - 1))
+            return lsn
+
+        file.append = noted  # type: ignore[method-assign]
+        return file
 
     def delete(self, name: str) -> None:
         self.ops.append(("delete", name, -1))
@@ -472,18 +483,13 @@ def test_recovery_completes_a_deletion_whose_file_remained():
 # --- a roll whose snapshot can't be encoded ------------------------------------------
 
 
-class _BadSnapshot(TimeSeriesStore):
-    """A store whose snapshot the codec refuses: a newest sample of no series."""
-
-    def _snapshot(self, lsn: int) -> Snapshot:
-        bad = {SeriesId(999): (Sample(0, 0.0), 0)}
-        return dataclasses.replace(super()._snapshot(lsn), newest_samples=bad)
-
-
 def test_a_roll_whose_snapshot_encode_raises_writes_nothing():
     m = MemoryMedium()
     log = TenantLog(m, 32, new_log_id=lambda: LOG)
-    s = _BadSnapshot(log, (), None, clock=lambda: 0)
+    # A store whose snapshot the codec refuses: a newest sample of no series.
+    bad = {SeriesId(999): (Sample(0, 0.0), 0)}
+    forge_snapshots(log, lambda taken: dataclasses.replace(taken, newest_samples=bad))
+    s = TimeSeriesStore(log, (), None, clock=lambda: 0)
     before = _files(m)
     manifest = log.manifest()
     with pytest.raises(ValueError):

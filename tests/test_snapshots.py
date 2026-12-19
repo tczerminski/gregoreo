@@ -464,9 +464,12 @@ def test_a_snapshot_spans_several_records_in_order():
         s.append_batch([({**CPU, "host": str(h)}, 1, 1.0) for h in range(5_000)])
     with _open(m.crash(), [], segment_size=1 << 20) as s:
         log = s._log
-        assert log.roll(s._snapshot) is False
+        before = len(log.segments())
+        s.deliver()  # the store's roll, after its delivery round
+        assert len(log.segments()) == before
         log._segment_size = 1  # past the limit now: roll
-        assert log.roll(s._snapshot) is True
+        s.deliver()
+        assert len(log.segments()) == before + 1
         newest = log.segments()[-1].name
         snapshot = _snapshot_of(log._medium, newest)
     payloads = [r for r in log._medium.open(newest, _start(newest)).recover()]
@@ -680,10 +683,14 @@ def test_snapshot_holds_what_went_out_but_the_position_does_not_cover():
     notifier = Notifier(fail_on=(2,))
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
     with _open(m, checks, notifier) as s:
+        # The store's snapshot, as it hands it to the log at each roll check.
+        taken = []
+        roll = s._log.roll
+        s._log.roll = lambda snapshot: taken.append(snapshot) or roll(snapshot)
         lsn = s.append(CPU, 1, 99.0)
         assert [n.check for n in notifier.sent] == ["a"]
         assert [n.check for n in s.pending] == ["b"]
-        snapshot = s._snapshot(0)
+        snapshot = taken[-1](0)
     assert [(n.check, n.lsn) for n in snapshot.pending] == [("a", lsn), ("b", lsn)]
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
     with _open(m.crash(), checks, _down()) as s:
@@ -1367,6 +1374,13 @@ def _warming_from(check, since: int):
     return check
 
 
+def _taken_names(store: TimeSeriesStore) -> set[str]:
+    """The check names `subscribe` refuses as taken: the active checks' and the
+    quarantined ones' (a quarantined check's name stays taken)."""
+    quarantined = (q.projection for q in store.quarantined)
+    return {getattr(c, "name", None) for c in (*store._checks, *quarantined)} - {None}
+
+
 class SnapshotEquivalence(RuleBasedStateMachine):
     """Two stores in lockstep: one restarts from snapshots, the other replays the
     whole log. Same input, same checks: same notifications, the same check
@@ -1564,7 +1578,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         # Added at runtime, in no ConfigApplied: at the next start it is
         # closed if its FIRING went out, or announced if configured then.
         subject, reference = self.stores
-        if "sub" not in subject._check_names():
+        if "sub" not in _taken_names(subject):
             # It starts now, from the subject's hot tail; the reference's
             # log says the whole log is its hot tail, so the check itself
             # holds back what is before (_warming_from).
@@ -1574,7 +1588,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             self.since[_sub().identity] = hot
             self.running.add(_sub().identity)
         for store in self.stores:
-            if "sub" not in store._check_names():
+            if "sub" not in _taken_names(store):
                 since = self.since[_sub().identity]
                 store.subscribe(_sub() if store is subject else _warming_from(_sub(), since))
 

@@ -38,7 +38,7 @@ from gregoreo.query.application.series_cache import (
     SeriesCache,
 )
 from gregoreo.query.infrastructure.series_follower import LogFollower
-from tests.stores import compact_inline, open_disk_store
+from tests.stores import after_each_roll, compact_inline, open_disk_store
 from tests.test_chart_reads import CPU, A, B, Spying, _fill, _ingest, _tree
 from tests.test_retention import Clock
 
@@ -204,13 +204,7 @@ def test_h_retained_out_then_catalog_compacted(data):
                 cache.poll()
 
         until_roll()
-        retain = store._retain
-
-        def polled_retain(settings):
-            cache.poll()  # a poll between the roll and its retention
-            return retain(settings)
-
-        store._retain = polled_retain
+        after_each_roll(store._log, cache.poll)  # a poll between the roll and its retention
         clock.now = t
         first = store.append(A, t, 1.0)
         t += 10

@@ -2566,7 +2566,12 @@ def test_a_diagrams_width_in_view_box_units_is_not_called_columns():
 
     from gregoreo.query.application import marbles
 
-    tree_ = ast.parse(inspect.getsource(marbles._svg))
+    # `_svg` wherever it is defined: a module function, or a closure.
+    [tree_] = [
+        node
+        for node in ast.walk(ast.parse(inspect.getsource(marbles)))
+        if isinstance(node, ast.FunctionDef) and node.name == "_svg"
+    ]
     assigned = {
         target.id
         for node in ast.walk(tree_)

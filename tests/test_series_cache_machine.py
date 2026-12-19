@@ -42,7 +42,7 @@ from gregoreo.query.application.chart import Selector, series_window
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.hypothesis_profiles import examples
-from tests.stores import compact_inline, open_disk_store
+from tests.stores import after_each_roll, compact_inline, open_disk_store
 from tests.test_retention import Clock
 
 SIZE = 200
@@ -122,14 +122,8 @@ class SeriesCacheMachine(RuleBasedStateMachine):
                 retention=self.retention,
             )
             if self.poll_in_retention:
-                retain = self.store._retain
-
-                def polled(settings, retain=retain):
-                    # Inside the writer: its roll is written, its retention not yet.
-                    self.live.cache.poll()
-                    return retain(settings)
-
-                self.store._retain = polled
+                # Inside the writer: its roll is written, its retention not yet.
+                after_each_roll(self.store._log, lambda: self.live.cache.poll())
         return self.store
 
     @rule(

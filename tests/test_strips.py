@@ -434,12 +434,40 @@ def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span():
 
 
 def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail():
-    from gregoreo.query.application.strips import Span, _overlay
-
-    spans = [Span(0, 250, "firing", "f"), Span(250, 1_000, "ok", "o")]
-    laid = _overlay(spans, Span(200, 300, "quarantined", "z"))
-    assert [(s.kind, s.start, s.end) for s in laid] == [
-        ("firing", 0, 200),
+    """FROZEN from 200 to 300 laid over FIRING from 100 to 250 and the OK after
+    it: FIRING cut at 200, OK kept from 300 on."""
+    found = fixture_evidence(("ok", "firing", 100), ("firing", "ok", 250))
+    quarantine = {
+        "kind": "check_quarantined",
+        "lsn": 2,
+        "at": 7,
+        "clock": "wall",
+        "role": "cause",
+        "position": {"offset": 2, "index": 0},
+        "identity": "cpu@v1",
+        "failed_lsn": 2,
+        "failure": {"lsn": 2, "labels": {}, "timestamp": 200, "value": 1.0},
+        "error": "E: x",
+    }
+    leader = {
+        "kind": "ha_leader_changed",
+        "lsn": 3,
+        "at": 300,
+        "clock": "data",
+        "role": "context",
+        "position": {"offset": 3, "index": 0},
+        "cluster": "eu",
+        "previous": "a",
+        "leader": "b",
+        "sample": None,
+    }
+    closing = {**found["facts"][1], "lsn": 4}
+    found["facts"] = [found["facts"][0], quarantine, leader, closing]
+    found["quarantined_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
+    spans = state_spans(found, placed(found), 0, 1_000)
+    assert [(s.kind, s.start, s.end) for s in spans] == [
+        ("ok", 0, 100),
+        ("firing", 100, 200),
         ("quarantined", 200, 300),
         ("ok", 300, 1_000),
     ]

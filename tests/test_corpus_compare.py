@@ -179,7 +179,7 @@ def no_fsync(monkeypatch):
     """Skip the syncs: what is measured is bytes on disk, not durability, and a
     sync per append would only slow the replay."""
     monkeypatch.setattr(wal_module, "sync", lambda fd: None)
-    monkeypatch.setattr(wal_module, "_flush_directory", lambda fd: None)
+    monkeypatch.setattr(wal_module.os, "fsync", lambda fd: None)  # a directory's sync
 
 
 def test_measure_gregoreo_holds_every_corpus_sample(tmp_path, no_fsync):

@@ -547,19 +547,26 @@ def test_a_series_loaded_meanwhile_is_not_loaded_again():
 
 
 def test_a_block_decoded_meanwhile_is_not_decoded_again():
+    # A reader that saw a block missing leads its decode only after another's
+    # decode of it ended and kept it: the leader looks again before reading,
+    # so one read per block, and its bytes counted once. The other reader's
+    # decode is placed right before each leader's, at the cache's single-
+    # flight gate, so a read through the cache's public path meets it.
     script, cache = _scripted(cache_bytes=10**6)
     script.queued = [Recorded(120, SegmentCompacted(0, 100, bytes(32), 1))]
     cache.poll()
-    _points(cache, "a")
+    once = cache._flights.once
+
+    def after_another(key, load):
+        if isinstance(key[2], tuple):  # a block's place: (offset, within)
+            once(key, load)
+        return once(key, load)
+
+    cache._flights.once = after_another
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert script.calls.count(("block", 0)) == 2  # series a's two blocks, each read once
     state = cache._state
     entry = state.cold[0]
-    block = entry.blocks[0][0]
-    calls = len(script.calls)
-    for _ in range(2):
-        cache._flights.once(
-            (state, 0, (block.offset, block.within)), lambda: cache._block(state, 0, entry, block)
-        )
-    assert len(script.calls) == calls
     held = sum(series_state.columns_bytes(c) for c in entry.decoded.values())
     held += sum(series_state.block_bytes(b) for found in entry.blocks.values() for b in found)
     assert entry.size == state.cold_bytes == held
