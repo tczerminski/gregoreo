@@ -50,7 +50,8 @@ def wait_for_port(tmp_path: Path, script: str, bound: int) -> dict[str, Any]:
         timeout=30,
     )
     assert found.returncode == 0, found.stderr
-    return json.loads(found.stdout.strip().splitlines()[-1])
+    measured: dict[str, Any] = json.loads(found.stdout.strip().splitlines()[-1])
+    return measured
 
 
 def test_a_chrome_that_exits_says_its_exit_code_and_its_stderr(tmp_path: Path) -> None:

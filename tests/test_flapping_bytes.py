@@ -144,7 +144,8 @@ def _bench(
     from bench import flapping
 
     flapping.main(["--series", str(series), "--samples", str(samples), "--data", str(directory)])
-    return json.loads(capsys.readouterr().out)
+    report: dict[str, Any] = json.loads(capsys.readouterr().out)
+    return report
 
 
 def _segments(directory: Path) -> list[int]:
