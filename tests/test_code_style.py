@@ -38,6 +38,7 @@ scan needs no dependency, as tests/test_architecture.py's.
 """
 
 import ast
+import builtins
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,6 +63,9 @@ class _Reference:
     # In a decorator, a default value or an annotation: evaluated where the
     # function is defined, so never inside one caller.
     loose: bool
+    # A bare name (`ast.Name`), not an attribute or an import's name: from
+    # another module it reaches a function only through an import.
+    bare: bool = False
 
 
 def _is_candidate(name: str) -> bool:
@@ -115,7 +119,8 @@ def _scan(path: str, tree: ast.Module, found: dict) -> None:
         elif isinstance(node, ast.alias):
             name = node.asname or node.name
         if name is not None:
-            found["references"].setdefault(name, []).append(_Reference(path, inside, loose))
+            bare = isinstance(node, ast.Name)
+            found["references"].setdefault(name, []).append(_Reference(path, inside, loose, bare))
         for child in ast.iter_child_nodes(node):
             visit(child, prefix, inside, loose, False)
 
@@ -166,6 +171,57 @@ def _overridden(hooks: dict[str, str]) -> set[tuple[str, str]]:
     return pairs
 
 
+def _resolves(base: ast.expr, classes: set[str], imported: set[str]) -> bool:
+    """Whether a base names a known class, an imported name or a builtin."""
+    if isinstance(base, ast.Subscript):  # Generic[T], Protocol[T]
+        return _resolves(base.value, classes, imported)
+    if isinstance(base, ast.Attribute):  # `snap.Reference`: through an imported module
+        root = base
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        return base.attr in classes or (isinstance(root, ast.Name) and root.id in imported)
+    if isinstance(base, ast.Name):
+        return base.id in classes or base.id in imported or base.id in vars(builtins)
+    return False  # a call, `type(...)`: nothing to name
+
+
+def unresolved_bases(sources: dict[str, str], hooks: dict[str, str]) -> list[str]:
+    """Each class in `hooks` (tests/) that defines a private method while a base
+    of it is neither a class of `sources` or `hooks` nor a name its module
+    imports (or a builtin): the guard finds overrides by the bases' simple
+    names, so a base held in a parameter, an alias or a call would hide one.
+    Sorted, one line each: `path:line Class (base: text)`."""
+    classes = {
+        node.name
+        for source in (*sources.values(), *hooks.values())
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ClassDef)
+    }
+    wrong = []
+    for path, source in hooks.items():
+        tree = ast.parse(source, path)
+        imported = {
+            (alias.asname or alias.name).split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in node.names
+        }
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef) or not any(
+                isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef)
+                and _is_candidate(child.name)
+                for child in node.body
+            ):
+                continue
+            wrong += [
+                f"{path}:{node.lineno} {node.name} (base: {ast.unparse(base)})"
+                for base in node.bases
+                if not _resolves(base, classes, imported)
+            ]
+    return sorted(wrong)
+
+
 def violations(
     sources: dict[str, str], hooks: dict[str, str] | None = None
 ) -> tuple[list[str], list[str]]:
@@ -185,7 +241,16 @@ def violations(
         owner = candidate.qualname.split(".")[-2] if "." in candidate.qualname else None
         if (owner, node.name) in overridden:
             continue
-        references = found["references"].get(node.name, [])
+        # A bare name in another module is that module's own (a local, a
+        # parameter, its own function): it reaches this one only through an
+        # import, and the import's name is a reference from that module
+        # already, which exempts. An attribute stays conservative: any `x._h`
+        # anywhere may be this one.
+        references = [
+            r
+            for r in found["references"].get(node.name, [])
+            if not r.bare or r.path == candidate.path
+        ]
         # Recursion: a reference inside the candidate itself is no caller.
         callers = [r for r in references if all(f is not node for f in r.inside)]
         where = f"{candidate.path}:{node.lineno} {candidate.qualname}"
@@ -224,6 +289,13 @@ def test_a_private_helper_used_by_one_function_is_a_closure():
 def test_no_private_helper_is_left_unused():
     _, unused = violations(_package(), _package("tests"))
     assert unused == [], f"{len(unused)} unused:\n" + "\n".join(unused)
+
+
+def test_every_test_class_with_a_private_method_names_its_bases():
+    # Name the base as the class it is: `class Logged(Handler)`, not a base
+    # held in a variable, so the guard sees what a test overrides.
+    wrong = unresolved_bases(_package(), _package("tests"))
+    assert wrong == [], "\n".join(wrong)
 
 
 def test_the_scan_reaches_every_process():
@@ -566,3 +638,116 @@ def test_the_lists_are_sorted():
         "a.py:1 _a (no caller)",
         "z.py:1 _a (no caller)",
     ]
+
+
+def test_a_bare_name_in_another_module_is_that_module_s_own():
+    # Two modules, each with its own single-use `_h`: both found.
+    a = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
+    b = "def _h():\n    return 2\n\n\ndef g():\n    return _h()\n"
+    assert _check(a=a, b=b) == (["a.py:1 _h (only caller: f)", "b.py:1 _h (only caller: g)"], [])
+    # A local of that name elsewhere is no reference either.
+    local = "def g():\n    _h = 1\n    return _h\n"
+    assert _check(a=a, b=local) == (["a.py:1 _h (only caller: f)"], [])
+    # Imported, the name is this one: the import exempts.
+    imported = "from a import _h\n\n\ndef g():\n    return _h()\n"
+    assert _check(a=a, b=imported) == ([], [])
+    # Nor is a method reached by a bare name from elsewhere.
+    method = "class C:\n    def run(self):\n        return self._h()\n\n    def _h(self):\n        return 1\n"
+    assert _check(m=method, b=local) == (["m.py:5 C._h (only caller: C.run)"], [])
+
+
+def test_a_class_base_keyword_or_decorator_is_a_class_level_reference():
+    head = "def _make():\n    return object\n\n\n"
+    tail = "\n\ndef f():\n    return _make()\n"
+    for cls in (
+        "class C(_make()):\n    pass\n",
+        "class C(metaclass=_make()):\n    pass\n",
+        "@_make\nclass C:\n    pass\n",
+    ):
+        assert _check(m=head + cls + tail) == ([], []), cls
+
+
+def test_an_import_alias_is_a_reference_by_its_new_name():
+    source = (
+        "def _h():\n    return 1\n\n\n"
+        "def f():\n    return _h()\n\n\n"
+        "def g():\n    import os as _h\n"
+    )
+    assert _check(m=source) == ([], [])
+
+
+def test_an_async_method_counts_as_a_definition_in_a_class():
+    source = (
+        "class A:\n"
+        "    def run(self):\n"
+        "        return self._h()\n"
+        "\n"
+        "    def _h(self):\n"
+        "        return 0\n"
+        "\n"
+        "\n"
+        "class B:\n"
+        "    async def _h(self):\n"
+        "        return 1\n"
+    )
+    assert _check(m=source) == ([], [])
+
+
+def test_an_async_override_in_a_test_class_is_a_hook():
+    base = "class Log:\n    def recover(self):\n        return self._replay()\n\n    def _replay(self):\n        return 0\n"
+    seam = "class Interleaved(Log):\n    async def _replay(self):\n        return 1\n"
+    assert violations({"log.py": base}, {"tests/t.py": seam}) == ([], [])
+
+
+def test_a_positional_only_annotation_is_loose():
+    source = "def _h():\n    return 1\n\n\ndef f():\n    def g(x: _h, /):\n        pass\n\n    return _h()\n"
+    assert _check(m=source) == ([], [])
+
+
+def test_a_def_under_a_module_level_if_or_try_is_not_a_candidate():
+    # Deliberate: a def chosen at import time (a platform branch, an optional
+    # import's fallback) is not a module body's def; folding it would move
+    # the choice into the caller.
+    tail = "\n\ndef f():\n    return _h()\n"
+    for guarded in (
+        "if True:\n    def _h():\n        return 1\n",
+        "try:\n    pass\nexcept ImportError:\n    def _h():\n        return 1\n",
+    ):
+        assert _check(m=guarded + tail) == ([], []), guarded
+
+
+def test_a_test_class_with_a_private_method_names_its_bases():
+    src = {"log.py": "class Log:\n    pass\n"}
+
+    def refused(test: str) -> list[str]:
+        return unresolved_bases(src, {"tests/t.py": test})
+
+    # A parameter, a call, `type(...)`: the guard could not see an override.
+    for base in ("base", "make()", "type('X', (), {})", "base[int]"):
+        test = f"def _logging(base):\n    class Logged({base}):\n        def _h(self):\n            pass\n"
+        assert refused(test) == [f"tests/t.py:2 Logged (base: {base})"], base
+        asynchronous = test.replace("def _h", "async def _h")
+        assert refused(asynchronous) == [f"tests/t.py:2 Logged (base: {base})"], base
+    # A known class, an imported name, a module's class, a generic, a builtin.
+    for test in (
+        "class A(Log):\n    def _h(self):\n        pass\n",
+        "from hypothesis.stateful import RuleBasedStateMachine\n\n\n"
+        "class A(RuleBasedStateMachine):\n    def _h(self):\n        pass\n",
+        "import hypothesis.stateful\n\n\n"
+        "class A(hypothesis.stateful.RuleBasedStateMachine):\n    def _h(self):\n        pass\n",
+        "import hypothesis.stateful as machines\n\n\n"
+        "class A(machines.RuleBasedStateMachine):\n    def _h(self):\n        pass\n",
+        "class A(snap.Log):\n    def _h(self):\n        pass\n",
+        "class A(Log[int]):\n    def _h(self):\n        pass\n",
+        "class A(Exception):\n    async def _h(self):\n        pass\n",
+    ):
+        assert refused(test) == [], test
+    # Only a private method makes a class a possible hook.
+    assert (
+        refused("def f(base):\n    class A(base):\n        def run(self):\n            pass\n")
+        == []
+    )
+    assert (
+        refused("def f(base):\n    class A(base):\n        def __init__(self):\n            pass\n")
+        == []
+    )

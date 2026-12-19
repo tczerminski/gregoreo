@@ -536,6 +536,9 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
     RequestHandlerClass), named as it is named there: tests/test_code_style.py
     matches bases by simple name, so it sees that `_read_body` and `_reply`
     are overridden here and keeps them methods."""
+    # The hooks below override the handler's own methods: if `_read_body` were
+    # ever folded away, the override would silently stop running.
+    assert "_read_body" in vars(Handler) and "_reply" in vars(Handler), Handler
 
     class Logged(Handler):  # type: ignore[misc, valid-type]
         _body: bytes | None = None

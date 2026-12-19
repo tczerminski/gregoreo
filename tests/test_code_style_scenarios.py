@@ -1,0 +1,347 @@
+"""Scenarios around the closure guard (tests/test_code_style.py): a second,
+independently written checker it must agree with on the real package, the
+pinned count behind each exemption, a biased fuzz with answers known by
+construction, and a pin of the closures the write path defines per call.
+
+The second checker walks up from each reference through a parent map, where
+the guard walks down a recursive visit carrying its context: a shared bug
+would have to be written twice, in two shapes.
+"""
+
+import ast
+import re
+from collections import Counter
+from pathlib import Path
+
+from hypothesis import event, given, settings
+from hypothesis import strategies as st
+
+from tests.hypothesis_profiles import examples
+from tests.test_code_style import _package, violations
+
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _loose_children(node: ast.AST) -> list[ast.AST]:
+    """A function's parts evaluated where it is defined: its decorators, its
+    arguments (defaults and annotations) and its return annotation; an
+    annotated assignment's annotation."""
+    if isinstance(node, ast.AnnAssign):
+        return [node.annotation]
+    if not isinstance(node, _FUNCTIONS):
+        return []
+    return [*node.decorator_list, node.args, *([node.returns] if node.returns is not None else [])]
+
+
+def classify(
+    sources: dict[str, str], hooks: dict[str, str]
+) -> tuple[Counter[str], list[str], list[str]]:
+    """(why each candidate is or is not exempt, counted; used by one function;
+    used by nothing), both lists in the guard's line format."""
+    trees = {path: ast.parse(source, path) for path, source in sources.items()}
+    parents: dict[ast.AST, ast.AST] = {}
+    for tree in trees.values():
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+
+    def chain(node: ast.AST) -> tuple[list[ast.AST], bool]:
+        """The functions whose bodies hold `node`, outermost first, and
+        whether it lies in a loose part of a function."""
+        functions, loose, child = [], False, node
+        while child in parents:
+            parent = parents[child]
+            if any(child is part for part in _loose_children(parent)):
+                loose = True
+            elif isinstance(parent, _FUNCTIONS):
+                functions.append(parent)
+            child = parent
+        return functions[::-1], loose
+
+    def qualname(node: ast.AST) -> str:
+        names = []
+        while node in parents:
+            if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+                names.append(node.name)
+            node = parents[node]
+        return ".".join(reversed(names))
+
+    classes_of: Counter[str] = Counter()
+    for tree in trees.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                classes_of.update({c.name for c in node.body if isinstance(c, _FUNCTIONS)})
+
+    # Test classes: their bases by simple name, followed through each other.
+    bases: dict[str, set[str]] = {}
+    methods: dict[str, set[str]] = {}
+    for path, source in hooks.items():
+        for node in ast.walk(ast.parse(source, path)):
+            if isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    if isinstance(base, ast.Subscript):
+                        base = base.value
+                    name = getattr(base, "attr", None) or getattr(base, "id", None)
+                    if name is not None:
+                        bases.setdefault(node.name, set()).add(name)
+                methods.setdefault(node.name, set()).update(
+                    c.name for c in node.body if isinstance(c, _FUNCTIONS)
+                )
+
+    def hooked(owner: str, method: str) -> bool:
+        for test_class, overriding in methods.items():
+            if method not in overriding:
+                continue
+            seen, todo = set(), list(bases.get(test_class, ()))
+            while todo:
+                name = todo.pop()
+                if name == owner:
+                    return True
+                if name not in seen:
+                    seen.add(name)
+                    todo += bases.get(name, ())
+        return False
+
+    references: dict[str, list[tuple[str, ast.AST]]] = {}
+    for path, tree in trees.items():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                references.setdefault(node.id, []).append((path, node))
+            elif isinstance(node, ast.Attribute):
+                references.setdefault(node.attr, []).append((path, node))
+            elif isinstance(node, ast.alias):
+                references.setdefault(node.asname or node.name, []).append((path, node))
+
+    why: Counter[str] = Counter()
+    one, unused = [], []
+    for path, tree in trees.items():
+        for node in ast.walk(tree):
+            if not isinstance(node, _FUNCTIONS):
+                continue
+            parent = parents[node]
+            if not isinstance(parent, (ast.Module, ast.ClassDef)) or node not in parent.body:
+                continue
+            if not node.name.startswith("_") or node.name.startswith("__"):
+                continue
+            method = isinstance(parent, ast.ClassDef)
+            where = f"{path}:{node.lineno} {qualname(node)}"
+            if node.decorator_list:
+                why["decorated"] += 1
+                continue
+            if classes_of[node.name] > 1:
+                why["defined in two classes"] += 1
+                continue
+            if method and hooked(parent.name, node.name):
+                why["overridden by a test class"] += 1
+                continue
+            depth = len(chain(node)[0])
+            outers = set()
+            for ref_path, ref in references.get(node.name, []):
+                if isinstance(ref, ast.Name) and ref_path != path:
+                    continue  # another module's own name
+                functions, loose = chain(ref)
+                if any(f is node for f in functions):
+                    continue  # recursion
+                if ref_path != path:
+                    outers.add("another module")
+                elif loose:
+                    outers.add("loose")
+                elif len(functions) <= depth:
+                    outers.add("module or class level")
+                else:
+                    outers.add(functions[depth])
+            if not outers:
+                why["no caller"] += 1
+                unused.append(f"{where} (no caller)")
+            elif len(outers) == 1 and not isinstance(next(iter(outers)), str):
+                why["one caller"] += 1
+                one.append(f"{where} (only caller: {qualname(next(iter(outers)))})")
+            elif any(isinstance(o, str) for o in outers):
+                for reason in sorted(o for o in outers if isinstance(o, str))[:1]:
+                    why[reason] += 1
+            else:
+                why["two callers"] += 1
+    return why, sorted(one), sorted(unused)
+
+
+def test_the_guard_agrees_with_a_second_checker_on_the_package():
+    sources, hooks = _package(), _package("tests")
+    _, one, unused = classify(sources, hooks)
+    assert violations(sources, hooks) == (one, unused)
+
+
+def test_the_exemptions_are_counted():
+    # How many private module and class functions each rule keeps out of
+    # the guard; none is used by one function or by nothing. A count that
+    # moves is a rule that now reaches more or less than it did: read the
+    # diff before re-pinning. Where several exempting references hold, the
+    # first of "another module", "loose", "module or class level" counts.
+    why, _, _ = classify(_package(), _package("tests"))
+    assert why == {
+        "decorated": 4,
+        "defined in two classes": 27,
+        "overridden by a test class": 7,
+        "another module": 60,
+        "loose": 2,
+        "module or class level": 15,
+        "two callers": 123,
+    }, dict(why)
+
+
+# --- a biased fuzz: modules whose answer is known by construction -------------
+
+# Each shape is one helper `_hN` with its callers, in module a.py, another
+# module b.py and a test module (hooks); the answer it must give, without the
+# line: "one" (only caller named), "unused", or None (exempt). The hostile
+# ones are the guard's past and near misses: a same-named local or method
+# elsewhere, recursion, a test class that overrides another class's method.
+_SHAPES = {
+    "unused": ("def _hN():\n    return 1\n", "", "", "unused"),
+    "one": ("def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n", "", "", "fN"),
+    "one, in sibling closures": (
+        "def _hN():\n    return 1\n\n\n"
+        "def fN():\n    def a():\n        return _hN()\n\n"
+        "    def b():\n        return a() + _hN()\n\n    return b()\n",
+        "",
+        "",
+        "fN",
+    ),
+    "two callers": (
+        "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n\n\n"
+        "def gN():\n    return _hN()\n",
+        "",
+        "",
+        None,
+    ),
+    "recursion and one caller": (
+        "def _hN(n):\n    return n and _hN(n - 1)\n\n\ndef fN():\n    return _hN(3)\n",
+        "",
+        "",
+        "fN",
+    ),
+    "recursion only": ("def _hN(n):\n    return n and _hN(n - 1)\n", "", "", "unused"),
+    "a table": (
+        "def _hN():\n    return 1\n\n\nTABLE_N = (_hN,)\n\n\ndef fN():\n    return _hN()\n",
+        "",
+        "",
+        None,
+    ),
+    "a default": ("def _hN():\n    return 1\n\n\ndef fN(x=_hN):\n    return _hN()\n", "", "", None),
+    "decorated": ("@functools.cache\ndef _hN():\n    return 1\n", "", "", None),
+    "an attribute elsewhere": (
+        "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n",
+        "def gN(m):\n    return m._hN()\n",
+        "",
+        None,
+    ),
+    "imported elsewhere": (
+        "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n",
+        "def gN():\n    from a import _hN\n\n    return _hN()\n",
+        "",
+        None,
+    ),
+    "a same-named local elsewhere": (
+        "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n",
+        "def gN():\n    _hN = 1\n    return _hN\n",
+        "",
+        "fN",
+    ),
+    "a method": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "",
+        "",
+        "CN.run",
+    ),
+    "a method by a bare name elsewhere": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "def gN():\n    return _hN()\n",
+        "",
+        "CN.run",
+    ),
+    "a method in two classes": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "class DN:\n    def _hN(self):\n        return 2\n",
+        "",
+        None,
+    ),
+    "a method a test class overrides": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "",
+        "class TN(CN):\n    def _hN(self):\n        return 2\n",
+        None,
+    ),
+    "a test class of another base": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "",
+        "class TN(RuleBasedStateMachine):\n    def _hN(self):\n        return 2\n",
+        "CN.run",
+    ),
+}
+
+
+@settings(max_examples=examples(200), deadline=None)
+@given(st.lists(st.sampled_from(sorted(_SHAPES)), min_size=1, max_size=8))
+def test_the_guard_answers_generated_modules(shapes):
+    a, b, t, expected = [], [], [], set()
+    for n, shape in enumerate(shapes):
+        event(shape)
+        *parts, answer = _SHAPES[shape]
+        here, elsewhere, test = (part.replace("N", str(n)) for part in parts)
+        a.append(here)
+        b.append(elsewhere)
+        t.append(test)
+        if answer is not None:
+            owner = f"C{n}." if answer.startswith("C") else ""
+            line = f"{owner}_h{n}"
+            expected.add(
+                f"a.py {line} (no caller)"
+                if answer == "unused"
+                else f"a.py {line} (only caller: {answer.replace('N', str(n))})"
+            )
+    sources = {"a.py": "\n\n".join(a), "b.py": "\n\n".join(b)}
+    one, unused = violations(sources, {"tests/t.py": "\n\n".join(t)})
+    found = {re.sub(r":\d+ ", " ", line) for line in (*one, *unused)}
+    assert found == expected
+
+
+# --- the closures the write path builds per call -------------------------------
+
+# Each outer on the per-sample or per-batch path, by module and qualified
+# name: (the closures defined before its first statement that can return, so
+# on every call; those defined at the top of its body in all). A def inside
+# a branch (a refusal, a rare case) is not counted: it is built only there.
+# Each closure costs a function object per call (about 55 ns), accepted in
+# ADR 0066 for the outers it lists; one built before an early return is paid
+# by the calls that return there too.
+_WRITE_PATH = {
+    ("gregoreo/ingest/domain/registry.py", "RecordBatch.record"): (0, 0),
+    ("gregoreo/ingest/application/deciding.py", "Deciding.decide"): (2, 2),
+    ("gregoreo/facts/domain/ha.py", "HABatch.decide"): (0, 0),
+    ("gregoreo/ingest/application/store.py", "TimeSeriesStore._dispatch"): (3, 3),
+    ("gregoreo/facts/infrastructure/decision_codec.py", "CanonicalOrder.place"): (0, 0),
+    ("gregoreo/facts/infrastructure/tenant_log.py", "TenantLog.append_encoded"): (0, 0),
+    ("gregoreo/ingest/infrastructure/compactor.py", "Compactor.maybe_start"): (0, 5),
+}
+
+
+def _closures(function: ast.FunctionDef) -> tuple[int, int]:
+    every, total, returned = 0, 0, False
+    for statement in function.body:
+        if isinstance(statement, _FUNCTIONS):
+            total += 1
+            every += not returned
+        elif any(isinstance(n, ast.Return | ast.Raise) for n in ast.walk(statement)):
+            returned = True
+    return every, total
+
+
+def test_the_write_path_builds_only_the_closures_it_lists():
+    root = Path(__file__).resolve().parent.parent
+    found = {}
+    for path, qualname in _WRITE_PATH:
+        tree = ast.parse((root / path).read_text(encoding="utf-8"))
+        owner, name = qualname.split(".")
+        (cls,) = (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == owner)
+        (function,) = (n for n in cls.body if isinstance(n, _FUNCTIONS) and n.name == name)
+        found[path, qualname] = _closures(function)
+    assert found == _WRITE_PATH

@@ -2923,7 +2923,7 @@ def _a_static_answer(method: str, status: int, target: str, content_type: str) -
     is checked as the API's: another method's 405, a missing file's 404.
 
     The path is what comes before the first `?`, as the server's router
-    takes it (query_http._parse: `target.partition("?")`), not
+    takes it (query_http.respond: `target.partition("?")`), not
     `urllib.parse.urlsplit(target).path`. urlsplit reads a URL, not a
     request target: it raises on `//[` (an unclosed IPv6 host), takes
     `//x/static/a.js` for host `x` and path `/static/a.js`, and drops a
