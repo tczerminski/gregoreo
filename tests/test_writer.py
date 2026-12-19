@@ -42,7 +42,7 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     handler,
     serve,
 )
-from gregoreo.ingest.application.store import BatchResult
+from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.infrastructure.writer import (
     MAX_BATCH_SAMPLES,
     MAX_QUEUE,

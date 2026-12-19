@@ -29,8 +29,9 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain.checks import Check, Samples
+from gregoreo.facts.infrastructure.audit_codec import decode_audit_header, encode_audit_header
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
-from gregoreo.facts.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
+from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium

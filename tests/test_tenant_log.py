@@ -21,9 +21,9 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert, Check
 from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.events import CompactionFailed
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
-from gregoreo.facts.infrastructure.compacted import CompactionFailed
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     decode_record,

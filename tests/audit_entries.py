@@ -35,7 +35,7 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.infrastructure.audit_codec import write_records
-from gregoreo.facts.infrastructure.audit_log import AuditScanner
+from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.query.domain.shard_view import ShardView
 
