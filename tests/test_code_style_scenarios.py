@@ -387,13 +387,14 @@ _SHAPES = {
     # Same name, no inheritance: no override, so each is judged by its callers.
     "a same-named method of an unrelated class elsewhere": (
         "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
-        "class DN:\n    def _hN(self):\n        return 2\n",
+        "class DN:\n    def _hN(self):\n        return 2\n\n\nTABLE_N = (DN._hN,)\n",
         "",
         "CN.run",
     ),
     "a module function named as a method elsewhere": (
         "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n",
-        "class DN:\n    def _hN(self):\n        return 2\n\n\nclass EN:\n    def _hN(self):\n        return 3\n",
+        "class DN:\n    def _hN(self):\n        return 2\n\n\nclass EN:\n    def _hN(self):\n        return 3\n\n\n"
+        "TABLE_N = (DN._hN, EN._hN)\n",
         "",
         "fN",
     ),

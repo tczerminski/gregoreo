@@ -28,8 +28,9 @@ classes of `tests/` are read for the methods they override (see "Exempt").
 - **Used by nothing:** a candidate with no reference is dead code. The fix:
   remove it.
 - **Exempt by rule, never by name:** a decorated candidate (any decorator);
-  a name defined as a method in more than one class of `gregoreo/` (an
-  override, or a base or Protocol hook); a method a class in `tests/`
+  an override: a method another class of its tree defines too (a base or
+  a subclass, by simple name, through any depth), never a same-named
+  method of an unrelated class, and never a module function; a method a class in `tests/`
   overrides, directly or through other test classes, its bases matched by
   simple name (a seam a test hooks into, not a single-use helper); a
   candidate referenced from more than one function, from module or class
@@ -179,6 +180,7 @@ def _scan(
                 visit(child, prefix + node.name + ".", (*inside, node), loose, False)
             return
         if isinstance(node, ast.ClassDef):
+            found["classes"][_class_key(path, node)] = node.name
             for child in node.body:
                 if isinstance(child, functions):
                     found["methods"].setdefault(child.name, set()).add(_class_key(path, node))
@@ -313,6 +315,7 @@ def _found(sources: dict[str, str]) -> dict[str, Any]:
         "references": [],
         "unresolved": [],
         "methods": {},
+        "classes": {},
         "names": {},
     }
     for path, source in items:
@@ -352,6 +355,24 @@ def violations(
                 todo += subclasses.get(name, ())
         return seen
 
+    bases_of: dict[str, set[str]] = {}
+    for base, derived in subclasses.items():
+        for name in derived:
+            bases_of.setdefault(name, set()).add(base)
+
+    def an_override(owner: str, method: str) -> bool:
+        """Whether another class of `owner`'s tree (its bases and subclasses, by
+        simple name) defines `method` too: an override, or the method one
+        overrides. Inheritance, never the name alone: an unrelated class's
+        method of the same name overrides nothing."""
+        related, todo = through(owner), list(bases_of.get(owner, ()))
+        while todo:
+            if (name := todo.pop()) not in related:
+                related.add(name)
+                todo += bases_of.get(name, ())
+        keys = found["methods"].get(method, ())
+        return sum(found["classes"][key] in related for key in keys) > 1
+
     def reaching(candidate: _Candidate, owner: str | None) -> list[_Reference]:
         if owner is None:
             return by_target.get(f"{_module(candidate.path)}.{candidate.node.name}", [])
@@ -369,10 +390,10 @@ def violations(
     one, unused = [], []
     for candidate in found["candidates"]:
         node = candidate.node
-        if node.decorator_list or len(found["methods"].get(node.name, ())) > 1:
+        owner = candidate.qualname.split(".")[-2] if "." in candidate.qualname else None
+        if node.decorator_list or (owner is not None and an_override(owner, node.name)):
             continue
         # A method a test class overrides is a hook: its class by simple name.
-        owner = candidate.qualname.split(".")[-2] if "." in candidate.qualname else None
         if (owner, node.name) in overridden:
             continue
         references = reaching(candidate, owner)
@@ -894,7 +915,7 @@ def test_an_async_method_counts_as_a_definition_in_a_class() -> None:
         "        return 0\n"
         "\n"
         "\n"
-        "class B:\n"
+        "class B(A):\n"
         "    async def _h(self):\n"
         "        return 1\n"
     )
