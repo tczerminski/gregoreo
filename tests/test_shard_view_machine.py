@@ -55,6 +55,7 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest.adapters.remote_write.status import render_status
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.query import open_explorer
 from gregoreo.query.application.evidence import shard
 from gregoreo.query.application.explorer import Explorer
@@ -144,7 +145,7 @@ def _name(identity: str) -> str:
     return identity.rpartition("@")[0]
 
 
-def _without_impact(row: dict[str, Any]) -> dict:
+def _without_impact(row: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in row.items() if k not in ("impact", "remedy")}
 
 
@@ -158,7 +159,6 @@ class ShardMachine(RuleBasedStateMachine):
         self.delivered = DeliveredNames()
         self.config = config
         self.ever: set[str] = set()
-        self.store = None
         self.checks: list[Any] = []
         self.subscribed = False
         # Episodes the model expects per (check name, group): an alert that
@@ -169,7 +169,6 @@ class ShardMachine(RuleBasedStateMachine):
         self.closed: Counter[Any] = Counter()  # (name, group, closed_by)
         self._open()
         self.chunk = chunk
-        self.live = None
         self._open_live()
 
     @override
@@ -177,8 +176,9 @@ class ShardMachine(RuleBasedStateMachine):
         if getattr(self, "root", None) is None:
             return
         try:
-            if self.store is not None:
-                self.store.close()
+            store: TimeSeriesStore | None = getattr(self, "store", None)
+            if store is not None:  # opened: the first step may fail before it is
+                store.close()
             self._close_live()
         finally:
             shutil.rmtree(self.root)
@@ -188,7 +188,7 @@ class ShardMachine(RuleBasedStateMachine):
     def _open(self) -> None:
         self.checks = CONFIGS[self.config]()
         self.ever |= {check.name for check in self.checks}
-        self.store = open_disk_store(
+        self.store: TimeSeriesStore = open_disk_store(
             self.data,
             [*self.checks, self.delivered],
             self.notifier,
@@ -206,7 +206,7 @@ class ShardMachine(RuleBasedStateMachine):
         cache = SeriesCache(LogFollower(self.series_medium))
         cache.poll()
         explorer = Explorer(AuditFollower(self.audit_medium), None)
-        self.live = LiveShard(explorer, cache, writes_per_poll=self.chunk)
+        self.live: LiveShard = LiveShard(explorer, cache, writes_per_poll=self.chunk)
         # The model of the reader: failed polls in a row since the last clean
         # one (a doubt while there are any).
         self.failed_polls = 0
@@ -427,7 +427,9 @@ class ShardMachine(RuleBasedStateMachine):
         assert closings == self.closed, (closings, self.closed)
         event(f"open alerts: {min(len(shown), 3)}")
         # The rare paths the fold's rules are for, as this run reached them.
-        closed = {e.closed_by for name in checks for e in view.episodes(name)} - {None}
+        closed = {
+            e.closed_by for name in checks for e in view.episodes(name) if e.closed_by is not None
+        }
         event(f"episodes closed by: {sorted(closed)}")
         continued = any(
             len({f.version for f in e.facts if isinstance(f, TransitionEntry)}) > 1
@@ -456,8 +458,7 @@ class ShardMachine(RuleBasedStateMachine):
             event("live: equal to restart")
             assert position == restart.position
             assert _same(live_state, everything(restart))
-            answer = self.live.shard()
-            del answer["reader"]
+            answer = {k: v for k, v in self.live.shard().items() if k != "reader"}
             assert answer == shard(restart)
             return
         event(f"live: prefix (a doubt, {min(self.failed_polls, 3)} failed polls)")
@@ -465,7 +466,7 @@ class ShardMachine(RuleBasedStateMachine):
         assert _same(live_state, everything(_folded_up_to(self.data, position)))
 
 
-def _same(live: tuple[Any, ...], restart: tuple) -> bool:
+def _same(live: tuple[Any, ...], restart: tuple[Any, ...]) -> bool:
     """Equal answers, a NaN equal to a NaN: a quarantine's cause keeps its
     sample's value, and two folds decode two NaN objects, which == calls
     unequal (and a tuple compares by identity first, so one fold equals
