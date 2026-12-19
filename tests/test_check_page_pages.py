@@ -41,7 +41,7 @@ from typing import Any
 import pytest
 
 from gregoreo.query import open_live_shard
-from gregoreo.query.application import pages
+from gregoreo.query.application import pages, row_strips
 from gregoreo.query.application.fragments import PAGE_ROWS
 from tests.board_tools import tree
 from tests.explain_store import WALL, Receipts, hot
@@ -84,6 +84,7 @@ def build(data: Path, script: list[tuple[str, int, float]]) -> Board:
         store.append(temp("quiet"), 0, 0.1)  # the check is known with no series
         for host, at, value in script:
             lsn = store.append(temp(host), at, value)
+            assert lsn is not None
             episodes = board.episodes.setdefault(host, [])
             if value > 0.9 and not firing.get(host):
                 episodes.append((lsn, at, None))
@@ -131,7 +132,12 @@ def section(doc, name: str):
 
 def series_hosts(doc) -> list[str]:
     rows = section(doc, "series").all(lambda n: n.tag == "li" and "data-group" in n.attrs)
-    return [HOST.search(n.attrs["title"]).group() for n in rows]
+    hosts = []
+    for n in rows:
+        found = HOST.search(n.attrs["title"])
+        assert found is not None, n.attrs
+        hosts.append(found.group())
+    return hosts
 
 
 def episode_lsns(doc) -> list[int]:
@@ -424,7 +430,7 @@ def test_a_page_draws_at_most_page_rows_rows_and_strips(
         request.getfixturevalue("crowded") if opened else many(tmp_path / "data", opened, closed)
     )
     drawn = []
-    strip = pages.row_strip
+    strip = row_strips.row_strip
 
     def counted(*args, **kwargs):
         drawn.append(1)
@@ -454,7 +460,11 @@ def versioned(tmp_path_factory: pytest.TempPathFactory) -> Board:
     data = tmp_path_factory.mktemp("versioned") / "data"
     for i in range(CHANGES):
         check = hot(0.9 + i / 10_000)
-        with open_disk_store(data, [check], Receipts(), lambda i=i: WALL + i) as store:
+
+        def clock(i: int = i) -> int:
+            return WALL + i
+
+        with open_disk_store(data, [check], Receipts(), clock) as store:
             store.append(temp("quiet"), i, 0.1)
     return Board(data)
 

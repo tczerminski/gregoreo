@@ -23,6 +23,7 @@ DRIVER = Path(__file__).resolve().parent / "lazyfs" / "driver.py"
 @pytest.fixture(scope="module")
 def driver():
     spec = importlib.util.spec_from_file_location("lazyfs_driver", DRIVER)
+    assert spec is not None and spec.loader is not None, DRIVER
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -61,6 +62,7 @@ def test_a_lazyfs_still_running_at_the_deadline_fails_with_its_output_so_far(
     process = subprocess.Popen(
         [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
     )
+    assert process.stdin is not None  # piped
     try:
         with pytest.raises(AssertionError) as failed:
             driver._wait_mounted(process, tmp_path, stderr, deadline_s=0.05)
