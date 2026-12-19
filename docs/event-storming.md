@@ -16,7 +16,7 @@ commands from `TimeSeriesStore`.
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
 A dashed border means planned, not built yet: escalations, cold storage,
-the `compact`, `downsample`, `audit` and `deliver` processes reporting events to `ingest`, decisions recorded as
+the `compact`, `downsample`, `audit` and `deliver` processes reporting events to `ingest` (`deliver` exists and only journals), decisions recorded as
 WAL events, hash-linked audit chunks, the query side's PromQL (ADR 0032,
 ADR 0019 and ADR 0031, amendments of 2026-12-13), the check language
 with its watermark and config compiler (ADR 0044), notification adapters,
@@ -145,9 +145,13 @@ flowchart LR
 
 At least once (ADR 0006). Who was told, how, where and when is a domain
 fact (ADR 0017), so delivery progress lives in the log, not in a file.
-Planned: delivery moves to its own `deliver` process, which reads decisions
-from the WAL's tail and reports `Delivered` back to `ingest`, the single
-writer. That keeps every wall-clock timer (retries) out of `ingest`,
+`deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
+read-only, through its `AuditSource` port, and whenever an alert
+transition or a check removal is audited, hands it to its
+`NotificationSink` port, today the `Journal` (one synced line each), resuming
+after the journal's last complete line. It reports nothing back yet.
+Planned: delivery moves to `deliver` alone, which reports `Delivered`
+back to `ingest`, the single writer, through the ingest port over UDS. That keeps every wall-clock timer (retries) out of `ingest`,
 whose checks run on data time (ADR 0032's amendment of 2026-12-13);
 later escalations are checks timed by the wall-clock ticks `deliver`
 reports (ADR 0044).
@@ -177,6 +181,11 @@ flowchart LR
   schedule -.-> policy[escalation policy: levels, timeouts; acknowledge, resolve]:::planned
   escalated -.-> policy
   policy -.-> adapters
+  audited[TransitionEntry · CheckRemovedEntry in audit.log]:::event --> follow[Deliverer.poll, through AuditSource]:::command
+  follow --> journalit{{"whenever an alert transition or a check removal is audited, journal it (after the journal's last audit position)"}}:::policy
+  journalit --> journal[Journal: one synced line per notification]:::read
+  journal --> reader([reader of the journal: the end-to-end test, an operator]):::actor
+  journal -.-> reported[Delivered, reported through the ingest port over UDS]:::planned
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000

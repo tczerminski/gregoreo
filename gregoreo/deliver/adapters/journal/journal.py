@@ -1,0 +1,149 @@
+"""`Journal`: the `NotificationSink` port as a local file, one compact JSON line per
+notification (gregoreo/deliver/docs/journal.md, docs/adr/0065).
+
+Each line carries the audit position it came from, so the journal is also
+where `deliver` resumes: its last complete line's position. It is the
+adapter's output, not a second source of truth: deleted, it loses nothing,
+and the next start journals the audit again from its beginning.
+
+Why fsync per line: the line is what `deliver` resumes from, so a line that
+is lost after it was reported written would be a notification never handed
+on. Options were a sync per poll (one per batch: cheaper, and a crash loses
+a batch the next start does not journal again only if its lines were not
+there, which is exactly what it cannot tell) or none (the page cache
+decides). One sync per notification is the cost, paid per alert transition,
+which is rare next to samples. What would change it: a sink that reports
+`Delivered` through the ingest port, which would make the WAL, not this
+file, the record.
+
+Why the torn-line seal: `deliver` killed mid-write leaves a last line
+without "\\n". Appending after it would glue the next line onto the torn
+one, and both would be lost to a reader. So a torn tail is sealed with
+"\\n" at open: the fragment becomes a line of its own that is no JSON object
+(its closing brace is missing), which no reader takes for a notification,
+and its notification is journaled again after it. Options were truncating
+the torn line (a rewrite of bytes already written: the journal is
+append-only) or leaving it (the glued line). The seal is not synced on its
+own: the next line's sync covers it, and a crash before that leaves the
+tail torn again, sealed at the next open.
+"""
+
+import json
+import os
+from enum import Enum
+from pathlib import Path
+from types import MappingProxyType
+
+from gregoreo.deliver.domain.lifecycle import step
+from gregoreo.deliver.domain.owed import AuditedNotification, AuditPosition
+from gregoreo.facts.domain.audit import TransitionEntry
+from gregoreo.facts.domain.status_json import number
+
+
+class Journal:
+    """A `NotificationSink` appending to the file at `path`, created if missing."""
+
+    # The tail's machine, inside the class whose state it is (ADR 0066).
+    class Tail(Enum):
+        EMPTY = "empty"
+        COMPLETE = "complete"
+        TORN = "torn"
+        UNSYNCED = "unsynced"
+
+    class Event(Enum):
+        SEALED = "sealed"
+        APPENDED = "appended"
+        SYNCED = "synced"
+
+    TRANSITIONS = MappingProxyType(
+        {
+            (Tail.TORN, Event.SEALED): Tail.COMPLETE,
+            (Tail.EMPTY, Event.APPENDED): Tail.UNSYNCED,
+            (Tail.COMPLETE, Event.APPENDED): Tail.UNSYNCED,
+            (Tail.UNSYNCED, Event.SYNCED): Tail.COMPLETE,
+        }
+    )
+
+    def __init__(self, path: Path) -> None:
+        # Append mode: every write goes to the end, whatever was read. Not a
+        # `with`: the file stays open until `close`.
+        self._file = open(path, "a+b")  # noqa: SIM115
+        self._file.seek(0)
+        held = self._file.read()
+        # The whole file is read once, at open: the reference reads plainly
+        # (ADR 0022). A reader of only its last lines would be the faster one.
+        if not held:
+            self._tail = Journal.Tail.EMPTY
+        elif held.endswith(b"\n"):
+            self._tail = Journal.Tail.COMPLETE
+        else:
+            self._tail = Journal.Tail.TORN
+        self._last: AuditPosition | None = None
+        # The last complete line that is a notification; a sealed torn line is
+        # complete but no JSON object (nor, cut inside a character, UTF-8).
+        for line in reversed(held.split(b"\n")[:-1]):
+            try:
+                written = json.loads(line)
+            except ValueError:
+                continue
+            self._last = (written["audit_offset"], written["audit_index"])
+            break
+        if self._tail is Journal.Tail.TORN:
+            self._file.write(b"\n")
+            self._file.flush()
+            self._tail = step(Journal.TRANSITIONS, self._tail, Journal.Event.SEALED)
+
+    @property
+    def tail(self) -> Journal.Tail:
+        return self._tail
+
+    def last_position(self) -> AuditPosition | None:
+        return self._last
+
+    def notify(self, notification: AuditedNotification, position: AuditPosition) -> None:
+        """Append `notification`'s line and sync it.
+
+        A failed write leaves the tail as it was; a failed sync leaves it
+        UNSYNCED, so every later `notify` is refused until a reopen (the line
+        may be whole in the file, or not: only a new open can tell).
+        """
+        # Stepped before any byte is written: an illegal append writes nothing.
+        appended = step(Journal.TRANSITIONS, self._tail, Journal.Event.APPENDED)
+        offset, index = position
+        line = {
+            "notification": (
+                "alert_transition" if isinstance(notification, TransitionEntry) else "check_removed"
+            ),
+            "audit_offset": offset,
+            "audit_index": index,
+            "lsn": notification.lsn,
+            "check": notification.check,
+            "version": notification.version,
+        }
+        if isinstance(notification, TransitionEntry):
+            series, value = None, None
+            if notification.sample is not None:
+                series = dict(notification.sample.labels.pairs)
+                value = number(notification.sample.value)
+            elif notification.drop is not None:
+                series = dict(notification.drop.series.pairs)
+            line |= {
+                "group": dict(notification.group.pairs),
+                "from": notification.from_state.value,
+                "to": notification.to_state.value,
+                "timestamp": notification.timestamp,
+                "cause": notification.cause.value,
+                "series": series,
+                "value": value,
+            }
+        # Wire data: compact, and labels in their own characters.
+        encoded = json.dumps(line, separators=(",", ":"), ensure_ascii=False) + "\n"
+        self._file.write(encoded.encode("utf-8"))
+        self._tail = appended
+        self._last = position
+        self._file.flush()
+        os.fsync(self._file.fileno())
+        self._tail = step(Journal.TRANSITIONS, self._tail, Journal.Event.SYNCED)
+
+    def close(self) -> None:
+        self._file.close()

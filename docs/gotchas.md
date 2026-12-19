@@ -15,7 +15,9 @@ reading are in
 those about admission, delivery inside `ingest` and compaction in
 [gregoreo/ingest/docs/gotchas.md](../gregoreo/ingest/docs/gotchas.md), and
 those about the pages, the answers and the followers of `query` in
-[gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md). An
+[gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md), and
+those about the journal of `deliver` in
+[gregoreo/deliver/docs/gotchas.md](../gregoreo/deliver/docs/gotchas.md). An
 entry that spans packages stays here.
 
 ## Storage
@@ -274,6 +276,35 @@ entry that spans packages stays here.
 - **Where:** `ShardView._owe` in `gregoreo/query/domain/shard_view.py`; the rule
   it mirrors, where `TimeSeriesStore.__init__` rebuilds `_pending` in
   `gregoreo/ingest/application/store.py`.
+
+### `/status` says `delivery_failing` while the journal holds the notification
+
+- **You might expect:** once `deliver` has journaled a notification,
+  `ingest` to count it as delivered.
+- **What happens:** `/status` goes on saying `delivery_failing`, and the
+  notification stays pending in `ingest`, while `deliver`'s journal holds
+  its line.
+- **Why:** `deliver` reads the audit and reports nothing back: there is no
+  ingest port over UDS yet, and no CLI is a way in, so no `Delivered` is
+  written and `ingest` keeps its `Refusing` notifier. The two processes
+  each tell the truth about their own side.
+- **Where:** ADR [0065](adr/0065-one-directory-per-process.md) ("The gap,
+  said plainly"), [gregoreo/deliver](../gregoreo/deliver/README.md).
+
+### `query.application.facts` is not `gregoreo.facts`
+
+- **You might expect:** a module named `facts` under `query` to be part of
+  the shared language, or the shared language to live there.
+- **What happens:** `gregoreo/query/application/facts.py` turns audit
+  entries into the JSON rows `query`'s answers show; the shared language
+  (the facts themselves, their formats and the log's one reading) is the
+  package `gregoreo/facts/`, which every process imports.
+- **Why:** both are about facts, one as the log holds them and one as
+  `query` shows them; the module keeps its name, and an import says which
+  by its full path (`gregoreo.query.application.facts`).
+- **Where:** ADR [0065](adr/0065-one-directory-per-process.md),
+  `tests/test_architecture.py` (rule 3: `query` imports `gregoreo.facts`
+  and itself).
 
 ## Testing gregoreo
 
