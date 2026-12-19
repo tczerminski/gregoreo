@@ -143,11 +143,25 @@ def all_row_strips(served) -> list[tuple[str, Node, Node]]:
     return [(where, row, strip) for where, page in pages for row, strip in row_strips(page)]
 
 
+OVERLAYS = ("quarantined", "dead")
+"""A check's states that lie over its series' strips: nothing decides for
+them, so a strip ends in the check's state, its row's badge in the
+series' own."""
+
+
 def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board):  # noqa: F811
+    """A row's strip ends in its row's state, but a check page's series row
+    under a check that overlays it (quarantined, dead): there it ends in the
+    overlay, and the row says the series' own state (firing or ok)."""
     seen = 0
     for where, row, strip in all_row_strips(board):
         state, x, width, _ = segments(strip)[-1]
-        assert state == row.attrs["data-state"], (where, row.attrs, state)
+        section = None if where == "/" else board.checks[where][0]["section"]
+        if section in OVERLAYS:
+            assert state == section, (where, row.attrs, state)
+            assert row.attrs["data-state"] in ("firing", "ok"), (where, row.attrs)
+        else:
+            assert state == row.attrs["data-state"], (where, row.attrs, state)
         assert width >= NOW_CAP, (where, row.attrs.get("data-check", row.attrs.get("data-group")))
         assert x + width >= box(strip)[2] - TOLERANCE, (where, x, width, box(strip)[2])
         seen += 1
