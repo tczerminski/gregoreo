@@ -22,6 +22,7 @@ from gregoreo.query.application.live_shard import START, UNKNOWN, Event, event_i
 from tests.board_tools import charts, series_lines, tree, view_box
 from tests.explain_store import WALL, A, B, Receipts, hot
 from tests.page_tools import (
+    answered,
     apply_swaps,
     arrive_older,
     by_id,
@@ -85,7 +86,7 @@ def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path: P
             ("favicon.ico", "image/x-icon"),
             ("mark-dark.svg", "image/svg+xml"),
         ):
-            reply = respond(live, "GET", f"/static/{name}?v={FILES[name].version}")
+            reply = answered(live, "GET", f"/static/{name}?v={FILES[name].version}")
             assert reply.status == 200
             assert reply.body == (DIRECTORY / name).read_bytes()
             assert reply.content_type == content_type
@@ -94,7 +95,7 @@ def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path: P
             # Without its version, or by another (a page from before an
             # upgrade): today's bytes, never cached as that version's.
             for other in (f"/static/{name}", f"/static/{name}?v=old"):
-                reply = respond(live, "GET", other)
+                reply = answered(live, "GET", other)
                 assert (reply.status, reply.cache) == (200, "no-store"), other
         for refused, status in (
             ("/static/nope.js", 404),
@@ -103,7 +104,7 @@ def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path: P
             ("/static/htmx.min.js?x=1", 400),
             ("/static", 404),
         ):
-            reply = respond(live, "GET", refused)
+            reply = answered(live, "GET", refused)
             assert reply.status == status, refused
             assert set(json.loads(reply.body)) == {"error"}
 
@@ -148,7 +149,7 @@ def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_
     fired(data)
     with open_live_shard(data, None) as live:
         live.tick()
-        reply = respond(live, "GET", "/")
+        reply = answered(live, "GET", "/")
         position, reader = live.position, live.shard()["reader"]
     page = reply.body.decode()
     assert reply.status == 200 and reply.content_type == "text/html; charset=utf-8"
@@ -187,7 +188,7 @@ def test_the_page_of_an_empty_shard_connects_from_before_the_first_entry(tmp_pat
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
-        page = respond(live, "GET", "/").body.decode()
+        page = answered(live, "GET", "/").body.decode()
         assert 'sse-connect="/events?after="' in page
         assert respond(live, "GET", "/events?after=") == Stream(START)
 
@@ -197,7 +198,7 @@ def test_the_stream_takes_no_reader_token(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
-        reply = respond(live, "GET", "/events?reader=0123abcd0123abcd")
+        reply = answered(live, "GET", "/events?reader=0123abcd0123abcd")
         assert reply.status == 400
 
 
@@ -206,8 +207,8 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path: Path) -> None:
     first, _, _ = fired(data)
     with open_live_shard(data, None) as live:
         live.tick()
-        check = respond(live, "GET", "/checks/hot")
-        alert = respond(live, "GET", f"/alerts/hot/{KEY_A}/{first}")
+        check = answered(live, "GET", "/checks/hot")
+        alert = answered(live, "GET", f"/alerts/hot/{KEY_A}/{first}")
         for reply in (check, alert):
             assert reply.status == 200 and reply.content_type == "text/html; charset=utf-8"
             assert dict(reply.headers)["Content-Security-Policy"]
@@ -234,7 +235,7 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path: Path) -> None:
             ("/alerts?check=hot", 400),
             (f"/alerts?check=hot&group_key={KEY_A}&opening_lsn=x", 400),
         ):
-            reply = respond(live, "GET", target)
+            reply = answered(live, "GET", target)
             assert reply.status == status, target
             if status == 404:
                 # A page's wrong address is a page, with a way back
@@ -256,10 +257,10 @@ def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path: Path) -> None:
         store.append(A, 1_000, 0.95)
     with open_live_shard(data, None) as live:
         live.tick()
-        page = respond(live, "GET", "/").body.decode()
+        page = answered(live, "GET", "/").body.decode()
         href = f"/checks/{urllib.parse.quote(name, safe='')}"
         assert f'href="{href.replace("&", "&amp;")}"' in page
-        reply = respond(live, "GET", href)
+        reply = answered(live, "GET", href)
         assert reply.status == 200
         assert "&lt;x&gt;" in reply.body.decode()
 
@@ -272,16 +273,16 @@ def test_the_timeline_pages_lazily_and_whole(tmp_path: Path) -> None:
     with audit_writer(data) as audit, open_live_shard(data, None) as live:
         audit.append(restored(*range(1, total + 1)))
         live.tick()
-        page = respond(live, "GET", "/").body.decode()
+        page = answered(live, "GET", "/").body.decode()
         lsns = re.findall(r'<li id="f-\d+-\d+" class="fact[^"]*" title="LSN (\d+)', page)
         while (more := re.search(r'hx-get="(/fragments/timeline\?before=\d+)"', page)) is not None:
-            reply = respond(live, "GET", more[1])
+            reply = answered(live, "GET", more[1])
             assert reply.status == 200
             page = reply.body.decode()
             lsns += re.findall(r'<li id="f-\d+-\d+" class="fact[^"]*" title="LSN (\d+)', page)
         assert [int(lsn) for lsn in lsns] == list(range(total, 0, -1))
-        assert respond(live, "GET", "/fragments/timeline").status == 400
-        assert respond(live, "GET", "/fragments/timeline?before=x").status == 400
+        assert answered(live, "GET", "/fragments/timeline").status == 400
+        assert answered(live, "GET", "/fragments/timeline?before=x").status == 400
 
 
 # The stream, as the page receives it.
@@ -451,7 +452,7 @@ def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path: 
             store.append(A, start + i * 15_000, 0.95 + (i % 3) * 0.01)
     with live_of(data) as live:
         live.tick()
-        page = respond(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
+        page = answered(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
     xs, width = polyline_xs(page)
     assert min(xs) < 0.1 * width and max(xs) > 0.9 * width, (min(xs), max(xs))
 
@@ -467,15 +468,15 @@ def test_a_check_named_dot_dot_has_reachable_pages(tmp_path: Path) -> None:
         opened = store.append(A, 1_000, 0.95)
     with open_live_shard(data, None) as live:
         live.tick()
-        page = respond(live, "GET", "/").body.decode()
+        page = answered(live, "GET", "/").body.decode()
         assert 'href="/checks?name=.."' in page
         alert = f"/alerts?check=..&amp;group_key={KEY_A}&amp;opening_lsn={opened}"
         assert f'href="{alert}"' in page
-        check = respond(live, "GET", "/checks?name=..")
+        check = answered(live, "GET", "/checks?name=..")
         assert check.status == 200
         assert re.search(r"<h1\b[^>]*>(?:(?!</h1>).)*\.\.", check.body.decode(), re.S)
         assert f'href="{alert}"' in check.body.decode()
-        reply = respond(live, "GET", alert.replace("&amp;", "&"))
+        reply = answered(live, "GET", alert.replace("&amp;", "&"))
         assert reply.status == 200 and re.search(r'class="chart\b', reply.body.decode())
 
 
@@ -518,7 +519,7 @@ def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_i
     newest = 2_000 + hour
     with live_of(data) as live:
         live.tick()
-        page = respond(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
+        page = answered(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
         _, chart = live.alert_chart("hot", KEY_A, opened)
     # Its own facts reach 1_000 (the opening): 5 minutes past is far short of b.
     assert newest > 1_000 + 5 * 60_000
@@ -532,7 +533,7 @@ def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_i
 
 def first_page(live) -> tuple[str, tuple[int, int]]:
     """The status page as served, and the position its stream starts at."""
-    page = respond(live, "GET", "/").body.decode()
+    page = answered(live, "GET", "/").body.decode()
     after = re.search(r'sse-connect="/events\?after=([^"]*)"', page)[1]
     return page, START if after == "" else parse_event_id(after)
 
@@ -542,7 +543,7 @@ def ask_older(live, page: str) -> tuple[int, str] | None:
     before = older_button(page)
     if before is None:
         return None
-    reply = respond(live, "GET", f"/fragments/timeline?before={before}")
+    reply = answered(live, "GET", f"/fragments/timeline?before={before}")
     assert reply.status == 200
     return before, reply.body.decode()
 
@@ -565,7 +566,7 @@ def assert_timeline_whole(page: str, live) -> None:
     seen = rows + older
     assert seen == expected[: len(seen)], "a row lost or out of place"
     assert older_button(page) == (seen[-1] if len(seen) < len(expected) else None)
-    fresh = respond(live, "GET", "/").body.decode()
+    fresh = answered(live, "GET", "/").body.decode()
     assert outside_timeline(page) == outside_timeline(fresh)
     s, e = by_id(page, "timeline-rows")
     fs, fe = by_id(fresh, "timeline-rows")
@@ -580,7 +581,7 @@ def test_an_older_page_carries_the_before_it_was_asked_for(tmp_path: Path) -> No
         audit.append(restored(*range(1, PAGE_ROWS * 3 + 1)))
         live.tick()
         for before in (PAGE_ROWS * 2 + 1, PAGE_ROWS + 7, 2):
-            reply = respond(live, "GET", f"/fragments/timeline?before={before}")
+            reply = answered(live, "GET", f"/fragments/timeline?before={before}")
             assert reply.status == 200
             body = reply.body.decode()
             assert carried_before(body) == before, body[:300]

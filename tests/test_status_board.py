@@ -35,7 +35,7 @@ from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
-from gregoreo.query.adapters.http.query_http import ASSETS, respond
+from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, VENDORED
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.page_parts import alert_href, check_href
@@ -77,7 +77,7 @@ from tests.board_tools import (
 )
 from tests.explain_store import A, B, Receipts, hot, tenant, warm
 from tests.marble import Marble, _check_spec, run
-from tests.page_tools import apply_swaps, shown
+from tests.page_tools import answered, apply_swaps, shown
 from tests.stores import open_disk_store
 from tests.test_fragments import folded, page_of
 
@@ -151,7 +151,7 @@ class Board:
 
 
 def _get(live, path: str) -> str:
-    reply = respond(live, "GET", path)
+    reply = answered(live, "GET", path)
     assert reply.status == 200, (path, reply.status)
     return reply.body.decode()
 
@@ -1638,7 +1638,7 @@ def test_the_csp_still_allows_only_this_servers_scripts(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
-        csp = dict(respond(live, "GET", "/").headers)["Content-Security-Policy"]
+        csp = dict(answered(live, "GET", "/").headers)["Content-Security-Policy"]
     assert "script-src 'self';" in csp and "unsafe-" not in csp
     for name in ("chart.js", "zone.js"):
         assert (DIRECTORY / name).is_file(), f"no static/{name}"

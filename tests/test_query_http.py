@@ -36,6 +36,7 @@ from gregoreo.query.adapters.http.query_http import (
 from gregoreo.query.application.live_shard import UNKNOWN, Event, event_id
 from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts
+from tests.page_tools import answered
 from tests.stores import open_disk_store
 from tests.test_live_shard import audit_writer, fired, lsns_of, restored, wait_until
 
@@ -244,7 +245,7 @@ def test_a_refused_request_says_why_and_changes_nothing(served, target, status) 
     url, live, data, opened = served
     target = target.format(key=KEY_A, opened=opened)
     before = (live.position, live.kept, tree(data))
-    answer = respond(live, "GET", target)
+    answer = answered(live, "GET", target)
     assert isinstance(answer, Reply)
     assert answer.status == status
     assert answer.content_type == "application/json; charset=utf-8"
@@ -279,7 +280,7 @@ def test_the_stream_route_parses_its_position(tmp_path: Path) -> None:
         # A header that is not a position: the client missed something unknown.
         assert respond(live, "GET", "/events", "garbage") == Stream(UNKNOWN)
         assert respond(live, "GET", "/events", "") == Stream(None)
-        assert respond(live, "POST", "/events").status == 405
+        assert answered(live, "POST", "/events").status == 405
 
 
 # The live stream.
@@ -666,7 +667,7 @@ def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(served, target) -
     url, live, data, opened = served
     target = target.format(key=KEY_A, opened=opened)
     before = (live.position, live.kept, tree(data))
-    answer = respond(live, "GET", target)
+    answer = answered(live, "GET", target)
     assert isinstance(answer, Reply)
     assert answer.status == 404, (target, answer.status)
     assert answer.content_type.startswith("text/html"), (target, answer.content_type)

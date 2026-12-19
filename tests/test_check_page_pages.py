@@ -41,11 +41,11 @@ from typing import Any
 import pytest
 
 from gregoreo.query import open_live_shard
-from gregoreo.query.adapters.http.query_http import respond
 from gregoreo.query.application import pages
 from gregoreo.query.application.fragments import PAGE_ROWS
 from tests.board_tools import tree
 from tests.explain_store import WALL, Receipts, hot
+from tests.page_tools import answered
 from tests.stores import open_disk_store
 
 SERIES_PAGE = "series_page"
@@ -113,7 +113,7 @@ def get(board: Board, target: str):
     with open_live_shard(board.data, None) as live:
         while live.tick():
             pass
-        return respond(live, "GET", target.partition("#")[0])
+        return answered(live, "GET", target.partition("#")[0])
 
 
 def page(board: Board, **query: int) -> tuple[Any, ...]:

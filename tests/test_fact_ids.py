@@ -29,14 +29,13 @@ from gregoreo.facts.domain.audit import CheckQuarantinedEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
-from gregoreo.query.adapters.http.query_http import respond
 from gregoreo.query.application import fragments
 from gregoreo.query.application.fragments import delta_fragments, page_renderers
 from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
-from tests.page_tools import apply_swaps, shown
+from tests.page_tools import answered, apply_swaps, shown
 from tests.stores import audit_writes, open_disk_store
 from tests.test_deltas import rows_after
 from tests.test_fragments import folded, page_of
@@ -58,13 +57,13 @@ def changed(tmp_path_factory: pytest.TempPathFactory):
     with open_live_shard(data, None) as live:
         while live.tick():
             pass
-        status = respond(live, "GET", "/").body.decode()
-        check = respond(live, "GET", "/checks/hot").body.decode()
+        status = answered(live, "GET", "/").body.decode()
+        check = answered(live, "GET", "/checks/hot").body.decode()
         alerts = sorted(set(re.findall(r'href="(/alerts/hot/[^"#]+)"', status + check)))
         assert alerts, "no alert page linked"
         pages = {"/": status, "/checks/hot": check}
         for path in alerts:
-            reply = respond(live, "GET", path)
+            reply = answered(live, "GET", path)
             assert reply.status == 200, path
             pages[path] = reply.body.decode()
         return pages
@@ -195,8 +194,8 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
     with open_live_shard(data, None) as live:
         while live.tick():
             pass
-        status = respond(live, "GET", "/").body.decode()
-        reply = respond(live, "GET", "/checks/nanny")
+        status = answered(live, "GET", "/").body.decode()
+        reply = answered(live, "GET", "/checks/nanny")
         assert reply.status == 200
         nanny_page = reply.body.decode()
     [banner] = [
@@ -224,7 +223,7 @@ def _walked(data):
 
 
 def _banner_links(live) -> list[str]:
-    status = tree(respond(live, "GET", "/").body.decode())
+    status = tree(answered(live, "GET", "/").body.decode())
     return [
         a.attrs["href"]
         for a in status.by_id("problems").all(lambda n: n.tag == "a" and "act" in n.classes())
@@ -237,7 +236,7 @@ def _lands(live, href: str) -> bool:
     reaches an element of the page it names."""
     parts = urllib.parse.urlsplit(urllib.parse.urljoin("/", href))
     target = parts.path + (f"?{parts.query}" if parts.query else "")
-    reply = respond(live, "GET", target)
+    reply = answered(live, "GET", target)
     if reply.status != 200:
         return False
     ids = {n.attrs["id"] for n in tree(reply.body.decode()).walk() if "id" in n.attrs}
@@ -381,7 +380,7 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
     with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
         store.append(B, 100_000, 0.95)
     with _walked(data) as live:
-        status = tree(respond(live, "GET", "/").body.decode())
+        status = tree(answered(live, "GET", "/").body.decode())
         alerts = sorted(
             {
                 a.attrs["href"]
@@ -392,7 +391,7 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
         assert len(alerts) == 2, alerts
         dangling, seen = [], 0
         for alert in alerts:
-            reply = respond(live, "GET", alert)
+            reply = answered(live, "GET", alert)
             assert reply.status == 200, alert
             cards = tree(reply.body.decode()).all(lambda n: "card" in n.classes())
             for card in cards:
@@ -426,7 +425,7 @@ def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_liste
 
 def _card_links(live, alert: str) -> list[tuple[str, str]]:
     """Each link of an alert page's cards: (its card, its href as written)."""
-    reply = respond(live, "GET", alert)
+    reply = answered(live, "GET", alert)
     assert reply.status == 200, alert
     return [
         (card.attrs.get("data-card"), a.attrs["href"])
@@ -457,7 +456,7 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
     with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
         store.append(B, 100_000, 0.95)
     with _walked(data) as live:
-        status = tree(respond(live, "GET", "/").body.decode())
+        status = tree(answered(live, "GET", "/").body.decode())
         alerts = sorted(
             {
                 a.attrs["href"]

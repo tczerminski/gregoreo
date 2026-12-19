@@ -26,10 +26,10 @@ import pytest
 
 from gregoreo.facts.domain import SeriesDropped
 from gregoreo.query import open_live_shard
-from gregoreo.query.adapters.http.query_http import respond
 from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.board_tools import tree
 from tests.explain_store import WALL, Receipts, hot
+from tests.page_tools import answered
 from tests.stores import open_disk_store
 
 FACT_ID = re.compile(r"f-(\d+)-(\d+)")
@@ -54,7 +54,7 @@ def get(data, target: str):
     with open_live_shard(data, None) as live:
         while live.tick():
             pass
-        return respond(live, "GET", target)
+        return answered(live, "GET", target)
 
 
 def page(data, before: int):

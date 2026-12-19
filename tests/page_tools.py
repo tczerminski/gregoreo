@@ -33,6 +33,8 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.series import SeriesId
+from gregoreo.query.adapters.http.query_http import Reply, respond
+from gregoreo.query.application.live_shard import LiveShard
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -353,3 +355,10 @@ def timeline_lsns(page: str) -> tuple[list[int], list[int]]:
     live = [int(n) for n in re.findall(r'<li id="f-(\d+)-\d+"', section[rs:re_])]
     older = [int(n) for n in re.findall(r'<li id="f-(\d+)-\d+"', section[:rs] + section[re_:])]
     return live, older
+
+
+def answered(live: LiveShard, method: str, target: str, last_event_id: str | None = None) -> Reply:
+    """`respond`'s whole answer: any target but the live stream's."""
+    reply = respond(live, method, target, last_event_id)
+    assert isinstance(reply, Reply), reply
+    return reply

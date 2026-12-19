@@ -71,11 +71,12 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from gregoreo.query import open_live_shard
-from gregoreo.query.adapters.http.query_http import Reply, respond
+from gregoreo.query.adapters.http.query_http import Reply
 from gregoreo.query.application.page_parts import alert_href
 from tests.board_store import LONG, D, E, Pager, board_config, board_store, minute, patient, slow
 from tests.board_tools import tree
 from tests.explain_store import WALL, NanBuggy, hot, warm
+from tests.page_tools import answered
 from tests.stores import open_disk_store
 from tests.test_status_board import Board, contrast
 
@@ -144,7 +145,7 @@ def serve(live) -> HTTPServer:
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            reply = respond(live, "GET", self.path)
+            reply = answered(live, "GET", self.path)
             if not isinstance(reply, Reply):
                 self.send_response(204)
                 self.end_headers()

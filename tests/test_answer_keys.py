@@ -26,13 +26,12 @@ import pytest
 
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.query import open_live_shard, open_series_log
-from gregoreo.query.adapters.http.query_http import respond
 from gregoreo.query.application.board import board_model
 from gregoreo.query.application.chart import episode_chart
 from gregoreo.query.application.evidence import check, evidence, shard, timeline
 from gregoreo.query.application.live_shard import delta_text
 from tests.explain_store import WALL, NanBuggy, Switch, hot, nanny, tenant
-from tests.page_tools import EVERY_KIND, every_kind
+from tests.page_tools import EVERY_KIND, answered, every_kind
 from tests.stores import open_disk_store
 
 # --- the expected keys, as documented ---------------------------------------
@@ -272,7 +271,7 @@ def _walk(seen: Seen, name: str, value: dict[str, Any], *, episode: bool) -> Non
 
 
 def _get(live, path: str) -> dict[str, Any]:
-    reply = respond(live, "GET", path)
+    reply = answered(live, "GET", path)
     assert reply.status == 200, (path, reply.status)
     answer: dict[str, Any] = json.loads(reply.body)
     return answer
