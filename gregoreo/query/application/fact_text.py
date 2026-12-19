@@ -198,7 +198,7 @@ def parts(row: Row) -> list[str]:
                 return _failing(row)
             case "delivery_restored":
                 return "delivery restored"
-            case "delivery":
+            case "delivery":  # pragma: no branch (every kind is a case)
                 return _delivery(row)
 
     said = _said()

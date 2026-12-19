@@ -1639,7 +1639,7 @@ class TimeSeriesStore:
                 self._record(fact)
             case DeliveryRestored():
                 self._record(fact)
-            case None:
+            case None:  # pragma: no branch (a fact of either kind, or none)
                 pass
         if written or self._unaudited:
             self._audit(written)

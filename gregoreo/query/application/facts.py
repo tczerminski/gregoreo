@@ -492,7 +492,7 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
         case DeliveryRestoredEntry():
             # A DeliveryRestored says when, and nothing else.
             return {"kind": "delivery_restored", **_head(entry.fact.at, "wall")}
-        case PhaseEntry():
+        case PhaseEntry():  # pragma: no branch (every entry kind is a case)
             # Refused, not shown: an edge is no fact row (NOT_FACT_ROWS).
             raise ValueError("a phase entry is no fact row")
 

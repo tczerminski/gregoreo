@@ -169,7 +169,7 @@ class State:
                     self.catalog_definitions, self.catalog_drops = [], []
                 self.catalog_definitions += definitions
                 self.catalog_drops += drops
-            case Recorded():
+            case Recorded():  # pragma: no branch (State.Applied's three are every case)
                 self._record(change.lsn, change.event)
 
     def _record(self, lsn: int, event: DomainEvent) -> None:
@@ -210,7 +210,7 @@ class State:
                     self.drop_cold(start)
             # Every other fact moves no series' samples: named, not a default,
             # so a fact kind added later is a type error here until placed.
-            case (
+            case (  # pragma: no branch (every event kind is a case)
                 Delivered()
                 | ConfigApplied()
                 | HALeaderChanged()
