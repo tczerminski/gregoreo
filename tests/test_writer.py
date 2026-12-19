@@ -14,6 +14,7 @@ needs it, and events, semaphores and joins say when the other side got there.
 
 import contextlib
 import dataclasses
+import functools
 import logging
 import os
 import socket
@@ -22,6 +23,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections import Counter
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, override
 
@@ -32,8 +34,9 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 import gregoreo.facts.infrastructure.wal as wal_module
 from gregoreo.facts.domain import HAConfigApplied, HALeaderChanged, SampleAppended, SeriesDefined
-from gregoreo.facts.domain.checks import Check, Samples
+from gregoreo.facts.domain.checks import Check, Notification, Samples
 from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.problems import StatusView
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import (
@@ -55,6 +58,14 @@ from gregoreo.ingest.infrastructure.writer import (
 )
 from tests.stores import disk_events, fd_path, open_disk_store
 
+
+def published(writer: Writer) -> StatusView | None:
+    """The view the writer has published now. A call, not `writer.status`
+    read in place: mypy keeps an attribute narrowed (to None, after a test
+    asserts nothing is published yet) across the calls that publish one."""
+    return writer.status
+
+
 CPU = {"__name__": "cpu"}
 WAIT = 10  # seconds: only ever reached when a test is already failing
 
@@ -70,7 +81,7 @@ class _Recorder:
     """A notifier that records what it was given; refuses everything while `down`."""
 
     def __init__(self) -> None:
-        self.sent = []
+        self.sent: list[Notification] = []
         self.down = False
 
     def notify(self, notification):
@@ -380,16 +391,18 @@ def test_the_defaults() -> None:
 def test_the_status_view_is_published_after_every_batch() -> None:
     store = open_memory_store(MemoryMedium())
     writer = Writer(store)
-    assert writer.status is None  # not started, nothing pumped: nothing published
+    assert published(writer) is None  # not started, nothing pumped: nothing published
     future = writer.submit([(CPU, 1, 1.0)])
     assert writer.pump_once()
     [lsn] = future.result().lsns
-    assert writer.status == store.status_view()
-    assert writer.status.as_of_lsn == lsn
-    published = writer.status
+    status = published(writer)
+    assert status is not None
+    assert status == store.status_view()
+    assert status.as_of_lsn == lsn
+    published_view = status
     writer.submit([(CPU, 1, 1.0)])  # a duplicate: nothing written, a view all the same
     assert writer.pump_once()
-    assert writer.status == published and writer.status is not published
+    assert writer.status == published_view and writer.status is not published_view
     assert writer.durable_lsn == lsn
     writer.stop()
 
@@ -398,6 +411,7 @@ def test_start_publishes_a_view_before_it_returns() -> None:
     medium = MemoryMedium()
     with open_memory_store(medium) as store:
         [lsn] = store.append_batch([(CPU, 1, 1.0)]).lsns
+    assert lsn is not None
     writer = Writer(open_memory_store(medium.crash()))
     writer.start()
     try:
@@ -523,8 +537,8 @@ def test_many_concurrent_clients_each_answered_once(
             assert key not in written, f"{key} written twice"
             written[key] = r.lsn
     assert len(written) == clients * requests
-    for c, r, _, durable in answers:
-        assert written[c, r] < durable, f"client {c} request {r} answered before its sync"
+    for c, req, _, durable in answers:
+        assert written[c, req] < durable, f"client {c} request {req} answered before its sync"
 
 
 def test_full_queue_is_503(submitted) -> None:
@@ -795,14 +809,16 @@ def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(
                 try:
                     raise gone
                 except OSError:
-                    server.handle_error(None, ("10.0.0.1", 1234))
+                    with socket.socket() as request:
+                        server.handle_error(request, ("10.0.0.1", 1234))
         assert capsys.readouterr().err == ""
         assert len(caplog.records) == 3
         assert all("10.0.0.1" in r.getMessage() and not r.exc_info for r in caplog.records)
         try:
             raise ValueError("a bug")
         except ValueError:
-            server.handle_error(None, ("10.0.0.1", 1234))
+            with socket.socket() as request:
+                server.handle_error(request, ("10.0.0.1", 1234))
         assert "Traceback" in capsys.readouterr().err
     finally:
         server.server_close()
@@ -1020,9 +1036,9 @@ def test_a_posted_item_alone_is_one_pump() -> None:
 
 def test_posted_items_run_one_after_another() -> None:
     writer = Writer(open_memory_store(MemoryMedium()))
-    ran = []
+    ran: list[int] = []
     for i in range(3):
-        writer.post(lambda i=i: ran.append(i))
+        writer.post(functools.partial(ran.append, i))
     while writer.pump_once():
         pass
     assert ran == [0, 1, 2]
@@ -1111,10 +1127,16 @@ def test_a_posted_item_publishes_a_view() -> None:
     writer.submit([(CPU, 1, 1.0)])
     assert writer.pump_once()
     before = writer.status
-    writer.post(lambda: store.append_batch([(CPU, 2, 1.0)]))
+
+    def write() -> None:
+        store.append_batch([(CPU, 2, 1.0)])
+
+    writer.post(write)
     assert writer.pump_once()
-    assert writer.status.as_of_lsn > before.as_of_lsn
-    assert writer.durable_lsn == writer.status.as_of_lsn
+    after = writer.status
+    assert before is not None and after is not None
+    assert after.as_of_lsn > before.as_of_lsn
+    assert writer.durable_lsn == after.as_of_lsn
     writer.stop()
 
 
@@ -1157,7 +1179,7 @@ def test_a_posted_item_runs_on_the_writer_thread_and_wakes_it() -> None:
 def test_after_batch_runs_on_the_writer_after_every_batch_once_answered() -> None:
     store = open_memory_store(MemoryMedium())
     seen = []
-    futures = []
+    futures: list[Future[BatchResult]] = []
 
     def after_batch() -> None:
         seen.append([f.done() for f in futures])

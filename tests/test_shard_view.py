@@ -25,6 +25,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.audit import (
+    AuditEntry,
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
@@ -341,8 +342,9 @@ def test_a_resolve_with_no_episode_open_is_on_the_check() -> None:
 def test_a_new_firing_after_a_close_is_a_new_episode() -> None:
     view = fold(config(3, "cpu@v1"), firing(7), resolved(12), firing(15))
     assert [(e.opening_lsn, e.closing_lsn) for e in view.episodes("cpu")] == [(7, 12), (15, None)]
-    assert view.episode("cpu", group_key(WEB), 7).closed_by == "sample"
-    assert view.episode("cpu", group_key(WEB), 15).closed_by is None
+    first, second = view.episode("cpu", group_key(WEB), 7), view.episode("cpu", group_key(WEB), 15)
+    assert first is not None and first.closed_by == "sample"
+    assert second is not None and second.closed_by is None
     assert view.episode("cpu", group_key(WEB), 8) is None
 
 
@@ -580,7 +582,8 @@ def test_the_timeline_holds_only_facts_of_no_check_and_no_alert() -> None:
         leader(13),
     )
     check_facts = (config(3, "cpu@v1"), firing(7), delivered(8, delivery(7)), quarantined(12))
-    view = fold(*sorted((*shard_facts, *check_facts), key=lambda e: e.lsn))
+    facts: list[AuditEntry] = sorted((*shard_facts, *check_facts), key=lambda e: e.lsn)
+    view = fold(*facts)
     assert view.timeline(None, 100) == list(reversed(shard_facts))
 
 
