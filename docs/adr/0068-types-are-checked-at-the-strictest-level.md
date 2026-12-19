@@ -96,3 +96,55 @@ pass.
 - Would change the decision: a checker that resolves references as
   exactly and runs faster in the same container, or Python's own
   type-checking story settling on another tool.
+
+## Amended 2026-12-19: every escape hatch is pinned, not only ignores and casts
+
+An ignore and a cast were pinned, and four other ways to tell the checker
+instead of showing it were not: an explicit `Any`, a `TypeGuard` or
+`TypeIs` whose body is no evidence of the type it claims (`id(p) in ids`),
+a `getattr` of a literal name, and a `# noqa`. The audit table showed the
+cost: its 14 encoders had dropped their `isinstance` checks for the types,
+and the table, typed `dict[type, Callable[[Audited, Any], AuditEntry]]`,
+erased those types again, so two encoders swapped still type-checked and
+only a test of the bytes could tell.
+
+Decided: `tests/test_type_gate.py` pins each of them by its line text (a
+line number moves with every edit above it), and a new one is read before
+it lands:
+
+- **`Any`**, each with its reason: where no type can say more (struct's
+  unpacked tuples, signal handlers' frame, keys only compared, one undo
+  log over three overlays) and the audit table's one erasure. The table is
+  built by a row maker, `_row(kind, encode)`, generic in the event, so
+  each pair is checked where it is written and one alias, `_Encoder`,
+  holds them; `tests/test_audit_table_gate.py` swaps pairs of encoders in
+  copies of the module and expects mypy to refuse every copy. The store's
+  log port is generic in its encoding (`EventLog[Encoded]`); the store
+  binds it once in a generic `__init__`, in one closure that admits a batch
+  with the log's encoder and writes it, so the store itself is not generic.
+  Options were a generic store (invariant in the encoding, as the port is:
+  no default fits every log, and every annotation naming the store would
+  name its log's encoding) or `Any` (a log's encoding handed to another's
+  `append_encoded` type-checks).
+- **Narrowings** (`TypeGuard`, `TypeIs`): only with an `isinstance` of the
+  class they name in their body. Where the evidence was an id, the
+  lookup itself types the answer: the store and `Deciding` keep the checks
+  in a dict by id (`by_id.get(id(projection))`), which also keeps a
+  runtime-checkable Protocol's `isinstance` (it inspects every member) off
+  the per-sample path; `tests/test_routing.py` counts those calls over a
+  batch and expects none.
+- **`getattr` of a literal name**: what only some projections have (an
+  Observer's `observes`, a check's `identity` or `name`), read without a
+  Protocol `isinstance` for the same per-call cost.
+- **`# noqa`**, each with its reason in parentheses after its codes.
+
+The census when this was decided: 11 `Any` lines, 3 narrowings
+(`holds`, `_is_int`, `is_decision`), 5 `getattr`s and 4 `noqa`s in
+`gregoreo/`.
+
+A refusal that guards a state no input can build gives way to a type that
+cannot hold it (preference 1 above): an `Episode` carries its `opening`
+from construction instead of finding it among its facts, and the shard
+view holds the `DeliveryFailing` that opened its open delivery problem
+(`ShardView.outage`) instead of a reader looking it up on the timeline.
+

@@ -785,7 +785,8 @@ the firing that opens it to the transition or removal that closes it
 `group_key`, opening LSN). A version change while it is open (the old
 identity removed, the new one announcing firing at the config's LSN)
 continues it. `group_key` is the first 16 hex digits of the sha256 of the
-group's labels. → `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+group's labels. It carries its `opening`, the firing that opened it, from
+the moment it is made. → `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Episode timeline (`alert_cards.episode_timeline`).** An alert page's list of
 its episode's facts in audit order (`#episode-timeline`), each row with
@@ -2039,7 +2040,10 @@ decision codec do not import each other; `event_log` re-exports them.
 
 **Writer thread.** The one thread that calls the store: it merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between
-them. Only it changes the medium. → [ADR 0033](adr/0033-remote-write-ingestion.md),
+them. Only it changes the medium. It reads the store through `Writer.Store`,
+the port of the four members it calls (`append_batch`, `close`,
+`on_durable`, `status_view`), which `TimeSeriesStore` satisfies
+structurally. → [ADR 0033](adr/0033-remote-write-ingestion.md),
 [`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
 
 **Zone toggle (`page_parts.ZONE_TOGGLE`, `static/zone.js`).** The `local |

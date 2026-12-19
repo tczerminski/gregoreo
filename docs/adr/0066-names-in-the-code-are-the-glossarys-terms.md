@@ -52,7 +52,7 @@ drifted apart:
   |---|---|---|
   | 1 | `Check` (the protocol a store tells checks from other projections by, with `isinstance`) | `DecidingProjection` |
   | 2 | `AlertState` (one group's alert: its state and a series of the group that shows it) | `Alert` |
-  | 3 | `SeriesState` (the protocol bounding `SeriesCheck[S]`) | removed; `SeriesCheck`'s type parameter is bound to the concrete series state class |
+  | 3 | `SeriesState` (the protocol bounding `SeriesCheck[S]`) | removed; `SeriesCheck`'s type parameter is bound to the concrete series state class (`SeriesCheck` itself later folded into `Check`: see the third amendment) |
   | 4 | `ThresholdCheck` | `Check` |
   | 4 | `ThresholdPhase` | `SeriesPhase` |
   | 4 | `ThresholdState` | `SeriesState` |
@@ -63,7 +63,8 @@ drifted apart:
   Step 1 frees `Check`, step 3 frees `SeriesState`, and step 4 takes
   both, so no two classes ever share a name in between. The protocol
   stays a protocol: test doubles that decide without being a
-  `SeriesCheck` pass `isinstance` through it. Not renamed: string values
+  `Check` pass `isinstance` through it (`SeriesCheck` when this was
+  written; see the third amendment). Not renamed: string values
   and keys on the wire and on disk (`"ok"`, `"pending"`, `"firing"`,
   `"dead"`, `"section"`, the config's `"type": "threshold"`), the code
   tables `STATE_CODE`/`CODE_STATE` and `PHASE_CODE`/`CODE_PHASE`, and
@@ -175,7 +176,7 @@ allow-list.
   one it means, reads it from the outer scope.
 - **The cost: one function object per call of the outer.** On the write
   path the outers that build closures, and how often:
-  - once per sample: `Deciding.decide`'s two (`_decides`, `_batch`);
+  - once per sample: `Deciding.decide`'s two (`_deciding`, `_batch`);
   - once per event dispatched: `TimeSeriesStore._dispatch`'s three
     (`_bystanders`, `_touch`, `_apply_to`);
   - once per remote write request: the decoder's five (`_expect`,
@@ -238,3 +239,29 @@ a guess wherever two classes share a private name) or another resolver
 resolver would be a type checker of its own). The cost: the fast gate runs
 mypy once more, and the guard depends on the gate being green.
 
+## Amended 2026-12-19: one class for the one kind of check, and the inner types it left
+
+`SeriesCheck`, the abstract base of `Check`, was a seam for kinds of check
+whose reason ended with ADR 0043 and this ADR: one subclass in
+`gregoreo/`, a generic parameter no second kind bound, and contract
+docstrings split between the two classes. Decided:
+
+- **`SeriesCheck` is folded into `Check`.** Every use names `Check`
+  (`isinstance(c, Check)` where the store tells a check from another
+  deciding projection); its contract docs moved to `Check` and
+  `gregoreo/facts/docs/checks.md`. A drop's edge is decided in
+  `Check.apply`, beside the sample's, from the same transition table.
+- **The series state is its own module**, `facts/domain/checks/series_state.py`:
+  `SeriesState`'s variants, `SeriesState.Variant`, the window, and its
+  23-byte codec as `SeriesState.encode` and `SeriesState.decode`, so the
+  type owns its bytes. Options were keeping the abstract base to hold
+  `check.py` under the new-module bound (a one-implementation abstraction
+  kept for line count) or splitting along this seam (chosen): the state
+  and its codec change together and apart from the check's decisions.
+  `check.py` stays near 690 lines; moving the per-series automaton out of
+  `Check` is a redesign of its own.
+- **The writer's store is `Writer.Store`**, a Protocol nested in `Writer`
+  (the four members it calls: `append_batch`, `close`, `on_durable`,
+  `status_view`), which `TimeSeriesStore` satisfies structurally: the
+  writer's view of its store, no one else's, so nested as this ADR's
+  inner-types rule asks. A test's double needs those four, not a store.

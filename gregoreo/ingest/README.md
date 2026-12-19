@@ -51,6 +51,11 @@ into a reader and a writer, and `compactor.py` imports the build until
   their facts; it does not exist yet.
 - Out: the `Notifier` port. `ingest` runs with `Refusing`, so every alert
   stays owed and `/status` shows `delivery_failing` (ADR 0039).
+- Inside: the store's log port, `EventLog[Encoded]`
+  (`application/store.py`), which `TenantLog` implements; the encoding is
+  the log's own, bound once when the store is made. The writer thread
+  reads the store through `Writer.Store` (`infrastructure/writer.py`), the
+  four members it calls.
 
 ## SLA and failure behaviour
 
