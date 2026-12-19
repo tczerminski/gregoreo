@@ -103,6 +103,29 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
     assert all("LSN" in s["title"] for s in states)
 
 
+def test_the_version_bands_lie_in_the_version_lane(data):
+    """The version lane is the strip's top lane: every band, plain or hatched,
+    lies there (y 4, 18 high), its word centred on it; the state lane comes
+    below, after the change markers' line."""
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+        store.append(A, 2_000, 0.85)
+        store.append(A, 3_000, 0.5)
+    drawn = episode_strip(explained(data, config=tenant(hot(0.8))), 0, 10_000, 800)
+    bands = re.findall(
+        r'<g class="band"><title>[^<]*</title><rect x="[^"]*" y="([^"]*)"[^>]*height="([^"]*)"',
+        drawn,
+    )
+    assert len(bands) == 2
+    assert all((float(y), float(h)) == (4, 18) for y, h in bands), bands
+    # Each band's word, centred on the lane (a known version's on the plot, an
+    # unrecorded one's beside its chip).
+    # An unrecorded version's word too narrow to fit is "?".
+    words = re.findall(r'<text x="[^"]*" y="([^"]*)" fill="[^"]*">(@[^<]*|\?)</text>', drawn)
+    assert len(words) == 2 and all(float(y) == 4 + 18 / 2 + 4 for y, _ in words), words
+
+
 TITLED = re.compile(r'<g class="([^"]*)"[^>]*><title>([^<]*)</title>')
 
 
