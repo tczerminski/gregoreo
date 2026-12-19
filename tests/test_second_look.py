@@ -62,6 +62,8 @@ def _state(look: Look) -> SecondLook:
 @pytest.mark.parametrize(("edge", "to"), list(EDGES.items()), ids=str)
 def test_each_edge_through_judge(edge, to) -> None:
     look, outcome, repeated = edge
+    where: str | None
+    verdict: str | None
     where, verdict = ("here", "the verdict") if repeated else ("there", "another verdict")
     if outcome is CLEAN:
         where, verdict = None, None

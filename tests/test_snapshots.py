@@ -1686,7 +1686,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # commit, and stays open across other rules often enough to meet them.
     @precondition(lambda self: self.job is not None and not self.job.whole)
     @rule(size=st.sampled_from([1, None, None]))
-    def compaction_write(self, size: int) -> None:
+    def compaction_write(self, size: int | None) -> None:
         job = self.job
         assert job is not None  # the precondition
         end = len(job.built[0].records) if size is None else job.written + size

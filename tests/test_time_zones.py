@@ -76,6 +76,7 @@ from gregoreo.facts.domain import DeliveryFailing
 from gregoreo.facts.domain.audit import DeliveryFailingEntry
 from gregoreo.query.adapters.http.query_http import ASSETS
 from gregoreo.query.adapters.http.static_files import DIRECTORY, FILES
+from gregoreo.query.application.chart import ChartAnswer, Point
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
@@ -385,13 +386,20 @@ def test_a_generated_episodes_ticks_stand_clear_in_any_zone(episode, offset) -> 
     own, across UTC's midnight, or across Warsaw's (an hour before)."""
     markers, open_end, last = episode
     markers = [(t + offset, v, s, title) for t, v, s, title in markers]
-    points = [
-        [t + offset, 0.95 if any(m[0] <= t + offset for m in markers) else 0.5]
+    drawn = [
+        (t + offset, 0.95 if any(m[0] <= t + offset for m in markers) else 0.5)
         for t in range(0, last + 1, 7)
     ]
-    points += [[m[0], m[1]] for m in markers]
-    points = sorted({t: [t, v] for t, v in points}.values())
-    window = {"start": offset, "end": offset + 1000, "points": points, "note": None}
+    drawn += [(m[0], m[1]) for m in markers]
+    points: list[Point] = sorted({t: (t, v) for t, v in drawn}.values())
+    window: ChartAnswer = {
+        "series": None,
+        "start": offset,
+        "end": offset + 1000,
+        "points": points,
+        "beyond_retention": False,
+        "note": None,
+    }
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         html = chart_svg(
             window,

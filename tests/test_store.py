@@ -68,6 +68,7 @@ def test_reopening_restores_state_and_continues_at_end(path: Path) -> None:
 
     with open_disk_store(path) as store:
         series = store._registry.get(Labels.of(cpu))
+        assert series is not None
         assert series.samples == [Sample(i, i * 1.5) for i in range(10)]
         # The next record starts at the old end; the sample is its first entry.
         assert store.append(cpu, timestamp=10, value=0.0) == end + HEADER_SIZE
