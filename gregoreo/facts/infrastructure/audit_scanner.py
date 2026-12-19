@@ -54,25 +54,6 @@ def _caused(decision: AuditEntry, fact: AuditEntry | None) -> bool:
     return isinstance(fact, TTLDropEntry) and decision.drop.reason is DropReason.TTL
 
 
-def _phased(entry: AuditEntry, previous: AuditEntry | None) -> bool:
-    """Whether a sample's alert transition comes right after its series' phase
-    entry, of its identity, crossing FIRING the same way (anything else: True).
-
-    The store audits a sample's decisions as the WAL records them (docs/adr/0049),
-    where the decoder holds an alert change to the phase change before it, so a
-    transition without one is damage. A drop's or a config's transition is
-    derived and needs none."""
-    if not (isinstance(entry, TransitionEntry) and entry.sample is not None):
-        return True
-    return (
-        isinstance(previous, PhaseEntry)
-        and (previous.lsn, previous.check, previous.version, previous.series)
-        == (entry.lsn, entry.check, entry.version, entry.sample.labels)
-        and CROSSING.get(edge_of(previous.from_phase, previous.to_phase, previous.cause))
-        == (entry.from_state, entry.to_state)
-    )
-
-
 class AuditScanner:
     """Reads AUDIT records in file order into entries, refusing what we never write.
 
@@ -108,11 +89,50 @@ class AuditScanner:
             if len(chunk) != CHUNK:
                 raise WALCorrupted(f"audit record {record_lsn} cut where the encoder never cuts")
             return []
+
+        # The write is whole: its entries, each checked in order.
+        def _order(entry: AuditEntry) -> None:
+            rank = _rank(entry)
+            if entry.lsn < self._lsn or (entry.lsn == self._lsn and rank <= self._rank):
+                raise WALCorrupted(f"audit entries out of order at LSN {entry.lsn}")
+            if entry.lsn != self._lsn:
+                self._fact = None if rank[0] else entry
+            self._lsn, self._rank = entry.lsn, rank
+            if rank[0] and not _caused(entry, self._fact):
+                raise WALCorrupted(
+                    f"an audit decision at LSN {entry.lsn} without the record that caused it"
+                )
+            if not _phased(entry):
+                raise WALCorrupted(
+                    f"an alert transition at LSN {entry.lsn} without its phase entry"
+                )
+            self._previous = entry
+
+        def _phased(entry: AuditEntry) -> bool:
+            """Whether a sample's alert transition comes right after its series' phase
+            entry (the scanner's previous one), of its identity, crossing FIRING the
+            same way (anything else: True).
+
+            The store audits a sample's decisions as the WAL records them (docs/adr/0049),
+            where the decoder holds an alert change to the phase change before it, so a
+            transition without one is damage. A drop's or a config's transition is
+            derived and needs none."""
+            if not (isinstance(entry, TransitionEntry) and entry.sample is not None):
+                return True
+            previous = self._previous
+            return (
+                isinstance(previous, PhaseEntry)
+                and (previous.lsn, previous.check, previous.version, previous.series)
+                == (entry.lsn, entry.check, entry.version, entry.sample.labels)
+                and CROSSING.get(edge_of(previous.from_phase, previous.to_phase, previous.cause))
+                == (entry.from_state, entry.to_state)
+            )
+
         # A record's chunk is never empty, so the stream holds an entry at least.
         entries = decode_write(b"".join(self._parts))
         self._parts, self.unfinished_at = [], None
         for entry in entries:
-            self._order(entry)
+            _order(entry)
         self.last = entries[-1].lsn
         return entries
 
@@ -121,18 +141,3 @@ class AuditScanner:
         that will read that write again from its first record, once more of it is
         there; recovery never calls it (it cuts such a write)."""
         self._parts, self.unfinished_at = [], None
-
-    def _order(self, entry: AuditEntry) -> None:
-        rank = _rank(entry)
-        if entry.lsn < self._lsn or (entry.lsn == self._lsn and rank <= self._rank):
-            raise WALCorrupted(f"audit entries out of order at LSN {entry.lsn}")
-        if entry.lsn != self._lsn:
-            self._fact = None if rank[0] else entry
-        self._lsn, self._rank = entry.lsn, rank
-        if rank[0] and not _caused(entry, self._fact):
-            raise WALCorrupted(
-                f"an audit decision at LSN {entry.lsn} without the record that caused it"
-            )
-        if not _phased(entry, self._previous):
-            raise WALCorrupted(f"an alert transition at LSN {entry.lsn} without its phase entry")
-        self._previous = entry
