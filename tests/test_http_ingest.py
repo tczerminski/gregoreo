@@ -116,7 +116,8 @@ def _post(url, body):
         with urllib.request.urlopen(req) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
+        with e:  # its body is a temporary file: closed, not left to the collector
+            return e.code, e.read().decode()
 
 
 def test_one_request_is_one_batch_and_checks_run_before_the_response(server):
@@ -143,6 +144,7 @@ def test_health_and_unknown_paths(server):
         assert r.read() == b"OK"
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(url + "/nope")
+    e.value.close()
     assert e.value.code == 404
 
 
@@ -175,6 +177,7 @@ def test_posting_to_another_path_is_not_found(server):
     req = urllib.request.Request(url + "/api/v1/other", data=b"m 1", method="POST")
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req)
+    e.value.close()
     assert e.value.code == 404
     assert store.latest({"__name__": "m"}) == []
 
@@ -202,7 +205,8 @@ def _rw(url, body, *, content_type=PROTOBUF, encoding="snappy", query=""):
         with urllib.request.urlopen(req) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
+        with e:  # its body is a temporary file: closed, not left to the collector
+            return e.code, e.read().decode()
 
 
 def _series(labels, *samples, histograms=0):

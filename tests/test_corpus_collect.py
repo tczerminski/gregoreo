@@ -182,7 +182,8 @@ def post(url: str, data: bytes, headers: dict[str, str]) -> int:
         with urllib.request.urlopen(request, timeout=5) as response:
             return response.status
     except urllib.error.HTTPError as error:
-        return error.code
+        with error:  # its body is a temporary file: closed, not left to the collector
+            return error.code
 
 
 def test_the_recorder_answers_204_and_records():

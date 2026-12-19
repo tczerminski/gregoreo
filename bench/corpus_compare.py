@@ -48,6 +48,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -931,6 +932,10 @@ def measure_vm(
     except OSError as error:
         # A refused write, a dead node, a failed scrape: which of them, and
         # what the node looked like when it happened.
+        if isinstance(error, urllib.error.HTTPError):
+            # Its body is a temporary file: the cause chain would keep it open
+            # until the collector found it.
+            error.close()
         raise OSError(f"{error}; last /metrics:\n{last_seen[0]}") from error
     finally:
         container.remove()

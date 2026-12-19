@@ -292,7 +292,9 @@ def test_a_whole_object_missing_only_its_newline_is_the_last_position_on_every_o
     assert journal.last_position() == (20, 3)
     journal.notify(transition(3), (30, 0))
     journal.close()
-    assert Journal(path).last_position() == (30, 0)
+    journal = Journal(path)
+    assert journal.last_position() == (30, 0)
+    journal.close()
 
 
 def test_a_write_that_fails_partway_refuses_the_next_line(tmp_path, monkeypatch):
@@ -326,7 +328,9 @@ def test_a_write_that_fails_partway_refuses_the_next_line(tmp_path, monkeypatch)
     raw = path.read_bytes()
     assert raw == first + half + b"\n" + line_of(removal(2), (20, 0)).encode()
     assert json.loads(raw.split(b"\n")[-2]) == json.loads(line_of(removal(2), (20, 0)))
-    assert Journal(path).last_position() == (20, 0)
+    journal = Journal(path)
+    assert journal.last_position() == (20, 0)
+    journal.close()
 
 
 # What the journal's reader takes from a file it did not write: the last line

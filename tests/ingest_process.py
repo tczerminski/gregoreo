@@ -119,7 +119,8 @@ def write(url: str, series: list[TimeSeries], timeout: float = 10.0) -> int:
         with urllib.request.urlopen(request, timeout=timeout) as answer:
             return answer.status
     except urllib.error.HTTPError as error:
-        return error.code
+        with error:  # its body is a temporary file: closed, not left to the collector
+            return error.code
 
 
 def status(url: str) -> tuple[int, dict]:
@@ -128,7 +129,8 @@ def status(url: str) -> tuple[int, dict]:
         with urllib.request.urlopen(url + "/status", timeout=10) as answer:
             return answer.status, json.loads(answer.read())
     except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read())
+        with error:
+            return error.code, json.loads(error.read())
 
 
 def run_ingest(config: Path, data: Path, timeout: float = 20.0) -> subprocess.CompletedProcess:

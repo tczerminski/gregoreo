@@ -402,8 +402,9 @@ def _get(url: str, timeout: float = WAIT, path: str = "/status") -> tuple[int, s
             assert r.headers["Cache-Control"] == "no-store"
             return r.status, r.headers["Content-Type"], json.loads(r.read())
     except urllib.error.HTTPError as e:
-        assert e.headers["Cache-Control"] == "no-store"
-        return e.code, e.headers["Content-Type"], json.loads(e.read())
+        with e:  # its body is a temporary file: closed, not left to the collector
+            assert e.headers["Cache-Control"] == "no-store"
+            return e.code, e.headers["Content-Type"], json.loads(e.read())
 
 
 def _head(url: str, path: str) -> tuple[int, dict, bytes]:

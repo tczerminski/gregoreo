@@ -43,11 +43,12 @@ class _Real:
         monkeypatch.setattr(JOURNAL_OPEN, self.writes.open, raising=False)
 
     def open(self):
-        return Journal(self.path)
+        self.last = Journal(self.path)
+        return self.last
 
     def reopen(self, sink):
         sink.close()
-        return Journal(self.path)
+        return self.open()
 
     def fail_next(self, sink):
         real = os.fsync
@@ -66,8 +67,12 @@ class _Real:
 @pytest.fixture(params=["fake", "real"])
 def kind(request, tmp_path, monkeypatch):
     if request.param == "fake":
-        return _Fake()
-    return _Real(tmp_path / "journal", monkeypatch)
+        yield _Fake()
+        return
+    real = _Real(tmp_path / "journal", monkeypatch)
+    yield real
+    # The journal a test opened last is closed here, not left to the collector.
+    real.last.close()
 
 
 def test_a_new_sink_has_no_last_position(kind):

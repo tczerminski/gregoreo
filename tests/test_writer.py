@@ -166,7 +166,8 @@ def _post(url, body):
         with urllib.request.urlopen(req, timeout=WAIT) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
+        with e:  # its body is a temporary file: closed, not left to the collector
+            return e.code, e.read().decode()
 
 
 def _in_thread(target, *args):

@@ -14,6 +14,7 @@ import dataclasses
 import errno
 import functools
 import os
+import pathlib
 import re
 from types import SimpleNamespace
 
@@ -534,7 +535,7 @@ def _tree(root) -> dict[str, tuple[bytes, int]]:
     """Every file under `root`: its bytes and its mtime (ns)."""
     return {
         os.path.relpath(os.path.join(parent, f), root): (
-            open(os.path.join(parent, f), "rb").read(),  # noqa: SIM115 (read whole, closed by GC)
+            pathlib.Path(parent, f).read_bytes(),
             os.stat(os.path.join(parent, f)).st_mtime_ns,
         )
         for parent, _, files in os.walk(root)
