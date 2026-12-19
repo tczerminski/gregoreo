@@ -325,13 +325,20 @@ class Check(SeriesCheck[SeriesState]):
         """The match of the diagram: the state one sample moves `current` to."""
         now = sample.timestamp
         above = sample.value > self.threshold
-        match current.phase, above:
-            case SeriesPhase.OK, True:
+        # By phase, then by `above`: a match on the pair can't be proved
+        # exhaustive by the type checker, one on the enum can, so a phase
+        # added later without its moves fails the gate, not a sample.
+        match current.phase:
+            case SeriesPhase.OK:
+                if not above:
+                    return SeriesState(SeriesPhase.OK, last_seen=now)
                 return self._wait(
                     SeriesPhase.PENDING, now, 1, now, self.debounce, then=SeriesPhase.FIRING
                 )
-            case SeriesPhase.PENDING, True:
-                # This case and RESOLVING's continue a window; the others open
+            case SeriesPhase.PENDING:
+                if not above:
+                    return SeriesState(SeriesPhase.OK, last_seen=now)
+                # This and RESOLVING's wait continue a window; the others open
                 # one at (now, 1).
                 since, count = self._continued(current, now)
                 return self._wait(
@@ -342,7 +349,9 @@ class Check(SeriesCheck[SeriesState]):
                     self.debounce,
                     then=SeriesPhase.FIRING,
                 )
-            case SeriesPhase.FIRING, False:
+            case SeriesPhase.FIRING:
+                if above:
+                    return SeriesState(SeriesPhase.FIRING, last_seen=now)
                 return self._wait(
                     SeriesPhase.RESOLVING,
                     now,
@@ -351,7 +360,9 @@ class Check(SeriesCheck[SeriesState]):
                     self.resolve_debounce,
                     then=SeriesPhase.OK,
                 )
-            case SeriesPhase.RESOLVING, False:
+            case SeriesPhase.RESOLVING:
+                if above:
+                    return SeriesState(SeriesPhase.FIRING, last_seen=now)
                 since, count = self._continued(current, now)
                 return self._wait(
                     SeriesPhase.RESOLVING,
@@ -361,16 +372,6 @@ class Check(SeriesCheck[SeriesState]):
                     self.resolve_debounce,
                     then=SeriesPhase.OK,
                 )
-            case ((SeriesPhase.OK | SeriesPhase.PENDING), False):
-                return SeriesState(SeriesPhase.OK, last_seen=now)
-            case ((SeriesPhase.FIRING | SeriesPhase.RESOLVING), True):
-                return SeriesState(SeriesPhase.FIRING, last_seen=now)
-            case _:  # pragma: no cover (unreachable while the cases above are exhaustive)
-                # The cases above cover every phase with both values of
-                # `above`, which mypy can't prove of a tuple; it is SQLite's
-                # assert(): a phase added later without its cases fails
-                # loudly here instead of returning None.
-                raise AssertionError(f"unhandled {current.phase} / above={above}")
 
     @staticmethod
     def _wait(
