@@ -26,6 +26,7 @@ from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application.config import load_config
 from tests.deliver_fakes import ScriptedAuditSource
+from tests.stores import whole_records
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 TEMP_A = {"__name__": "temp", "host": "a"}
@@ -40,7 +41,9 @@ def _written(tmp_path: Path) -> tuple[MemoryMedium, list[int]]:
     medium = MemoryMedium()
     with open_memory_store(medium, config.checks) as store:
         lsns = [store.append(TEMP_A, 1_000, 0.95), store.append(TEMP_A, 2_000, 0.5)]
-    return medium, lsns
+    admitted = [lsn for lsn in lsns if lsn is not None]
+    assert len(admitted) == len(lsns), lsns
+    return medium, admitted
 
 
 def _reference(medium: MemoryMedium) -> tuple[list[list[Any]], int | None]:
@@ -81,10 +84,11 @@ def _damage_second_transition(medium: MemoryMedium) -> int:
         {position[0] for poll in _reference(medium)[0] for position, entry in poll
          if isinstance(entry, TransitionEntry)}
     )  # fmt: skip
-    at = next(i for i, entry in enumerate(entries) if entry[0] == second)
+    at = next(i for i, entry in enumerate(whole_records(medium, AUDIT)) if entry[0] == second)
     assert at < len(entries) - 1
     entries[at] = _TORN
-    return second
+    damaged: int = second
+    return damaged
 
 
 def test_polls_yield_the_same_entries_and_positions(tmp_path: Path, source_of) -> None:
@@ -99,7 +103,7 @@ def test_polls_yield_the_same_entries_and_positions(tmp_path: Path, source_of) -
     positions = [position for position, _ in items]
     assert positions == sorted(set(positions))  # strictly increasing
     # Every offset is where a record of audit.log starts.
-    starts = {entry[0] for entry in medium._files[AUDIT].entries}
+    starts = {entry[0] for entry in whole_records(medium, AUDIT)}
     assert {offset for offset, _ in positions} <= starts
     transitions = [entry for _, entry in items if isinstance(entry, TransitionEntry)]
     assert [(t.lsn, t.from_state, t.to_state) for t in transitions] == [
