@@ -16,7 +16,7 @@ The store keeps the wiring; what a decision is in the audit (`fact`,
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol, TypeGuard, TypeIs
+from typing import Protocol, TypeIs
 
 from gregoreo.facts.domain import (
     Labels,
@@ -69,7 +69,7 @@ class Deciding:
     def __init__(
         self,
         checks: Sequence[DecidingProjection],
-        ids: Collection[int],
+        by_id: Mapping[int, DecidingProjection],
         applied: Collection[str],
         routes: Mapping[SeriesId, Sequence[Projection]],
     ) -> None:
@@ -77,9 +77,9 @@ class Deciding:
         # all `checks` per batch is work for every check configured, and with
         # one sample per batch (the push model) that is per sample. A sample's
         # work must grow with the checks it is routed to only, so a check is
-        # asked whether it is applied when a sample reaches it. `ids` are the
-        # `checks`' (a route holds plain projections too).
-        self._checks, self._ids, self._applied = checks, ids, applied
+        # asked whether it is applied when a sample reaches it. `by_id` holds
+        # the `checks` by id (a route holds plain projections too).
+        self._checks, self._by_id, self._applied = checks, by_id, applied
         self._routes = routes
         self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
@@ -92,15 +92,14 @@ class Deciding:
         """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
         SampleAppended]`, `labels` its series' as stored), in canonical order."""
 
-        def _decides(projection: Projection) -> TypeGuard[DecidingProjection]:
-            # The isinstance holds whenever the id does (`ids` are the
-            # checks'): it is what tells the type checker so. O(1), as the
-            # id test is: a sample's work still grows only with its route.
-            return (
-                id(projection) in self._ids
-                and isinstance(projection, DecidingProjection)
-                and projection.identity in self._applied
-            )
+        def _deciding(projection: Projection) -> DecidingProjection | None:
+            # The check itself, found by id: typed by the lookup, O(1), so a
+            # sample's work grows only with its route. Options were an
+            # isinstance against the runtime-checkable Protocol (it inspects
+            # every member, per routed projection per sample) or a TypeGuard
+            # on the id alone (the type checker told, not shown).
+            check = self._by_id.get(id(projection))
+            return check if check is not None and check.identity in self._applied else None
 
         def _batch(check: DecidingProjection) -> CheckBatch:
             if (batch := self._batches.get(id(check))) is None:
@@ -113,13 +112,15 @@ class Deciding:
                 case SeriesDefined(series_id):
                     defined = series_id
                     self._defined[series_id] = [
-                        c for c in self._checks if wants(c, labels) and _decides(c)
+                        c for c in self._checks if wants(c, labels) and c.identity in self._applied
                     ]
                 case SampleAppended(series_id, sample):
                     appended = event
                     route = self._defined.get(series_id)
                     if route is None:
-                        route = [p for p in self._routes[series_id] if _decides(p)]
+                        route = [
+                            c for p in self._routes[series_id] if (c := _deciding(p)) is not None
+                        ]
                     # In route order, as apply will meet them: the store
                     # quarantines the checks that raised in that order.
                     for check in route:
@@ -216,8 +217,9 @@ class DecisionLedger:
     """
 
     def __init__(self) -> None:
-        self._sample: Recorded[SampleAppended] | None = None
-        self._expected: dict[str, list[Decision]] = {}
+        # The open sample and what its identities still expect, one value:
+        # None until the first `applied`, never one without the other.
+        self._open: tuple[Recorded[SampleAppended], dict[str, list[Decision]]] | None = None
 
     def applied(
         self, sample: Recorded[SampleAppended], decided: Mapping[str, list[Decision]]
@@ -227,20 +229,27 @@ class DecisionLedger:
         Precondition: the caller has ended the previous sample with `ended`
         (at this sample) or `close`. What that sample left unmatched is
         overwritten here, unchecked."""
-        self._sample, self._expected = sample, {i: list(d) for i, d in decided.items()}
+        self._open = sample, {i: list(d) for i, d in decided.items()}
+
+    def _opened(self) -> tuple[Recorded[SampleAppended], dict[str, list[Decision]]]:
+        """The open sample and what it expects; ValueError with none open: a
+        recorded decision is always its sample's, which `applied` opened."""
+        if self._open is None:
+            raise ValueError("a decision of another sample than the open one")
+        return self._open
 
     def recorded(self, entry: Recorded[Decision]) -> Mismatch | None:
         """A recorded decision of the open sample, against the next one its
         identity decided again; None when they are equal or it is not compared."""
         identity = f"{entry.event.check}@{entry.event.version}"
-        expected = self._expected.get(identity)
-        # No sample open: nothing is expected (`applied` sets both), said so to the types.
-        if expected is None or self._sample is None:
+        sample, expected_by = self._opened()
+        expected = expected_by.get(identity)
+        if expected is None:
             return None
         recomputed = expected.pop(0) if expected else None
         if recomputed == entry.event:
             return None
-        return Mismatch(identity, self._sample, entry.event, recomputed)
+        return Mismatch(identity, sample, entry.event, recomputed)
 
     def ended(self, entry: Recorded[DomainEvent]) -> list[Mismatch]:
         """What the open sample left unmatched, once `entry` is not one of its
@@ -256,25 +265,29 @@ class DecisionLedger:
 
     def close(self) -> list[Mismatch]:
         """What the open sample decided and its record does not hold, by identity."""
-        sample = self._sample
-        left = [
+        if self._open is None:
+            return []
+        sample, expected = self._open
+        # The sample stays open with nothing expected: a decision of it that
+        # still follows is compared with nothing, as one of an identity that
+        # did not apply it.
+        self._open = sample, {}
+        return [
             Mismatch(identity, sample, None, decision)
-            for identity in sorted(self._expected)
-            for decision in self._expected[identity]
-            if sample is not None  # always, when anything is expected: `applied` sets both
+            for identity in sorted(expected)
+            for decision in expected[identity]
         ]
-        self._expected = {}
-        return left
 
     def fact(self, entry: Recorded[Decision], labels: Labels) -> Audited:
         """The audit's entry for a recorded decision of the open sample: at the
         sample's LSN (its SOURCE_LSN, `entry.cause`), with the sample, as the
         audit names a decision's cause; `labels` the sample's series'."""
-        if self._sample is None or entry.cause != self._sample.lsn:
+        recorded, _ = self._opened()
+        if entry.cause != recorded.lsn:
             raise ValueError("a decision of another sample than the open one")
-        sample = self._sample.event.sample
+        sample = recorded.event.sample
         return Audited(
-            self._sample.lsn,
+            recorded.lsn,
             entry.event,
             sample=DecidingSample(labels, sample.value),
             timestamp=sample.timestamp,

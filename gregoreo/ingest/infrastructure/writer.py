@@ -102,7 +102,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from gregoreo.facts.domain.problems import StatusView
 from gregoreo.ingest.application.admission import BatchResult
@@ -129,7 +129,8 @@ MAX_QUEUE = 64
 # one request. Higher shares more syncs per answer; lower answers sooner.
 MAX_BATCH_SAMPLES = 50_000
 
-type Samples = Sequence[tuple[Any, int, float]]
+# A request's samples, as the store's append_batch takes them: (labels, time, value).
+type Samples = Sequence[tuple[Mapping[str, str], int, float]]
 # What `post` takes: one step of work, run on the writer thread.
 type Work = Callable[[], None]
 # `Writer.post` as a value: what the Compactor is given to reach the writer.
@@ -254,8 +255,9 @@ class Writer:
         # Taken only to check the refusal and the bound and to enqueue, and
         # once per request taken off, never around a write.
         self._lock = threading.Lock()
-        self._refusal: type[Unavailable] | None = None  # set: every new request gets one
-        self._reason = ""
+        # The refusal in force and its reason, one value: set, every new
+        # request gets one.
+        self._refused: tuple[type[Unavailable], str] | None = None
         self._thread: threading.Thread | None = None
         self._stopped = False
         # What stop() puts on the queue to wake a writer blocked waiting for
@@ -286,8 +288,9 @@ class Writer:
         self._before_submit()
         future: Future[BatchResult] = Future()
         with self._lock:
-            if self._refusal is not None:
-                raise self._refusal(self._reason)
+            if self._refused is not None:
+                refusal, reason = self._refused
+                raise refusal(reason)
             if self._waiting >= self.max_queue:
                 raise QueueFull(f"the writer's queue is full ({self.max_queue} requests wait)")
             self._waiting += 1
@@ -306,7 +309,7 @@ class Writer:
         to be, and an unfinished compaction is recovery's to clean up.
         """
         with self._lock:
-            if self._refusal is None:
+            if self._refused is None:
                 self._queue.put_nowait(Writer.Posted(work))
 
     def start(self) -> None:
@@ -338,7 +341,7 @@ class Writer:
             try:
                 # Checked before each wait, so a stop() or a failure during a batch
                 # ends the loop after it; a stop() while waiting wakes it up.
-                while self._refusal is None:
+                while self._refused is None:
                     item = self._take(block=True)
                     if item is self._wake:
                         break
@@ -394,11 +397,13 @@ class Writer:
         writes: the writer thread, or a test's pumping one. Not in __init__,
         which runs on the caller's thread: the store is the writer's only
         from start() on."""
-
-        def _durable(lsn: int) -> None:
-            self.durable_lsn = lsn
-
+        # The closure is made under the `if`: a pump calls this per item
+        # taken, and only the first call hands one to the store.
         if not self._watching:
+
+            def _durable(lsn: int) -> None:
+                self.durable_lsn = lsn
+
             self._watching = True
             self._store.on_durable(_durable)
 
@@ -508,9 +513,9 @@ class Writer:
         what the caller answers the waiting requests with, so it is known to be
         there rather than read back from a `| None` field."""
         with self._lock:
-            if self._refusal is None:  # the first refusal stands: a failure, then a stop
-                self._refusal, self._reason = refusal, reason
-            return self._refusal, self._reason
+            if self._refused is None:  # the first refusal stands: a failure, then a stop
+                self._refused = refusal, reason
+            return self._refused
 
     def _unavailable(
         self, refused: tuple[type[Unavailable], str], cause: Exception | None = None

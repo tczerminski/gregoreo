@@ -3,7 +3,7 @@ import time
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, Protocol, TypeGuard
+from typing import Protocol
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -43,11 +43,11 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.events import holds
-from gregoreo.facts.domain.ha import HAConfig, HALeaders
+from gregoreo.facts.domain.ha import HABatch, HAConfig, HALeaders
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.problems import Problem, Problems, StatusView
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.ingest.application.admission import BatchResult, admit
+from gregoreo.ingest.application.admission import Admitted, BatchResult, admit
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.deciding import (
     Deciding,
@@ -62,7 +62,7 @@ from gregoreo.ingest.application.deciding import (
     wants,
 )
 from gregoreo.ingest.application.delivery import Notifier, Silent, delivery_order, identity_of
-from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
+from gregoreo.ingest.domain.registry import RecordBatch, SeriesRegistry, UnknownSeries
 
 logger = logging.getLogger(__name__)
 
@@ -84,33 +84,10 @@ class Segment(Protocol):
     def compacted(self) -> bool: ...
 
 
-class EventLog(Protocol):
-    """Durable, ordered storage of the store's events.
+class Log(Protocol):
+    """EventLog without its encoding: what the store holds of the log once
+    `TimeSeriesStore.__init__` has bound the encoding (see there)."""
 
-    Domain events are written in batches: `encode` turns one sample's events
-    into whatever the log stores, or raises ValueError if they can't be
-    stored; `append_encoded` writes a batch of those and yields, as each part
-    becomes durable, the LSN of every event. `append` writes a fact the
-    store records on its own and returns it as recorded: a delivery round
-    as one Delivered, or several if the round doesn't fit one record (all
-    but the last then carry no position, -1); a ConfigApplied as one, or
-    ValueError before anything is written if it doesn't fit; a
-    RetentionForced as one, or ValueError before anything is written unless
-    it names exactly the oldest closed segment in `manifest()` (which it
-    then leaves); a SeriesDropped as one, or several if its
-    series don't fit one record, one Recorded per record, each a whole
-    SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
-    note too big to leave room for a single series in any record is
-    ValueError before anything is written; a HAConfigApplied as one; a
-    CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
-    ValueError before anything is written if it doesn't fit one record; a
-    SegmentCompacted as one, or ValueError before anything is written if it
-    names no closed segment of the manifest, or one compacted already, or
-    not the sealed `.col`'s hash and size.
-    """
-
-    def encode(self, events: Sequence[DomainEvent]) -> Any: ...
-    def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]: ...
     def append[
         E: (
             Delivered,
@@ -285,6 +262,35 @@ class EventLog(Protocol):
         ...
 
 
+class EventLog[Encoded](Log, Protocol):
+    """Durable, ordered storage of the store's events.
+
+    Domain events are written in batches: `encode` turns one sample's events
+    into whatever the log stores, or raises ValueError if they can't be
+    stored; `append_encoded` writes a batch of those and yields, as each part
+    becomes durable, the LSN of every event. `append` writes a fact the
+    store records on its own and returns it as recorded: a delivery round
+    as one Delivered, or several if the round doesn't fit one record (all
+    but the last then carry no position, -1); a ConfigApplied as one, or
+    ValueError before anything is written if it doesn't fit; a
+    RetentionForced as one, or ValueError before anything is written unless
+    it names exactly the oldest closed segment in `manifest()` (which it
+    then leaves); a SeriesDropped as one, or several if its
+    series don't fit one record, one Recorded per record, each a whole
+    SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
+    note too big to leave room for a single series in any record is
+    ValueError before anything is written; a HAConfigApplied as one; a
+    CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
+    ValueError before anything is written if it doesn't fit one record; a
+    SegmentCompacted as one, or ValueError before anything is written if it
+    names no closed segment of the manifest, or one compacted already, or
+    not the sealed `.col`'s hash and size.
+    """
+
+    def encode(self, events: Sequence[DomainEvent]) -> Encoded: ...
+    def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]: ...
+
+
 @dataclass(frozen=True)
 class Quarantine:
     """A projection taken out of dispatch because `apply` raised at `lsn`.
@@ -368,9 +374,9 @@ class TimeSeriesStore:
         projections: list[Projection]
         all_checks: list[DecidingProjection]
 
-    def __init__(
+    def __init__[Encoded](
         self,
-        log: EventLog,
+        log: EventLog[Encoded],
         projections: Iterable[Projection] = (),
         notifier: Notifier | None = None,
         clock: Callable[[], int] = _wall_ms,
@@ -408,7 +414,30 @@ class TimeSeriesStore:
         def _ignore(lsn: int) -> None:
             """on_durable's default: nobody is told."""
 
-        self._log = log
+        # The log's encoding is the log's own (bytes for a TenantLog, an int
+        # for bench's memory log): the store only hands what `encode` made
+        # back to `append_encoded`. So it is bound here, once, in one closure
+        # that admits a batch with the log's encoder and returns the write of
+        # what it admitted; the store holds the rest of the port as `Log`,
+        # with no encoding in its type. Options were a store generic in the
+        # encoding (invariant in it, as the port is: no default fits every
+        # log, and each of the 139 annotations naming TimeSeriesStore would
+        # need its log's encoding) or Any (an encoder swapped for another
+        # log's type-checks). Cost accepted: the encoding cannot be named
+        # outside this closure, and the port is two protocols, Log and
+        # EventLog.
+        def _admit(
+            samples: Iterable[tuple[Mapping[str, str], int, float]],
+            registry: RecordBatch,
+            ha: HABatch,
+            deciding: Deciding,
+        ) -> tuple[Admitted, Callable[[], Iterator[tuple[int, list[int]]]]]:
+            """The batch admitted with the log's encoder, and the write of it."""
+            admitted = admit(samples, registry, ha, log.encode, deciding.decide, deciding.undo)
+            return admitted, lambda: log.append_encoded(admitted.encoded)
+
+        self._log: Log = log
+        self._admit = _admit
         self._read_only = read_only
         self._clock = clock
         self._retention = retention
@@ -418,6 +447,12 @@ class TimeSeriesStore:
         self._registry = SeriesRegistry()
         self._projections = list(projections)
         self._checks = [p for p in self._projections if isinstance(p, DecidingProjection)]
+        # By id, to the check itself: what tells a check from a plain
+        # projection on a route, typed by the lookup. Options were a
+        # runtime-checkable Protocol's isinstance (it inspects every member,
+        # per dispatched event) or a set of ids and a TypeGuard (the type
+        # checker told, not shown).
+        self._checks_by_id = {id(c): c for c in self._checks}
         # Checks that got an event since the last drain, in projection order:
         # only they can have new transitions. By id, since checks may compare
         # equal; a quarantined check leaves both.
@@ -425,11 +460,10 @@ class TimeSeriesStore:
         # Why: after routing, draining every check after every append was 72%
         # of push's cost with 1,000 checks (a sample reached 13 of them, the
         # drain all 1,000). Options were a "has transitions" flag on the
-        # DecidingProjection protocol, which every check type would have to
-        # keep right, or the store tracking whom it dispatched to, which it
+        # DecidingProjection protocol, which every check would have to keep
+        # right, or the store tracking whom it dispatched to, which it
         # knows anyway. The second keeps the protocol as it is, for the
-        # price of a set lookup per dispatched event.
-        self._check_ids = {id(c) for c in self._checks}
+        # price of a dict lookup per dispatched event.
         self._touched: dict[int, DecidingProjection] = {}
         names = [c.name for c in self._checks]
         if duplicates := sorted({n for n in names if names.count(n) > 1}):
@@ -650,7 +684,7 @@ class TimeSeriesStore:
             )
             self._projections = [p for p in self._projections if id(p) not in ids]
             self._checks = [c for c in self._checks if id(c) not in ids]
-            self._check_ids -= ids
+            self._checks_by_id = {id(c): c for c in self._checks}
             return kept
 
         # Accumulates across calls: 0 in the replay phase below, before the first.
@@ -667,8 +701,9 @@ class TimeSeriesStore:
                     self._registry.roll(at)
                 else:
                     first = self._log.first_snapshot()
-                    # A log with segments keeps their snapshots; one that gives none
-                    # is damaged, and refused as a damaged snapshot is.
+                    # The port's contract: a log with segments gives their first
+                    # snapshot (TenantLog raises rather than give none). One that
+                    # breaks it is refused, as a damaged snapshot is.
                     if first is None:
                         raise MalformedState(f"segment {at}: no snapshot to replay from")
                     try:
@@ -692,7 +727,7 @@ class TimeSeriesStore:
             self._salvaged, self._touched = [], {}
             labels = self._registry.labels()
             for check in held.checks:
-                # MalformedState if the section isn't what this check type writes;
+                # MalformedState if the section isn't what this check writes;
                 # the composition root reports it as corruption (gregoreo/__init__),
                 # naming the segment whose snapshot it is: a snapshot's LSN is its
                 # segment's start. Options were the root naming it (it doesn't know
@@ -710,7 +745,7 @@ class TimeSeriesStore:
             alive = {id(p) for p in (*self._projections, *held.checks)}
             self._projections = [p for p in held.projections if id(p) in alive]
             self._checks = [c for c in held.all_checks if id(c) in alive]
-            self._check_ids = {id(c) for c in self._checks}
+            self._checks_by_id = {id(c): c for c in self._checks}
             self._routes = {
                 series_id: tuple(p for p in self._projections if wants(p, series_labels))
                 for series_id, series_labels in labels.items()
@@ -967,8 +1002,8 @@ class TimeSeriesStore:
         # docs/adr/0027. With a snapshot at LSN L, everything before L is
         # replayed only for what the snapshot doesn't hold: the registry,
         # projections that aren't checks, and checks it has no section for
-        # (new identities, quarantined ones, types without a codec), which
-        # warm up as on any start. A check it has a section for sits out
+        # (new identities, quarantined ones, deciding projections without a
+        # codec), which warm up as on any start. A check it has a section for sits out
         # until L, is restored there and replays only what follows. What was
         # decided before L (owed, delivered, open, the config in force) is
         # the snapshot's, so warm-up decisions there are dropped and a
@@ -1320,13 +1355,13 @@ class TimeSeriesStore:
         # admission's (ingest/application/admission.py).
         # docs/adr/0049. The applied checks decide each sample on the side
         # first (Deciding), so its decisions are written in its unit.
-        deciding = Deciding(self._checks, self._check_ids, self._applied, self._routes)
+        deciding = Deciding(self._checks, self._checks_by_id, self._applied, self._routes)
         registry, ha = self._registry.batch(*_bounds()), self._ha.batch()
-        admitted = admit(samples, registry, ha, self._log.encode, deciding.decide, deciding.undo)
+        admitted, write = self._admit(samples, registry, ha, deciding)
         lsns: list[int | None] = [None] * admitted.count
         if admitted.accepted:
             facts: list[Audited] = []
-            for position, event_lsns in self._log.append_encoded(admitted.encoded):
+            for position, event_lsns in write():
                 index, events, sample = admitted.accepted[position]
                 # [HALeaderChanged?, SeriesDefined?, SampleAppended, decisions...]
                 at = next(i for i, e in enumerate(events) if isinstance(e, SampleAppended))
@@ -2193,7 +2228,7 @@ class TimeSeriesStore:
             projection.drain()  # decisions about the past: discard
             projection.decided()  # as recorded too: none of them is
             self._checks.append(projection)
-            self._check_ids.add(id(projection))
+            self._checks_by_id[id(projection)] = projection
 
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
         def _bystanders() -> list[Projection]:
@@ -2203,12 +2238,14 @@ class TimeSeriesStore:
             # Checks are excluded by id as well, not only as Observers: every
             # check is one today, but "never to a check" should not rest on that.
             return [
-                p for p in self._projections if not is_observer(p) and id(p) not in self._check_ids
+                p
+                for p in self._projections
+                if not is_observer(p) and id(p) not in self._checks_by_id
             ]
 
         def _touch(projection: Projection) -> None:
-            if self._is_check(projection):
-                self._touched[id(projection)] = projection
+            if (check := self._checks_by_id.get(id(projection))) is not None:
+                self._touched[id(check)] = check
 
         def _apply_to(projections: list[Projection]) -> None:
             for projection in projections:
@@ -2242,7 +2279,7 @@ class TimeSeriesStore:
                 # On replay, a sample before the hot tail reaches no check:
                 # checks warm up from the hot tail (see __init__, and
                 # subscribe for the same rule live). Only a check warming up
-                # is in _check_ids before the hot tail: one the snapshot has
+                # is in _checks_by_id before the hot tail: one the snapshot has
                 # a section for sits out (_hold) until the snapshot's LSN,
                 # the active segment's start, which is at or past the hot
                 # tail's. The registry (above), HA (above) and every plain
@@ -2256,14 +2293,14 @@ class TimeSeriesStore:
                 # decisions after this sample) where its history is continuous.
                 decided = {}
                 for projection in self._routes[series_id]:
-                    if cold and id(projection) in self._check_ids:
+                    if cold and id(projection) in self._checks_by_id:
                         continue
                     try:
                         projection.apply(entry)
                         _touch(projection)
-                        if self._is_check(projection):
-                            made = projection.decided()
-                            identity = projection.identity
+                        if (check := self._checks_by_id.get(id(projection))) is not None:
+                            made = check.decided()
+                            identity = check.identity
                             if compared(identity, entry.lsn, self._applied, self._left_out):
                                 decided[identity] = made
                     except Exception as error:
@@ -2456,22 +2493,17 @@ class TimeSeriesStore:
         for series_id, route in self._routes.items():
             if any(p is projection for p in route):
                 self._routes[series_id] = tuple(p for p in route if p is not projection)
-        if self._is_check(projection):
-            self._checks = [c for c in self._checks if c is not projection]
-            self._check_ids.discard(id(projection))
-            self._touched.pop(id(projection), None)
+        if (check := self._checks_by_id.pop(id(projection), None)) is not None:
+            self._checks = [c for c in self._checks if c is not check]
+            self._touched.pop(id(check), None)
             # Decisions from records before the failing one came from a sound
             # state and keep their place in delivery; whatever the failing
             # record produced is dropped with the half-updated state.
             try:
-                self._salvaged += [t for t in projection.drain() if t.lsn < lsn]
+                self._salvaged += [t for t in check.drain() if t.lsn < lsn]
             except Exception:
                 logger.exception("could not drain quarantined check %s", name)
         self._quarantined.append(Quarantine(projection, lsn, failure, cause))
-
-    def _is_check(self, projection: Projection) -> TypeGuard[DecidingProjection]:
-        """Whether `projection` is a running check: `_check_ids` holds their ids."""
-        return id(projection) in self._check_ids
 
     def _writable(self) -> None:
         if self._read_only:
