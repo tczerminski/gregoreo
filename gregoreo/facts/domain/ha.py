@@ -205,12 +205,11 @@ class HABatch:
         if replica is None:
             raise MissingReplicaLabel()
 
-        def _current() -> tuple[str, int] | None:
-            """The cluster's (leader, last_seen) as this batch sees it."""
-            entry = self._table.get(cluster)
-            return entry if entry is not None else self._leaders._table.get(cluster)
-
-        current = _current()
+        # The cluster's (leader, last_seen) as this batch sees it. Inline, not
+        # a closure: this runs once per sample.
+        current = self._table.get(cluster)
+        if current is None:
+            current = self._leaders._table.get(cluster)
         if current is None:
             change: HALeaderChanged | None = HALeaderChanged(cluster, None, replica, timestamp)
             entry = (replica, timestamp)

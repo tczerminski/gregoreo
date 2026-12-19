@@ -225,7 +225,14 @@ class Compactor:
         idle retries when it writes again (gregoreo/ingest/docs/gotchas.md).
         """
 
-        # A job's steps, each a closure posted to the writer thread in turn:
+        if self._job is not None or self._closed or self._clock() < self._retry_at:
+            return
+        start = self._store.compactable()
+        if start is None:
+            return
+
+        # A job's steps, each a closure posted to the writer thread in turn,
+        # defined once there is a job to run (most calls return above):
         # the timeout (_expired) or the build's answer (_built), each slice,
         # the commit; any of them may give the job up (_given_up).
         def _expired(job: _Job) -> None:
@@ -347,11 +354,6 @@ class Compactor:
             # between, on a flat stack.
             self._post(self.maybe_start)
 
-        if self._job is not None or self._closed or self._clock() < self._retry_at:
-            return
-        start = self._store.compactable()
-        if start is None:
-            return
         try:
             if self._executor is None:
                 self._executor = self._executor_factory()
