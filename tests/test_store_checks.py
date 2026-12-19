@@ -12,6 +12,7 @@ from gregoreo.facts.domain.checks import (
     Cause,
     Check,
     Duration,
+    Notification,
     Samples,
     SeriesPhase,
     SeriesState,
@@ -31,11 +32,19 @@ CPU = {"__name__": "cpu"}
 
 class RecordingNotifier:
     def __init__(self) -> None:
-        self.sent: list[AlertTransition] = []
+        self.sent: list[Notification] = []
 
-    def notify(self, transition: AlertTransition) -> tuple[()]:
+    def notify(self, transition: Notification) -> tuple[()]:
         self.sent.append(transition)
         return ()
+
+    @property
+    def transitions(self) -> list[AlertTransition]:
+        """What was sent, asserting each is an alert's transition: these tests
+        remove no check, so no closing of a removed one is sent."""
+        found = [n for n in self.sent if isinstance(n, AlertTransition)]
+        assert len(found) == len(self.sent), self.sent
+        return found
 
 
 def make_checks():
@@ -63,10 +72,10 @@ def test_live_append_notifies_with_the_lsn_of_the_sample(path) -> None:
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check], notifier=notifier) as store:
         store.append(CPU, timestamp=1, value=0.5)
-        assert notifier.sent == []
+        assert notifier.transitions == []
         lsn = store.append(CPU, timestamp=2, value=1.0)
 
-    [transition] = notifier.sent
+    [transition] = notifier.transitions
     assert (transition.check, transition.to_state, transition.lsn) == ("cpu_high", FIRING, lsn)
 
 
@@ -74,7 +83,7 @@ def test_restart_reproduces_check_state_and_sends_nothing(path) -> None:
     live_checks, live_notifier = make_checks(), RecordingNotifier()
     with open_disk_store(path, projections=live_checks, notifier=live_notifier) as store:
         write_history(store)
-    assert live_notifier.sent  # the history did produce decisions
+    assert live_notifier.transitions  # the history did produce decisions
 
     rebuilt_checks, restart_notifier = make_checks(), RecordingNotifier()
     with open_disk_store(path, projections=rebuilt_checks, notifier=restart_notifier) as store:
@@ -83,7 +92,7 @@ def test_restart_reproduces_check_state_and_sends_nothing(path) -> None:
         # A live sample that changes nothing must not flush decisions from recovery.
         store.append({"__name__": "cpu", "host": "a"}, timestamp=60, value=0.95)
 
-    assert restart_notifier.sent == []
+    assert restart_notifier.transitions == []
 
 
 def test_every_transition_can_be_replayed_from_its_lsn(path) -> None:
@@ -92,10 +101,10 @@ def test_every_transition_can_be_replayed_from_its_lsn(path) -> None:
         write_history(store)
     # cpu_flapping fires and resolves for each host; cpu_high's 30 ms is
     # never held (10 ms apart, 3 samples above), so it sends nothing.
-    assert len(notifier.sent) >= 2
+    assert len(notifier.transitions) >= 2
 
     entries = disk_events(path)
-    for transition in notifier.sent:
+    for transition in notifier.transitions:
         fresh = {c.name: c for c in make_checks()}[transition.check]
         for entry in entries:
             if entry.lsn > transition.lsn:
@@ -111,14 +120,14 @@ def test_subscribe_warms_up_from_history_without_notifying(path) -> None:
         write_history(store)  # no checks yet
         late = Check("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
         store.subscribe(late)
-        assert notifier.sent == []
+        assert notifier.transitions == []
         # Warmed up: the last sample (0.95 at t=50) left both hosts pending.
         assert {s.phase for s in late.states().values()} == {PENDING}
 
         store.append({"__name__": "cpu", "host": "a"}, timestamp=80, value=0.95)
 
     # Host a's series fired, opening the check's one alert.
-    [transition] = notifier.sent
+    [transition] = notifier.transitions
     assert (transition.series_id, transition.from_state, transition.to_state) == (
         SeriesId(1),
         OK,
@@ -167,7 +176,7 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path) -> None:
                 store.append({"__name__": "cpu", "host": host}, timestamp=ts, value=value)
     # Host a. Without the gap rule it would fire at 100 and resolve at 250.
     # (Pending at 0 and at 300 opens no alert.)
-    assert [(t.from_state, t.to_state, t.timestamp) for t in notifier.sent[:2]] == [
+    assert [(t.from_state, t.to_state, t.timestamp) for t in notifier.transitions[:2]] == [
         (OK, FIRING, 130),
         (FIRING, OK, 270),
     ]
@@ -177,7 +186,7 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path) -> None:
     with open_disk_store(path, projections=rebuilt, notifier=restart_notifier):
         pass
     assert rebuilt[0].states() == live[0].states()
-    assert restart_notifier.sent == []
+    assert restart_notifier.transitions == []
 
 
 def test_subscribed_check_and_plain_projection_both_work(path) -> None:
@@ -197,16 +206,21 @@ def test_subscribed_check_and_plain_projection_both_work(path) -> None:
         lsn = store.append(CPU, timestamp=2, value=1.0)
 
     assert counter.samples == 2
-    assert [(t.check, t.to_state, t.lsn) for t in notifier.sent] == [("cpu_high", FIRING, lsn)]
+    assert [(t.check, t.to_state, t.lsn) for t in notifier.transitions] == [
+        ("cpu_high", FIRING, lsn)
+    ]
 
 
 def test_registry_still_stores_nan_samples(path) -> None:
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=math.nan)
-        [sample] = store._registry.get(Labels.of(CPU)).samples
+        series = store._registry.get(Labels.of(CPU))
+        assert series is not None
+        [sample] = series.samples
         assert math.isnan(sample.value)
-    assert check.state(SeriesId(1)).last_seen is None  # the check saw no data
+    state = check.state(SeriesId(1))
+    assert state is not None and state.last_seen is None  # the check saw no data
 
 
 def test_duplicate_check_names_are_rejected(path) -> None:
@@ -255,11 +269,13 @@ class SeenCheck(Check):
 def _above(m: MemoryMedium, segments: int = 4) -> list[tuple[int, int]]:
     """Host a above 0.9 every 100 s until the log has `segments` segments; the
     (LSN, timestamp) of each sample. Its series is defined in segment 0."""
-    written = []
+    written: list[tuple[int, int]] = []
     with open_memory_store(m, segment_size=_SEGMENT) as store:
         while len(store._log.segments()) < segments:
             t = 100 * (len(written) + 1)
-            written.append((store.append(HOST_A, t, 0.95), t))
+            lsn = store.append(HOST_A, t, 0.95)
+            assert lsn is not None
+            written.append((lsn, t))
     return written
 
 
@@ -303,7 +319,7 @@ def test_recovery_warms_up_new_check_from_hot_tail() -> None:
     [state] = late.states().values()
     assert isinstance(state, SeriesState.Pending)
     assert state.window.since == hot_samples[0][1]
-    assert notifier.sent == []  # PENDING announces nothing (docs/adr/0028)
+    assert notifier.transitions == []  # PENDING announces nothing (docs/adr/0028)
 
 
 def test_recovery_restores_a_check_with_a_snapshot_section_unchanged() -> None:
@@ -313,13 +329,15 @@ def test_recovery_restores_a_check_with_a_snapshot_section_unchanged() -> None:
     # 0.9 since t=100, which no sample of the hot tail could tell it.
     m, notifier = MemoryMedium(), RecordingNotifier()
     live = SeenCheck()
-    written = []
+    written: list[tuple[int, int]] = []
     with open_memory_store(m, [live], notifier, segment_size=_SEGMENT) as store:
         while len(store._log.segments()) < 4:
             t = 100 * (len(written) + 1)
-            written.append((store.append(HOST_A, t, 0.95), t))
+            lsn = store.append(HOST_A, t, 0.95)
+            assert lsn is not None
+            written.append((lsn, t))
     assert written[-1][1] - written[0][1] >= 600  # long enough to fire
-    [fired] = notifier.sent
+    [fired] = notifier.transitions
     assert fired.to_state is FIRING
     restarted, again = SeenCheck(), RecordingNotifier()
     with open_memory_store(m, [restarted], again, segment_size=_SEGMENT) as store:
@@ -329,7 +347,7 @@ def test_recovery_restores_a_check_with_a_snapshot_section_unchanged() -> None:
     assert state.firing  # what a hot-tail warm-up could not say
     # It replayed only what follows the newest snapshot: nothing here.
     assert [lsn for lsn in restarted.seen if lsn < snapshot] == []
-    assert again.sent == []
+    assert again.transitions == []
 
 
 class SeenSamples:
@@ -372,11 +390,13 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
     # old section would give it a memory reaching back past the hot tail,
     # across a time it did not exist.
     m = MemoryMedium()
-    written = []
+    written: list[tuple[int, int]] = []
     with open_memory_store(m, [SeenCheck()], segment_size=_SEGMENT) as store:
         while len(store._log.segments()) < 4:
             t = 100 * (len(written) + 1)
-            written.append((store.append(HOST_A, t, 0.95), t))
+            lsn = store.append(HOST_A, t, 0.95)
+            assert lsn is not None
+            written.append((lsn, t))
     hot = _hot_tail(m)
     hot_samples = [(lsn, t) for lsn, t in written if lsn >= hot]
     # Segments too large to roll from here on: the snapshot before the
@@ -395,7 +415,7 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
     assert state.window.since == hot_samples[0][1]
     # The old object was FIRING (above 0.9 since t=100); the new one tells
     # receivers nothing.
-    assert [n for n in notifier.sent if n.check == back.name] == []
+    assert [n for n in notifier.transitions if n.check == back.name] == []
 
 
 def _compact_old(m: MemoryMedium) -> list[int]:
@@ -511,7 +531,7 @@ def _sampled(notifier: RecordingNotifier) -> list[tuple[Any, ...]]:
     own ConfigApplied, so its LSNs run ahead of the subscribing store's."""
     return [
         (t.check, t.group, t.from_state, t.to_state, t.timestamp, t.series_id, t.value)
-        for t in notifier.sent
+        for t in notifier.transitions
         if t.cause is Cause.SAMPLE
     ]
 
