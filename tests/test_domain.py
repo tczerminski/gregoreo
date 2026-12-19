@@ -14,6 +14,12 @@ from gregoreo.facts.domain import (
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry, UnknownSeries
 
 
+def _samples(registry: SeriesRegistry, labels: Labels) -> list[Sample]:
+    series = registry.get(labels)
+    assert series is not None
+    return series.samples
+
+
 def test_labels_ignore_insertion_order() -> None:
     assert Labels.of({"b": "2", "a": "1"}) == Labels.of({"a": "1", "b": "2"})
 
@@ -59,7 +65,7 @@ def test_sample_not_after_the_last_one_is_rejected(timestamp: int, error) -> Non
 
     with pytest.raises(error):
         registry.record(labels, Sample(timestamp, 2.0))
-    assert registry.get(labels).samples == [Sample(5, 1.0)]
+    assert _samples(registry, labels) == [Sample(5, 1.0)]
 
 
 def test_order_is_per_series() -> None:
@@ -67,7 +73,7 @@ def test_order_is_per_series() -> None:
     for labels, ts in [({"__name__": "cpu"}, 5), ({"__name__": "mem"}, 1)]:
         for e in registry.record(Labels.of(labels), Sample(ts, 1.0)):
             registry.apply(e, 0)
-    assert registry.get(Labels.of({"__name__": "mem"})).samples == [Sample(1, 1.0)]
+    assert _samples(registry, Labels.of({"__name__": "mem"})) == [Sample(1, 1.0)]
 
 
 # Replaying a log is applying its events; a log that contradicts itself
@@ -188,7 +194,8 @@ def test_the_id_counter_survives_dropping_the_highest_series_and_only_moves_forw
     assert registry.next_id == 3
     registry.restore_next_id(10)
     assert registry.next_id == 10
-    assert registry.batch().record(Labels.of({"a": "b"}), Sample(1, 1.0))[0].series_id == 10
+    defined = registry.batch().record(Labels.of({"a": "b"}), Sample(1, 1.0))[0]
+    assert isinstance(defined, SeriesDefined) and defined.series_id == 10
 
 
 def test_a_series_never_sampled_can_be_dropped() -> None:

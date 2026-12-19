@@ -60,6 +60,7 @@ This is a test helper: no code in gregoreo/ knows about it.
 """
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -71,7 +72,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase, SeriesState
+from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase, SeriesPhaseChanged, SeriesState
 from gregoreo.facts.domain.checks.debounce import Debounce
 from gregoreo.ingest.application.config import _parse_debounce, _parse_duration
 
@@ -179,7 +180,7 @@ def _check_spec(text: str, where: str) -> CheckSpec:
     return CheckSpec(threshold, debounce("debounce"), debounce("resolve_debounce"), max_gap)
 
 
-def _parse[T](parser, value: object, key: str, where: str) -> T:
+def _parse[T](parser: Callable[[object, str, Path], T], value: object, key: str, where: str) -> T:
     """Config's parser, with its error (which starts with the path it is given) as ours."""
     try:
         return parser(value, key, Path(where))
@@ -322,9 +323,6 @@ def run(m: Marble) -> Marble:
 
     for name, series_id in ids.items():
         apply(SeriesDefined(series_id, Labels.of({"__name__": "m", "series": name})))
-    if "fact" in m.rows:
-        # Imported here, not at the top: the other rows run without it.
-        from gregoreo.facts.domain.checks import SeriesPhaseChanged
     counts, phases, facts, notes = [], [], [], []
     for name, seconds, value in zip(names, times, values, strict=True):
         series_id = ids[name]
@@ -342,7 +340,9 @@ def run(m: Marble) -> Marble:
             changes = [d for d in check.decided() if isinstance(d, SeriesPhaseChanged)]
             assert len(changes) <= 1  # one series moves once per sample
             facts.append(_FACTS[changes[0].edge.name] if changes else _NOTHING)
-        (sent,) = check.drain() or [None]
+        drained = check.drain()
+        assert len(drained) <= 1  # one transition at most per sample
+        sent = drained[0] if drained else None
         notes.append(
             _NOTHING
             if sent is None
