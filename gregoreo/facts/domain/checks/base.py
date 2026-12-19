@@ -5,7 +5,7 @@ import struct
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
@@ -21,6 +21,12 @@ from gregoreo.facts.domain.events import Recorded, SampleAppended, SeriesDefined
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.projection import Projection
 from gregoreo.facts.domain.series import Sample, SeriesId
+
+if TYPE_CHECKING:
+    # Only for the bound of SeriesCheck's type parameter, which is evaluated
+    # lazily (PEP 695): threshold.py subclasses SeriesCheck, so a runtime
+    # import here would be a cycle.
+    from gregoreo.facts.domain.checks.threshold import ThresholdState
 
 __all__ = [
     # Defined in kinds.py and decisions.py, re-exported here: every module
@@ -39,7 +45,6 @@ __all__ = [
     "MalformedState",
     "Notification",
     "SeriesCheck",
-    "SeriesState",
     "finite_threshold",
 ]
 
@@ -218,12 +223,7 @@ class DecidingProjection(Projection, Protocol):
         ...
 
 
-class SeriesState(Protocol):
-    @property
-    def state(self) -> CheckState: ...
-
-
-class SeriesCheck[S: SeriesState](ABC):
+class SeriesCheck[S: ThresholdState](ABC):
     """A check that judges every matching series on its own, and alerts per group.
 
     Takes care of everything a check type has in common: which series it
