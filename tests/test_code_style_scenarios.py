@@ -67,11 +67,44 @@ def classify(
             node = parents[node]
         return ".".join(reversed(names))
 
-    classes_of: Counter[str] = Counter()
+    # The classes of the sources: each one's bases by simple name, and the
+    # classes (by simple name, once per class) that define each method name.
+    based_on: dict[str, set[str]] = {}
+    defined_in: dict[str, list[str]] = {}
     for tree in trees.values():
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
-                classes_of.update({c.name for c in node.body if isinstance(c, _FUNCTIONS)})
+                for base in node.bases:
+                    if isinstance(base, ast.Subscript):
+                        base = base.value
+                    if isinstance(base, ast.Attribute | ast.Name):
+                        based_on.setdefault(node.name, set()).add(
+                            base.attr if isinstance(base, ast.Attribute) else base.id
+                        )
+                for c in {c.name for c in node.body if isinstance(c, _FUNCTIONS)}:
+                    defined_in.setdefault(c, []).append(node.name)
+    derived: dict[str, set[str]] = {}
+    for name, bases_of in based_on.items():
+        for base in bases_of:
+            derived.setdefault(base, set()).add(name)
+
+    def family(owner: str) -> set[str]:
+        """`owner`, its ancestors and its descendants, by simple name."""
+        found = {owner}
+        for links in (based_on, derived):
+            todo = list(links.get(owner, ()))
+            while todo:
+                if (name := todo.pop()) not in found:
+                    found.add(name)
+                    todo += links.get(name, ())
+        return found
+
+    def an_override(owner: str, method: str) -> bool:
+        """Whether another class of `owner`'s family defines `method` too: an
+        override or the method it overrides. A same-named method of an
+        unrelated class is neither."""
+        related = family(owner)
+        return sum(name in related for name in defined_in.get(method, ())) > 1
 
     # Test classes: their bases by simple name, followed through each other.
     bases: dict[str, set[str]] = {}
@@ -163,8 +196,8 @@ def classify(
             if node.decorator_list:
                 why["decorated"] += 1
                 continue
-            if classes_of[node.name] > 1:
-                why["defined in two classes"] += 1
+            if isinstance(parent, ast.ClassDef) and an_override(parent.name, node.name):
+                why["an override"] += 1
                 continue
             if isinstance(parent, ast.ClassDef) and hooked(parent.name, node.name):
                 why["overridden by a test class"] += 1
@@ -225,7 +258,7 @@ def test_the_exemptions_are_counted() -> None:
     why, _, _ = classify(_package(), _package("tests"))
     assert why == {
         "decorated": 4,
-        "defined in two classes": 27,
+        "an override": 27,
         "overridden by a test class": 8,
         "another module": 7,
         "loose": 2,
@@ -345,11 +378,24 @@ _SHAPES = {
         "",
         "CN.run",
     ),
-    "a method in two classes": (
+    "a method a subclass overrides elsewhere": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "from a import CN\n\n\nclass DN(CN):\n    def _hN(self):\n        return 2\n",
+        "",
+        None,
+    ),
+    # Same name, no inheritance: no override, so each is judged by its callers.
+    "a same-named method of an unrelated class elsewhere": (
         "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
         "class DN:\n    def _hN(self):\n        return 2\n",
         "",
-        None,
+        "CN.run",
+    ),
+    "a module function named as a method elsewhere": (
+        "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n",
+        "class DN:\n    def _hN(self):\n        return 2\n\n\nclass EN:\n    def _hN(self):\n        return 3\n",
+        "",
+        "fN",
     ),
     "a method a test class overrides": (
         "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",

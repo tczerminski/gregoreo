@@ -617,8 +617,57 @@ def test_a_method_in_two_classes_is_an_override_and_exempt() -> None:
 
 def test_a_method_in_two_classes_of_two_modules_is_exempt() -> None:
     base = "class Base:\n    def run(self):\n        return self._decide()\n\n    def _decide(self):\n        return 0\n"
-    child = "class Child:\n    def _decide(self):\n        return 1\n"
+    child = "from a import Base\n\n\nclass Child(Base):\n    def _decide(self):\n        return 1\n"
     assert _check(a=base, b=child) == ([], [])
+
+
+def test_a_same_named_helper_of_unrelated_classes_is_no_override() -> None:
+    # The exemption follows inheritance, not names: two classes that share
+    # no base each have a private helper of one name, each called once by
+    # its own class. Neither overrides the other, so each is a helper used
+    # by one function. (A ledger's `_opened` once escaped this way, through
+    # an unrelated log's `_opened`.)
+    source = (
+        "class Ledger:\n"
+        "    def run(self):\n"
+        "        return self._opened()\n"
+        "\n"
+        "    def _opened(self):\n"
+        "        return 0\n"
+        "\n"
+        "\n"
+        "class Log:\n"
+        "    def run(self):\n"
+        "        return self._opened()\n"
+        "\n"
+        "    def _opened(self):\n"
+        "        return 1\n"
+    )
+    assert _check(m=source) == (
+        [
+            "m.py:13 Log._opened (only caller: Log.run)",
+            "m.py:5 Ledger._opened (only caller: Ledger.run)",
+        ],
+        [],
+    )
+    # In two modules alike, and a module function of the name is no method.
+    ledger, log = source.split("\n\n\nclass Log")
+    assert _check(a=ledger + "\n", b="class Log" + log) == (
+        [
+            "a.py:5 Ledger._opened (only caller: Ledger.run)",
+            "b.py:5 Log._opened (only caller: Log.run)",
+        ],
+        [],
+    )
+    function = "def _opened():\n    return 0\n\n\ndef f():\n    return _opened()\n"
+    assert _check(a=function, b=source) == (
+        [
+            "a.py:1 _opened (only caller: f)",
+            "b.py:13 Log._opened (only caller: Log.run)",
+            "b.py:5 Ledger._opened (only caller: Ledger.run)",
+        ],
+        [],
+    )
 
 
 def test_a_class_is_told_apart_by_its_place_not_its_object() -> None:
@@ -635,7 +684,7 @@ def test_a_class_is_told_apart_by_its_place_not_its_object() -> None:
     assert _class_key("a.py", first) != _class_key("b.py", again)
     # And through the checker: one class per module, at the same place in each.
     base = "class Base:\n    def run(self):\n        return self._decide()\n\n    def _decide(self):\n        return 0\n"
-    child = "class Child:\n    def run(self):\n        return 1\n\n    def _decide(self):\n        return 1\n"
+    child = "from a import Base\n\n\nclass Child(Base):\n    def run(self):\n        return 1\n\n    def _decide(self):\n        return 1\n"
     assert _check(a=base, b=child) == ([], [])
 
 
