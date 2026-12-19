@@ -84,12 +84,13 @@ def test_every_decision_is_a_point_of_the_line_at_both_layouts(episode) -> None:
     n, step, at, values = episode
     points = [[k * step, v] for k, v in enumerate(values)]
     t = at * step
-    marks = {
-        "markers": [(t, values[at], "firing", "LSN 1 · decision OK → FIRING")],
-        "decisions": {t: "OK → FIRING (sample) · LSN 1"},
-    }
+    marked = [(t, values[at], "firing", "LSN 1 · decision OK → FIRING")]
+    decisions = {t: "OK → FIRING (sample) · LSN 1"}
     for width, height in LAYOUTS:
-        vertices, markers = drawn(chart_svg(window(points, 0, n * step), width, height, **marks))
+        svg = chart_svg(
+            window(points, 0, n * step), width, height, markers=marked, decisions=decisions
+        )
+        vertices, markers = drawn(svg)
         assert t in markers, (n, step, at, width)
         assert t in vertices, f"{n} samples, {step} ms apart: decision {at} is no vertex at {width}"
         assert abs(vertices[t] - markers[t]) < 0.01, (vertices[t], markers[t], width)
