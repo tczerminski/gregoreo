@@ -30,10 +30,10 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-latest
-    # 9 to 22 seconds measured (master runs 49771956661, 50040076323). A job
-    # timeout is in whole minutes, and twice 22 s is under the runner's own
-    # setup noise, so 2.
-    timeout-minutes: 2
+    # 9 to 22 seconds measured for ruff alone (master runs 49771956661,
+    # 50040076323). mypy over gregoreo/, tests/ and bench/ is not measured on
+    # a runner yet: about 60 s cold in the dev image, so 5 until measured.
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -43,6 +43,8 @@ jobs:
         run: uv run --locked ruff check --output-format=github
       - name: Ruff format
         run: uv run --locked ruff format --check
+      - name: Mypy
+        run: uv run --locked mypy
 
   test:
     # Linux only (docs/adr/0052). The gates run in the image the laptops run
@@ -55,9 +57,9 @@ jobs:
     # the same image, so a test cannot be green on one CPython and red on the
     # other, and the Dockerfile and compose.yaml run on every push. Cost: the
     # image is built from scratch on every run, a fresh runner having no
-    # cached layers. The service runs the five commands of AGENTS.md,
+    # cached layers. The service runs the six commands of AGENTS.md,
     # "Gates": pytest with and without the fuzzer, each failing below 100%
-    # branch coverage (docs/adr/0024), and ruff. GitHub sets CI=true, which
+    # branch coverage (docs/adr/0024), ruff, and mypy (docs/adr/0068). GitHub sets CI=true, which
     # compose passes in and which loads the derandomized Hypothesis profile
     # (tests/conftest.py): the same examples, and so the same coverage, on
     # every run.

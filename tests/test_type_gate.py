@@ -1,0 +1,81 @@
+"""The type gate's exceptions (ADR 0068): every `# type: ignore[code]` and
+every `typing.cast` in gregoreo/, tests/ and bench/, listed.
+
+The gate runs mypy at its strictest; an ignore or a cast is a place it is
+told not to look. Each one needs a why-comment and an entry here, added by
+the test author with its reason, so none slips in unread. The list starts
+empty.
+"""
+
+import ast
+import io
+import re
+import tokenize
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# A comment mypy reads as an ignore: `# type: ignore` or `# type: ignore[...]`
+# at the comment's start (one quoting it in prose is not).
+_IGNORE = re.compile(r"#\s*type:\s*ignore(\[[^\]]*\])?")
+
+
+def exceptions(sources: dict[str, str]) -> list[str]:
+    """`path:line ignore[codes]` and `path:line cast`, sorted."""
+    found = []
+    for path, source in sources.items():
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type == tokenize.COMMENT and (match := _IGNORE.match(token.string)):
+                found.append(f"{path}:{token.start[0]} ignore{match[1] or ''}")
+        tree = ast.parse(source, path)
+        casts = {
+            alias.asname or alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == "typing"
+            for alias in node.names
+            if alias.name == "cast"
+        }
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            function = node.func
+            if (isinstance(function, ast.Name) and function.id in casts) or (
+                isinstance(function, ast.Attribute)
+                and function.attr == "cast"
+                and isinstance(function.value, ast.Name)
+                and function.value.id == "typing"
+            ):
+                found.append(f"{path}:{node.lineno} cast")
+    return sorted(found)
+
+
+def _sources() -> dict[str, str]:
+    return {
+        str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
+        for directory in ("gregoreo", "tests", "bench")
+        for path in sorted((ROOT / directory).rglob("*.py"))
+    }
+
+
+def test_no_type_check_is_switched_off_unlisted():
+    found = exceptions(_sources())
+    assert found == [], f"{len(found)} ignores and casts:\n" + "\n".join(found)
+
+
+def test_an_ignore_and_a_cast_are_found_and_prose_is_not():
+    source = (
+        "import typing\n"
+        "from typing import cast as as_\n"
+        "x = 1  # type: ignore[arg-type]\n"
+        "y = 2  # type:ignore\n"
+        "# or `# type: ignore` at every use\n"
+        "z = as_(int, x)\n"
+        "w = typing.cast(int, y)\n"
+        "v = other.cast(int, y)\n"
+    )
+    assert exceptions({"m.py": source}) == [
+        "m.py:3 ignore[arg-type]",
+        "m.py:4 ignore",
+        "m.py:6 cast",
+        "m.py:7 cast",
+    ]

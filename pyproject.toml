@@ -24,6 +24,9 @@ testpaths = ["tests"]
 # And the page script's node harness (`-m js`, tests/test_shard_js.py): it
 # needs node, which the gate's environment doesn't have; skipped without it.
 addopts = '--cov --cov-report=term-missing -m "not containers and not process and not lazyfs and not timelapse and not js"'
+# A warning is an error (ADR 0068): one left as a warning is read by nobody
+# until it becomes the bug it warned of.
+filterwarnings = ["error"]
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",
     "process: starts and kills real `python -m gregoreo` processes: ingest, query, deliver",
@@ -60,6 +63,9 @@ dev = [
     "cramjam>=2.15.0",
     "docker>=7.2.0",
     "hypothesis>=6.170.40",
+    # Pinned exactly: a new mypy finds new errors, so its version moves only
+    # in a change of its own (ADR 0068).
+    "mypy==2.5.0",
     "protobuf>=7.37.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
@@ -72,6 +78,30 @@ dev = [
 # `uv run python -m bench ...` needs the charting libraries and the remote write
 # encoder's; they are never runtime deps.
 default-groups = ["dev", "bench"]
+
+[tool.mypy]
+# The strictest level, every warning an error (ADR 0068): `strict` plus the
+# error codes it leaves off. The closure guard reads the references mypy
+# resolves (tests/test_code_style.py, ADR 0066).
+python_version = "3.14"
+files = ["gregoreo", "tests", "bench"]
+# tests/ is a namespace package (`tests.stores`), with a conftest.py in
+# tests/containers too: modules are named from the root, as pytest imports them.
+explicit_package_bases = true
+strict = true
+warn_unreachable = true
+enable_error_code = [
+    "ignore-without-code",
+    "redundant-expr",
+    "truthy-bool",
+    "possibly-undefined",
+    "redundant-self",
+    "unused-awaitable",
+    "explicit-override",
+    "mutable-override",
+    "deprecated",
+    "exhaustive-match",
+]
 
 [tool.ruff]
 line-length = 100

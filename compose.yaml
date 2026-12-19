@@ -77,7 +77,7 @@ services:
   gates:
     <<: *dev
     # First the versions, so a log shows which CPython and uv it gated on.
-    # Then the five commands of AGENTS.md, "Gates"; the copy is fresh, so the
+    # Then the six commands of AGENTS.md, "Gates"; the copy is fresh, so the
     # bytecode-clearing line is a no-op here but kept so the list stays the
     # same as the one run by hand.
     command:
@@ -91,6 +91,7 @@ services:
         PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q --ignore=tests/test_fuzz_decoders.py
         uv run --locked ruff check
         uv run --locked ruff format --check
+        uv run --locked mypy
 
   dev:
     <<: *dev
