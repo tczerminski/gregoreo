@@ -15,25 +15,31 @@ import errno
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
 from gregoreo.deliver.adapters.journal.journal import Journal
+from gregoreo.deliver.application.ports import NotificationSink
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
 from tests.deliver_fakes import JOURNAL_OPEN, MemorySink, WriteFailure, removal, transition
 
 
 class _Fake:
-    def open(self):
+    # Sinks typed by the port both kinds share, so a test drives either alike.
+    def open(self) -> NotificationSink:
         return MemorySink()
 
-    def reopen(self, sink) -> MemorySink:
+    def reopen(self, sink: NotificationSink) -> NotificationSink:
+        assert isinstance(sink, MemorySink)
         return MemorySink(sink.lines)
 
-    def fail_next(self, sink) -> None:
+    def fail_next(self, sink: NotificationSink) -> None:
+        assert isinstance(sink, MemorySink)
         sink.fail_after = 0
 
-    def fail_next_write(self, sink) -> None:
+    def fail_next_write(self, sink: NotificationSink) -> None:
+        assert isinstance(sink, MemorySink)
         sink.fail_after, sink.fails = 0, "write"
 
 
@@ -48,21 +54,22 @@ class _Real:
         self.last = Journal(self.path)
         return self.last
 
-    def reopen(self, sink):
+    def reopen(self, sink: NotificationSink) -> Journal:
+        assert isinstance(sink, Journal)
         sink.close()
         return self.open()
 
-    def fail_next(self, sink) -> None:
+    def fail_next(self, sink: NotificationSink) -> None:
         real = os.fsync
 
-        def failing(fd):
+        def failing(fd: int) -> NoReturn:
             # Once: the sync after the next line's write.
             self.monkeypatch.setattr(os, "fsync", real)
             raise OSError(errno.EIO, "Input/output error")
 
         self.monkeypatch.setattr(os, "fsync", failing)
 
-    def fail_next_write(self, sink) -> None:
+    def fail_next_write(self, sink: NotificationSink) -> None:
         self.writes.armed = True
 
 

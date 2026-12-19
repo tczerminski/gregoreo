@@ -15,8 +15,9 @@ import re
 import socket
 import threading
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from gregoreo.query.adapters.http.query_http import (
     serve_query,
     sse_frame,
 )
+from gregoreo.query.application.explorer import ConfiguredChecks
 from gregoreo.query.application.live_shard import UNKNOWN, Event, LiveShard, event_id
 from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts
@@ -53,12 +55,18 @@ def tree(path: Path) -> list[tuple[str, int, int]]:
 
 
 @contextmanager
-def serving(data: Path, config=None, *, live_options=None, **options):
+def serving(
+    data: Path,
+    config: ConfiguredChecks | None = None,
+    *,
+    live_options: dict[str, Any] | None = None,
+    **options: Any,
+) -> Iterator[tuple[str, LiveShard]]:
     """`serve_query` on port 0 in a thread, over `data`: (base URL, LiveShard)."""
     bound = threading.Event()
-    servers = []
+    servers: list[HTTPServer] = []
 
-    def ready(server) -> None:
+    def ready(server: HTTPServer) -> None:
         servers.append(server)
         bound.set()
 
@@ -72,6 +80,7 @@ def serving(data: Path, config=None, *, live_options=None, **options):
         thread.start()
         assert bound.wait(10)
         host, port = servers[0].server_address[:2]
+        assert isinstance(host, str)
         try:
             yield f"http://{host}:{port}", live
         finally:
@@ -81,7 +90,7 @@ def serving(data: Path, config=None, *, live_options=None, **options):
 
 
 def get(
-    url: str, path: str, method: str = "GET", headers=None
+    url: str, path: str, method: str = "GET", headers: Mapping[str, str] | None = None
 ) -> tuple[int, dict[str, Any], bytes]:
     parsed = urllib.parse.urlsplit(url)
     assert parsed.hostname is not None, url
@@ -103,7 +112,7 @@ def get_json(url: str, path: str) -> tuple[int, dict[str, Any]]:
     return status, json.loads(body)
 
 
-def caught_up(live, lsn: int) -> None:
+def caught_up(live: LiveShard, lsn: int) -> None:
     wait_until(lambda: live.shard()["lsn"] == lsn and live.shard()["reader"]["caught_up"])
 
 
@@ -152,6 +161,7 @@ def test_a_group_of_any_labels_is_reachable_by_its_key(tmp_path: Path) -> None:
     odd = Check("hot", {"__name__": "temp"}, 0.9, independent_by=["path", "who", "gone"])
     with open_disk_store(data, [odd], Receipts(), lambda: WALL) as store:
         opened = store.append(labels, 1_000, 0.95)
+    assert opened is not None
     group = {"gone": "", "path": "/a?b=%2F&c#d", "who": "żółw ☃"}
     key = group_key(Labels.of(group))
     with serving(data) as (url, live):
@@ -170,6 +180,7 @@ def test_a_check_of_any_name_is_reachable_percent_encoded(tmp_path: Path) -> Non
     odd = Check(name, {"__name__": "temp"}, 0.9, independent_by=["host"])
     with open_disk_store(data, [odd], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
+    assert opened is not None
     with serving(data) as (url, live):
         wait_until(lambda: live.shard()["lsn"] >= opened)
         quoted = urllib.parse.quote(name, safe="")
@@ -247,7 +258,7 @@ def served(
 
 @pytest.mark.parametrize(("target", "status"), REFUSED)
 def test_a_refused_request_says_why_and_changes_nothing(
-    served: tuple[str, LiveShard, Path, int], target, status: int
+    served: tuple[str, LiveShard, Path, int], target: str, status: int
 ) -> None:
     url, live, data, opened = served
     target = target.format(key=KEY_A, opened=opened)
@@ -401,7 +412,7 @@ def test_a_reconnect_older_than_the_deltas_kept_gets_a_reset(tmp_path: Path) -> 
         seen = event_id(live.position)
         for lsn in (2, 3):
             audit.append(restored(lsn))
-            wait_until(lambda lsn=lsn: live.shard()["lsn"] == lsn)
+            wait_until(lambda: live.shard()["lsn"] == lsn)  # noqa: B023 (called at once)
         client = SseClient(url, seen)
         try:
             event = client.event()
@@ -501,7 +512,7 @@ RAW = [
 
 @pytest.mark.parametrize(("request_bytes", "status"), RAW)
 def test_any_request_is_answered_json_with_a_documented_status(
-    served: tuple[str, LiveShard, Path, int], request_bytes, status: int
+    served: tuple[str, LiveShard, Path, int], request_bytes: bytes, status: int
 ) -> None:
     """The standard library's own refusals (a method with no handler, a target
     too long, too many headers, a bad version) answer as the routes do: JSON
@@ -602,7 +613,7 @@ bare body; `split()` alone counted `0 \xa0 HTTP/1.1` as two."""
 
 @pytest.mark.parametrize("line", STATUS_LINE_CASES.values(), ids=STATUS_LINE_CASES.keys())
 def test_a_request_line_that_is_not_http_0_9_gets_a_status_line(
-    served: tuple[str, LiveShard, Path, int], line
+    served: tuple[str, LiveShard, Path, int], line: bytes
 ) -> None:
     url, _, _, _ = served
     assert not http_0_9(line)

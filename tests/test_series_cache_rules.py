@@ -9,9 +9,9 @@ import copy
 import threading
 import time
 from array import array
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import replace
-from typing import Any, override
+from typing import Any, NoReturn, override
 
 import pytest
 
@@ -40,7 +40,7 @@ from gregoreo.query.application.chart import (
     series_window,
 )
 from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
-from gregoreo.query.application.series_feed import Block, Cataloged, Columns, Reset, Rolled
+from gregoreo.query.application.series_feed import Block, Cataloged, Change, Columns, Reset, Rolled
 from gregoreo.query.application.single_flight import Flights
 
 CPU = {"__name__": "cpu"}
@@ -50,7 +50,7 @@ C = {**CPU, "host": "c"}
 
 
 def _cached(
-    cache: SeriesCache, labels, start: int, end: int, as_of: int | None = None
+    cache: SeriesCache, labels: Mapping[str, str], start: int, end: int, as_of: int | None = None
 ) -> ChartAnswer:
     return series_window(cache, Selector(Labels.of(labels)), start, end, as_of_lsn=as_of)
 
@@ -84,7 +84,7 @@ class Script:
         self.during: dict[str, Exception | Callable[[], object] | None] = {}
         self.wanted: list[Any] = []  # the series each `columns` call asked for
 
-    def poll(self):
+    def poll(self) -> Iterator[Change]:
         queued, self.queued = self.queued, []
         yield from queued
 
@@ -405,7 +405,7 @@ class _Slow(Script):
     """A feed whose poll lets a read from another thread run while it streams."""
 
     @override
-    def poll(self):
+    def poll(self) -> Iterator[Change]:
         queued, self.queued = self.queued, []
         for change in queued:
             yield change
@@ -532,7 +532,7 @@ def test_a_fold_is_applied_without_the_lock(monkeypatch: pytest.MonkeyPatch) -> 
     held: list[bool] = []
     apply = series_state.State.apply
 
-    def watched(state, change) -> None:
+    def watched(state: series_state.State, change: series_state.State.Applied) -> None:
         held.append(cache._lock.locked())
         apply(state, change)
 
@@ -617,7 +617,7 @@ class _Streaming(Script):
     end: two polls at once would both apply them."""
 
     @override
-    def poll(self):
+    def poll(self) -> Iterator[Change]:
         for change in self.queued:
             yield change
             time.sleep(0.01)
@@ -646,7 +646,7 @@ def test_a_waiter_raises_its_own_error_caused_by_the_leaders() -> None:
     started, release = threading.Event(), threading.Event()
     raised: list[BaseException] = []
 
-    def load():
+    def load() -> NoReturn:
         started.set()
         release.wait()
         raise LogMoved("segment 0 is gone")
@@ -713,7 +713,7 @@ def test_a_waiter_still_fails_when_the_leaders_error_cannot_be_copied() -> None:
     flights: Flights[str, None] = Flights()  # the load never returns: it raises
     started, release = threading.Event(), threading.Event()
 
-    def load():
+    def load() -> NoReturn:
         started.set()
         release.wait()
         raise _Odd("segment 0", 7)
