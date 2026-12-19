@@ -60,7 +60,7 @@ SCRIPT = ROOT / "gregoreo" / "query" / "adapters" / "http" / "static" / "shard.j
 HARNESS = ROOT / "tests" / "js" / "shard_harness.js"
 
 
-def run(*scenarios: list[Any]) -> list[list]:
+def run(*scenarios: list[Any]) -> list[list[Any]]:
     done = subprocess.run(
         ["node", str(HARNESS)],
         input=json.dumps({"script": str(SCRIPT), "scenarios": list(scenarios)}),
@@ -70,7 +70,8 @@ def run(*scenarios: list[Any]) -> list[list]:
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    ran: list[list[Any]] = json.loads(done.stdout)
+    return ran
 
 
 def _href(before: int) -> str:
@@ -96,7 +97,7 @@ def _page(button: int | None) -> str:
 def _answer(carried: int | None, rows: str, next_before: int | None) -> str:
     """An older page as the server renders it (fragments.timeline_page), its rows
     replaced by `rows` (a row's text is the hostile part)."""
-    rendered = timeline_page({"facts": [], "next": next_before}, carried)
+    rendered = timeline_page({"lsn": 0, "facts": [], "next": next_before}, carried)
     return rendered.replace("></ol>", f">{rows}</ol>", 1)
 
 
@@ -341,7 +342,8 @@ def run_page(*scenarios: dict[str, Any]) -> list[list[Any]]:
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    ran: list[list[Any]] = json.loads(done.stdout)
+    return ran
 
 
 def body_of(html: str) -> list[dict[str, Any]]:
@@ -394,7 +396,7 @@ def json_html(node: dict[str, Any]) -> str:
     return f"<{node['tag']}{attrs}>{inner}</{node['tag']}>"
 
 
-def keyed(answer: list[dict[str, Any]]) -> dict[str, dict]:
+def keyed(answer: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {element["attrs"]["data-key"]: element for element in answer}
 
 
@@ -477,11 +479,13 @@ def _open_alert(board) -> dict[str, Any]:  # noqa: F811
     [alert] = [a for a in board.alerts if a["check"] == "hot" and a["evidence"]["closed"] is None][
         :1
     ]
-    return alert
+    found: dict[str, Any] = alert
+    return found
 
 
 def _open_page(board) -> str:  # noqa: F811
-    return _open_alert(board)["html"]
+    html: str = _open_alert(board)["html"]
+    return html
 
 
 def _group(board) -> Labels:  # noqa: F811
@@ -516,10 +520,10 @@ def _indicator(answer: list[dict[str, Any]]) -> bool:
     return "hidden" not in element["attrs"]
 
 
-def _with_check(body: list[dict[str, Any]], check: str) -> list[dict]:
+def _with_check(body: list[dict[str, Any]], check: str) -> list[dict[str, Any]]:
     """The page's body with its indicator waiting for `check` instead."""
 
-    def walk(node: dict[str, Any]) -> dict:
+    def walk(node: dict[str, Any]) -> dict[str, Any]:
         if "text" in node:
             return node
         attrs = dict(node["attrs"])
