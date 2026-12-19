@@ -19,6 +19,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -31,7 +32,7 @@ from tests.test_decision_mismatch import CPU, Eager33, _log, _open, double, host
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _version(definition: dict[str, Any]) -> str:
+def _version(definition: Mapping[str, Any]) -> str:
     """A version by hand: the sha256 of the canonical JSON, 16 hex digits."""
     canonical = json.dumps(definition, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]

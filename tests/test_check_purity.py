@@ -131,6 +131,8 @@ def followed(source: str, importer: str, is_package: bool = False) -> list[str]:
             case ast.ImportFrom(module=module, level=level, names=names):
                 base = _absolute(module, level, importer, is_package)
                 found += [base, *(f"{base}.{alias.name}" for alias in names)]
+            case _:
+                pass  # imports alone are followed
     return found
 
 

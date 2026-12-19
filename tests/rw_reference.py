@@ -81,8 +81,8 @@ def encode_write_request(series: list[TimeSeries], *, snappy: bool = True) -> by
         out = request.timeseries.add()
         for name, value in item.labels:
             out.labels.append(_CLASSES["Label"](name=name, value=value))
-        for timestamp, value in item.samples:
-            out.samples.append(_CLASSES["Sample"](value=value, timestamp=timestamp))
+        for timestamp, number in item.samples:
+            out.samples.append(_CLASSES["Sample"](value=number, timestamp=timestamp))
         for _ in range(item.histograms):
             out.histograms.append(_CLASSES["Histogram"]())
     body = request.SerializeToString()
