@@ -144,7 +144,8 @@ allow-list.
 
 - **The rule, exactly.** A candidate is a `def` or `async def` named with
   one leading underscore (not a dunder), directly in a module body or a
-  class body. A reference is any `ast.Name` or `ast.Attribute` with that
+  class body; a `def` under a module-level `if` or `try` (a definition
+  chosen at import) is not one. A reference is any `ast.Name` or `ast.Attribute` with that
   name, or an import of it, anywhere in `gregoreo/`; recursion is not a
   caller. A candidate whose every reference lies in the body of one and the
   same function F of its own module (a function nested in F counts as F),
@@ -167,18 +168,36 @@ allow-list.
   phase comments.
 - **A closure reads the outer scope.** It takes as parameters only what
   varies per call, not what the outer already holds; `nonlocal` only where
-  the outer truly accumulates; a value the outer rebinds after the
-  closure is defined (a loop variable, a later assignment) is passed, with
-  a comment.
-- **The cost: one function object per call of the outer.** Where the
-  outer runs once per sample, that is paid at sample rate:
-  `Deciding.decide`'s two closures, `HABatch.decide`'s `_current`
-  when HA is on, and `TimeSeriesStore._dispatch`'s three (`_bystanders`,
-  `_touch`, `_apply_to`), once per event dispatched. Where only a rare
-  branch calls them they are defined in it, so an in-order sample pays
-  nothing: `CanonicalOrder.place`'s `_check_order` in the decision case,
-  `RecordBatch.record`'s `_is_duplicate` for a sample not after its
-  series' last. Measured in CPython: about 55 ns a closure, and
+  the outer truly accumulates. A value is passed, with a comment, only
+  where reading it late would read the wrong one: the closure is defined
+  in a loop, or it runs later than a rebind whose per-iteration value it
+  needs. A closure called at once, while the value it reads is still the
+  one it means, reads it from the outer scope.
+- **The cost: one function object per call of the outer.** On the write
+  path the outers that build closures, and how often:
+  - once per sample: `Deciding.decide`'s two (`_decides`, `_batch`);
+  - once per event dispatched: `TimeSeriesStore._dispatch`'s three
+    (`_bystanders`, `_touch`, `_apply_to`);
+  - once per remote write request: the decoder's five (`_expect`,
+    `_sample`, `_time_series`, `_label`, `_string`);
+  - once per batch: `Writer._write`'s two (`_gather`, `_part`),
+    `TimeSeriesStore.append_batch`'s `_bounds` and `encode_events`'
+    `_encode_entry`;
+  - once per delivery round: `TimeSeriesStore.deliver`'s two (`_retain`,
+    `_snapshot`) and `_deliver_round`'s two (`_record_round`,
+    `_delivery_fact`);
+  - once per compaction job started: `Compactor.maybe_start`'s five, defined
+    below its early returns, so a batch that starts no job pays nothing.
+
+  Where only a rare branch calls them they are defined in it, so an
+  in-order sample pays nothing: `CanonicalOrder.place`'s `_check_order` in
+  the decision case, `RecordBatch.record`'s `_is_duplicate` and `_bits` for
+  a sample not after its series' last. Where a closure would run once per
+  sample or per record for little, it is inline instead:
+  `HABatch.decide`'s leader lookup and `TenantLog.append_encoded`'s
+  definitions and catalog append. `tests/test_code_style_scenarios.py`
+  pins the closures of the per-sample outers, the rare-branch ones,
+  `append_encoded` and `maybe_start`. Measured in CPython: about 55 ns a closure, and
   `Deciding.decide`'s under 0.5% of a sample's cost; the others are not
   measured on their own. ADR 0022 makes the Python reference readable
   first and leaves speed to Rust, which this rule does not bind

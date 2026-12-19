@@ -215,15 +215,15 @@ def chart_svg(
     focusable (`tabindex`), so the keyboard reaches it.
     """
 
-    def _clock(at: int) -> str:
-        """HH:MM:SS of a time (UTC), from its ISO form."""
-        return iso_time(at)[11:19]
-
     # The phases: these closures, then the scale (the range and its ticks),
     # then the picture, the plot's shapes and the marks' words in the order
     # they are placed. The closures read what the scale and the picture set
     # (`last`, `placed`, `skipped`, the edges); each is called only after it
     # is set.
+
+    def _clock(at: int) -> str:
+        """HH:MM:SS of a time (UTC), from its ISO form."""
+        return iso_time(at)[11:19]
 
     def _labels_text(labels: dict) -> str:
         name = labels.get("__name__", "")
