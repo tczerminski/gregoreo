@@ -16,7 +16,7 @@ import functools
 import os
 import pathlib
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -825,7 +825,12 @@ class _Shared(MemoryMedium):
     since it was cleared. Triggers keyed on these, not on how many times a
     file was opened: the order of opens is the log's business."""
 
-    def __init__(self, files, on_open=None, on_names: Sequence[str] | None = None) -> None:
+    def __init__(
+        self,
+        files,
+        on_open: Callable[[str, MemoryMedium], None] | None = None,
+        on_names: Callable[[MemoryMedium], None] | None = None,
+    ) -> None:
         super().__init__()
         self._files = files
         self._on_open = on_open or (lambda name, medium: None)
