@@ -252,7 +252,7 @@ entry that spans packages stays here.
   valid records end: a torn tail, which the next start cuts, is accepted and
   not counted.
 - **Refusals name the segment**, `segment S: ...`, for a start's refusals too.
-- **Where:** `gregoreo/__main__.py`, `verify_log` in `gregoreo/__init__.py`,
+- **Where:** `gregoreo/__main__.py`, `verify_log` in `gregoreo/verify/__init__.py`,
   ADR [0042](adr/0042-local-recovery.md) ("`gregoreo verify`");
   `tests/test_verify.py`.
 

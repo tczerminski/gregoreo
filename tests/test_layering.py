@@ -30,9 +30,10 @@ What is enforced, exactly:
     `from gregoreo import x`, `from gregoreo.ingest import x`), which
     imports the infrastructure, and none of the entry points
     (gregoreo.__main__, gregoreo.explain_cli).
-- gregoreo modules outside the three layers (gregoreo.config) are followed:
-  what they import is held to the importer's rule, so a helper can't carry
-  the infrastructure in.
+- gregoreo modules outside the layers are followed: what they import is
+  held to the importer's rule, so a helper can't carry the infrastructure
+  in. Ingest's config is no such helper: it is in ingest/application, a
+  layer, so a domain module that imports it is refused.
 """
 
 from pathlib import Path
@@ -137,8 +138,8 @@ def violations(root: Path = ROOT) -> list[str]:
                             f"{via}: imports {target!r}, outside the {layer} layer's reach"
                         )
                         continue
-                    # A gregoreo module outside the layers (gregoreo.config):
-                    # held to the importer's rule through what it imports.
+                    # A gregoreo module outside the layers: held to the
+                    # importer's rule through what it imports.
                     if any(_under(target, layer_name) for layer_name in FORBIDDEN):
                         continue
                     found = _path_in(root, target)

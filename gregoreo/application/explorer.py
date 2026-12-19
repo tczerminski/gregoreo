@@ -7,7 +7,7 @@ read-only DiskMedium, put together by `gregoreo.open_explorer`).
 
 Why the source is passed in rather than opened here from a path: the
 application layer imports nothing from infrastructure (the store is built
-the same way, by `open_tenant_store` in gregoreo/__init__.py). Options were
+the same way, by `open_tenant_store` in gregoreo/ingest/__init__.py). Options were
 opening the medium here (an application module that knows the disk) or a
 composition function beside `open_tenant_store` that does (this), which
 also owns the medium and closes it, as the opener of a medium always does.

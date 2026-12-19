@@ -116,8 +116,8 @@ class CompactionFailed(Exception):
 
     Here, in the domain, though only infrastructure raises it: the store
     catches it, and the application layer imports nothing from
-    infrastructure (see `_open` in gregoreo/__init__.py, the same reasoning about
-    MalformedState). Options were catching every exception at the commit
+    infrastructure (see `_open` in gregoreo/ingest/__init__.py, the same
+    reasoning about MalformedState). Options were catching every exception at the commit
     (it would swallow a failed disk, which must fail stop, docs/adr/0039),
     making it a ValueError (an `except ValueError` anywhere would then
     catch a builder's bug by accident), or this.

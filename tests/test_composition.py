@@ -84,7 +84,7 @@ def test_open_tenant_store_runs_the_config_s_checks_before_other_projections(tmp
 
 
 def test_the_store_does_not_close_the_medium(tmp_path):
-    # Whoever opened the medium closes it (gregoreo/__init__.py): after the
+    # Whoever opened the medium closes it (gregoreo/ingest/__init__.py): after the
     # store is closed, the directory is still locked and still usable.
     with DiskMedium(tmp_path, base_of) as medium:
         open_tenant_store(medium, _config(), Refusing(), lambda: 1_000).close()

@@ -43,7 +43,7 @@ null when nothing needs saying. Every key is always there.
 
 The read beside a writer. `ingest` keeps appending, rolling, compacting and
 deleting segments by retention while a chart reads. The rule is
-`gregoreo verify`'s (gregoreo/__init__.py, `verify_log`), over a local read
+`gregoreo verify`'s (gregoreo/verify/__init__.py, `verify_log`), over a local read
 (the hot tail, every older segment checked by name, form and size, read
 only if the window reaches it):
 

@@ -1799,6 +1799,7 @@ and checks its frames, CRCs and header; its physical hash and chain are
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
 a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
 reads every retained segment as a full read, read-only, beside `ingest`.
+Its code is the read-only tool `gregoreo/verify/`.
 `verify_log(medium, config)` returns `VerifyReport(segments, start, end,
 sections_restored)` or raises `WalCorrupted` naming the segment and the
 check. A segment that goes after the pass opened it (`TenantLog.gone`) is
