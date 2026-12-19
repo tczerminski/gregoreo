@@ -32,14 +32,17 @@ import sys
 import textwrap
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from http.server import HTTPServer
 from pathlib import Path
 from typing import Any, override
 
 import pytest
 from hypothesis import HealthCheck, event, example, given, settings
 
+from gregoreo.facts.domain.events import CompactionFailed
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.compacted import Built, build_from_path
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -79,7 +82,7 @@ WAIT = 10  # seconds: only ever reached when a test is already failing
 _COMPACTOR = "gregoreo.ingest.infrastructure.compactor"
 
 
-class InlineExecutor:
+class InlineExecutor(Executor):
     """Runs a build at once, on the thread that submits it (the writer's).
 
     What makes a test deterministic: the build is done when `submit`
@@ -91,14 +94,16 @@ class InlineExecutor:
     def __init__(self) -> None:
         self.shut = False
 
-    def submit(self, fn, *args) -> Future[Any]:
-        future: Future[Any] = Future()
+    @override
+    def submit[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
+        future: Future[T] = Future()
         try:
-            future.set_result(fn(*args))
+            future.set_result(fn(*args, **kwargs))
         except Exception as error:
             future.set_exception(error)
         return future
 
+    @override
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         self.shut = True
 
@@ -429,7 +434,7 @@ def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_d
     def fails_on_the_first(name, log_id, start):
         stuck.append(start)
         if start == stuck[0]:
-            raise compacted.CompactionFailed("does not expand to the segment")
+            raise CompactionFailed("does not expand to the segment")
         return _memory_build(m)(name, log_id, start)
 
     writer, compactor = _wired(
@@ -448,7 +453,9 @@ def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_d
     assert all(f"segment {stuck[0]} " in w for w in warnings)
     assert set(stuck) == {stuck[0]}  # never a newer one
     assert not any(s.compacted for s in store._log.segments())
-    backlog = [int(re.search(r"(\d+) segments? \(", w)[1]) for w in warnings]
+    counts = [re.search(r"(\d+) segments? \(", w) for w in warnings]
+    backlog = [int(count[1]) for count in counts if count is not None]
+    assert len(backlog) == len(warnings)
     assert backlog == sorted(backlog) and backlog[-1] > backlog[0] >= 1
     count, size = store.compaction_backlog()
     assert f"{count} segments ({size} bytes)" in warnings[-1]
@@ -482,7 +489,9 @@ def test_a_build_that_keeps_failing_with_no_delay_never_recurses(tmp_path: Path)
 
     class Refusing(InlineExecutor):
         @override
-        def submit(self, fn, *args):
+        def submit[**P, T](
+            self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+        ) -> Future[T]:
             raise OSError(11, "Resource temporarily unavailable")
 
     store = _disk(tmp_path)
@@ -509,8 +518,8 @@ class _Interrupted(InlineExecutor):
     reached the child returns through future.result()."""
 
     @override
-    def submit(self, fn, *args) -> Future[Any]:
-        future: Future[Any] = Future()
+    def submit[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
+        future: Future[T] = Future()
         future.set_exception(KeyboardInterrupt())
         return future
 
@@ -585,9 +594,9 @@ def test_a_failed_build_keeps_its_pool(tmp_path: Path, caplog: pytest.LogCapture
     # A build that raises (a damaged `.seg`, a failed self-check) left its
     # pool sound: only a broken one is replaced.
     caplog.set_level(logging.WARNING, _COMPACTOR)
-    pools = []
+    pools: list[InlineExecutor] = []
 
-    def factory():
+    def factory() -> Executor:
         pools.append(InlineExecutor())
         return pools[-1]
 
@@ -679,12 +688,14 @@ def test_a_submit_that_fails_discards_the_pool(
 
     class Refusing(InlineExecutor):
         @override
-        def submit(self, fn, *args):
+        def submit[**P, T](
+            self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+        ) -> Future[T]:
             raise RuntimeError("cannot schedule new futures after shutdown")
 
-    pools = []
+    pools: list[InlineExecutor] = []
 
-    def factory():
+    def factory() -> Executor:
         pools.append(Refusing() if not pools else InlineExecutor())
         return pools[-1]
 
@@ -762,7 +773,7 @@ def test_slices_interleave_with_batches(tmp_path: Path) -> None:
     # a batch is written, so the writer never writes a `.col` as one block
     # while requests wait.
     store = _disk(tmp_path)
-    order = []
+    order: list[str | int] = []
     append_batch, compaction_write = store.append_batch, store.compaction_write
 
     def batch(samples):
@@ -843,11 +854,14 @@ class _Held(InlineExecutor):
         self.held: tuple[Future[Any], Built] | None = None
 
     @override
-    def submit(self, fn, *args) -> Future[Any]:
+    def submit[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
         if self.held is not None:
-            return super().submit(fn, *args)
-        self.held = (Future(), fn(*args))
-        return self.held[0]
+            return super().submit(fn, *args, **kwargs)
+        built = fn(*args, **kwargs)
+        assert isinstance(built, Built)
+        future: Future[T] = Future()
+        self.held = (future, built)
+        return future
 
     def answer(self) -> None:
         assert self.held is not None
@@ -992,14 +1006,16 @@ def test_close_mid_job_drops_its_queued_steps(tmp_path: Path) -> None:
 
 
 def test_close_kills_an_idle_spawn_worker() -> None:
+    store = _store(MemoryMedium())  # never read: only the pool is under test
     compactor = Compactor(
-        None, lambda work: None, segment_path=str, log_id=LOG, executor_factory=spawn_pool
+        store, lambda work: None, segment_path=str, log_id=LOG, executor_factory=spawn_pool
     )
     compactor._executor = spawn_pool()
     compactor._executor.submit(os.getpid).result(WAIT)
     assert multiprocessing.active_children()
     compactor.close()
     _until(lambda: not multiprocessing.active_children(), "the worker gone")
+    store.close()
 
 
 # --- serve, and the real child ----------------------------------------------------------
@@ -1097,7 +1113,7 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(
             self.closed = True
 
     failing = Failing()
-    box = {}
+    box: dict[str, HTTPServer] = {}
     thread = threading.Thread(
         target=http_ingest.serve,
         args=(_disk(tmp_path),),
@@ -1256,12 +1272,19 @@ class _WriterLapse(TimeLapse):
     @override
     def _open(self) -> None:
         super()._open()
-        self.stores[0] = _ThroughWriter(self.stores[0], self.media[0])
+        self.through = _ThroughWriter(self.stores[0], self.media[0])
+        # A proxy in the store's place: it answers the writes itself and
+        # hands every other attribute to the store (__getattr__), which no
+        # type says. Options were a Protocol of every store member the
+        # lapse touches (its private `_log` and `_compacting` included,
+        # restated here and kept in step by hand) or a subclass of the store
+        # that is no store; the proxy keeps one script for both lapses.
+        self.stores[0] = self.through  # type: ignore[call-overload]
 
     @override
     def _compact(self) -> None:
         subject, twin = self.stores
-        subject.drain()
+        self.through.drain()
         # The writer kept up: once its queue ran dry, nothing is left to
         # compact (no `.seg` backlog beyond the hot tail).
         assert subject.compactable() is None and subject._compacting is None
@@ -1322,7 +1345,7 @@ def test_time_lapse_through_the_writer() -> None:
 @pytest.mark.timelapse
 def test_time_lapse_through_the_writer_fixed() -> None:
     lapse = time_lapse(2, 12, _WriterLapse)
-    assert lapse.compactions > 20
+    assert isinstance(lapse, _WriterLapse) and lapse.compactions > 20
 
 
 def test_the_time_lapse_lapse_runs_compaction_through_the_writer() -> None:
@@ -1338,7 +1361,7 @@ def test_the_time_lapse_lapse_runs_compaction_through_the_writer() -> None:
 @pytest.mark.timelapse
 def test_time_lapse_through_the_writer_long() -> None:
     lapse = time_lapse(7, 36, _WriterLapse)
-    assert lapse.compactions > 100
+    assert isinstance(lapse, _WriterLapse) and lapse.compactions > 100
 
 
 # --- the real child, over HTTP -----------------------------------------------------------
@@ -1363,6 +1386,7 @@ def test_serve_writes_col_files(tmp_path: Path) -> None:
             nonlocal n
             n += 1
             batch = [series({"__name__": "load", "host": "h"}, int(time.time() * 1000), n)]
+            assert process.url is not None
             assert write(process.url, batch) == 204
             return any(name.endswith(".col") for name in os.listdir(data / "wal"))
 
