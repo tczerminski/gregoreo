@@ -102,10 +102,11 @@ def path(tmp_path: Path):
     return tmp_path / "data"
 
 
-def write(store) -> int:
+def write(store: TimeSeriesStore) -> int:
     store.append(CPU, timestamp=1, value=0.5)
     poisoned = store.append(CPU, timestamp=2, value=POISON)
     store.append(CPU, timestamp=3, value=0.1)
+    assert poisoned is not None
     return poisoned
 
 

@@ -9,7 +9,7 @@ tests (test_fuzz_decoders.py) look for the cases nobody thought of.
 import dataclasses
 import os
 import struct
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -76,8 +76,8 @@ def _recovered(rtype: int, payload: bytes) -> list[Recorded]:
     ]
 
 
-def _delivery(**changes) -> Delivery:
-    fields = dict(
+def _delivery(**changes: Any) -> Delivery:
+    fields: dict[str, Any] = dict(
         check="cpu_high",
         version="v1",
         group=Labels.of({"host": "a"}),
@@ -413,7 +413,11 @@ def test_a_leader_change_that_cannot_be_written_is_refused() -> None:
 
 
 def _change(
-    at: int = 7, flag: int = 1, cluster: bytes = b"c", leader: bytes = b"b", previous: bytes = b"a"
+    at: int = 7,
+    flag: int = 1,
+    cluster: bytes = b"c",
+    leader: bytes = b"b",
+    previous: bytes | None = b"a",
 ) -> bytes:
     return (
         HA_CHANGE
@@ -588,7 +592,7 @@ class _Sly(str):
     """A str whose encode raises: what `of` escapes with must not be its own."""
 
     @override
-    def encode(self, *args, **kwargs):  # type: ignore[override]
+    def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
         raise RuntimeError("an encode that raises")
 
 
@@ -615,7 +619,7 @@ class _SlyMessage(Exception):
 class _NumberMessage(Exception):
     @override
     def __str__(self) -> str:  # str() itself refuses a non-str from __str__
-        return 42
+        return 42  # type: ignore[return-value]
 
 
 @pytest.mark.parametrize(
@@ -747,8 +751,7 @@ def test_problem_facts_go_into_a_segment_like_any_other_fact() -> None:
     log = TenantLog(m, 4096)
     list(log.recover()[1])
     log.finish_recovery()
-    facts = [QUARANTINED[2], FAILING[1], RESTORED[1]]
-    written = [r for event in facts for r in log.append(event)]
+    written = [*log.append(QUARANTINED[2]), *log.append(FAILING[1]), *log.append(RESTORED[1])]
     log.close()
     log = TenantLog(m.crash(), 4096)
     try:

@@ -11,7 +11,7 @@ import hashlib
 import math
 import random
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, override
 
 import pytest
@@ -26,6 +26,7 @@ from gregoreo.facts.domain import (
     HALeaderChanged,
     Labels,
     OutOfOrderSample,
+    Projection,
     Receipt,
     Sample,
     SampleAppended,
@@ -34,11 +35,13 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import (
     Alert,
+    AlertTransition,
     Cause,
     Check,
     CheckRemoved,
     Duration,
     MalformedState,
+    Notification,
     Samples,
     SeriesState,
 )
@@ -106,7 +109,7 @@ class Notifier:
         self.calls = 0
         self.sent: list[Any] = []
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> list[Receipt]:
         self.calls += 1
         if self.down or self.calls in self.fail_on or self.rng.random() < self.rate:
             raise RuntimeError("notifier is down")
@@ -169,8 +172,15 @@ class Reference(KeepingLog, FullReplay):
 
 
 def _open(
-    m, checks=None, notifier=None, *, segment_size: int = 32, log_id=LOG_A, log=TenantLog, ha=None
-):
+    m: MemoryMedium,
+    checks: Iterable[Projection] | None = None,
+    notifier: Notifier | None = None,
+    *,
+    segment_size: int = 32,
+    log_id: bytes = LOG_A,
+    log: type[TenantLog] = TenantLog,
+    ha: HAConfig | None = None,
+) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: log_id)
     try:
         return TimeSeriesStore(
@@ -480,8 +490,9 @@ def test_a_snapshot_spans_several_records_in_order() -> None:
     m = MemoryMedium()
     with _open(m, [], segment_size=1 << 20) as s:
         s.append_batch([({**CPU, "host": str(h)}, 1, 1.0) for h in range(5_000)])
-    with _open(m.crash(), [], segment_size=1 << 20) as s:
-        log = s._log
+    m = m.crash()
+    with _open(m, [], segment_size=1 << 20) as s:
+        log = tenant_log(s)
         before = len(log.segments())
         s.deliver()  # the store's roll, after its delivery round
         assert len(log.segments()) == before
@@ -489,8 +500,8 @@ def test_a_snapshot_spans_several_records_in_order() -> None:
         s.deliver()
         assert len(log.segments()) == before + 1
         newest = log.segments()[-1].name
-        snapshot = _snapshot_of(log._medium, newest)
-    payloads = [r for r in log._medium.open(newest, _start(newest)).recover()]
+        snapshot = _snapshot_of(m, newest)
+    payloads = [r for r in m.open(newest, _start(newest)).recover()]
     assert sum(1 for _, rtype, _ in payloads if rtype == RecordType.SNAPSHOT) > 1
     assert len(snapshot.last_timestamps) == 5_000
 
@@ -648,10 +659,11 @@ def test_a_check_without_a_codec_warms_up() -> None:
     # the catalog. Before, it saw every event the live check had seen, then
     # everything but the samples before the hot tail.
     m = MemoryMedium()
-    with _open(m, [Plain()]) as s:
+    live = Plain()
+    with _open(m, [live]) as s:
         s.append(CPU, 1, 1.0)
         s.append(CPU, 2, 1.0)
-        seen = list(s._checks[0].seen)
+        seen = list(live.seen)
         defined = {r.lsn for r in s._log.replay(0) if isinstance(r.event, SeriesDefined)}
     plain = Plain()
     with _open(m.crash(), [plain]) as s:
@@ -667,13 +679,14 @@ def test_out_of_order_guard_survives_deleted_samples() -> None:
         s.append(CPU, 5, 1.0)
         s.append(CPU, 6, 1.0)
         s.append({"__name__": "mem"}, 1, 1.0)
-    log = TenantLog(m.crash(), 64)
+    m = m.crash()
+    log = TenantLog(m, 64)
     list(log.recover()[1])
     log.finish_recovery()
     while len(log.segments()) > 1:
         delete_oldest(log)
     log.close()
-    with _open(log._medium, []) as s:
+    with _open(m, []) as s:
         assert s.latest(CPU) == []  # every sample of the series is gone...
         with pytest.raises(OutOfOrderSample):
             s.append(CPU, 6, 2.0)  # ...and still nothing at or before 6 gets in
@@ -688,7 +701,7 @@ def test_a_config_announcement_pending_in_a_snapshot_survives() -> None:
     m = m.crash()
     with _open(m, [Check("hot", CPU, 50.0)], _down()) as s:
         [announced] = s.pending
-        assert announced.value is None
+        assert isinstance(announced, AlertTransition) and announced.value is None
         s.append(CPU, 2, 99.0)  # rolls, with the announcement owed
     m = m.crash()
     assert [_plain(n) for n in _snapshot_of(m, _segments(m)[-1]).pending] == [_plain(announced)]
@@ -746,8 +759,8 @@ def test_a_section_that_is_not_the_check_type_s_is_corruption() -> None:
 def test_a_snapshot_naming_an_undefined_series_is_refused() -> None:
     m = MemoryMedium()
     with _open(m, []) as s:
-        s._registry.last_timestamps = lambda: {SeriesId(99): 1}
-        s._registry.newest_samples = dict  # none, as the codec requires of those times
+        vars(s._registry)["last_timestamps"] = lambda: {SeriesId(99): 1}
+        vars(s._registry)["newest_samples"] = dict  # none, as the codec requires of those times
         s.append(CPU, 1, 1.0)
     m = m.crash()
     # Damage in the snapshot, like a check section that isn't its type's...
@@ -775,8 +788,8 @@ def _section_not_its_type_s() -> MemoryMedium:
 def _undefined_series() -> MemoryMedium:
     m = MemoryMedium()
     with _open(m, []) as s:
-        s._registry.last_timestamps = lambda: {SeriesId(99): 1}
-        s._registry.newest_samples = dict  # none, as the codec requires of those times
+        vars(s._registry)["last_timestamps"] = lambda: {SeriesId(99): 1}
+        vars(s._registry)["newest_samples"] = dict  # none, as the codec requires of those times
         s.append(CPU, 1, 1.0)
     return m.crash()
 
