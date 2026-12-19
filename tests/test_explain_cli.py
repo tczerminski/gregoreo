@@ -23,7 +23,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.ingest.application.config import load_config
 from gregoreo.query import open_explorer
 from gregoreo.query.adapters.cli.explain_cli import changed_line, delivery_line, parse_group
-from gregoreo.query.application.evidence import check, evidence
+from gregoreo.query.application.evidence import EpisodeDelivery, check, evidence
 from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot
 from tests.stores import open_disk_store
@@ -213,12 +213,14 @@ def test_the_text_marks_derived_claims_and_context(
     with open_explorer(data, None) as explorer:
         explorer.refresh()
         [episode] = explorer.view.episodes("nanny")
+        assert opened is not None
         found = evidence(explorer.view, "nanny", episode.group_key, opened, explorer.definition)
     assert found is not None
     code, out, _ = run(capsys, "nanny", "--group", episode.group_key, "--data", str(data))
     assert code == 0
     lines = out.splitlines()
     held, blocked = found["quarantined_since"], found["blocked_by"]
+    assert held is not None and blocked is not None
     assert f"quarantined since LSN {failed} (derived from the fact at LSN {held['fact']})" in lines
     assert (
         f"blocked     decisions at LSN {opened} wait behind the failing delivery"
@@ -232,9 +234,26 @@ def test_the_text_marks_derived_claims_and_context(
     assert json.loads(out)["quarantined_since"]["fact"] == held["fact"]
 
 
+# A delivery as an episode answer holds it; each test changes what it is about.
+_DELIVERY: EpisodeDelivery = {
+    "lsn": 7,
+    "at": WALL,
+    "clock": "wall",
+    "position": {"offset": 1, "index": 0},
+    "also_at": [],
+    "decision_lsn": 5,
+    "identity": "hot@v",
+    "state": "ok",
+    "recipient": "alice",
+    "channel": "slack",
+    "target": "#ops",
+    "reference": "",
+}
+
+
 def test_a_repeated_delivery_shows_where_it_was_repeated() -> None:
     """At least once: the text says a delivery was repeated, as also_at does."""
-    row = {
+    row: EpisodeDelivery = {
         "lsn": 7,
         "at": WALL,
         "clock": "wall",
@@ -592,35 +611,13 @@ def test_a_fact_with_no_fields_of_its_own_is_its_header_alone(
 
 
 def test_a_time_no_calendar_can_show_is_its_milliseconds() -> None:
-    row = {
-        "lsn": 7,
-        "at": 2**62,
-        "clock": "wall",
-        "also_at": [],
-        "decision_lsn": 5,
-        "state": "ok",
-        "recipient": "alice",
-        "channel": "slack",
-        "target": "#ops",
-        "reference": "r",
-    }
+    row = _DELIVERY | {"at": 2**62, "state": "ok", "reference": "r"}
     assert f"wall time {2**62} ms  alice via slack to #ops (ref r)" in delivery_line(row)
 
 
 def test_a_time_is_exact_to_the_millisecond() -> None:
-    row = {
-        "lsn": 7,
-        "at": 1_765_000_000_999,
-        "clock": "data",
-        "also_at": [],
-        "decision_lsn": 5,
-        "state": "ok",
-        "recipient": "a",
-        "channel": "b",
-        "target": "c",
-        "reference": "",
-    }
-    assert "data time 2025-12-06T05:46:40.999Z" in delivery_line(row)
+    row = _DELIVERY | {"at": 1_765_000_000_999, "recipient": "a", "channel": "b", "target": "c"}
+    assert "wall time 2025-12-06T05:46:40.999Z" in delivery_line(row)
 
 
 def test_the_removal_a_config_made_is_a_sub_line_of_its_step(
@@ -704,6 +701,9 @@ def test_the_text_of_a_change_says_what_changed_and_of_a_removal_to_nothing() ->
             "at": WALL,
             "clock": "wall",
             "role": "cause",
+            "position": {"offset": 0, "index": 0},
+            "sha": "",
+            "identities": [],
             "change": {
                 "from": "hot@a",
                 "to": "hot@b",
@@ -734,6 +734,9 @@ def test_the_text_of_a_change_says_what_changed_and_of_a_removal_to_nothing() ->
             "at": WALL,
             "clock": "wall",
             "role": "cause",
+            "position": {"offset": 0, "index": 0},
+            "sha": "",
+            "identities": [],
             "change": {"from": "hot@a", "to": None, "difference": None, "note": None},
         }
     )
@@ -759,6 +762,7 @@ def test_a_quarantined_alert_that_closed_reads_quarantined_from_to(
     code, out, _ = run(capsys, "nanny", "--group", "host=a", "--data", str(data))
     assert code == 0
     held = found["quarantined_since"]
+    assert held is not None
     assert (
         f"quarantined from LSN {failed} to LSN {episode.closing_lsn}"
         f" (derived from the fact at LSN {held['fact']})"
