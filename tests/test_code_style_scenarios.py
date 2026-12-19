@@ -222,10 +222,10 @@ def test_the_exemptions_are_counted() -> None:
     assert why == {
         "decorated": 4,
         "defined in two classes": 27,
-        "overridden by a test class": 7,
-        "another module": 9,
+        "overridden by a test class": 8,
+        "another module": 7,
         "loose": 2,
-        "module or class level": 25,
+        "module or class level": 18,
         "two callers": 118,
     }, dict(why)
 
