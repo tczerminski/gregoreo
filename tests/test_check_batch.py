@@ -17,7 +17,7 @@ undone, as for a sample the log refuses, and the twin never sees it.
 """
 
 import math
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -117,7 +117,8 @@ def histories(draw):
     }
     before = draw(st.integers(1, 4))  # series defined before the batch: 1..before
     unobserved = draw(st.sets(st.integers(1, 6), max_size=2))
-    ops = []
+    # ("define", series) or ("sample", series, time step, value, undone).
+    ops: list[tuple[Literal["define"], int] | tuple[Literal["sample"], int, int, float, bool]] = []
     defined = before
     for _ in range(draw(st.integers(1, 40))):
         kind = draw(st.sampled_from(["sample", "sample", "run", "dip", "gap", "define"]))
@@ -154,7 +155,8 @@ def histories(draw):
 
 def _undo(draw) -> bool:
     """Rarely: the unit is undone, as the store does for a sample the log refuses."""
-    return draw(st.sampled_from([False] * 7 + [True]))
+    undone: bool = draw(st.sampled_from([False] * 7 + [True]))
+    return undone
 
 
 def _play(ops, clock, emit) -> None:
