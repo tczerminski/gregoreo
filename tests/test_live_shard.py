@@ -27,7 +27,7 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.query import open_explorer, open_live_shard, open_series_log
-from gregoreo.query.application.chart import episode_chart
+from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import check, evidence, shard, timeline
 from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import (
@@ -59,6 +59,14 @@ def fresh(data: Path, config=None):
     return explorer
 
 
+def _chart(live: LiveShard, name: str, key: str, opened: int | None) -> SeriesAnswer:
+    """The episode's chart, which the test knows exists."""
+    assert opened is not None
+    chart = live.series(name, key, opened)
+    assert chart is not None
+    return chart
+
+
 def fired(data: Path) -> list[int]:
     """hot{host="a"} fired, resolved, fired again (open), hot{host="b"} fired;
     the opening LSNs."""
@@ -67,6 +75,7 @@ def fired(data: Path) -> list[int]:
         store.append(A, 2_000, 0.1)
         second = store.append(A, 3_000, 0.97)
         third = store.append(B, 3_000, 0.99)
+    assert first is not None and second is not None and third is not None
     return [first, second, third]
 
 
@@ -149,8 +158,9 @@ def test_every_answer_is_the_evidence_contracts_with_its_lsn(tmp_path: Path) -> 
         assert live.alert("hot", KEY_A, first + 1) is None
         assert live.alert("hot", "0" * 16, first) is None
         assert live.series("hot", KEY_A, first + 1) is None
-        chart = live.series("hot", KEY_A, second)
+        chart = _chart(live, "hot", KEY_A, second)
     found = evidence(view, "hot", KEY_A, second, expected.definition)
+    assert found is not None
     with open_series_log(data) as log:
         oracle = episode_chart(log, found, 3_000)  # the newest sample written
     assert chart == {"lsn": view.lsn, **oracle}
@@ -278,20 +288,21 @@ def test_a_long_audit_is_folded_a_chunk_per_tick_and_ends_as_a_fresh_fold(tmp_pa
 
 
 def test_a_poller_that_fails_stops_and_says_so(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data = tmp_path / "data"
     fired(data)
-    with open_explorer(data, None) as explorer:
+    with (
+        open_explorer(data, None) as explorer,
+        DiskMedium(data, base_of, read_only=True) as series_medium,
+    ):
+        cache = SeriesCache(LogFollower(series_medium))
 
-        class Broken:
-            problem = None
-            doubt = None  # the port's members, as every series log states them
+        def broken() -> None:
+            raise RuntimeError("a bug in the cache")
 
-            def poll(self):
-                raise RuntimeError("a bug in the cache")
-
-        live = LiveShard(explorer, Broken())
+        monkeypatch.setattr(cache, "poll", broken)
+        live = LiveShard(explorer, cache)
         with caplog.at_level(logging.ERROR):
             live.run(0.01)  # returns: the poller stopped
         reader = live.shard()["reader"]
@@ -306,7 +317,7 @@ def test_infinite_and_nan_values_answer_as_json(tmp_path: Path) -> None:
         store.append(A, 2_000, math.nan)
     with live_of(data) as live:
         live.tick()
-        chart = live.series("hot", KEY_A, opened)
+        chart = _chart(live, "hot", KEY_A, opened)
     assert chart["points"] == [(1_000, "+Inf"), (2_000, "NaN")]
     json.dumps(chart, allow_nan=False)
 
@@ -339,7 +350,7 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
     with open_live_shard(data, tenant(hot())) as live:
         live.tick()
         cache = live._series
-        charts = []
+        charts: list[SeriesAnswer | None] = []
 
         class Hooked:
             problem = None
@@ -357,7 +368,8 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
             store.append(B, 2_000, 0.99)
         live.tick()  # the hook: nothing open yet (the audit is folded after it)
         live.tick()  # the hook: hot{host="b"} open, its series polled a tick ago
-    assert [chart["points"] for chart in charts] == [[(2_000, 0.99)]]
+    assert None not in charts
+    assert [chart["points"] for chart in charts if chart] == [[(2_000, 0.99)]]
 
 
 def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_series(
@@ -389,13 +401,14 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
         live._series = Racing()
         live.tick()
         live._series = cache
-        charts = []
+        charts: list[SeriesAnswer | None] = []
         for _ in range(2):
             for alert in live.shard()["open_alerts"]:
                 charts.append(live.series("hot", alert["group_key"], alert["opened"]["lsn"]))
             live.tick()
-    assert [chart["note"] for chart in charts] == [None]
-    assert [chart["points"] for chart in charts] == [[(2_000, 0.99)]]
+    assert None not in charts
+    assert [chart["note"] for chart in charts if chart] == [None]
+    assert [chart["points"] for chart in charts if chart] == [[(2_000, 0.99)]]
 
 
 # A series poll that fails once: the chart says why it has no points.
@@ -473,7 +486,7 @@ def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks: int, erro
         assert reader["audit_doubt"] is None and reader["series_doubt"] is None, reader
         expected = fresh(data, tenant(hot()))
         assert {k: v for k, v in live.shard().items() if k != "reader"} == shard(expected.view)
-        chart = live.series("hot", KEY_B, opened)
+        chart = _chart(live, "hot", KEY_B, opened)
         assert (chart["points"], chart["note"]) == ([(2_000, 0.99)], None)
 
 
@@ -506,10 +519,10 @@ def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path:
         [alert] = live.shard()["open_alerts"]
         assert (alert["group_key"], alert["opened"]["lsn"]) == (KEY_B, opened)
         assert live.shard()["reader"]["series_problem"] is None
-        chart = live.series("hot", KEY_B, opened)
+        chart = _chart(live, "hot", KEY_B, opened)
         assert chart["points"] == []
         assert chart["note"] == DOUBT_NOTE
         live.tick()  # a clean poll reads what the failed one missed
-        chart = live.series("hot", KEY_B, opened)
+        chart = _chart(live, "hot", KEY_B, opened)
         assert chart["note"] is None
         assert chart["points"] == [(2_000, 0.99)]
