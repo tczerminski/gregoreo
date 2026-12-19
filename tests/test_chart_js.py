@@ -63,7 +63,8 @@ def run(*scenarios: dict[str, Any]) -> list[list[Any]]:
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    results: list[list[Any]] = json.loads(done.stdout)
+    return results
 
 
 @pytest.fixture(scope="module")
@@ -108,7 +109,7 @@ def readouts(answer: list[dict[str, Any]]) -> list[str]:
     return [found["text"] for found in answer]
 
 
-def hidden_now(label: list[dict[str, Any]], active: list[dict]) -> bool:
+def hidden_now(label: list[dict[str, Any]], active: list[dict[str, Any]]) -> bool:
     """The readout shows nothing: its label is empty, or the chart is not
     active (shard.css hides an inactive chart's readout)."""
     return all(t.strip() == "" for t in readouts(label)) or active == []

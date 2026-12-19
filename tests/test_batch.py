@@ -14,8 +14,9 @@ from gregoreo.facts.domain import (
     SampleAppended,
     SampleConflict,
     SeriesDefined,
+    SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert, Check, Duration, Samples, SeriesPhase
+from gregoreo.facts.domain.checks import Alert, Check, Duration, Samples, SeriesPhase, SeriesState
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
@@ -49,6 +50,12 @@ def syncs(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(wal_module, "sync", counting)
     return calls
+
+
+def _samples(store: TimeSeriesStore, labels: dict[str, str]) -> list[Sample]:
+    series = store._registry.get(Labels.of(labels))
+    assert series is not None
+    return series.samples
 
 
 def records(path) -> list[tuple[int, int]]:
@@ -98,8 +105,8 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(
 def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path: Path) -> None:
     with open_disk_store(path) as store:
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
-    lsns = result.lsns
-    assert all(lsn is not None for lsn in lsns) and list(lsns) == sorted(set(lsns))
+    lsns = [lsn for lsn in result.lsns if lsn is not None]
+    assert len(lsns) == len(result.lsns) and lsns == sorted(set(lsns))
 
     recovered = events(path)
     assert [type(r.event) for r in recovered] == [
@@ -112,7 +119,7 @@ def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path: Path) -> Non
     samples = [r.lsn for r in recovered if isinstance(r.event, SampleAppended)]
     assert samples == list(lsns)
     with open_disk_store(path) as store:
-        assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1), Sample(2, 0.3)]
+        assert _samples(store, CPU_A) == [Sample(1, 0.1), Sample(2, 0.3)]
 
 
 def test_a_new_series_is_defined_once_per_batch(path: Path) -> None:
@@ -190,7 +197,7 @@ def test_a_torn_batch_is_lost_whole(path: Path) -> None:
 
     with open_disk_store(path) as store:
         assert os.path.getsize(segment) == end
-        assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1)]
+        assert _samples(store, CPU_A) == [Sample(1, 0.1)]
         assert store._registry.get(Labels.of(CPU_B)) is None
 
 
@@ -215,7 +222,7 @@ def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path: Path) 
             store.append_batch([d for d in data if d[1] == ts])
     for single, batch in zip(one_by_one, batched, strict=True):
         assert single.states() == batch.states()
-    assert not batched[0].states()[1].firing  # resolved again at t=4
+    assert not batched[0].states()[SeriesId(1)].firing  # resolved again at t=4
 
 
 def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -> None:
@@ -234,7 +241,8 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -
         (result.lsns[2], FIRING),
     ]
     delivered = [r.event for r in events(path) if isinstance(r.event, Delivered)]
-    assert delivered == [Delivered(result.lsns[2])]
+    assert (lsn := result.lsns[2]) is not None
+    assert delivered == [Delivered(lsn)]
 
 
 def _memory_store() -> TimeSeriesStore:
@@ -308,8 +316,8 @@ def test_a_duplicate_inside_one_batch_is_idempotent() -> None:
     assert result.rejected == ()
     assert result.duplicates == (1, 3, 4)
     assert [lsn is not None for lsn in result.lsns] == [True, False, True, False, False]
-    assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1), Sample(2, 0.2)]
-    assert store._registry.get(Labels.of(CPU_B)).samples == [Sample(1, 0.3)]
+    assert _samples(store, CPU_A) == [Sample(1, 0.1), Sample(2, 0.2)]
+    assert _samples(store, CPU_B) == [Sample(1, 0.3)]
     # Written once each: a definition for cpu{b}, and the two new samples.
     entries = memory_events(medium)
     assert [type(r.event) for r in entries] == [
@@ -354,8 +362,8 @@ def test_same_timestamp_other_value_is_a_conflict() -> None:
     for name in ("series 1", "at 1", "0.1", "1.0"):
         assert name in str(e0)
     assert _written(medium) == before
-    assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1)]
-    assert check.states()[1].phase is SeriesPhase.OK and transitions == []
+    assert _samples(store, CPU_A) == [Sample(1, 0.1)]
+    assert check.states()[SeriesId(1)].phase is SeriesPhase.OK and transitions == []
 
 
 def test_a_conflict_inside_one_batch_leaves_no_trace() -> None:
@@ -363,7 +371,7 @@ def test_a_conflict_inside_one_batch_leaves_no_trace() -> None:
     result = store.append_batch([(CPU_A, 1, 0.0), (CPU_A, 1, -0.0)])
     [(index, error)] = result.rejected
     assert index == 1 and isinstance(error, SampleConflict)
-    assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.0)]
+    assert _samples(store, CPU_A) == [Sample(1, 0.0)]
     entries = memory_events(medium)
     assert [type(r.event) for r in entries] == [SeriesDefined, SampleAppended]
 
@@ -427,7 +435,7 @@ def test_checks_do_not_see_duplicates() -> None:
     for _ in range(2):  # two resends: accepted as duplicates, not refused
         result = store.append_batch(scrape)
         assert result.rejected == () and result.duplicates == (0,)
-    assert timed.states()[1].phase is SeriesPhase.PENDING
+    assert timed.states()[SeriesId(1)].phase is SeriesPhase.PENDING
     # Three samples above the threshold would fire; the check saw one.
-    assert counted.states()[1].phase is SeriesPhase.PENDING
-    assert counted.states()[1].count == 1
+    state = counted.states()[SeriesId(1)]
+    assert isinstance(state, SeriesState.Pending) and state.window.count == 1
