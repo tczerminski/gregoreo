@@ -21,18 +21,23 @@ the segments an old episode's chart reads.
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_live_shard, open_series_log
-from gregoreo.query.application.chart import episode_chart
+from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import shard
-from gregoreo.query.application.live_shard import LiveShard
+from gregoreo.query.application.live_shard import LiveShard, ReadShardAnswer
 from tests.explain_store import Receipts, hot, tenant
-from tests.stores import after_each_roll, before_each_delete, open_disk_store, read_segment
+from tests.stores import (
+    after_each_roll,
+    before_each_delete,
+    open_disk_store,
+    read_segment,
+    tenant_log,
+)
 from tests.test_live_shard import fresh
 from tests.test_retention import Clock
 
@@ -43,7 +48,7 @@ TTL = 4_000
 TEMP = {"__name__": "temp"}
 
 
-def _clean(answer: dict[str, Any]) -> None:
+def _clean(answer: ReadShardAnswer) -> None:
     assert answer["reader"] == {
         "caught_up": True,
         "audit_problem": None,
@@ -59,18 +64,19 @@ def _same_as_a_query_started_now(live: LiveShard, data: Path) -> int:
     checked against a fresh read."""
     answer = live.shard()
     _clean(answer)
-    del answer["reader"]
-    assert answer == shard(fresh(data).view)
+    assert answer == ReadShardAnswer(**shard(fresh(data).view), reader=answer["reader"])
     charts = 0
     newest = live._series.newest
     with open_series_log(data) as log:
-        for summary in live.check("hot")["episodes"]:
+        checked = live.check("hot")
+        assert checked is not None
+        for summary in checked["episodes"]:
             key, opened = summary["group_key"], summary["opened"]["lsn"]
             found = live.alert_chart("hot", key, opened)
             assert found is not None
             evidence, chart = found
-            del chart["lsn"]
-            assert chart == episode_chart(log, evidence, newest), summary
+            fresh_chart = episode_chart(log, evidence, newest)
+            assert chart == SeriesAnswer(**fresh_chart, lsn=chart["lsn"]), summary
             charts += 1
     return charts
 
@@ -98,9 +104,9 @@ class Ingest:
             self.tick()
             self.retentions += 1
 
-        after_each_roll(self.store._log, rolled)
+        after_each_roll(tenant_log(self.store), rolled)
         # And between each deletion's RetentionForced and the delete of its segment.
-        before_each_delete(self.store._log, self.tick)
+        before_each_delete(tenant_log(self.store), self.tick)
 
     def scrape(self, values: dict[str, float]) -> None:
         self.clock.now += 250
@@ -114,7 +120,7 @@ class Ingest:
         start = self.store.compactable()
         if start is None:
             return False
-        log = self.store._log
+        log = tenant_log(self.store)
         built = compacted.build(log.log_id, start, read_segment(log._medium, start))
         assert self.store.compaction_begin(start)
         self.tick()
