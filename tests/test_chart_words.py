@@ -27,6 +27,7 @@ from typing import Any
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.query.application.chart import ChartAnswer, Point
 from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import (
@@ -79,6 +80,25 @@ def _inherited(node: Node, name: str, default: str | None = None) -> str | None:
     return default
 
 
+def _size(text: Node) -> float:
+    """A text's font size, which every chart text inherits."""
+    size = _inherited(text, "font-size")
+    assert size is not None
+    return float(size)
+
+
+def _window(start: int, end: int, points: list[Point]) -> ChartAnswer:
+    """A chart of no series, as the pictures here need: its points only."""
+    return {
+        "series": None,
+        "start": start,
+        "end": end,
+        "points": points,
+        "beyond_retention": False,
+        "note": None,
+    }
+
+
 def _markers(svg: Node) -> list[Node]:
     return [g for g in svg.tagged("g") if "marker" in g.classes()]
 
@@ -95,11 +115,11 @@ def _extent(text: Node, scale: float) -> tuple[float, float]:
     times its own width."""
     anchor, offset = placement(text, "x")
     x = anchor * scale + offset
-    size = float(_inherited(text, "font-size"))
+    size = _size(text)
     width = len(text.text()) * ADVANCE * size
-    shift = {"start": 0.0, "middle": width / 2, "end": width}[
-        _inherited(text, "text-anchor", "start")
-    ]
+    anchored = _inherited(text, "text-anchor", "start")
+    assert anchored is not None
+    shift = {"start": 0.0, "middle": width / 2, "end": width}[anchored]
     return x - shift, x - shift + width
 
 
@@ -155,12 +175,7 @@ def test_each_decisions_word_is_its_edges_name_in_the_past_tense() -> None:
     debounce's wait PENDING ENTERED and RESOLVING ENTERED. Never the state
     word FIRING, which a dot carried. On the phone a word that would
     overprint another may be left out; any word drawn is its dot's."""
-    window = {
-        "start": 0,
-        "end": 1000,
-        "points": [[t, 0.5 + 0.5 * ((t // 10) % 2)] for t in range(0, 1000, 10)],
-        "note": None,
-    }
+    window = _window(0, 1000, [(t, 0.5 + 0.5 * ((t // 10) % 2)) for t in range(0, 1000, 10)])
     markers = [
         (100, 0.95, "pending", "LSN 1 · decision OK -> PENDING"),
         (300, 0.95, "firing", "LSN 2 · decision PENDING -> FIRING"),
@@ -216,12 +231,7 @@ def test_a_strips_segments_keep_the_state_words(board: Board) -> None:  # noqa: 
 
 
 def _edge_chart(width: int, height: int, markers) -> Node:
-    window = {
-        "start": 0,
-        "end": 1000,
-        "points": [[t, 0.95 if 300 <= t < 990 else 0.5] for t in range(0, 1000, 10)],
-        "note": None,
-    }
+    window = _window(0, 1000, [(t, 0.95 if 300 <= t < 990 else 0.5) for t in range(0, 1000, 10)])
     return tree(chart_svg(window, width, height, markers=markers, shade=(300, 990))).tagged("svg")[
         0
     ]
@@ -254,7 +264,10 @@ def test_a_word_near_the_right_edge_is_anchored_at_its_end_and_never_clipped() -
 # out (its dot's title still says it) or moved; the rule is only that none
 # overprints another.
 
-WIDTHS = {CHART_WIDTH: (1368 / 800, 1824 / 800, 2400 / 800), PHONE_WIDTH: (1.0,)}
+WIDTHS: dict[float, tuple[float, ...]] = {
+    CHART_WIDTH: (1368 / 800, 1824 / 800, 2400 / 800),
+    PHONE_WIDTH: (1.0,),
+}
 """Each picture at the screens it is shown on: the wide one at 1440, 1920 and
 2560 px (the 2400 px cap), the phone's at 375 px."""
 ASCENT = 0.8
@@ -275,7 +288,7 @@ def text_boxes(svg: Node, scale: float) -> list[tuple[str, float, float, float, 
         if not text.text().strip():
             continue  # the readout, empty until a pointer picks a point
         left, right = _extent(text, scale)
-        size = float(_inherited(text, "font-size"))
+        size = _size(text)
         y = float(text.attrs.get("y", "0")) + float(text.attrs.get("dy", "0"))
         boxes.append((text.text(), left, right, y - ASCENT * size, y + DESCENT * size))
     return boxes
@@ -327,8 +340,8 @@ def test_no_text_on_an_alert_pages_chart_overprints_another(board: Board) -> Non
 
 
 T = 1_734_000_000_000
-PROBE_POINTS = [
-    [T + i * 1000, v]
+PROBE_POINTS: list[Point] = [
+    (T + i * 1000, v)
     for i, v in enumerate(
         [0.5, 0.7, 0.95, 0.96, 0.97, 0.95, 0.93, 0.91, 0.92, 0.95, 0.96, 0.89, 0.88]
     )
@@ -352,7 +365,7 @@ the phone."""
 
 
 def _probe_chart(width: int, height: int, markers) -> Node:
-    window = {"start": T, "end": T + 12001, "points": PROBE_POINTS, "note": None}
+    window = _window(T, T + 12001, PROBE_POINTS)
     html = chart_svg(
         window,
         width,
@@ -390,8 +403,8 @@ value crossed back, and its dot sits on the threshold's line."""
 def _just_resolved(width: int, height: int, markers) -> Node:
     """`markers`' chart, its series ending at the last of them, on the window's
     last sample, under a threshold of THRESHOLD over the whole window."""
-    points = [[t, 0.95] for t, *_ in PROBE_POINTS[:-1]] + [[markers[-1][0], markers[-1][1]]]
-    window = {"start": T, "end": T + 12001, "points": points, "note": None}
+    points = [(t, 0.95) for t, *_ in PROBE_POINTS[:-1]] + [(markers[-1][0], markers[-1][1])]
+    window = _window(T, T + 12001, points)
     html = chart_svg(
         window,
         width,
@@ -468,8 +481,8 @@ def test_a_threshold_label_that_would_overprint_the_last_samples_label_is_left_o
     lowest a threshold's label stands, on a threshold at the foot of the
     value axis, still clears the last sample's label by 0.4 px."""
     last = 600
-    points = [[t, 0.95 + 0.04 * ((t // 10) % 2)] for t in range(0, last + 1, 10)]
-    window = {"start": 0, "end": 1000, "points": points, "note": None}
+    points: list[Point] = [(t, 0.95 + 0.04 * ((t // 10) % 2)) for t in range(0, last + 1, 10)]
+    window = _window(0, 1000, points)
     html = chart_svg(
         window,
         PHONE_WIDTH,
@@ -502,8 +515,9 @@ def test_no_threshold_label_stands_on_the_last_samples_day_line() -> None:
     foot up past that line (a sample at 0 holds the axis down), ending at
     the last sample, on both pictures at every width they are shown at."""
     last = 600
-    points = [[0, 0.0]] + [[t, 0.95 + 0.04 * ((t // 10) % 2)] for t in range(10, last + 1, 10)]
-    window = {"start": 0, "end": 1000, "points": points, "note": None}
+    points: list[Point] = [(0, 0.0)]
+    points += [(t, 0.95 + 0.04 * ((t // 10) % 2)) for t in range(10, last + 1, 10)]
+    window = _window(0, 1000, points)
     checked = 0
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         for step in range(1, 41):
@@ -572,12 +586,7 @@ def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_dra
             (979, 0.95, "firing", "LSN 1 · decision OK -> FIRING"),
         ],
     }
-    window = {
-        "start": 0,
-        "end": 1000,
-        "points": [[t, 0.5 + 0.5 * ((t // 10) % 2)] for t in range(0, 1000, 10)],
-        "note": None,
-    }
+    window = _window(0, 1000, [(t, 0.5 + 0.5 * ((t // 10) % 2)) for t in range(0, 1000, 10)])
     for name, markers in episodes.items():
         svg = tree(chart_svg(window, CHART_WIDTH, CHART_HEIGHT, markers=markers)).tagged("svg")[0]
         assert_drawn_words_sit_at_their_dots(svg, name)
@@ -654,10 +663,12 @@ def test_no_text_of_a_generated_episodes_chart_overprints_another(episode) -> No
     markers, open_end, last = episode
     event("open, quiet before the end" if open_end and last < 999 else "closed or not quiet")
     event(f"{len(markers)} decisions")
-    points = [[t, 0.95 if any(m[0] <= t for m in markers) else 0.5] for t in range(0, last + 1, 7)]
-    points += [[m[0], m[1]] for m in markers]
-    points = sorted({t: [t, v] for t, v in points}.values())
-    window = {"start": 0, "end": 1000, "points": points, "note": None}
+    points: list[Point] = [
+        (t, 0.95 if any(m[0] <= t for m in markers) else 0.5) for t in range(0, last + 1, 7)
+    ]
+    points += [(m[0], m[1]) for m in markers]
+    points = sorted({t: (t, v) for t, v in points}.values())
+    window = _window(0, 1000, points)
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         html = chart_svg(
             window,

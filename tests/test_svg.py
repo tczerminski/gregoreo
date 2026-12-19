@@ -10,6 +10,8 @@ from hypothesis import strategies as st
 
 from gregoreo.query.adapters.http.static_files import DIRECTORY
 from gregoreo.query.application import svg
+from gregoreo.query.application.chart import ChartAnswer, Point
+from gregoreo.query.application.facts import LabelsObject
 from gregoreo.query.application.svg import (
     BACKGROUND,
     GREEN,
@@ -45,6 +47,7 @@ def _link() -> str:
     [body] = [b for head, b in css_blocks(css) if head == ["a"]]
     [name] = re.findall(r"(?<![-\w])color:\s*var\(--([\w-]+)\)", body)
     [value] = re.findall(rf"--{name}:\s*(#[0-9a-fA-F]{{6}})", css)
+    assert isinstance(value, str)
     return value
 
 
@@ -105,7 +108,7 @@ def test_yellow_means_quarantine_only() -> None:
     for head, body in css_blocks(css):
         if "var(--yellow)" in body:
             assert "quarantin" in head[-1], head[-1]
-    note = chart_svg({"start": 0, "end": 10, "points": [], "note": "n"}, 100, 50)
+    note = chart_svg(window([], note="n") | {"end": 10, "series": None}, 100, 50)
     notes = [t for t in tree(note).tagged("text") if "note" in t.classes()]
     assert notes and all(t.attrs.get("fill") == INFO for t in notes)
 
@@ -188,18 +191,20 @@ def test_few_points_are_kept_whole_and_a_window_places_their_columns() -> None:
 
 def test_a_series_splits_at_values_that_are_not_finite() -> None:
     runs, skipped = finite_runs(
-        [[0, 1], [1, "NaN"], [2, 2.5], [3, 3], [4, "+Inf"], [5, "-Inf"], [6, 4]]
+        [(0, 1), (1, "NaN"), (2, 2.5), (3, 3), (4, "+Inf"), (5, "-Inf"), (6, 4)]
     )
     assert runs == [[(0, 1.0)], [(2, 2.5), (3, 3.0)], [(6, 4.0)]]
     assert skipped == 3
     assert finite_runs([]) == ([], 0)
-    assert finite_runs([[0, "NaN"]]) == ([], 1)
+    assert finite_runs([(0, "NaN")]) == ([], 1)
 
 
 # The chart.
 
 
-def window(points, note=None, series=None):
+def window(
+    points: list[Point], note: str | None = None, series: LabelsObject | None = None
+) -> ChartAnswer:
     return {
         "series": {"__name__": "temp", "host": "a"} if series is None else series,
         "start": 0,
@@ -212,7 +217,7 @@ def window(points, note=None, series=None):
 
 def test_the_chart_draws_runs_thresholds_markers_and_the_firing_span() -> None:
     drawn = chart_svg(
-        window([[0, 0.1], [100, 0.5], [200, "NaN"], [300, 0.95], [400, 0.97]]),
+        window([(0, 0.1), (100, 0.5), (200, "NaN"), (300, 0.95), (400, 0.97)]),
         800,
         200,
         thresholds=[(0, 1000, 0.9, "hot@v1: threshold 0.9")],
@@ -230,18 +235,18 @@ def test_the_chart_draws_runs_thresholds_markers_and_the_firing_span() -> None:
 
 
 def test_a_chart_of_one_value_or_none_still_has_a_scale() -> None:
-    flat = chart_svg(window([[0, 5.0], [10, 5.0]]), 100, 50)
+    flat = chart_svg(window([(0, 5.0), (10, 5.0)]), 100, 50)
     assert "<polyline" in flat
     empty = chart_svg(window([], note="no series temp{} in the retained log"), 100, 50)
     assert "<polyline" not in empty
     assert "no series temp{} in the retained log" in empty
-    nothing = chart_svg({**window([]), "series": None}, 100, 50)
+    nothing = chart_svg(window([]) | {"series": None}, 100, 50)
     assert "no series: 0 samples" in nothing
 
 
 def test_a_chart_of_ten_thousand_points_is_bounded_by_its_width() -> None:
-    points = [[t, math.sin(t / 50)] for t in range(10_000)]
-    drawn = chart_svg({**window(points), "end": 10_000}, 200, 100)
+    points: list[Point] = [(t, math.sin(t / 50)) for t in range(10_000)]
+    drawn = chart_svg(window(points) | {"end": 10_000}, 200, 100)
     [line] = re.findall(r'points="([^"]*)"', drawn)
     assert len(line.split()) <= 4 * 200
 
@@ -249,7 +254,7 @@ def test_a_chart_of_ten_thousand_points_is_bounded_by_its_width() -> None:
 def test_the_chart_labels_its_time_axis_in_data_time() -> None:
     """The axis says its clock on screen (`data`); its times are short on
     screen and whole (ISO) in its tooltip."""
-    drawn = tree(chart_svg({**window([[0, 1.0]]), "start": 0, "end": 86_400_000}, 800, 200))
+    drawn = tree(chart_svg(window([(0, 1.0)]) | {"start": 0, "end": 86_400_000}, 800, 200))
     shown = [t.text() for t in drawn.tagged("text")]
     assert any(re.search(r"\bdata\b", t) for t in shown), shown
     assert not any(re.search(r"\d{4}-\d\d-\d\dT", t) for t in shown), shown
@@ -303,14 +308,14 @@ def test_any_text_in_a_chart_stays_text(text) -> None:
     """Labels, a note and titles of any text: the chart's structure is the same
     as with plain text, and the text comes back whole, decoded."""
     hostile = chart_svg(
-        window([[0, 1.0]], note=text, series={"__name__": text, text: text}),
+        window([(0, 1.0)], note=text, series={"__name__": text, text: text}),
         100,
         50,
         thresholds=[(0, 10, 1.0, text)],
         markers=[(0, 1.0, "firing", text)],
     )
     plain = chart_svg(
-        window([[0, 1.0]], note="x", series={"__name__": "x", "y": "x"}),
+        window([(0, 1.0)], note="x", series={"__name__": "x", "y": "x"}),
         100,
         50,
         thresholds=[(0, 10, 1.0, "x")],
