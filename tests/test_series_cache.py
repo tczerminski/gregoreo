@@ -30,6 +30,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_cache, open_series_log
 from gregoreo.query.application.chart import (
+    ChartAnswer,
     Selector,
     episode_chart,
     series_window,
@@ -38,9 +39,12 @@ from gregoreo.query.application.series_cache import (
     DEFAULT_CACHE_BYTES,
     SeriesCache,
 )
+from gregoreo.query.application.series_state import Cold
 from gregoreo.query.infrastructure.series_follower import LogFollower
-from tests.stores import after_each_roll, compact_inline, open_disk_store
-from tests.test_chart_reads import CPU, A, B, Spying, _fill, _ingest, _tree
+from tests.explain_store import WALL, Receipts, hot, tenant
+from tests.explain_store import A as TEMP_A
+from tests.stores import after_each_roll, compact_inline, open_disk_store, tenant_log
+from tests.test_chart_reads import CPU, A, B, Spying, _explained, _fill, _ingest, _tree
 from tests.test_retention import Clock
 
 C = {**CPU, "host": "c"}
@@ -51,16 +55,21 @@ def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def _oracle(data: Path, selector, start: int, end: int, as_of=None) -> dict[str, Any]:
+def _oracle(data: Path, selector, start: int, end: int, as_of=None) -> ChartAnswer:
     with open_series_log(data) as log:
         return series_window(log, _selector(selector), start, end, as_of_lsn=as_of)
+
+
+def _newest(cache: SeriesCache) -> int | None:
+    """The cache's newest sample time, read afresh after a poll changed it."""
+    return cache.newest
 
 
 def _selector(selector) -> Selector:
     return selector if isinstance(selector, Selector) else Selector(Labels.of(selector))
 
 
-def _cached(cache: SeriesCache, selector, start: int, end: int, as_of=None) -> dict[str, Any]:
+def _cached(cache: SeriesCache, selector, start: int, end: int, as_of=None) -> ChartAnswer:
     return series_window(cache, _selector(selector), start, end, as_of_lsn=as_of)
 
 
@@ -144,31 +153,20 @@ def test_groups_select_as_a_check_does(data: Path) -> None:
     none = Selector(Labels.of(CPU), Labels.of({"host": "zz"}))
     with open_series_cache(data) as cache:
         _same(cache, data, [(one, 0, 300), (many, 0, 300), (none, 0, 300)])
-        assert "has 2 series" in _cached(cache, many, 0, 300)["note"]
+        assert "has 2 series" in (_cached(cache, many, 0, 300)["note"] or "")
 
 
 def test_an_episode_chart_reads_through_the_cache(data: Path) -> None:
-    # episode_chart takes the cache as its SeriesLog, as it takes the slow read.
-    clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 300, 10))
-    evidence = {
-        "opened": {"at": 200, "lsn": 1, "identity": "x@1"},
-        "closed": None,
-        "facts": [
-            {
-                "kind": "transition",
-                "clock": "data",
-                "at": 200,
-                "lsn": 10**9,
-                "inputs": [{"labels": A, "timestamp": 200}],
-            }
-        ],
-        "definitions": {},
-        "group": {},
-    }
+    # episode_chart takes the cache as its SeriesLog, as it takes the slow read,
+    # for a real episode's evidence.
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        for t, v in [(1_000, 0.5), (2_000, 0.95), (3_000, 0.97), (4_000, 0.1)]:
+            store.append(TEMP_A, t, v)
+    found = _explained(data, tenant(hot()))
     with open_series_cache(data) as cache, open_series_log(data) as log:
-        assert episode_chart(cache, evidence, 300) == episode_chart(log, evidence, 300)
+        slow = episode_chart(log, found, 5_000)
+        assert slow["points"]  # the episode's series, not an empty chart
+        assert episode_chart(cache, found, 5_000) == slow
 
 
 def test_inverted_and_empty_windows_answer_as_a_fresh_read(data: Path) -> None:
@@ -205,7 +203,7 @@ def test_h_retained_out_then_catalog_compacted(data: Path) -> None:
                 cache.poll()
 
         until_roll()
-        after_each_roll(store._log, cache.poll)  # a poll between the roll and its retention
+        after_each_roll(tenant_log(store), cache.poll)  # a poll between the roll and its retention
         clock.now = t
         first = store.append(A, t, 1.0)
         t += 10
@@ -214,7 +212,7 @@ def test_h_retained_out_then_catalog_compacted(data: Path) -> None:
         until_roll()
         answer = _cached(cache, A, 0, 10**6, first)
         assert answer == _oracle(data, A, 0, 10**6, first)
-        assert answer["note"].startswith("no series")
+        assert (answer["note"] or "").startswith("no series")
 
 
 def test_series_cache_ignores_decisions(data: Path) -> None:
@@ -283,7 +281,7 @@ def test_a_poll_folds_what_was_appended_since(data: Path) -> None:
         assert cache.newest is None
         cache.poll()
         assert len(_cached(cache, A, 0, 1_000)["points"]) == 10
-        assert cache.newest == 90  # the newest sample time folded: a chart's open end
+        assert _newest(cache) == 90  # the newest sample time folded: a chart's open end
         _fill(store, clock, range(100, 600, 10))
         cache.poll()
         _same(cache, data, [(A, 0, 1_000)])
@@ -451,7 +449,8 @@ def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data: Path) -> N
             cache = SeriesCache(follower, cache_bytes=400)
             cache.poll()
             _same(cache, data, [(A, 0, 100)])  # one segment's, kept in part
-            assert [entry.whole for entry in cache._state.cold.values()] == [False]
+            [entry] = cache._state.cold.values()
+            assert isinstance(entry, Cold.Seg) and not entry.whole
             while compact_inline(store) is not None:
                 pass
             cache.poll()
@@ -459,7 +458,9 @@ def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data: Path) -> N
             # segments first, and the budget evict the part-read entry.
             manifest = cache._state.manifest
             before, kept = list(manifest)[1:3]
-            window = (manifest[before].newest_timestamp + 1, manifest[kept].newest_timestamp + 1)
+            older, newer = manifest[before].newest_timestamp, manifest[kept].newest_timestamp
+            assert older is not None and newer is not None
+            window = (older + 1, newer + 1)
             _same(cache, data, [(B, *window), (A, *window), (B, 0, 10**6)])
 
 
