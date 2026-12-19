@@ -83,6 +83,7 @@ def get(
     url: str, path: str, method: str = "GET", headers=None
 ) -> tuple[int, dict[str, Any], bytes]:
     parsed = urllib.parse.urlsplit(url)
+    assert parsed.hostname is not None, url
     connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
     try:
         connection.putrequest(method, path, skip_accept_encoding=True)
@@ -322,9 +323,9 @@ class SseClient:
     def event(self) -> dict[str, Any]:
         fields: dict[str, list[str]] = {}
         while True:
-            line = self.file.readline()
-            assert line, "the stream ended"
-            line = line.decode().rstrip("\n")
+            raw = self.file.readline()
+            assert raw, "the stream ended"
+            line = raw.decode().rstrip("\n")
             if line == "":
                 if fields:
                     return {
@@ -445,13 +446,15 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
                 try:
                     raise ConnectionResetError("reset by peer")
                 except ConnectionResetError:
-                    server.handle_error(None, ("127.0.0.1", 1))
+                    with socket.socket() as request:
+                        server.handle_error(request, ("127.0.0.1", 1))
             assert "client ('127.0.0.1', 1) gone" in caplog.text
             assert "Traceback" not in capsys.readouterr().err
             try:
                 raise ValueError("a bug")
             except ValueError:
-                server.handle_error(None, ("127.0.0.1", 1))
+                with socket.socket() as request:
+                    server.handle_error(request, ("127.0.0.1", 1))
             assert "ValueError: a bug" in capsys.readouterr().err
         finally:
             server.server_close()
