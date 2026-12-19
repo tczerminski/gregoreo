@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -44,10 +45,10 @@ def config(tmp_path: Path) -> Path:
 
 class Signals:
     def __init__(self) -> None:
-        self.handlers: dict[int, object] = {}
+        self.handlers: dict[int, Callable[[int, object], object]] = {}
         self.installed = threading.Event()
 
-    def __call__(self, number, handler) -> None:
+    def __call__(self, number: int, handler: Callable[[int, object], object]) -> None:
         self.handlers[number] = handler
         if len(self.handlers) == 2:
             self.installed.set()
@@ -55,7 +56,7 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_query_serves_until_a_signal_and_returns_0(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, number: Signals
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, number: signal.Signals
 ) -> None:
     data = tmp_path / "data"
     fired(data)
@@ -173,6 +174,7 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path) -> None:
         stderr=subprocess.PIPE,
         text=True,
     )
+    assert query.stderr is not None  # piped
     try:
         line = query.stderr.readline()
         assert line.startswith("gregoreo listening on 127.0.0.1:"), line
@@ -181,7 +183,8 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path) -> None:
         assert ingest.write([series({"__name__": "temp", "host": "a"}, now, 0.95)]) == 204
 
         def open_alerts() -> list[Any]:
-            return get_json(url, "/api/shard")[1]["open_alerts"]
+            alerts: list[Any] = get_json(url, "/api/shard")[1]["open_alerts"]
+            return alerts
 
         wait_until(lambda: open_alerts() != [], timeout=20)
         [alert] = open_alerts()

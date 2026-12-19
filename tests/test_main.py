@@ -17,6 +17,7 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import override
 
@@ -711,10 +712,10 @@ class Signals:
     """What main installs for SIGTERM and SIGINT, kept instead of installed."""
 
     def __init__(self) -> None:
-        self.handlers: dict[int, object] = {}
+        self.handlers: dict[int, Callable[[int, object], object]] = {}
         self.installed = threading.Event()
 
-    def __call__(self, number, handler) -> None:
+    def __call__(self, number: int, handler: Callable[[int, object], object]) -> None:
         self.handlers[number] = handler
         if len(self.handlers) == 2:
             self.installed.set()
@@ -722,7 +723,7 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_sigterm_closes_store_and_medium_and_returns_0(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path, number: Signals
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, number: signal.Signals
 ) -> None:
     signals = Signals()
     result: list[int] = []
