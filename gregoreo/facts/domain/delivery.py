@@ -59,13 +59,14 @@ class Delivery:
 
     @classmethod
     def of(cls, notification: Notification, receipt: Receipt, at: int) -> Delivery:
-        removed = isinstance(notification, CheckRemoved)
+        # A removal closes every group of its identity: it names none, and
+        # tells of each as OK.
         return cls(
             notification.check,
             notification.version,
-            None if removed else notification.group,
+            None if isinstance(notification, CheckRemoved) else notification.group,
             notification.lsn,
-            Alert.State.OK if removed else notification.to_state,
+            Alert.State.OK if isinstance(notification, CheckRemoved) else notification.to_state,
             receipt.recipient,
             receipt.channel,
             receipt.target,

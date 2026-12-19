@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from typing import Protocol, runtime_checkable
 
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
@@ -25,7 +25,7 @@ class RecordFile(Protocol):
 
     def recover(
         self, *, strict: bool = False, cut: bool = True
-    ) -> Iterator[tuple[int, int, bytes]]:
+    ) -> Generator[tuple[int, int, bytes]]:
         """Every valid record, then cut a torn tail; `strict` refuses one instead.
 
         Strict is for a file nobody writes to any more (a closed segment):
@@ -177,7 +177,7 @@ class MemoryRecordFile:
 
     def recover(
         self, *, strict: bool = False, cut: bool = True
-    ) -> Iterator[tuple[int, int, bytes]]:
+    ) -> Generator[tuple[int, int, bytes]]:
         self._check_open()
         self._end = self._torn_at = None
         entries = self._file.entries

@@ -1,7 +1,7 @@
 import os
 import struct
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)
@@ -50,7 +50,7 @@ def sync(fd: int) -> None:
     os.fdatasync(fd)
 
 
-def sync_directory(path: str | os.PathLike) -> None:
+def sync_directory(path: str | os.PathLike[str]) -> None:
     """Make changes to a directory's entries (a create, an unlink) durable."""
 
     # A directory's entries need the drive flushed as much as a file's data: a
@@ -184,7 +184,7 @@ class WriteAheadLog:
 
     def __init__(
         self,
-        path: str | os.PathLike,
+        path: str | os.PathLike[str],
         base: int = 0,
         *,
         ops: FileOps | None = None,
@@ -337,7 +337,7 @@ class WriteAheadLog:
 
     def recover(
         self, *, strict: bool = False, cut: bool = True
-    ) -> Iterator[tuple[int, int, bytes]]:
+    ) -> Generator[tuple[int, int, bytes]]:
         """Yield (lsn, rtype, payload) of every valid record, then cut off a torn tail.
 
         `strict`: the file is closed for writing (a segment that rolled), so

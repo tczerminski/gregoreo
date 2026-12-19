@@ -18,7 +18,7 @@ them. Both paths decide through the check's one pure step
 (`SeriesCheck._decide`), so a tentative decision is the applied one.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.labels import Labels
@@ -28,12 +28,13 @@ if TYPE_CHECKING:
     # Only for annotations: base.py builds a CheckBatch, so a runtime
     # import of base here would be a cycle.
     from gregoreo.facts.domain.checks.base import SeriesCheck
+    from gregoreo.facts.domain.checks.check import SeriesState
 
 # A key the overlay did not hold before a write, so undo deletes it.
 _ABSENT = object()
 
 
-class CheckBatch[S]:
+class CheckBatch[S: SeriesState]:
     """A check's decisions for one batch, on an overlay of what it touched.
 
     A unit is one `decide`, with the `define` right before it when its
@@ -48,8 +49,10 @@ class CheckBatch[S]:
         self._groups: dict[SeriesId, Labels] = {}  # series defined in this batch
         # The writes of the unit being built and of the last one decided:
         # (overlay, key, the value before, or _ABSENT), in order.
-        self._open: list[tuple[dict, object, object]] = []
-        self._last: list[tuple[dict, object, object]] | None = None
+        # The overlays hold three kinds of values (states, counts, groups):
+        # one undo log for all three, so their keys and values are Any here.
+        self._open: list[tuple[dict[Any, Any], object, object]] = []
+        self._last: list[tuple[dict[Any, Any], object, object]] | None = None
 
     def define(self, series_id: SeriesId, labels: Labels) -> None:
         """A series defined earlier in this batch; tracked if the check observes it."""
@@ -87,6 +90,6 @@ class CheckBatch[S]:
                 overlay[key] = value
         self._last = None
 
-    def _put(self, overlay: dict, key: object, value: object) -> None:
+    def _put(self, overlay: dict[Any, Any], key: object, value: object) -> None:
         self._open.append((overlay, key, overlay.get(key, _ABSENT)))
         overlay[key] = value

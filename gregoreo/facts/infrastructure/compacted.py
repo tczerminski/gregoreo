@@ -388,7 +388,9 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
     ]
 
     # The series is passed: the loop below rebinds `series_id`, `ts` and `values`.
-    def _blocks(series_id: int, ts: Sequence[int], values: Sequence[float]):
+    def _blocks(
+        series_id: int, ts: Sequence[int], values: Sequence[float]
+    ) -> Iterator[tuple[bytes, int, int]]:
         """(block with its head, start, stop) per block of one series' samples, in order.
 
         Cut every MAX_BLOCK_SAMPLES, and a block over COL_RECORD_TARGET (head

@@ -43,14 +43,15 @@ class AuditScanner:
         # The first record of a write whose last record hasn't come, if any.
         self.unfinished_at: int | None = None
         self._parts: list[bytes] = []
-        self._lsn, self._rank = -1, (0,)
+        self._lsn = -1
+        self._rank: tuple[object, ...] = (0,)
         self._fact: AuditEntry | None = None
         self._previous: AuditEntry | None = None
 
     def feed(self, record_lsn: int, rtype: int, payload: bytes) -> list[AuditEntry]:
         """The entries of the write this record completes, if it does."""
 
-        def _rank(entry: AuditEntry) -> tuple:
+        def _rank(entry: AuditEntry) -> tuple[object, ...]:
             """Where an entry goes among those of its SOURCE_LSN: the fact first, then the
             decisions in the store's delivery order: a removed check's closing, then
             per identity its series' phase entries (by series), then its alert's
@@ -64,7 +65,8 @@ class AuditScanner:
                     return (1, 1, f"{entry.check}@{entry.version}", 0, entry.series.pairs)
                 case TransitionEntry():
                     return (1, 1, f"{entry.check}@{entry.version}", 1, entry.group.pairs)
-            return (0,)
+                case _:
+                    return (0,)
 
         if rtype != RecordType.AUDIT:
             raise WALCorrupted(f"record of type {rtype} in the audit log")
@@ -123,12 +125,17 @@ class AuditScanner:
                     return isinstance(fact, ConfigEntry)
                 case TransitionEntry(cause=Cause.SAMPLE) | PhaseEntry(cause=Cause.SAMPLE):
                     return fact is None
-            assert isinstance(decision, TransitionEntry | PhaseEntry) and decision.drop is not None
-            if isinstance(fact, OperatorDropEntry):
-                return (
-                    decision.drop.reason is DropReason.OPERATOR and decision.drop.note == fact.note
-                )
-            return isinstance(fact, TTLDropEntry) and decision.drop.reason is DropReason.TTL
+                case _:
+                    assert (
+                        isinstance(decision, TransitionEntry | PhaseEntry)
+                        and decision.drop is not None
+                    )
+                    if isinstance(fact, OperatorDropEntry):
+                        return (
+                            decision.drop.reason is DropReason.OPERATOR
+                            and decision.drop.note == fact.note
+                        )
+                    return isinstance(fact, TTLDropEntry) and decision.drop.reason is DropReason.TTL
 
         # A record's chunk is never empty, so the stream holds an entry at least.
         entries = decode_write(b"".join(self._parts))

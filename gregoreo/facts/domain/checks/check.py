@@ -1,7 +1,7 @@
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, override
 
 from gregoreo.facts.domain.checks.base import (
     Cause,
@@ -137,6 +137,7 @@ class Check(SeriesCheck[SeriesState]):
         self.resolve_debounce = resolve_debounce
         self.max_gap = max_gap
 
+    @override
     def definition(self) -> dict[str, object]:
         def _describe(debounce: Debounce | None) -> dict[str, int] | None:
             """The debounce as JSON: null for none, otherwise an object with one
@@ -168,9 +169,11 @@ class Check(SeriesCheck[SeriesState]):
             **self._grouping(),
         }
 
+    @override
     def initial(self) -> SeriesState:
         return SeriesState()
 
+    @override
     @staticmethod
     def encode_state(state: SeriesState) -> bytes:
         since, last_seen = state.since, state.last_seen
@@ -183,6 +186,7 @@ class Check(SeriesCheck[SeriesState]):
             last_seen or 0,
         )
 
+    @override
     @staticmethod
     def decode_state(data: bytes) -> SeriesState:
         if len(data) != _STATE.size:
@@ -233,6 +237,7 @@ class Check(SeriesCheck[SeriesState]):
             return None
         return edge_of(before.phase, after.phase)
 
+    @override
     def evaluate(self, current: SeriesState, sample: Sample) -> SeriesState:
         after = self._step(current, sample)
         # The table, not this match, says which moves exist. Options were
@@ -243,6 +248,7 @@ class Check(SeriesCheck[SeriesState]):
         self.edge(current, after)
         return after
 
+    @override
     def phase_change(
         self,
         series_id: SeriesId,
@@ -282,12 +288,16 @@ class Check(SeriesCheck[SeriesState]):
             """
             match edge:
                 case PhaseEdge.PENDING_CANCELLED | PhaseEdge.RESOLVING_CANCELLED:
+                    # Cancelled out of PENDING or RESOLVING: a windowed phase.
+                    assert before.since is not None
                     return Window(before.since, before.count)
                 case PhaseEdge.FIRED | PhaseEdge.RESOLVED if before.phase in _WINDOWED:
                     return Window(*self._continued(before, now))
                 case PhaseEdge.FIRED | PhaseEdge.RESOLVED:
                     return Window(now, 1)
                 case _:  # PENDING_ENTERED, RESOLVING_ENTERED, WINDOW_RESTARTED
+                    # Each enters or restarts a window: `after` holds one.
+                    assert after.since is not None
                     return Window(after.since, after.count)
 
         return SeriesPhaseChanged(
@@ -307,22 +317,23 @@ class Check(SeriesCheck[SeriesState]):
         )
         if gap:
             return now, 1
+        # Only a windowed phase (PENDING, RESOLVING) has a window to continue.
+        assert current.since is not None
         return current.since, min(current.count + 1, _COUNT_MAX)
 
     def _step(self, current: SeriesState, sample: Sample) -> SeriesState:
         """The match of the diagram: the state one sample moves `current` to."""
         now = sample.timestamp
         above = sample.value > self.threshold
-        # Only used by the two cases that continue a window; the others open
-        # one at (now, 1).
-        since, count = self._continued(current, now)
-
         match current.phase, above:
             case SeriesPhase.OK, True:
                 return self._wait(
                     SeriesPhase.PENDING, now, 1, now, self.debounce, then=SeriesPhase.FIRING
                 )
             case SeriesPhase.PENDING, True:
+                # This case and RESOLVING's continue a window; the others open
+                # one at (now, 1).
+                since, count = self._continued(current, now)
                 return self._wait(
                     SeriesPhase.PENDING,
                     since,
@@ -341,6 +352,7 @@ class Check(SeriesCheck[SeriesState]):
                     then=SeriesPhase.OK,
                 )
             case SeriesPhase.RESOLVING, False:
+                since, count = self._continued(current, now)
                 return self._wait(
                     SeriesPhase.RESOLVING,
                     since,
@@ -353,12 +365,12 @@ class Check(SeriesCheck[SeriesState]):
                 return SeriesState(SeriesPhase.OK, last_seen=now)
             case ((SeriesPhase.FIRING | SeriesPhase.RESOLVING), True):
                 return SeriesState(SeriesPhase.FIRING, last_seen=now)
-        # The cases above cover every phase with both values of `above`, so
-        # this can't run; it is SQLite's assert(): a phase added later
-        # without its cases fails loudly here instead of returning None.
-        raise AssertionError(  # pragma: no cover (unreachable while the match is exhaustive)
-            f"unhandled {current.phase} / above={above}"
-        )
+            case _:  # pragma: no cover (unreachable while the cases above are exhaustive)
+                # The cases above cover every phase with both values of
+                # `above`, which mypy can't prove of a tuple; it is SQLite's
+                # assert(): a phase added later without its cases fails
+                # loudly here instead of returning None.
+                raise AssertionError(f"unhandled {current.phase} / above={above}")
 
     @staticmethod
     def _wait(

@@ -6,12 +6,18 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE, Cause
-from gregoreo.facts.domain.events import Recorded, SampleAppended, SeriesDefined, SeriesDropped
+from gregoreo.facts.domain.events import (
+    DomainEvent,
+    Recorded,
+    SampleAppended,
+    SeriesDefined,
+    SeriesDropped,
+)
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.projection import Projection
 from gregoreo.facts.domain.series import Sample, SeriesId
@@ -231,7 +237,7 @@ class DecidingProjection(Projection, Protocol):
         to take after each record it applies: a second outbox, see SeriesCheck)."""
         ...
 
-    def batch(self) -> CheckBatch:
+    def batch(self) -> CheckBatch[Any]:
         """A batch's decisions before its samples are durable, the check left as
         it was: `define`, `decide`, `undo` (see CheckBatch)."""
         ...
@@ -275,9 +281,12 @@ class SeriesCheck[S: SeriesState](ABC):
             # A str is a Sequence[str] of letters: "cluster" would group by
             # labels c, l, u, ... and quietly mean something else.
             raise ValueError("independent_by must be a list of label names")
-        names = tuple(independent_by)
-        if not all(isinstance(n, str) and n for n in names):
+        # Checked as objects: a config is JSON, and anything may stand where a
+        # label name should.
+        given: tuple[object, ...] = tuple(independent_by)
+        if not all(isinstance(n, str) and n for n in given):
             raise ValueError("independent_by must list non-empty label names")
+        names = tuple(independent_by)
         if duplicates := sorted({n for n in names if names.count(n) > 1}):
             raise ValueError(f"independent_by lists a label twice: {', '.join(duplicates)}")
         self.name = name
@@ -406,7 +415,7 @@ class SeriesCheck[S: SeriesState](ABC):
         # negation): enough for every rule so far, and cheap to evaluate.
         return self._matcher <= set(labels.pairs)
 
-    def apply(self, entry: Recorded) -> None:
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         match entry.event:
             case SeriesDefined(series_id, labels) if self.observes(labels):
                 self._labels[series_id] = labels
@@ -494,8 +503,10 @@ class SeriesCheck[S: SeriesState](ABC):
                 alive = set(self._groups.values())
                 for group in touched - alive:
                     del self._firing[group]
-            # Anything else (series this check doesn't track, event types it
-            # doesn't know) is none of its business.
+            case _:
+                # Anything else (series this check doesn't track, event types it
+                # doesn't know) is none of its business.
+                pass
 
     def _decide(
         self, series_id: SeriesId, group: Labels, before: S, firing: int, sample: Sample

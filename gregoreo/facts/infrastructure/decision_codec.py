@@ -135,6 +135,7 @@ def decode(etype: int, payload: bytes, pos: int) -> tuple[Decision, int, int]:
     # The domain types check the rest, the transition table first: a pair
     # not in it, a window it does not allow, an alert move other than
     # OK <-> FIRING. Their ValueError here means bytes nobody wrote.
+    event: Decision
     try:
         if phase:
             _, _, frm, to, since, count = fields

@@ -36,12 +36,21 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WAL
 
 # Re-exported: the log's readers and writers import these from here, as
 # they did before the primitives moved to their own leaf module (wire.py).
+# The `X as X` form is what marks a re-export to the type checker.
 from gregoreo.facts.infrastructure.wire import (
-    EntryType,
-    _decode_str,
-    _encode_str,
-    decode_labels,
-    encode_labels,
+    EntryType as EntryType,
+)
+from gregoreo.facts.infrastructure.wire import (
+    _decode_str as _decode_str,
+)
+from gregoreo.facts.infrastructure.wire import (
+    _encode_str as _encode_str,
+)
+from gregoreo.facts.infrastructure.wire import (
+    decode_labels as decode_labels,
+)
+from gregoreo.facts.infrastructure.wire import (
+    encode_labels as encode_labels,
 )
 
 
@@ -344,10 +353,13 @@ def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:
             case HALeaderChanged():
                 return _U8.pack(EntryType.HA_LEADER_CHANGED) + encode_ha_leader_changed(event)
             case SeriesPhaseChanged():
+                assert back is not None  # `place` gives every decision its BACK, or raises
                 return _U8.pack(EntryType.SERIES_PHASE_CHANGED) + decision_codec.encode(event, back)
             case AlertChanged():
+                assert back is not None  # as above
                 return _U8.pack(EntryType.ALERT_CHANGED) + decision_codec.encode(event, back)
-        raise TypeError(f"unsupported event {event!r}")
+            case _:
+                raise TypeError(f"unsupported event {event!r}")
 
     parts, offsets, size = [], [], 0
     order = decision_codec.CanonicalOrder(ValueError)
@@ -972,6 +984,7 @@ def _decode_entry_at(payload: bytes, pos: int) -> tuple[DomainEvent | Decision, 
     (etype,) = _U8.unpack_from(payload, pos)
     pos += _U8.size
     back = None
+    event: DomainEvent | Decision
     match etype:
         case EntryType.SAMPLE:
             if pos + _SAMPLE.size > len(payload):

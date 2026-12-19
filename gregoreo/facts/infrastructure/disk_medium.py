@@ -29,7 +29,7 @@ class FileOps:
     out in review.
     """
 
-    def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         return os.open(path, flags, mode)
 
     def write(self, fd: int, data: bytes) -> int:
@@ -45,17 +45,17 @@ class FileOps:
     def truncate(self, fd: int, size: int) -> None:
         os.ftruncate(fd, size)
 
-    def unlink(self, path: str | os.PathLike) -> None:
+    def unlink(self, path: str | os.PathLike[str]) -> None:
         os.unlink(path)
 
-    def sync_directory(self, path: str | os.PathLike) -> None:
+    def sync_directory(self, path: str | os.PathLike[str]) -> None:
         # fsync on an O_DIRECTORY fd.
         wal.sync_directory(path)
 
-    def listdir(self, path: str | os.PathLike) -> list[str]:
+    def listdir(self, path: str | os.PathLike[str]) -> list[str]:
         return os.listdir(path)
 
-    def mkdir(self, path: str | os.PathLike) -> None:
+    def mkdir(self, path: str | os.PathLike[str]) -> None:
         os.mkdir(path)
 
     def fstat_size(self, fd: int) -> int:
@@ -109,7 +109,7 @@ class DiskMedium:
 
     def __init__(
         self,
-        directory: str | os.PathLike,
+        directory: str | os.PathLike[str],
         base_of: Callable[[str], int] = lambda n: 0,
         *,
         ops: FileOps | None = None,

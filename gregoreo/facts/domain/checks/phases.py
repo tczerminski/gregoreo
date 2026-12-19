@@ -146,8 +146,11 @@ def check_window(edge: PhaseEdge, before: SeriesPhase, window: Window | None) ->
     out_of_firing = edge is PhaseEdge.DROPPED and before is SeriesPhase.FIRING
     if (window is None) is not out_of_firing:
         raise ValueError(f"{edge.name} out of {before.name} has the wrong window")
-    if edge in _OPENED and window.count != 1:
-        raise ValueError(f"{edge.name} opens a window with its first sample only")
+    if edge in _OPENED:
+        # Only a drop out of firing has no window, and none of these is one.
+        assert window is not None
+        if window.count != 1:
+            raise ValueError(f"{edge.name} opens a window with its first sample only")
 
 
 # Explicit codes, as for Alert.State (checks/base.py): not the enum's order,

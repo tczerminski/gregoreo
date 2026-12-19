@@ -209,6 +209,9 @@ def encode_values(values: Sequence[float]) -> bytes:
         if not math.isfinite(value) or (value == 0 and math.copysign(1.0, value) < 0):
             return None
         sign, digits, exponent = decimal.Decimal(repr(value)).as_tuple()
+        # A finite value (refused otherwise above): its exponent is a number,
+        # never the 'n', 'N' or 'F' of a NaN or an infinity.
+        assert isinstance(exponent, int)
         mantissa = int("".join(map(str, digits)))
         if mantissa == 0:
             return 0, 0

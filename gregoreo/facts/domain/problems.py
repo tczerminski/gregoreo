@@ -19,6 +19,7 @@ from gregoreo.facts.domain.events import (
     ErrorValue,
     QuarantineCause,
     Recorded,
+    holds,
 )
 
 type ProblemKind = Literal["check_quarantined", "delivery_failing"]
@@ -125,28 +126,31 @@ class Problems:
         # is open) or refusing it (raising here stops the store: Problems is
         # built in, like the registry, so its errors are fatal); refusing a
         # log that holds one is recovery's to decide, before replay.
-        match entry.event:
-            case CheckQuarantined(identity=identity, failed_lsn=failed_lsn):
-                self._open.setdefault(("check_quarantined", identity), entry)
-                earliest = self._earliest.get(identity)
-                if earliest is None or failed_lsn < earliest.event.failed_lsn:
-                    self._earliest[identity] = entry
-            case DeliveryFailing():
-                self._open.setdefault(("delivery_failing", NOTIFIER), entry)
-            case DeliveryRestored():
-                self._open.pop(("delivery_failing", NOTIFIER), None)
-            case ConfigApplied(identities=identities):
-                # The quarantine of an identity the config no longer runs is
-                # over: the check is gone. Its quarantined alerts are closed by
-                # the same config's CheckRemoved, so no closing fact of its
-                # own is needed (docs/adr/0038).
-                kept = set(identities)
-                self._open = {
-                    key: problem
-                    for key, problem in self._open.items()
-                    if key[0] != "check_quarantined" or key[1] in kept
-                }
-                self._earliest = {i: f for i, f in self._earliest.items() if i in kept}
+        # Tested with `holds`, not a match on `entry.event`: the entry is kept
+        # whole, and only `holds` tells the type checker which kind it holds.
+        if holds(entry, CheckQuarantined):
+            identity = entry.event.identity
+            self._open.setdefault(("check_quarantined", identity), entry)
+            earliest = self._earliest.get(identity)
+            if earliest is None or entry.event.failed_lsn < earliest.event.failed_lsn:
+                self._earliest[identity] = entry
+        elif holds(entry, DeliveryFailing):
+            self._open.setdefault(("delivery_failing", NOTIFIER), entry)
+        elif isinstance(entry.event, DeliveryRestored):
+            self._open.pop(("delivery_failing", NOTIFIER), None)
+        elif isinstance(entry.event, ConfigApplied):
+            # The quarantine of an identity the config no longer runs is
+            # over: the check is gone. Its quarantined alerts are closed by
+            # the same config's CheckRemoved, so no closing fact of its
+            # own is needed (docs/adr/0038).
+            kept = set(entry.event.identities)
+            self._open = {
+                key: problem
+                for key, problem in self._open.items()
+                if key[0] != "check_quarantined" or key[1] in kept
+            }
+            self._earliest = {i: f for i, f in self._earliest.items() if i in kept}
+        # Any other fact opens or closes no problem.
 
     def open(self) -> tuple[Problem, ...]:
         """The open problems, oldest first: the first is usually the cause of the rest."""

@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
+    CompactionFailed,
     ConfigApplied,
     Delivered,
     DeliveryFailing,
@@ -30,12 +31,12 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.events import holds
 from gregoreo.facts.domain.ha import HALeaders
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
-from gregoreo.facts.infrastructure.compacted import CompactionFailed
 from gregoreo.facts.infrastructure.event_log import (
     LOG_ID_SIZE,
     Encoded,
@@ -383,6 +384,8 @@ class TenantLog:
                 case SampleAppended(series_id, sample):
                     # Checked by _Lineage first: the series is alive.
                     self._leaders.observe(self._lineage.labels(series_id), sample.timestamp)
+                case _:
+                    pass  # no other fact moves a leader
 
         def agree(self, start: int, snapshot: Snapshot) -> None:
             """WALCorrupted if segment `start`'s snapshot disagrees with the replay to it."""
@@ -682,7 +685,7 @@ class TenantLog:
         the same facts the same way.
         """
 
-        def _check_compacted() -> None:
+        def _check_compacted(event: SegmentCompacted) -> None:
             """ValueError unless `event` commits the open compaction: its segment, sealed,
             with the sealed `.col`'s hash and size and the segment's end, a closed
             segment in the manifest not compacted before.
@@ -721,16 +724,18 @@ class TenantLog:
             self._cataloged.add(lsn)
             self._drops[lsn] = tuple(series_ids)
 
-        if isinstance(event, SegmentCompacted):
-            _check_compacted()
-        # Checked before it is written, as a SegmentCompacted is: recovery
-        # refuses a log whose RetentionForced doesn't name the oldest entry,
-        # so writing one would make a log that never starts again.
-        elif (
-            isinstance(event, RetentionForced)
-            and (refusal := _manifest_refusal(self._manifest, event)) is not None
-        ):
-            raise ValueError(refusal)
+        match event:
+            case SegmentCompacted():
+                # Passed: only a parameter carries the narrowed type into a closure.
+                _check_compacted(event)
+            # Checked before it is written, as a SegmentCompacted is: recovery
+            # refuses a log whose RetentionForced doesn't name the oldest entry,
+            # so writing one would make a log that never starts again.
+            case RetentionForced():
+                if (refusal := _manifest_refusal(self._manifest, event)) is not None:
+                    raise ValueError(refusal)
+            case _:
+                pass  # no other fact changes the manifest before it is written
         out = []
         for rtype, payload, part in pack_fact(event):
             lsn = self._write(rtype, payload)
@@ -1499,9 +1504,9 @@ class TenantLog:
             stale = []
             for older in (g for g in generations if g < lsn):
                 held = self._medium.open(catalog_name(older))
-                records = held.recover(cut=False)
-                stale.append((older, list(itertools.islice(records, 1))))
-                records.close()
+                head = held.recover(cut=False)
+                stale.append((older, list(itertools.islice(head, 1))))
+                head.close()
                 held.close()
             for other, begun in (*partial, *stale):
                 # As for a partial newest segment: one of another log is never
@@ -1912,6 +1917,7 @@ class TenantLog:
             """
             if starts[0] == 0:
                 return _NO_HASH
+            assert self._first is not None  # as in _replay: a closure doesn't inherit it
             last = self._first.manifest[-1] if self._first.manifest else None
             if last is None or last.end != starts[0]:
                 raise WALCorrupted(
@@ -1965,6 +1971,7 @@ class TenantLog:
         # of the active segment may still have their file (_check_files).
         manifest = {e.start: e for e in self._first.manifest}
         removed: list[int] = []
+        reader: SegmentReader | None = None  # the last segment's, once read
         for number, start in enumerate(starts):
             # Whatever refuses the log while this segment is read names it:
             # its frames, its `.col`, the lineage, the leaders, the catalog.
@@ -2029,7 +2036,7 @@ class TenantLog:
                             _advance(manifest, r.event)
                         if isinstance(r.event, RetentionForced):
                             removed.append(r.event.start)
-                        if isinstance(r.event, SegmentCompacted):
+                        if holds(r, SegmentCompacted):
                             facts.append(r)
                         if not isinstance(r.event, SeriesDefined | SeriesDropped):
                             continue
@@ -2080,6 +2087,7 @@ class TenantLog:
         # log doesn't hold (docs/adr/0031). If it does, the WAL lost
         # acknowledged records, or the audit is another log's history.
         assert self._audit is not None
+        assert reader is not None  # `starts` holds the active segment at least
         if self._audit.last >= reader.end:
             raise WALCorrupted(
                 f"segment {starts[-1]}: audit leads the log: an entry of LSN "
@@ -2114,12 +2122,11 @@ class TenantLog:
                         entry.start, entry.end, entry.physical_hash, entry.size
                     )
             for r in facts:
-                fact = r.event
                 # Its segment deleted since, by retention: history, as the
                 # RetentionForced of a deleted segment is.
-                if fact.start < first:
+                if r.event.start < first:
                     continue
-                named[fact.start] = fact
+                named[r.event.start] = r.event
             segs = set(self._files) - self._cols
             # A `.col` alone, not read: trusted to be the one its fact names, by
             # name and form here and by size in _check_files; its records are
@@ -2525,8 +2532,8 @@ class _Lineage:
                     )
             case SeriesDropped(series_ids):
                 self.drop(entry.lsn, series_ids)
-            # Deliveries, configs, forced retention and HA facts name no
-            # series' life.
+            case _:
+                pass  # deliveries, configs, forced retention, HA facts: no series' life
 
     def drop(self, lsn: int, series_ids: Sequence[SeriesId]) -> None:
         """A drop at `lsn`: a record's, or a catalog entry's whose record is gone."""

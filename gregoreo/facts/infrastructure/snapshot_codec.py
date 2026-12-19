@@ -31,6 +31,7 @@ import math
 import struct
 import zlib
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -46,11 +47,14 @@ from gregoreo.facts.domain.checks.base import (
     CODE_CAUSE,
     CODE_STATE,
     STATE_CODE,
+    Alert,
     AlertTransition,
+    Cause,
     CheckRemoved,
     Notification,
 )
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.problems import Opening
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
@@ -237,11 +241,11 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                 sample, lsn = held
                 parts.append(_HELD.pack(sample.value, lsn))
         parts.append(_COUNT.pack(len(snapshot.open_alerts.decided)))
-        for identity, group, lsn, state in snapshot.open_alerts.decided:
+        for identity, group, lsn, alert_state in snapshot.open_alerts.decided:
             parts += [
                 _encode_str(identity),
                 encode_labels(group),
-                _DECIDED.pack(lsn, STATE_CODE[state]),
+                _DECIDED.pack(lsn, STATE_CODE[alert_state]),
             ]
         parts.append(_COUNT.pack(len(snapshot.open_alerts.closed)))
         for identity, lsn in snapshot.open_alerts.closed:
@@ -273,7 +277,7 @@ def encode(snapshot: Snapshot) -> list[bytes]:
 def decode(payloads: Sequence[bytes]) -> Snapshot:
     """The snapshot `encode` wrote; WALCorrupted for anything else."""
 
-    def _state(code: int):
+    def _state(code: int) -> Alert.State:
         try:
             return CODE_STATE[code]
         except KeyError:
@@ -296,7 +300,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         raise WALCorrupted("snapshot checksum mismatch")
     r = _Reader(stream, _HEAD.size)
 
-    def _cause(code: int):
+    def _cause(code: int) -> Cause:
         try:
             return CODE_CAUSE[code]
         except KeyError:
@@ -316,7 +320,9 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         except ValueError:
             raise WALCorrupted("config identities not sorted or not unique") from None
 
-    def _strictly_ascending(keys: Sequence, what: str) -> None:
+    # Any: the keys are of several kinds (IDs, names, tuples), compared
+    # only with one another.
+    def _strictly_ascending(keys: Sequence[Any], what: str) -> None:
         if any(a >= b for a, b in zip(keys, keys[1:], strict=False)):
             raise WALCorrupted(f"snapshot {what} not sorted or not unique")
 
@@ -366,7 +372,8 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
                 return Recorded(lsn, decode_quarantine_at(lsn, payload))
             case RecordType.DELIVERY_FAILING:
                 return Recorded(lsn, decode_delivery_failing(payload))
-        raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
+            case _:
+                raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
 
     # The body, in the order `encode` wrote it.
     lsn, delivered = r.unpack(_POSITIONS)
@@ -375,7 +382,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     checks = r.items(lambda: (r.string(), r.raw(r.unpack(_COUNT)[0])))
     _strictly_ascending([identity for identity, _ in checks], "checks")
 
-    def stamp():
+    def stamp() -> tuple[SeriesId, int, tuple[Sample, int] | None]:
         series_id, timestamp, has_sample = r.unpack(_STAMP)
         if has_sample > 1:
             raise WALCorrupted(f"bad newest-sample flag {has_sample} in a snapshot")
@@ -389,7 +396,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     timestamps = r.items(stamp)
     _strictly_ascending([series_id for series_id, _, _ in timestamps], "timestamps")
 
-    def decided():
+    def decided() -> tuple[str, Labels, int, Alert.State]:
         identity, group = r.string(), r.labels()
         at, code = r.unpack(_DECIDED)
         # An alert is OK or FIRING by its type: a stored 1, once pending,
@@ -414,14 +421,20 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     # quarantine two, the second failing earlier than the first (Problems
     # keeps the opening fact and the one that failed earliest). Anything
     # else would not restore to itself, so decoding would not be exact.
-    firsts: dict[str | None, Recorded] = {}
+    firsts: dict[str | None, Opening] = {}
     seconds: set[str | None] = set()
     for entry in problems:
         key = entry.event.identity if isinstance(entry.event, CheckQuarantined) else None
         first = firsts.setdefault(key, entry)
         if first is entry:
             continue
-        if key is None or key in seconds or entry.event.failed_lsn >= first.event.failed_lsn:
+        # Only quarantines have a key, so only they can fail earlier.
+        earlier = (
+            isinstance(entry.event, CheckQuarantined)
+            and isinstance(first.event, CheckQuarantined)
+            and entry.event.failed_lsn < first.event.failed_lsn
+        )
+        if key is None or key in seconds or not earlier:
             raise WALCorrupted("two open problems of one kind and subject in a snapshot")
         seconds.add(key)
     manifest = _decode_manifest(r)
@@ -487,7 +500,7 @@ class _Reader:
     def __init__(self, data: bytes, pos: int) -> None:
         self.data, self.pos = data, pos
 
-    def unpack(self, layout: struct.Struct) -> tuple:
+    def unpack(self, layout: struct.Struct) -> tuple[Any, ...]:
         if self.pos + layout.size > len(self.data):
             raise WALCorrupted("truncated snapshot")
         values = layout.unpack_from(self.data, self.pos)

@@ -7,6 +7,7 @@ the file with this codec.
 import struct
 from collections.abc import Sequence
 from enum import IntEnum
+from typing import Any
 
 from gregoreo.facts.domain import (
     SeriesId,
@@ -344,7 +345,7 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
     return entry
 
 
-def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple:
+def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple[Any, ...]:
     if pos + layout.size > len(body):
         raise WALCorrupted("truncated audit entry")
     return layout.unpack_from(body, pos)

@@ -161,9 +161,6 @@ class HALeaders:
         self._config = config
 
 
-_NOTHING = object()  # the batch had no entry for a cluster before a decision
-
-
 class HABatch:
     """Decides a batch's samples without changing the leaders.
 
@@ -176,9 +173,10 @@ class HABatch:
     def __init__(self, leaders: HALeaders) -> None:
         self._leaders = leaders
         self._table: dict[str, tuple[str, int]] = {}  # clusters this batch moved
-        # What `undo` puts back: (cluster, its entry before, or _NOTHING), or
-        # () for a decision that changed nothing, or None for no decision.
-        self._undo: tuple | None = None
+        # What `undo` puts back: (cluster, its entry before, or None for
+        # none), or () for a decision that changed nothing, or None for no
+        # decision.
+        self._undo: tuple[str, tuple[str, int] | None] | tuple[()] | None = None
 
     def decide(
         self, labels: Mapping[str, str], timestamp: int
@@ -228,7 +226,7 @@ class HABatch:
                 self._undo = ()
                 return None, None
 
-        self._undo = (cluster, self._table.get(cluster, _NOTHING))
+        self._undo = (cluster, self._table.get(cluster))
         self._table[cluster] = entry
         # Only the replica label goes: the cluster label stays, it is part of
         # the series' identity and what replay rebuilds `last_seen` from.
@@ -246,10 +244,12 @@ class HABatch:
         """
         match self._undo:
             case (cluster, previous):
-                if previous is _NOTHING:
+                if previous is None:
                     del self._table[cluster]
                 else:
                     self._table[cluster] = previous
             case None:
                 raise RuntimeError("nothing to undo")
+            case ():
+                pass  # the decision changed nothing
         self._undo = None

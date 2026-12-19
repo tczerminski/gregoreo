@@ -28,6 +28,7 @@ labels are written once, in its cause (PhaseEntry checks they are its
 """
 
 import struct
+from typing import Any
 
 from gregoreo.facts.domain.audit import (
     Audited,
@@ -147,7 +148,7 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
     it never writes, ValueError for an entry that breaks its own rules (the
     audit's decode_body turns that into WALCorrupted, as for its other kinds)."""
 
-    def _unpack(layout: struct.Struct, pos: int) -> tuple:
+    def _unpack(layout: struct.Struct, pos: int) -> tuple[Any, ...]:
         if pos + layout.size > len(body):
             raise WALCorrupted("truncated phase entry")
         return layout.unpack_from(body, pos)
