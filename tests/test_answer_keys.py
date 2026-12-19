@@ -17,6 +17,7 @@ gregoreo's own output:
 import importlib
 import json
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,11 +25,18 @@ from urllib.parse import quote, urlencode
 
 import pytest
 
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.query import open_live_shard, open_series_log
 from gregoreo.query.application.board import board_model
 from gregoreo.query.application.chart import episode_chart
-from gregoreo.query.application.evidence import check, evidence, shard, timeline
+from gregoreo.query.application.evidence import (
+    EvidenceAnswer,
+    check,
+    evidence,
+    shard,
+    timeline,
+)
 from gregoreo.query.application.live_shard import delta_text
 from tests.explain_store import WALL, NanBuggy, Switch, hot, nanny, tenant
 from tests.page_tools import EVERY_KIND, answered, every_kind
@@ -242,7 +250,7 @@ class Seen:
     wrong: list[str]
 
 
-def _walk(seen: Seen, name: str, value: dict[str, Any], *, episode: bool) -> None:
+def _walk(seen: Seen, name: str, value: Mapping[str, Any], *, episode: bool) -> None:
     """Record `value` as part `name`, then each part it holds.
 
     `episode`: a row among an episode's facts (an evidence answer's), where
@@ -307,7 +315,7 @@ def _story(data: Path) -> None:
         store.append(D, 1_000, 0.95)
 
 
-def _answers(seen: Seen, live, evidences: list[dict[str, Any]]) -> None:
+def _answers(seen: Seen, live, evidences: list[EvidenceAnswer]) -> None:
     """Every route's answer for the shard `live` follows, walked; each
     episode's evidence kept in `evidences` for its chart."""
     for _ in range(10_000):
@@ -330,7 +338,10 @@ def _answers(seen: Seen, live, evidences: list[dict[str, Any]]) -> None:
                 _get(live, f"/api/series?{query}"),
                 episode=False,
             )
-            evidences.append(_get(live, alert))
+            # The same answer again (its status checked above), as the type
+            # episode_chart takes: JSON decodes to no declared shape.
+            kept: EvidenceAnswer = json.loads(answered(live, "GET", alert).body)
+            evidences.append(kept)
     before: int | None = None
     while True:
         page = _get(live, "/api/timeline" + ("" if before is None else f"?before={before}"))
@@ -343,7 +354,10 @@ def _answers(seen: Seen, live, evidences: list[dict[str, Any]]) -> None:
 
 # cpu's definitions before and after its config change (EVERY_KIND's LSN 16),
 # both known: the change's difference is listed.
-_DEFINITIONS = {"cpu@v1": {"threshold": 0.5}, "cpu@v2": {"threshold": 0.9, "max_gap": 60}}
+_DEFINITIONS = {
+    "cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.5).definition(),
+    "cpu@v2": Check("cpu", {"__name__": "cpu"}, 0.9, max_gap=60).definition(),
+}
 
 
 def _every_kind(seen: Seen) -> None:
@@ -370,7 +384,7 @@ def seen(tmp_path_factory: pytest.TempPathFactory) -> Seen:
     data = tmp_path_factory.mktemp("answers") / "data"
     _story(data)
     found = Seen({}, [])
-    evidences: list[dict[str, Any]] = []
+    evidences: list[EvidenceAnswer] = []
     with open_live_shard(data, tenant(hot(0.9), nanny())) as live:
         _answers(found, live, evidences)
     with open_series_log(data) as log:
