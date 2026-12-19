@@ -191,9 +191,9 @@ def _token_ok(row: str, token: str) -> str | None:
     """What is wrong with a token of this row, or None."""
     match row:
         case "value":
-            return None if token == "NaN" or _number(token) is not None else "a number"
+            return None if token == "NaN" or _number(token) is not None else "a number"  # noqa: S105 (a diagram token, no secret)
         case "count":
-            return None if token == "." or (token.isascii() and token.isdigit()) else "a count"
+            return None if token == "." or (token.isascii() and token.isdigit()) else "a count"  # noqa: S105 (a diagram token, no secret)
         case "phase":
             return None if token in _PHASES.values() else "a phase"
         case "fact":

@@ -294,7 +294,7 @@ def _pytest_arguments(command: str) -> list[list[str]]:
         for n, token in enumerate(tokens):
             if " " in token and "pytest" in token:
                 found += _pytest_arguments(token)
-            elif token == "pytest" or token.endswith("/pytest"):
+            elif token == "pytest" or token.endswith("/pytest"):  # noqa: S105 (a command-line token, no secret)
                 rest = []
                 for argument in tokens[n + 1 :]:
                     if argument in {"|", "||", "&&", ";"}:

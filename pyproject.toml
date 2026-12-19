@@ -117,8 +117,18 @@ select = [
     "B",    # flake8-bugbear
     "UP",   # pyupgrade
     "SIM",  # flake8-simplify
+    "S",    # flake8-bandit: bandit's checks
 ]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests hold tables (e.g. the automaton's edges) that read better unwrapped.
-"tests/*" = ["E501"]
+#
+# bandit's rules (S) hold everywhere but for these, in tests/ and bench/ only:
+# - S101 `assert`: pytest and the benchmarks check with it; gregoreo/ has
+#   none, an invariant there is a type, a refusal or a pinned `raise`;
+# - S310 urlopen of a computed URL: the URL is a local server the run started;
+# - S311 `random`: seeded on purpose, for reproducible workloads, never secrets;
+# - S603/S607 subprocess with a list (no shell) and a tool found on PATH
+#   (docker, git, the gregoreo processes): starting them is the test.
+"tests/*" = ["E501", "S101", "S310", "S311", "S603", "S607"]
+"bench/*" = ["S101", "S310", "S311", "S603", "S607"]

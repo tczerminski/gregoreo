@@ -283,7 +283,7 @@ def serve_recorder(recording: Recording, port: int = 0) -> tuple[ThreadingHTTPSe
         def log_message(self, format: str, *args: object) -> None:
             pass  # a 17 hour run would log a line every second
 
-    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)  # noqa: S104 (the scraping container reaches it through the host gateway)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]
 

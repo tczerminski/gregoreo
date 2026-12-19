@@ -1,5 +1,6 @@
-"""The type gate's exceptions (ADR 0068): every `# type: ignore[code]` and
-every `typing.cast` in gregoreo/, tests/ and bench/, listed.
+"""The gates' exceptions (ADR 0068): every `# type: ignore[code]` and every
+`typing.cast` in gregoreo/, tests/ and bench/, and every `# pragma: no cover`
+in gregoreo/, listed.
 
 The gate runs mypy at its strictest; an ignore or a cast is a place it is
 told not to look. Each one needs a why-comment and an entry here, added by
@@ -49,6 +50,24 @@ def exceptions(sources: dict[str, str]) -> list[str]:
     return sorted(found)
 
 
+# A comment coverage reads as an exclusion, with the reason it gives.
+_PRAGMA = re.compile(r"#\s*pragma:\s*no cover\b.*")
+
+
+def pragmas(sources: dict[str, str]) -> list[str]:
+    """`path: <the line, stripped>` for every line coverage excludes, sorted.
+
+    The line, not its number: the pin names the code it exempts and the reason
+    given, and survives edits above it.
+    """
+    return sorted(
+        f"{path}: {token.line.strip()}"
+        for path, source in sources.items()
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+        if token.type == tokenize.COMMENT and _PRAGMA.match(token.string)
+    )
+
+
 def _sources() -> dict[str, str]:
     return {
         str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
@@ -60,6 +79,33 @@ def _sources() -> dict[str, str]:
 def test_no_type_check_is_switched_off_unlisted() -> None:
     found = exceptions(_sources())
     assert found == [], f"{len(found)} ignores and casts:\n" + "\n".join(found)
+
+
+# The branch coverage does not see: each is unreachable in a test run by
+# construction, and says why. A `case _` after exhaustive cases is not one:
+# mypy's exhaustive-match proves the cases, so the arm goes.
+PRAGMAS = [
+    "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
+    "gregoreo/ingest/infrastructure/compactor.py: def exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)",
+    "gregoreo/ingest/infrastructure/writer.py: def exit_process() -> None:  # pragma: no cover (it would end the test run)",
+]
+
+
+def test_no_line_is_left_out_of_coverage_unlisted() -> None:
+    found = pragmas(
+        {path: source for path, source in _sources().items() if path.startswith("gregoreo/")}
+    )
+    assert found == PRAGMAS, "\n".join(found)
+
+
+def test_a_pragma_is_found_with_its_reason_and_prose_is_not() -> None:
+    source = (
+        "def f():  # pragma: no cover (why)\n"
+        "    pass\n"
+        "# `# pragma: no cover` in prose\n"
+        "x = '# pragma: no cover'\n"
+    )
+    assert pragmas({"m.py": source}) == ["m.py: def f():  # pragma: no cover (why)"]
 
 
 def test_an_ignore_and_a_cast_are_found_and_prose_is_not() -> None:

@@ -432,7 +432,7 @@ class Gregoreo:
             target=serve,
             args=(store,),
             kwargs={
-                "host": "0.0.0.0",
+                "host": "0.0.0.0",  # noqa: S104 (the sender's container reaches it through the host gateway)
                 "port": self.port,
                 "ready": ready,
                 "on_fatal": self.fatal.set,

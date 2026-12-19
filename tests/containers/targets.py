@@ -54,7 +54,7 @@ class MetricsTarget:
             def log_message(self, *args) -> None:
                 pass
 
-        self._server = ThreadingHTTPServer(("0.0.0.0", 0), Handler)
+        self._server = ThreadingHTTPServer(("0.0.0.0", 0), Handler)  # noqa: S104 (the scraping container reaches it through the host gateway)
         self.port = self._server.server_address[1]
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
