@@ -13,7 +13,8 @@ late).
 """
 
 import dataclasses
-from typing import Any, override
+from collections.abc import Callable
+from typing import Any, Literal, override
 
 import pytest
 from hypothesis import given, settings
@@ -228,36 +229,43 @@ def _decide(registry: SeriesRegistry, labels: Labels, sample: Sample) -> str:
 @given(ops=_OPS, pick=st.integers(0, 2**16))
 @settings(max_examples=300)
 def test_restore_newest_then_replay_equals_live(
-    ops: list[tuple[str, int, float] | tuple[str]], pick: int
+    ops: list[
+        tuple[Literal["sample"], int, float] | tuple[Literal["roll"]] | tuple[Literal["delete"]]
+    ],
+    pick: int,
 ) -> None:
     # The history: events at increasing LSNs, rolls at fresh starts (a
     # segment's snapshot takes room, so a start is always past the last
     # LSN), and deletions of the oldest closed segment, the newest closed
     # one included (a disk limit), each a fact in the active segment.
     steps: list[tuple[Any, ...]] = []
-    lsn, t, retained, defined = 0, 0, [0], {}
+    lsn, t, retained = 0, 0, [0]
+    defined: dict[int, SeriesId] = {}
     for op in ops:
-        if op[0] == "sample":
-            # IDs in order of definition, as the registry hands them out.
-            t, new = t + 1, op[1] not in defined
-            series_id = defined.setdefault(op[1], SeriesId(len(defined) + 1))
-            if new:
-                steps.append(("event", lsn, SeriesDefined(series_id, _labels(series_id))))
+        match op:
+            case ("sample", host, value):
+                # IDs in order of definition, as the registry hands them out.
+                t, new = t + 1, host not in defined
+                series_id = defined.setdefault(host, SeriesId(len(defined) + 1))
+                if new:
+                    steps.append(("event", lsn, SeriesDefined(series_id, _labels(series_id))))
+                    lsn += 1
+                steps.append(("event", lsn, SampleAppended(series_id, Sample(t, value))))
                 lsn += 1
-            steps.append(("event", lsn, SampleAppended(series_id, Sample(t, op[2]))))
-            lsn += 1
-        elif op[0] == "roll":
-            lsn += 1
-            steps.append(("roll", lsn))
-            retained.append(lsn)
-        elif len(retained) > 1:
-            fact = RetentionForced(retained[0], retained[1], "max_disk_bytes", 0)
-            steps.append(("event", lsn, fact))
-            lsn += 1
-            retained.pop(0)
+            case ("roll",):
+                lsn += 1
+                steps.append(("roll", lsn))
+                retained.append(lsn)
+            case ("delete",):
+                if len(retained) > 1:
+                    fact = RetentionForced(retained[0], retained[1], "max_disk_bytes", 0)
+                    steps.append(("event", lsn, fact))
+                    lsn += 1
+                    retained.pop(0)
     live = SeriesRegistry()
     # Each segment's snapshot: the registry's newest samples and times at its roll.
-    newest_at, times_at = {0: {}}, {0: {}}
+    newest_at: dict[int, dict[SeriesId, tuple[Sample, int]]] = {0: {}}
+    times_at: dict[int, dict[SeriesId, int]] = {0: {}}
     for step in steps:
         if step[0] == "roll":
             newest_at[step[1]] = live.newest_samples()
@@ -459,7 +467,7 @@ class _Counting(MemoryMedium):
         for method in ("read", "recover"):
             real = getattr(file, method)
 
-            def counted(*args, real: float = real, **kwargs):
+            def counted(*args: Any, real: Callable[..., Any] = real, **kwargs: Any) -> Any:
                 self.reads[name] = self.reads.get(name, 0) + 1
                 return real(*args, **kwargs)
 
@@ -496,7 +504,7 @@ def test_a_roll_reads_no_segment(retention: Retention | None) -> None:
 def test_snapshot_carries_newest_samples() -> None:
     m = MemoryMedium()
     store = _store(m, segment_size=128)
-    newest: dict[str, Any] = {}
+    newest: dict[SeriesId, tuple[Sample, int]] = {}
     t = 1
     count = len(store._log.segments())
     while len(store._log.segments()) == count:
@@ -521,6 +529,7 @@ def test_restart_right_after_a_roll_equals_live() -> None:
     m = MemoryMedium()
     store = _store(m, segment_size=96)
     t = 1
+    count = len(store._log.segments())
     while len(store._log.segments()) < 4:
         count = len(store._log.segments())
         store.append(CPU, t, float(t))
