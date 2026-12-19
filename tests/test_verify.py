@@ -16,7 +16,7 @@ import functools
 import os
 import pathlib
 import re
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,7 +36,13 @@ from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium, MemoryRecordFile
+from gregoreo.facts.infrastructure.medium import (
+    _TORN,
+    Medium,
+    MemoryMedium,
+    MemoryRecordFile,
+    _File,
+)
 from gregoreo.facts.infrastructure.tenant_log import (
     CatalogDrop,
     CatalogHeader,
@@ -83,7 +89,9 @@ def _config() -> Config:
     return Config(Retention(ttl_ms=TTL), SIZE, (_hot(),))
 
 
-def _history(store: TimeSeriesStore, clock: Clock, value: float, mark) -> None:
+def _history(
+    store: TimeSeriesStore, clock: Clock, value: float, mark: Callable[[str], object]
+) -> None:
     """Rolls, a TTL deletion, two compactions, and a check deciding at every batch
     (the value crosses its threshold each time): snapshots with check sections,
     Delivered records and audit entries. `mark(name)` is called at the points a
@@ -178,7 +186,7 @@ def _segment_of(name: str) -> int:
 # the segment a refusal must name.
 
 
-def _rewrite(m: MemoryMedium, name: str, records) -> None:
+def _rewrite(m: MemoryMedium, name: str, records: Sequence[tuple[int, bytes]]) -> None:
     """File `name` written again with these (type, payload) records, each at the
     LSN its position gives, as a writer would have written them."""
     base = m._files[name].base
@@ -533,7 +541,7 @@ class _Spying(FileOps):
         self.calls: list[tuple[str, int]] = []
 
     @override
-    def open(self, path, flags: int, mode: int = 0o644) -> int:
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         self.calls.append(("open", flags))
         return super().open(path, flags, mode)
 
@@ -568,7 +576,7 @@ def _disk_log(root: Path) -> SimpleNamespace:
     return SimpleNamespace(starts=starts, now=clock.now)
 
 
-def _tree(root) -> dict[str, tuple[bytes, int]]:
+def _tree(root: str | os.PathLike[str]) -> dict[str, tuple[bytes, int]]:
     """Every file under `root`: its bytes and its mtime (ns)."""
     return {
         os.path.relpath(os.path.join(parent, f), root): (
@@ -643,7 +651,9 @@ def beside_ingest(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state = SimpleNamespace(act=lambda moment: None, passes=0)
 
     class Interleaved(TenantLog):
-        def __init__(self, medium, *args, full_read: bool = False, **kwargs) -> None:
+        def __init__(
+            self, medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any
+        ) -> None:
             super().__init__(medium, *args, full_read=full_read, **kwargs)
             self._interleaved = full_read
             state.passes += full_read
@@ -666,7 +676,7 @@ def beside_ingest(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return state
 
 
-def _ingest_beside(root) -> tuple[TimeSeriesStore, Clock]:
+def _ingest_beside(root: Path) -> tuple[TimeSeriesStore, Clock]:
     """The history on disk, then `ingest` on it again: its clock where the history
     left it, so nothing is past the TTL until a test moves it."""
     built = _disk_log(root)
@@ -837,9 +847,9 @@ class _Shared(MemoryMedium):
 
     def __init__(
         self,
-        files,
-        on_open: Callable[[str, MemoryMedium], None] | None = None,
-        on_names: Callable[[MemoryMedium], None] | None = None,
+        files: dict[str, _File],
+        on_open: Callable[[str, _Shared], None] | None = None,
+        on_names: Callable[[_Shared], None] | None = None,
     ) -> None:
         super().__init__()
         self._files = files
@@ -887,7 +897,9 @@ def full_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """verify's logs mark on a `_Shared` medium whether they read it whole."""
 
     class Marking(TenantLog):
-        def __init__(self, medium, *args, full_read: bool = False, **kwargs) -> None:
+        def __init__(
+            self, medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any
+        ) -> None:
             if isinstance(medium, _Shared):
                 medium.full = full_read
             super().__init__(medium, *args, full_read=full_read, **kwargs)
@@ -916,11 +928,11 @@ class _Once:
     """`on_open` that runs `then()` the first time `when(name, medium)` holds;
     `fired` names the file it ran at."""
 
-    def __init__(self, when, then) -> None:
+    def __init__(self, when: Callable[[str, _Shared], object], then: Callable[[], object]) -> None:
         self.when, self.then = when, then
         self.fired: list[str] = []
 
-    def __call__(self, name: str, medium) -> None:
+    def __call__(self, name: str, medium: _Shared) -> None:
         if not self.fired and self.when(name, medium):
             self.fired.append(name)
             self.then()
@@ -973,7 +985,7 @@ def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact() -> None:
     start = tenant_log(store).segments()[0].start
     fired: list[str] = []
 
-    def under(medium) -> None:
+    def under(medium: _Shared) -> None:
         # The oldest segment was read, which only a full read does (a local
         # one passes it unread): this listing is the full read's check of
         # the files, after every segment was read.
@@ -989,7 +1001,7 @@ def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact() -> None:
 def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads: None) -> None:
     m, store, clock = _serving()
 
-    def under(name, medium) -> None:
+    def under(name: str, medium: _Shared) -> None:
         # Each full read finds its oldest segment gone as it opens it.
         if medium.full and name == tenant_log(store).segments()[0].name:
             _goes(store, clock)
@@ -1015,7 +1027,7 @@ def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads: No
     first, second = (s.name for s in tenant_log(store).segments()[:2])
     gone: list[str] = []
 
-    def under(name, medium) -> None:
+    def under(name: str, medium: _Shared) -> None:
         if (
             name == first
             and medium.full
@@ -1041,12 +1053,12 @@ def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_r
     first, second = (s.name for s in tenant_log(store).segments()[:2])
     gone: list[str] = []
 
-    def on_names(medium) -> None:
+    def on_names(medium: _Shared) -> None:
         if medium.full and first in medium.read and not gone:
             gone.append(first)
             _goes(store, clock)
 
-    def on_open(name, medium) -> None:
+    def on_open(name: str, medium: _Shared) -> None:
         if name == second and not medium.full and gone == [first]:
             gone.append(second)
             _goes(store, clock)
@@ -1070,7 +1082,7 @@ def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads: Non
     twin = copied(_built(value=3.0).quiet)._files[swapped.name]
     passes: list[str] = []
 
-    def under(name, medium) -> None:
+    def under(name: str, medium: _Shared) -> None:
         if medium.full and name == oldest and not passes:
             passes.append(name)
             _goes(store, clock)
@@ -1091,7 +1103,7 @@ def test_verify_refuses_a_col_it_read_that_went_and_came_back(full_reads: None) 
     col = next(s for s in tenant_log(store).segments() if s.compacted).name
     away: dict[str, Any] = {}
 
-    def on_names(medium) -> None:
+    def on_names(medium: _Shared) -> None:
         if medium.full and col in medium.read and not away:
             away[col] = m._files.pop(col)
         elif not medium.full and away and col not in m._files:
@@ -1110,7 +1122,7 @@ def test_a_full_read_start_refuses_a_file_gone_after_it_was_read() -> None:
     m = copied(_built().quiet)
     victim = next(n for n in m.names() if n.startswith("wal/"))
 
-    def on_names(medium) -> None:
+    def on_names(medium: _Shared) -> None:
         if victim in medium.read and victim in m._files:
             del m._files[victim]
 
@@ -1191,7 +1203,7 @@ def test_read_only_store_refuses_writes() -> None:
     log = TenantLog(m, SIZE, full_read=True)
     store = TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True)
     try:
-        writes = {
+        writes: dict[str, Callable[[], object]] = {
             "append_batch": lambda: store.append_batch([(CPU, 10**6, 1.0)]),
             "append": lambda: store.append(CPU, 10**6, 1.0),
             "drop_series": lambda: store.drop_series(CPU, "no"),
@@ -1390,7 +1402,7 @@ def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation(
     log.close()
     created = m._files[segment_name(0)].entries
 
-    def caught(medium, *args, full_read: bool = False, **kwargs):
+    def caught(medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any) -> TenantLog:
         if full_read:  # the pass's log
             del created[1:]
         return TenantLog(medium, *args, full_read=full_read, **kwargs)

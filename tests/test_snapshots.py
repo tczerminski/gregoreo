@@ -29,6 +29,7 @@ from gregoreo.facts.domain import (
     OutOfOrderSample,
     Projection,
     Receipt,
+    Recorded,
     Sample,
     SampleAppended,
     SeriesDefined,
@@ -46,6 +47,7 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesState,
 )
+from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
@@ -127,7 +129,7 @@ def _down() -> Notifier:
     return n
 
 
-def FullRead(*args, **kwargs) -> TenantLog:
+def FullRead(*args: Any, **kwargs: Any) -> TenantLog:
     """A TenantLog that reads every retained segment at its start: the full read,
     the local start's oracle and `verify`'s read (docs/adr/0042, "The local start, step by step").
 
@@ -252,7 +254,12 @@ def _snapshot_of(m: MemoryMedium, name: str) -> Snapshot:
     return snapshot_codec.decode(reader.snapshot)
 
 
-def _refuses(m: MemoryMedium, match: str, opener=None, **kwargs) -> None:
+def _refuses(
+    m: MemoryMedium,
+    match: str,
+    opener: Callable[..., TimeSeriesStore] | None = None,
+    **kwargs: Any,
+) -> None:
     """Recovery refuses with WALCorrupted, repairing nothing.
 
     `opener`: how the store is opened, `_open` by default; the composition
@@ -263,7 +270,7 @@ def _refuses(m: MemoryMedium, match: str, opener=None, **kwargs) -> None:
     assert _files(m) == before
 
 
-def _rolled(log_id: bytes = LOG_A, values=(1.0, 2.0, 3.0)) -> MemoryMedium:
+def _rolled(log_id: bytes = LOG_A, values: Sequence[float] = (1.0, 2.0, 3.0)) -> MemoryMedium:
     """A log of several segments: at 32 bytes each append rolls."""
     m = MemoryMedium()
     with _open(m, [], log_id=log_id) as s:
@@ -274,7 +281,7 @@ def _rolled(log_id: bytes = LOG_A, values=(1.0, 2.0, 3.0)) -> MemoryMedium:
     return m
 
 
-def _key(n) -> tuple[Any, ...]:
+def _key(n: Notification | Delivery) -> tuple[Any, ...]:
     """(check, version, group, LSN, state) of a notification or of a Delivery of one."""
     if isinstance(n, CheckRemoved):
         return (n.check, n.version, None, n.lsn, Alert.State.OK)
@@ -283,12 +290,12 @@ def _key(n) -> tuple[Any, ...]:
     return (n.check, n.version, n.group, n.lsn, n.to_state)
 
 
-def _plain(n) -> tuple[Any, ...]:
+def _plain(n: Notification) -> tuple[Any, ...]:
     """A notification as a comparable value, its type's name first."""
     return (type(n).__name__, *dataclasses.astuple(n))
 
 
-def _without_lsn(n) -> tuple[Any, ...]:
+def _without_lsn(n: Notification) -> tuple[Any, ...]:
     return _plain(dataclasses.replace(n, lsn=0))
 
 
@@ -383,7 +390,7 @@ def test_restart_mid_count_window_equals_live() -> None:
     def checks() -> list[Any]:
         return [Check("hot", CPU, 50.0, debounce=Samples(3))]
 
-    def history(s) -> None:
+    def history(s: TimeSeriesStore) -> None:
         s.append(CPU, 1, 60.0)
         s.append(CPU, 2, 60.0)
         for t in range(3, 7):
@@ -592,15 +599,21 @@ def test_quarantined_check_has_no_section_and_warms_up() -> None:
         assert state is not None and not state.firing
 
 
-class _DecidesNothing:
+class _DecidesNothing(CheckBatch):
     """A check's batch (CheckBatch's three calls) for a check that decides nothing."""
 
+    def __init__(self) -> None:
+        pass  # no check, so no overlay: nothing it is asked touches one
+
+    @override
     def define(self, series_id: SeriesId, labels: Labels) -> None:
         pass
 
-    def decide(self, series_id: SeriesId, sample: Sample) -> list[Any]:
+    @override
+    def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         return []
 
+    @override
     def undo(self) -> None:
         pass
 
@@ -614,7 +627,7 @@ def test_a_check_without_a_codec_warms_up() -> None:
         def __init__(self) -> None:
             self.seen: list[int] = []
 
-        def apply(self, entry) -> None:
+        def apply(self, entry: Recorded) -> None:
             self.seen.append(entry.lsn)
 
         def drain(self) -> list[AlertTransition]:
@@ -623,7 +636,7 @@ def test_a_check_without_a_codec_warms_up() -> None:
         def decided(self) -> list[Decision]:
             return []
 
-        def batch(self):
+        def batch(self) -> CheckBatch:
             return _DecidesNothing()
 
         def alerts(self) -> list[Alert]:
@@ -853,7 +866,11 @@ def test_registry_restores_newest_times_forward_only() -> None:
 
 
 def test_a_damaged_record_is_corruption() -> None:
-    for name in (lambda m: _segments(m)[0], lambda m: _segments(m)[-1]):
+    names: tuple[Callable[[MemoryMedium], str], ...] = (
+        lambda m: _segments(m)[0],
+        lambda m: _segments(m)[-1],
+    )
+    for name in names:
         m = _rolled()
         m._files[name(m)].entries.insert(1, _TORN)  # bad CRC, valid records after it
         _refuses(m, "corrupted", checks=[], log=FullRead)
@@ -1090,7 +1107,7 @@ def test_torn_tails_are_cut_once_recovery_passes() -> None:
 # --- the segment frame, record by record -------------------------------------
 
 
-def _reader(*records) -> SegmentReader:
+def _reader(*records: tuple[int, bytes]) -> SegmentReader:
     return SegmentReader((i, rtype, payload) for i, (rtype, payload) in enumerate(records))
 
 
@@ -1210,7 +1227,7 @@ def _checked(store: TimeSeriesStore) -> list[Any]:
     return [(c.identity, c.states()) for c in series_checks(store)]
 
 
-def _both(m: MemoryMedium, checks) -> tuple[Any, ...]:
+def _both(m: MemoryMedium, checks: Callable[[], Sequence[Projection]]) -> tuple[Any, ...]:
     """What a restart from snapshots owes and holds, and what a full replay does."""
     a, b = _fork(m)
     out = []
@@ -1223,7 +1240,10 @@ def _both(m: MemoryMedium, checks) -> tuple[Any, ...]:
 def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot() -> None:
     # The FIRING is owed and in the snapshot when the check is removed; its
     # closing supersedes it on both paths, and a re-add announces afresh.
-    hot = lambda: [Check("hot", CPU, 50.0)]  # noqa: E731
+
+    def hot() -> list[Check]:
+        return [Check("hot", CPU, 50.0)]
+
     m = MemoryMedium()
     with _open(m, hot(), _down()) as s:
         fired = s.append(CPU, 1, 99.0)
@@ -1261,10 +1281,13 @@ def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed() -> No
     # the batch, h0 touches A first, so live drains A before B; replay
     # drains in check order, B before A. Pending is ordered by what a
     # notification is, (LSN, closings first, identity, group), so both agree.
-    checks = lambda: [  # noqa: E731
-        Check("b", {**CPU, "host": "h1"}, 50.0),
-        Check("a", CPU, 50.0, independent_by=["host"]),
-    ]
+
+    def checks() -> list[Check]:
+        return [
+            Check("b", {**CPU, "host": "h1"}, 50.0),
+            Check("a", CPU, 50.0, independent_by=["host"]),
+        ]
+
     m = MemoryMedium()
     with _open(m, checks(), _down(), segment_size=1 << 20) as s:
         s.append_batch([({**CPU, "host": "h0"}, 1, 99.0), ({**CPU, "host": "h1"}, 1, 99.0)])
@@ -1314,7 +1337,7 @@ def test_a_refusal_keeps_the_partial_newest_segment() -> None:
 
 # --- the equivalence, as a state machine -------------------------------------
 
-CONFIGS = [
+CONFIGS: list[Callable[[], list[Check]]] = [
     lambda: [Check("hot", CPU, 50.0, debounce=Duration(1))],
     lambda: [
         Check("hot", CPU, 50.0, debounce=Duration(1)),
@@ -1389,7 +1412,7 @@ HA_CONFIGS = [
 ]
 
 
-def _warming_from(check, since: int):
+def _warming_from(check: Check, since: int) -> Check:
     """The reference's `check`: it ignores every sample before LSN `since`.
 
     Checks warm up from the hot tail (docs/adr/0040, "The hot tail"): a check
@@ -1406,12 +1429,12 @@ def _warming_from(check, since: int):
     """
     apply = check.apply
 
-    def apply_from(entry) -> None:
+    def apply_from(entry: Recorded) -> None:
         if isinstance(entry.event, SampleAppended) and entry.lsn < since:
             return
         apply(entry)
 
-    check.apply = apply_from
+    vars(check)["apply"] = apply_from
     return check
 
 
@@ -1568,7 +1591,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # At least two hosts per batch: the independent_by=["host"] config then
     # always has several alerts to split into.
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0, math.nan]), min_size=2, max_size=3))
-    def append(self, values) -> None:
+    def append(self, values: list[float]) -> None:
         batch = self._batch(values)
         for store in self.stores:
             store.append_batch(batch)
@@ -1594,7 +1617,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for store in self.stores:
             store.append_batch(batch)
 
-    def _pair_sample(self, cluster, replica, late, value) -> tuple[Any, ...]:
+    def _pair_sample(self, cluster: str, replica: str, late: int, value: float) -> tuple[Any, ...]:
         labels = {**self.PAIR, "gregoreo_cluster": cluster, "__replica__": replica}
         return labels, self.t - late, value
 

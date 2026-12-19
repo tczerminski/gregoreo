@@ -17,7 +17,7 @@ import contextlib
 import dataclasses
 import functools
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
@@ -28,15 +28,22 @@ from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
-from gregoreo.facts.domain import Labels, Sample, SeriesDefined
+from gregoreo.facts.domain import Labels, Projection, Recorded, Sample, SeriesDefined
 from gregoreo.facts.domain.checks import Check, Duration
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
-from gregoreo.facts.infrastructure.medium import MemoryMedium, MemoryRecordFile, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import (
+    MemoryMedium,
+    MemoryRecordFile,
+    RecordFile,
+    SimulatedCrash,
+    _File,
+)
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
@@ -80,9 +87,9 @@ class Clock:
 def _store(
     m: MemoryMedium,
     *,
-    clock=None,
+    clock: Callable[[], int] | None = None,
     retention: Retention | None = None,
-    projections=(),
+    projections: Iterable[Projection] = (),
     full_read: bool = False,
     log_id: bytes = LOG,
     segment_size: int = SIZE,
@@ -107,7 +114,9 @@ def _resend(store: TimeSeriesStore, labels: Mapping[str, Any], t: int, value: fl
     return "duplicate" if not events else "new"
 
 
-def _answers(store: TimeSeriesStore, resends=()) -> tuple[Any, ...]:
+def _answers(
+    store: TimeSeriesStore, resends: Iterable[tuple[Mapping[str, Any], int, float]] = ()
+) -> tuple[Any, ...]:
     return (
         store.latest({}),
         store.read_series({}, -(2**62), 2**62),
@@ -118,7 +127,9 @@ def _answers(store: TimeSeriesStore, resends=()) -> tuple[Any, ...]:
 class Built:
     """A store written through rolls, two hosts per batch, one ms per batch."""
 
-    def __init__(self, *, log_id: bytes = LOG, value: float = 1.0, retention=None) -> None:
+    def __init__(
+        self, *, log_id: bytes = LOG, value: float = 1.0, retention: Retention | None = None
+    ) -> None:
         self.m = MemoryMedium()
         self.clock = Clock()
         self.value = value
@@ -142,7 +153,7 @@ class Built:
 
 
 @functools.cache
-def _base(log_id: bytes = LOG, value: float = 1.0, fork: float | None = None):
+def _base(log_id: bytes = LOG, value: float = 1.0, fork: float | None = None) -> SimpleNamespace:
     """A log of eight closed segments after a TTL pass, two of them compacted, and
     twins of it taken along the way. The same writes whatever the arguments,
     so every twin's segments start at the same LSNs and have the same sizes:
@@ -196,7 +207,7 @@ def _base(log_id: bytes = LOG, value: float = 1.0, fork: float | None = None):
     )
 
 
-def _config(**retention) -> Config:
+def _config(**retention: Any) -> Config:
     return Config(Retention(ttl_ms=TTL, **retention), SIZE, ())
 
 
@@ -207,7 +218,7 @@ class _Spying(MemoryMedium):
     """A medium over `files` that records which files are read (`read` and
     `recover`) and how many records each gave."""
 
-    def __init__(self, files) -> None:
+    def __init__(self, files: dict[str, _File]) -> None:
         super().__init__()
         self._files = files
         self.reads: set[str] = set()
@@ -361,7 +372,7 @@ def test_refuses_a_manifest_from_a_fork_of_this_log() -> None:
     _refused(m, f"segment {base.active} does not follow the one before it")
 
 
-def _rewrite_head(m: MemoryMedium, start: int, payloads) -> None:
+def _rewrite_head(m: MemoryMedium, start: int, payloads: Sequence[bytes]) -> None:
     """Segment `start`, which holds no event, written again with these snapshot
     payloads: each record valid, the LSNs its own (as a writer would have)."""
     reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
@@ -403,7 +414,12 @@ def test_refuses_a_cut_snapshot() -> None:
     _refused(m, "snapshot")
 
 
-def _in_place(m: MemoryMedium, start: int, header=None, snapshot=None) -> None:
+def _in_place(
+    m: MemoryMedium,
+    start: int,
+    header: SegmentHeader | None = None,
+    snapshot: Snapshot | None = None,
+) -> None:
     """Segment `start`'s head rewritten in place, each record valid and of the same
     size as before, so no LSN after it moves."""
     entries = m._files[segment_name(start)].entries
@@ -558,7 +574,11 @@ def test_a_same_size_replacement_inside_the_hot_tail_is_refused() -> None:
 # --- the review focus cases, local ------------------------------------------------------
 
 
-def _full_read_answers(m: MemoryMedium, resends=(), **kwargs) -> tuple[Any, ...]:
+def _full_read_answers(
+    m: MemoryMedium,
+    resends: Iterable[tuple[Mapping[str, Any], int, float]] = (),
+    **kwargs: Any,
+) -> tuple[Any, ...]:
     store = _store(copied(m), full_read=True, **kwargs)
     try:
         return _answers(store, resends)
@@ -742,7 +762,7 @@ class Seen:
     def __init__(self) -> None:
         self.entries: list[tuple[int, str]] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         self.entries.append((entry.lsn, type(entry.event).__name__))
 
 
@@ -860,7 +880,12 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
             extra = resend.draw(st.sampled_from(self.history))
         self._append(hosts, value, extra)
 
-    def _append(self, hosts, value: float, extra=None) -> None:
+    def _append(
+        self,
+        hosts: Iterable[str],
+        value: float,
+        extra: tuple[dict[str, str], int, float] | None = None,
+    ) -> None:
         t = self.clock.now
         batch = [({**CPU, "host": h}, t, value) for h in hosts]
         if extra is not None:
@@ -1038,7 +1063,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
             log = tenant_log(store)
             file_of = log._file
 
-            def first_read(start: int):
+            def first_read(start: int) -> RecordFile:
                 if start in log._unread:
                     raise AssertionError(f"the live store read unread segment {start}")
                 return file_of(start)
@@ -1095,12 +1120,12 @@ def test_a_restart_after_facts_filled_the_segment_answers_as_live() -> None:
 # --- a damaged older segment meets retention ----------------------------------
 
 
-def _damaged_older(write_more) -> tuple[int, int]:
+def _damaged_older(write_more: Callable[[int], list[int]]) -> tuple[int, int]:
     """Segments written through `write_more(t)` until five are retained; then the
     oldest one's middle byte flipped, its size unchanged. Its start, and the
     next timestamp."""
     t = 1
-    while (starts := write_more(t)) is None or len(starts) < 5:
+    while len(starts := write_more(t)) < 5:
         t += 1
     return starts[0], t + 1
 
@@ -1125,12 +1150,12 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(
     clock = Clock(1)
     retention = Retention(ttl_ms=100)
 
-    def opened():
+    def opened() -> TimeSeriesStore:
         return open_disk_store(tmp_path, clock=clock, segment_size=256, retention=retention)
 
     store = opened()
 
-    def write(t):
+    def write(t: int) -> list[int]:
         clock.now = t
         store.append(CPU, t, 0.5)
         return [s.start for s in store._log.segments()]
@@ -1140,11 +1165,11 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(
     path = tmp_path / "wal" / f"{oldest:020d}.seg"
     path.write_bytes(_flip_middle(bytearray(path.read_bytes())))
     store = opened()
-    assert oldest in store._log._unread
+    assert oldest in tenant_log(store)._unread
     # The next roll's TTL pass names it; its delete "crashes" after the fact.
     real = DiskMedium.delete
 
-    def crashing(self, name):
+    def crashing(self: DiskMedium, name: str) -> None:
         if name == f"wal/{oldest:020d}.seg":
             raise SimulatedCrash
         real(self, name)
@@ -1183,7 +1208,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
     retention = Retention(ttl_ms=100)
     store = _store(m, clock=clock, retention=retention)
 
-    def write(t):
+    def write(t: int) -> list[int]:
         clock.now = t
         store.append(CPU, t, 0.5)
         return [s.start for s in store._log.segments()]
@@ -1200,7 +1225,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
     t = clock.now = t + 10_000
     real = MemoryMedium.delete
 
-    def crashing(self, deleted):
+    def crashing(self: MemoryMedium, deleted: str) -> None:
         if deleted == name:
             raise SimulatedCrash
         real(self, deleted)
