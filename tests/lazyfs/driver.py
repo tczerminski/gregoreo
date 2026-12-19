@@ -83,6 +83,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import override
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))  # run as a script: `tests` must import as a package
@@ -154,6 +155,7 @@ class SkipSegmentFsync(FileOps):
     def __init__(self) -> None:
         self._segments: set[int] = set()
 
+    @override
     def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
         if os.path.basename(os.path.dirname(os.fspath(path))) != "wal":
             return super().open(path, flags, mode)
@@ -167,10 +169,12 @@ class SkipSegmentFsync(FileOps):
         self._segments.add(fd)
         return fd
 
+    @override
     def close(self, fd: int) -> None:
         self._segments.discard(fd)
         super().close(fd)
 
+    @override
     def fsync(self, fd: int) -> None:
         if fd not in self._segments:
             super().fsync(fd)
@@ -189,10 +193,12 @@ class SkipTruncateSync(FileOps):
     def __init__(self) -> None:
         self._truncated: set[int] = set()
 
+    @override
     def truncate(self, fd: int, size: int) -> None:
         super().truncate(fd, size)
         self._truncated.add(fd)
 
+    @override
     def fsync(self, fd: int) -> None:
         if fd in self._truncated:
             self._truncated.discard(fd)

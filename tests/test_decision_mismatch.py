@@ -21,6 +21,7 @@ assertion is on the log or the audit read back, or on a restarted store.
 import shutil
 from dataclasses import replace
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -111,6 +112,7 @@ def hot(**kwargs) -> Check:
 class Numb77(Check):
     """hot's definition; 77.0 never moves it."""
 
+    @override
     def evaluate(self, current, sample):
         if sample.value == 77.0:
             return current
@@ -120,6 +122,7 @@ class Numb77(Check):
 class Eager33(Check):
     """hot's definition; 33.0 counts as above."""
 
+    @override
     def evaluate(self, current, sample):
         if sample.value == 33.0:
             sample = Sample(sample.timestamp, 99.0)
@@ -129,6 +132,7 @@ class Eager33(Check):
 class Early(Check):
     """hot's definition; every sample seen 1 ms early, so a window opens at t - 1."""
 
+    @override
     def evaluate(self, current, sample):
         return super().evaluate(current, Sample(sample.timestamp - 1, sample.value))
 
@@ -268,6 +272,7 @@ def test_a_mismatch_in_a_batch_quarantines_once_at_its_sample() -> None:
 
 
 class _Lies(CheckBatch):
+    @override
     def decide(self, series_id, sample):
         return [
             replace(d, window=Window(d.window.since - 1, d.window.count))
@@ -281,6 +286,7 @@ class Liar(Check):
     """Records every window one ms early and applies the honest one: a check
     whose live record and live apply differ, its record holding entries."""
 
+    @override
     def batch(self):
         return _Lies(self)
 
@@ -570,6 +576,7 @@ def test_a_check_quarantined_at_a_sample_has_not_applied_the_next() -> None:
 
 
 class _ForgetsOn77(CheckBatch):
+    @override
     def decide(self, series_id, sample):
         made = super().decide(series_id, sample)
         return [] if sample.value == 77.0 else made
@@ -578,6 +585,7 @@ class _ForgetsOn77(CheckBatch):
 class Forgets77(Check):
     """Its tentative side forgets what it decides at 77.0, keeping its overlay."""
 
+    @override
     def batch(self):
         return _ForgetsOn77(self)
 

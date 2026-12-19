@@ -12,6 +12,7 @@ everything, and refuses a log whose manifest, facts and files disagree.
 
 import dataclasses
 import hashlib
+from typing import override
 
 import pytest
 from hypothesis import settings
@@ -181,6 +182,7 @@ class Spy(MemoryMedium):
         super().__init__()
         self.ops: list[tuple[str, str, int]] = []
 
+    @override
     def open(self, name: str, base: int = 0) -> MemoryRecordFile:
         file = super().open(name, base)
         append = file.append
@@ -193,6 +195,7 @@ class Spy(MemoryMedium):
         vars(file)["append"] = noted
         return file
 
+    @override
     def delete(self, name: str) -> None:
         self.ops.append(("delete", name, -1))
         super().delete(name)
@@ -568,6 +571,7 @@ class Manifests(RuleBasedStateMachine):
     def agrees(self) -> None:
         _agrees(self.store._log, self.m)
 
+    @override
     def teardown(self) -> None:
         self.store.close()
 

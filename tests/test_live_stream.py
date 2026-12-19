@@ -7,6 +7,7 @@ by hand.
 import json
 import threading
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -277,6 +278,7 @@ class Parked(threading.Condition):
         super().__init__(lock)
         self.parked = threading.Event()
 
+    @override
     def wait_for(self, predicate, timeout=None):
         self.parked.set()
         return super().wait_for(predicate, timeout)
@@ -352,6 +354,7 @@ class Watched(threading.Event):
         super().__init__()
         self.entered = threading.Event()
 
+    @override
     def wait(self, timeout=None):
         self.entered.set()
         return super().wait(timeout)
@@ -365,11 +368,13 @@ class Gated(Watched):
         super().__init__()
         self.release = threading.Event()
 
+    @override
     def wait(self, timeout=None):
         self.entered.set()
         self.release.wait()
         return self.is_set()
 
+    @override
     def set(self) -> None:
         super().set()
         self.release.set()

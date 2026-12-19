@@ -9,6 +9,7 @@ tests (test_fuzz_decoders.py) look for the cases nobody thought of.
 import dataclasses
 import os
 import struct
+from typing import override
 
 import pytest
 
@@ -550,6 +551,7 @@ def test_an_error_value_is_a_frozen_slotted_value() -> None:
 
 
 class Unprintable(Exception):
+    @override
     def __str__(self) -> str:
         raise RuntimeError("a __str__ that raises")
 
@@ -569,12 +571,14 @@ def test_an_error_value_is_made_from_any_exception() -> None:
 
 
 class _RaisingName(type):
+    @override
     @property
     def __name__(cls):  # type: ignore[override]
         raise RuntimeError("a __name__ that raises")
 
 
 class _SurrogateName(type):
+    @override
     @property
     def __name__(cls) -> str:  # type: ignore[override]
         return "Bad\udcffError"
@@ -583,28 +587,33 @@ class _SurrogateName(type):
 class _Sly(str):
     """A str whose encode raises: what `of` escapes with must not be its own."""
 
+    @override
     def encode(self, *args, **kwargs):  # type: ignore[override]
         raise RuntimeError("an encode that raises")
 
 
 class _NumberName(type):
+    @override
     @property
     def __name__(cls) -> int:  # type: ignore[override]
         return 42
 
 
 class _SlyName(type):
+    @override
     @property
     def __name__(cls):  # type: ignore[override]
         return _Sly("Sly\udcffError")
 
 
 class _SlyMessage(Exception):
+    @override
     def __str__(self) -> str:
         return _Sly("sly \udcff message")
 
 
 class _NumberMessage(Exception):
+    @override
     def __str__(self) -> str:  # str() itself refuses a non-str from __str__
         return 42
 

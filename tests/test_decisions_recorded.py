@@ -18,6 +18,7 @@ import shutil
 import struct
 from dataclasses import replace
 from pathlib import Path
+from typing import override
 
 import pytest
 from hypothesis import event, given, settings
@@ -269,6 +270,7 @@ class CountingEvaluate(Check):
         super().__init__("counted", CPU, 50.0, debounce=Samples(2))
         self.calls = 0
 
+    @override
     def evaluate(self, current, sample):
         self.calls += 1
         return super().evaluate(current, sample)
@@ -421,6 +423,7 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
 
 
 class _RaisingBatch(CheckBatch):
+    @override
     def decide(self, series_id, sample):
         if sample.value == 66.0:
             raise ZeroDivisionError("only when deciding")
@@ -430,6 +433,7 @@ class _RaisingBatch(CheckBatch):
 class RaisesWhenDeciding(Check):
     """Decides through a batch that raises on 66.0; `apply` never raises."""
 
+    @override
     def batch(self):
         return _RaisingBatch(self)
 
@@ -491,6 +495,7 @@ def test_a_check_raising_when_deciding_a_refused_sample_is_never_undone() -> Non
 class BuggyOn66(Check):
     """A deterministic bug: deciding 66.0 raises, in decide and in apply alike."""
 
+    @override
     def _decide(self, series_id, group, before, firing, sample):
         if sample.value == 66.0:
             raise ZeroDivisionError("bug")
@@ -659,6 +664,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
 class ApplyRaisesOn77(Check):
     """apply raises on 77.0; its tentative decide does not (it fires)."""
 
+    @override
     def apply(self, entry):
         if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 77.0:
             raise ZeroDivisionError("bug in apply")
@@ -679,6 +685,7 @@ def test_a_check_quarantined_at_a_sample_leaves_that_sample_s_decisions_inert() 
 
 
 class _Forgets(CheckBatch):
+    @override
     def decide(self, series_id, sample):
         super().decide(series_id, sample)
         return []  # the tentative side forgets what it decided
@@ -688,6 +695,7 @@ class Forgetful(Check):
     """Decides nothing tentatively, and FIRING when it applies: a check whose
     record and replay disagree at every deciding sample."""
 
+    @override
     def batch(self):
         return _Forgets(self)
 
@@ -738,6 +746,7 @@ class _TwoState(Check):
     """A check type that keeps SeriesCheck's default phase_change: no phase
     machine, so its alert changes come with no phase change before them."""
 
+    @override
     def phase_change(self, series_id, before, after, sample):
         return None
 
@@ -785,6 +794,7 @@ class _SpyCheck(Check):
         super().__init__("spy", CPU, 50.0)
         self.seen: list[int] = []
 
+    @override
     def apply(self, entry) -> None:
         if isinstance(entry.event, SeriesPhaseChanged | AlertChanged):
             self.seen.append(entry.lsn)
@@ -792,6 +802,7 @@ class _SpyCheck(Check):
 
 
 class _RaisesOn77(Check):
+    @override
     def apply(self, entry) -> None:
         if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 77.0:
             raise ZeroDivisionError("77")
@@ -1250,6 +1261,7 @@ class SeenByCheck(Check):
         super().__init__("seen", CPU, 50.0)
         self.decisions: list[Recorded] = []
 
+    @override
     def apply(self, entry) -> None:
         if _is_decision(entry):
             self.decisions.append(entry)

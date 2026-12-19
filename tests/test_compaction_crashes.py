@@ -29,6 +29,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -515,12 +516,14 @@ class ForgetsColFsync(CachingOps):
         super().__init__(root, **kwargs)
         self._col_fds: set[int] = set()
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         fd = super().open(path, flags, mode)
         if _is_col(os.fspath(path)):
             self._col_fds.add(fd)
         return fd
 
+    @override
     def fsync(self, fd):
         if fd not in self._col_fds:
             return super().fsync(fd)
@@ -536,11 +539,13 @@ class ForgetsColCreateSync(CachingOps):
     strict = False  # it breaks the model's rule on purpose
     _created = False
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         fd = super().open(path, flags, mode)
         self._created = bool(flags & os.O_CREAT) and _is_col(os.fspath(path))
         return fd
 
+    @override
     def sync_directory(self, path) -> None:
         if self._created:
             self._created = False

@@ -52,6 +52,7 @@ import tempfile
 import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import override
 
 import gregoreo
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
@@ -92,10 +93,12 @@ class CountingOps(FileOps):
         self.preads = 0
         self.opens = 0
 
+    @override
     def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
         self.opens += 1
         return super().open(path, flags, mode)
 
+    @override
     def pread(self, fd: int, n: int, offset: int) -> bytes:
         data = super().pread(fd, n, offset)
         self.preads += 1

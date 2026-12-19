@@ -27,6 +27,7 @@ import math
 import re
 from decimal import Decimal
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -517,6 +518,7 @@ class _Calls(Receipts):
         self.told: list[str] = []
         """The check of each notification told, in order: ingest's side."""
 
+    @override
     def notify(self, notification):
         self.calls += 1
         if self.calls not in self.ok:

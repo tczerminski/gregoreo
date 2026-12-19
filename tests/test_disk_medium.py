@@ -7,6 +7,7 @@ one-writer lock, the names it lists and refuses, and stray files.
 
 import os
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -50,6 +51,7 @@ class Recording(FileOps):
         self.calls: list[tuple[str, str]] = []
         self._paths: dict[int, str] = {}
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         fd = super().open(path, flags, mode)
         self._paths[fd] = os.fspath(path)
@@ -57,18 +59,22 @@ class Recording(FileOps):
         self.calls.append(("create" if created else "open", os.fspath(path)))
         return fd
 
+    @override
     def mkdir(self, path) -> None:
         self.calls.append(("mkdir", os.fspath(path)))
         super().mkdir(path)
 
+    @override
     def unlink(self, path) -> None:
         self.calls.append(("unlink", os.fspath(path)))
         super().unlink(path)
 
+    @override
     def sync_directory(self, path) -> None:
         self.calls.append(("sync_directory", os.fspath(path)))
         super().sync_directory(path)
 
+    @override
     def fsync(self, fd) -> None:
         self.calls.append(("fsync", self._paths[fd]))
         super().fsync(fd)
@@ -129,6 +135,7 @@ def test_reopening_a_file_changes_no_directory_entry(tmp_path: Path) -> None:
 class _FailingSync(FileOps):
     fail = False
 
+    @override
     def sync_directory(self, path):
         if self.fail:
             raise OSError("sync failed")
@@ -174,6 +181,7 @@ def test_a_failing_directory_sync_after_unlink_fails_the_delete(tmp_path: Path) 
     class Failing(FileOps):
         fail = False
 
+        @override
         def sync_directory(self, path):
             if self.fail:
                 raise OSError("sync failed")
@@ -209,6 +217,7 @@ def test_a_lock_that_fails_otherwise_is_raised_and_leaks_nothing(tmp_path: Path)
     # itself, not DirectoryLocked, which would send the operator looking
     # for a second process that isn't there.
     class NoLocks(FileOps):
+        @override
         def lock(self, fd):
             raise OSError("no locks available")
 

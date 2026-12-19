@@ -4,7 +4,7 @@ import hashlib
 import struct
 import tracemalloc
 from dataclasses import replace
-from typing import NamedTuple
+from typing import NamedTuple, override
 
 import pytest
 
@@ -152,14 +152,17 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
     calls = []
 
     class Spy(TenantLog):
+        @override
         def append_encoded(self, batch):
             calls.append("events")
             return super().append_encoded(batch)
 
+        @override
         def append(self, event):
             calls.append("delivered")
             return super().append(event)
 
+        @override
         def roll(self, snapshot):
             calls.append("roll")
             return super().roll(snapshot)

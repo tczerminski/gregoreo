@@ -20,6 +20,7 @@ import contextlib
 import re
 import urllib.parse
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -159,6 +160,7 @@ class HalfBuggy(Check):
     def __init__(self) -> None:
         super().__init__("nanny", TEMP, 0.9, independent_by=["host"])
 
+    @override
     def apply(self, entry) -> None:
         event = entry.event
         if isinstance(event, SampleAppended) and event.sample.value == 0.5:
@@ -249,6 +251,7 @@ class Once(Receipts):
     def __init__(self) -> None:
         self.calls = 0
 
+    @override
     def notify(self, notification):
         self.calls += 1
         if self.calls > 1:

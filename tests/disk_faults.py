@@ -14,6 +14,7 @@ import shutil
 import tempfile
 from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
+from typing import override
 
 from gregoreo.facts.infrastructure.disk_medium import FileOps
 
@@ -233,6 +234,7 @@ class CachingOps(FileOps):
 
     # --- FileOps --------------------------------------------------------------
 
+    @override
     def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
         creates = bool(flags & os.O_CREAT)
         name = "create" if creates else "open"
@@ -262,6 +264,7 @@ class CachingOps(FileOps):
             self._fds[fd] = (node, flags)
         return fd
 
+    @override
     def write(self, fd: int, data: bytes) -> int:
         # Not through _effect: a short write (torn, the process alive) returns.
         failing = self._call("write")
@@ -286,21 +289,25 @@ class CachingOps(FileOps):
         # A short write is not an error to write(2): it returns the count.
         return wrote
 
+    @override
     def pread(self, fd: int, n: int, offset: int) -> bytes:
         with self._effect("pread"):
             return bytes(self._file(fd).data[offset : offset + n])
 
+    @override
     def fsync(self, fd: int) -> None:
         with self._effect("fsync"):
             file = self._file(fd)
             file.durable = bytes(file.data)
 
+    @override
     def truncate(self, fd: int, size: int) -> None:
         with self._effect("truncate"):
             file = self._file(fd)
             del file.data[size:]
             file.data += bytes(size - len(file.data))
 
+    @override
     def unlink(self, path: str | os.PathLike) -> None:
         with self._effect("unlink") as failing:
             parent, name = self._parent(path)
@@ -313,6 +320,7 @@ class CachingOps(FileOps):
             if not failing:  # torn: the process never learns, and owes nothing
                 self._owe(path, "an unlink")
 
+    @override
     def sync_directory(self, path: str | os.PathLike) -> None:
         if self._owed is not None:
             owed, self._owed = self._owed, None
@@ -322,10 +330,12 @@ class CachingOps(FileOps):
             directory = self._dir(path)
             directory.durable = dict(directory.entries)
 
+    @override
     def listdir(self, path: str | os.PathLike) -> list[str]:
         with self._effect("listdir"):
             return list(self._dir(path).entries)
 
+    @override
     def mkdir(self, path: str | os.PathLike) -> None:
         with self._effect("mkdir"):
             parent, name = self._parent(path)
@@ -333,11 +343,13 @@ class CachingOps(FileOps):
                 raise FileExistsError(errno.EEXIST, "File exists", os.fspath(path))
             parent.entries[name] = _Dir()
 
+    @override
     def fstat_size(self, fd: int) -> int:
         with self._effect("fstat_size"):
             node, _ = self._fds[fd]
             return len(node.data) if isinstance(node, _File) else 0
 
+    @override
     def lock(self, fd: int) -> None:
         with self._effect("lock"):
             node, _ = self._fds[fd]
@@ -346,6 +358,7 @@ class CachingOps(FileOps):
                 raise BlockingIOError(errno.EWOULDBLOCK, "Resource temporarily unavailable")
             self._locks[id(node)] = fd
 
+    @override
     def close(self, fd: int) -> None:
         if not self._alive:
             # A dead process's handles: closing one changes nothing durable,

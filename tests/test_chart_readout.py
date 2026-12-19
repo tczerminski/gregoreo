@@ -28,6 +28,7 @@ Expected values come from the board's own samples and labels
 import re
 from decimal import Decimal
 from html.parser import HTMLParser
+from typing import override
 
 from tests.board_tools import tree
 from tests.test_status_board import board  # noqa: F401  (the module's fixture)
@@ -47,13 +48,16 @@ class _Shown(HTMLParser):
         self.texts: list[str] = []
         self._code = 0
 
+    @override
     def handle_starttag(self, tag, attrs) -> None:
         self.texts += [v for k, v in attrs if k in self.SAID and v]
         self._code += tag in ("script", "style")
 
+    @override
     def handle_endtag(self, tag) -> None:
         self._code -= tag in ("script", "style")
 
+    @override
     def handle_data(self, data) -> None:
         if not self._code and data.strip():
             self.texts.append(data)

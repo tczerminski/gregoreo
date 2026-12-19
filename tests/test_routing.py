@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -54,6 +55,7 @@ class CountingCheck(Check):
         super().__init__(name, matcher, threshold=0.9)
         self.samples = 0
 
+    @override
     def apply(self, entry) -> None:
         if isinstance(entry.event, SampleAppended):
             self.samples += 1
@@ -166,6 +168,7 @@ class CountingDrains(Check):
         super().__init__(name, matcher, threshold=0.9)
         self.drains = 0
 
+    @override
     def drain(self):
         self.drains += 1
         return super().drain()
@@ -203,6 +206,7 @@ class FactsCheck(CountingCheck):
         super().__init__(name, matcher)
         self.facts: list = []
 
+    @override
     def apply(self, entry) -> None:
         if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
             self.facts.append(entry.event)
@@ -248,6 +252,7 @@ class UnobservingCheck(FactsCheck):
 
     observes = None
 
+    @override
     def apply(self, entry) -> None:
         if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
             self.facts.append(entry.event)
@@ -284,15 +289,18 @@ class IdentityCounting(Check):
         super().__init__(name, matcher, threshold=0.9)
         self.definitions = self.versions = self.identities = 0
 
+    @override
     def definition(self) -> dict[str, object]:
         self.definitions += 1
         return super().definition()
 
+    @override
     @property
     def version(self) -> str:
         self.versions += 1
         return super().version
 
+    @override
     @property
     def identity(self) -> str:
         self.identities += 1

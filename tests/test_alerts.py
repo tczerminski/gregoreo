@@ -9,6 +9,7 @@ resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.
 import contextlib
 import json
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -316,6 +317,7 @@ def test_duplicate_after_crash_has_the_same_key() -> None:
     m = MemoryMedium()
 
     class CrashAfterSending(Recorder):
+        @override
         def notify(self, notification):
             receipts = super().notify(notification)
             m.fail_after(1)  # the next write, the round's Delivered, never lands

@@ -14,6 +14,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from typing import override
 
 VOID = {"meta", "link", "br", "img", "input", "hr", "wbr", "source"}
 """HTML elements with no end tag. SVG shapes close themselves (`<rect/>`),
@@ -98,15 +99,18 @@ class _Builder(HTMLParser):
         self.root = Node("#document", {})
         self.at = self.root
 
+    @override
     def handle_starttag(self, tag, attrs) -> None:
         node = Node(tag, {k: v or "" for k, v in attrs}, parent=self.at)
         self.at.children.append(node)
         if tag not in VOID:
             self.at = node
 
+    @override
     def handle_startendtag(self, tag, attrs) -> None:
         self.at.children.append(Node(tag, {k: v or "" for k, v in attrs}, parent=self.at))
 
+    @override
     def handle_endtag(self, tag) -> None:
         node = self.at
         while node is not None and node.tag != tag:
@@ -114,6 +118,7 @@ class _Builder(HTMLParser):
         assert node is not None, f"</{tag}> closes nothing"
         self.at = node.parent or self.root
 
+    @override
     def handle_data(self, data) -> None:
         self.at.children.append(data)
 

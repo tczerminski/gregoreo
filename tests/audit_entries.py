@@ -8,6 +8,7 @@ scanner's ordering rule or the test that builds it fails at once.
 """
 
 from collections.abc import Sequence
+from typing import override
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -185,6 +186,7 @@ class CheckedView(ShardView):
         self._write_of: dict[int, int] = {}
         self._last: AuditEntry | None = None
 
+    @override
     def apply(self, entry: AuditEntry, offset: int) -> None:
         if _unphased(entry, self._last):
             # The store writes a sample's alert transition right after its

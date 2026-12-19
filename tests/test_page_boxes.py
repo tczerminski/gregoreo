@@ -65,6 +65,7 @@ import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import override
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -154,6 +155,7 @@ def serve(live) -> HTTPServer:
             self.end_headers()
             self.wfile.write(reply.body)
 
+        @override
         def log_message(self, *args) -> None:
             pass
 

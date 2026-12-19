@@ -3,6 +3,7 @@ import dataclasses
 import itertools
 import logging
 from pathlib import Path
+from typing import override
 
 import pytest
 from hypothesis import event, settings
@@ -59,10 +60,12 @@ class BuggyCheck(Check):
         super().__init__("buggy", CPU, threshold=0.9)
         self.seen = 0
 
+    @override
     def apply(self, entry) -> None:
         self.seen += 1
         super().apply(entry)
 
+    @override
     def evaluate(self, current, sample):
         if sample.value == POISON:
             raise ZeroDivisionError("bug in buggy")
@@ -201,10 +204,12 @@ def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(
 
         broken = False
 
+        @override
         def evaluate(self, current, sample):
             self.broken = sample.value == POISON
             return super().evaluate(current, sample)
 
+        @override
         def drain(self):
             if self.broken:
                 raise RuntimeError("drain broken as well")
@@ -253,6 +258,7 @@ def test_a_raising_check_writes_one_fact_with_its_cause() -> None:
 
 def test_a_check_raising_on_no_sample_has_no_cause() -> None:
     class FailsOnDefinitions(BuggyCheck):
+        @override
         def apply(self, entry) -> None:
             if isinstance(entry.event, SeriesDefined):
                 raise LookupError("bug on a definition")
@@ -426,6 +432,7 @@ class FailsOnConfig(Check):
     def __init__(self) -> None:
         super().__init__("fails_on_config", CPU, threshold=0.9)
 
+    @override
     def apply(self, entry) -> None:
         if isinstance(entry.event, ConfigApplied):
             raise RuntimeError("bug on a config")
@@ -507,10 +514,12 @@ class Flaky(Check):
         super().__init__("flaky", CPU, threshold=0.9)
         self.applied: list[int] = []
 
+    @override
     def apply(self, entry) -> None:
         self.applied.append(entry.lsn)
         super().apply(entry)
 
+    @override
     def evaluate(self, current, sample):
         if Flaky.bad:
             raise MemoryError("out of memory")
@@ -1268,6 +1277,7 @@ class Eager05(Check):
     def __init__(self) -> None:
         super().__init__("hot", CPU, 0.9)
 
+    @override
     def evaluate(self, current, sample):
         if sample.value == 0.5:
             sample = dataclasses.replace(sample, value=1.0)
@@ -1404,6 +1414,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         finally:
             recovered.close()
 
+    @override
     def teardown(self) -> None:
         self.store.close()
 

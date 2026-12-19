@@ -35,6 +35,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
+from typing import override
 
 import pytest
 from hypothesis import HealthCheck, event, example, given, settings
@@ -480,6 +481,7 @@ def test_a_build_that_keeps_failing_with_no_delay_never_recurses(tmp_path: Path)
     fatal = []
 
     class Refusing(InlineExecutor):
+        @override
         def submit(self, fn, *args):
             raise OSError(11, "Resource temporarily unavailable")
 
@@ -506,6 +508,7 @@ class _Interrupted(InlineExecutor):
     """A pool whose build comes back as a KeyboardInterrupt: what a Ctrl-C that
     reached the child returns through future.result()."""
 
+    @override
     def submit(self, fn, *args) -> Future:
         future: Future = Future()
         future.set_exception(KeyboardInterrupt())
@@ -675,6 +678,7 @@ def test_a_submit_that_fails_discards_the_pool(
     caplog.set_level(logging.WARNING, _COMPACTOR)
 
     class Refusing(InlineExecutor):
+        @override
         def submit(self, fn, *args):
             raise RuntimeError("cannot schedule new futures after shutdown")
 
@@ -838,6 +842,7 @@ class _Held(InlineExecutor):
         super().__init__()
         self.held: tuple[Future, Built] | None = None
 
+    @override
     def submit(self, fn, *args) -> Future:
         if self.held is not None:
             return super().submit(fn, *args)
@@ -1246,10 +1251,12 @@ class _WriterLapse(TimeLapse):
     # longer the first (at LSN 0), seen after every roll's retention.
     retained_deleted = False
 
+    @override
     def _open(self) -> None:
         super()._open()
         self.stores[0] = _ThroughWriter(self.stores[0], self.media[0])
 
+    @override
     def _compact(self) -> None:
         subject, twin = self.stores
         subject.drain()

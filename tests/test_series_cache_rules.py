@@ -9,6 +9,7 @@ import threading
 import time
 from array import array
 from dataclasses import replace
+from typing import override
 
 import pytest
 
@@ -386,6 +387,7 @@ cache_under_test: list[SeriesCache] = []
 class _Slow(Script):
     """A feed whose poll lets a read from another thread run while it streams."""
 
+    @override
     def poll(self):
         queued, self.queued = self.queued, []
         for change in queued:
@@ -585,6 +587,7 @@ class _Streaming(Script):
     """A feed whose poll yields its changes slowly and forgets them only at its
     end: two polls at once would both apply them."""
 
+    @override
     def poll(self):
         for change in self.queued:
             yield change

@@ -6,6 +6,7 @@ as a fresh render of the same view."""
 import math
 import re
 from pathlib import Path
+from typing import override
 
 import pytest
 from hypothesis import example, given, settings
@@ -345,6 +346,7 @@ class Hostile(Check):
         super().__init__(text, TEMP, 0.9, independent_by=["host"])
         self._text = text
 
+    @override
     def apply(self, entry) -> None:
         event = entry.event
         if isinstance(event, SampleAppended) and math.isnan(event.sample.value):
@@ -358,6 +360,7 @@ class Down(Receipts):
     def __init__(self, text: str) -> None:
         self.text, self.up = text, True
 
+    @override
     def notify(self, notification):
         if not self.up:
             raise NotifierUnavailable(self.text)

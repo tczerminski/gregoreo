@@ -8,6 +8,7 @@ read again, never raised. Answers are compared with a fresh read
 
 import os
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -439,11 +440,13 @@ class _FailingFrom(FileOps):
         self.at: dict[str, int] = {}
         self._names: dict[int, str] = {}
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         fd = super().open(path, flags, mode)
         self._names[fd] = os.path.basename(path)
         return fd
 
+    @override
     def pread(self, fd, n, offset):
         at = self.at.get(self._names.get(fd, ""))
         if at is not None and offset >= at:
@@ -523,6 +526,7 @@ class _NoOpen(_FailingFrom):
 
     error: OSError | None = None
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         if self.error is not None:
             raise self.error

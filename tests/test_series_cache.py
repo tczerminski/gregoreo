@@ -16,6 +16,7 @@ import threading
 import time
 import tracemalloc
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -352,6 +353,7 @@ class _Counting(FileOps):
     def __init__(self) -> None:
         self.preads = 0
 
+    @override
     def pread(self, fd, n, offset):
         self.preads += 1
         return super().pread(fd, n, offset)

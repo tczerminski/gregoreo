@@ -19,6 +19,7 @@ import urllib.parse
 import zlib
 from compression import zstd
 from email.message import Message
+from typing import override
 
 import pytest
 import zstandard
@@ -1227,6 +1228,7 @@ _ANY_TEXT = st.lists(st.integers(0, 0x10FFFF), max_size=600).map(lambda cs: "".j
 
 
 class _Raising(Exception):
+    @override
     def __str__(self) -> str:
         raise RuntimeError("no")
 

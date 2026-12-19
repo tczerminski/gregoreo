@@ -19,6 +19,7 @@ import functools
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
+from typing import override
 
 import pytest
 from hypothesis import event, settings
@@ -204,6 +205,7 @@ class _Spying(MemoryMedium):
         self.reads: set[str] = set()
         self.records: Counter[str] = Counter()
 
+    @override
     def open(self, name: str, base: int = 0):
         file = super().open(name, base)
         for method in ("read", "recover"):
@@ -751,6 +753,7 @@ class Poisoned(Check):
         super().__init__(f"poisoned{VALUES.index(poison)}", CPU, threshold=0.5)
         self.poison = poison
 
+    @override
     def evaluate(self, current, sample):
         if sample.value == self.poison:
             raise ZeroDivisionError("a bug in the check")
@@ -960,6 +963,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         finally:
             local.close()
 
+    @override
     def teardown(self) -> None:
         self.store.close()
 
@@ -979,6 +983,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
     starts of each copy are still compared on everything, `read_series`
     included, and live with them on every other answer."""
 
+    @override
     def _live_answers(self, store: TimeSeriesStore) -> tuple:
         # Built here, not taken from _answers with its read dropped: calling
         # it would run the read anyway (what this machine first did, so the
@@ -990,6 +995,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
             store.pending,
         )
 
+    @override
     def _open(self, m: MemoryMedium) -> TimeSeriesStore:
         store = super()._open(m)
         if m is self.m:

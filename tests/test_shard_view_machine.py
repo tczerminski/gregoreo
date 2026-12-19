@@ -40,6 +40,7 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+from typing import override
 
 import pytest
 from hypothesis import HealthCheck, event, settings
@@ -111,6 +112,7 @@ class FailingReads(FileOps):
         self.after: int | None = None
         self.fired = False
 
+    @override
     def pread(self, fd, n, offset):
         if self.after == 0:
             self.after = None
@@ -170,6 +172,7 @@ class ShardMachine(RuleBasedStateMachine):
         self.live = None
         self._open_live()
 
+    @override
     def teardown(self) -> None:
         if getattr(self, "root", None) is None:
             return

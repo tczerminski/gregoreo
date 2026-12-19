@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -431,6 +432,7 @@ def test_verify_reports_each_quarantine_its_replay_finds(
     from gregoreo.facts.domain.checks.phases import Window
 
     class Numb(Check):
+        @override
         def evaluate(self, current, sample):
             return current if sample.value == 0.95 else super().evaluate(current, sample)
 
@@ -467,6 +469,7 @@ def test_verify_reports_a_quarantine_its_facts_say_too(
     from gregoreo.facts.domain.checks import Check
 
     class Buggy(Check):
+        @override
         def apply(self, entry):
             if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 0.5:
                 raise ZeroDivisionError("bug in hot")

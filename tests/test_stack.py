@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -190,9 +191,11 @@ def test_the_meter_counts_a_process_and_its_children() -> None:
     gone = _TreeProc(_TreeTimes(0, 0), 0)
 
     class Gone(_TreeProc):
+        @override
         def cpu_times(self):
             raise stack.psutil.NoSuchProcess(1)
 
+        @override
         def memory_info(self):
             raise stack.psutil.NoSuchProcess(1)
 
@@ -248,6 +251,7 @@ class _Recorder:
                 self.send_response(204)
                 self.end_headers()
 
+            @override
             def log_message(self, *args) -> None:
                 pass
 

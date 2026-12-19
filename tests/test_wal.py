@@ -2,6 +2,7 @@ import errno
 import os
 import struct
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -254,16 +255,19 @@ class _Ops(FileOps):
         self._write = write
         self._fsync = fsync
 
+    @override
     def sync_directory(self, path):
         if self._fail_sync_directory:
             raise OSError("sync failed")
         self.synced.append(os.fspath(path))
 
+    @override
     def write(self, fd, data):
         if self._write is not None:
             return self._write(fd, data)
         return super().write(fd, data)
 
+    @override
     def fsync(self, fd) -> None:
         if self._fsync is not None:
             self._fsync(fd)
@@ -536,18 +540,22 @@ class _Calls(FileOps):
         self.calls: list[str] = []
         self.flags: list[int] = []
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         self.flags.append(flags)
         return super().open(path, flags, mode)
 
+    @override
     def fsync(self, fd) -> None:
         self.calls.append("fsync")
         super().fsync(fd)
 
+    @override
     def truncate(self, fd, size) -> None:
         self.calls.append("truncate")
         super().truncate(fd, size)
 
+    @override
     def sync_directory(self, path) -> None:
         self.calls.append("sync_directory")
         super().sync_directory(path)

@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
 from pathlib import Path
+from typing import override
 
 import cramjam
 import pytest
@@ -454,6 +455,7 @@ class StubVictoriaMetrics:
                 self.end_headers()
                 self.wfile.write(text.encode())
 
+            @override
             def log_message(self, *args) -> None:
                 pass
 

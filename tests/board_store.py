@@ -35,6 +35,7 @@ Every data time is a whole second, so the marble engine's `t:` row
 
 import math
 from pathlib import Path
+from typing import override
 
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
@@ -106,6 +107,7 @@ class Pager(Receipts):
     def __init__(self) -> None:
         self.up = True
 
+    @override
     def notify(self, notification):
         if not self.up:
             raise NotifierUnavailable("pager down")

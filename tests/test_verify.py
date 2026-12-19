@@ -18,6 +18,7 @@ import pathlib
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import override
 
 import pytest
 from hypothesis import HealthCheck, example, given, settings
@@ -500,6 +501,7 @@ class _Spying(FileOps):
     def __init__(self) -> None:
         self.calls: list[tuple[str, int]] = []
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         self.calls.append(("open", flags))
         return super().open(path, flags, mode)
@@ -612,11 +614,13 @@ def beside_ingest(monkeypatch: pytest.MonkeyPatch):
             self._interleaved = full_read
             state.passes += full_read
 
+        @override
         def _replay(self, catalog):
             if self._interleaved:
                 state.act("opened")
             yield from super()._replay(catalog)
 
+        @override
         def _check_files(self, leftovers) -> None:
             if self._interleaved:
                 state.act("read")
@@ -798,16 +802,19 @@ class _Shared(MemoryMedium):
         self.full: bool | None = None
         self.read: set[str] = set()
 
+    @override
     def names(self):
         self._on_names(self)
         return super().names()
 
+    @override
     def open(self, name, base: int = 0):
         self._on_open(name, self)
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return _Watched(super().open(name, base), name, self.read)
 
+    @override
     def size(self, name):
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
@@ -1171,6 +1178,7 @@ def test_a_read_only_store_never_finishes_recovery() -> None:
 class _Still(Check):
     """hot's definition, so its identity; its evaluate never moves a series."""
 
+    @override
     def evaluate(self, current, sample):
         return current
 

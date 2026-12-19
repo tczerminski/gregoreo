@@ -6,6 +6,7 @@ never imported from the code: a table compared with itself proves nothing.
 """
 
 import itertools
+from typing import override
 
 import pytest
 
@@ -140,6 +141,7 @@ class SkipsToResolving(Check):
     def __init__(self) -> None:
         super().__init__("skips", {"__name__": "cpu"}, threshold=0.5)
 
+    @override
     def _step(self, current, sample):
         if current.phase is P.OK and sample.value > self.threshold:
             return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)

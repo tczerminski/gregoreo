@@ -22,6 +22,7 @@ windows the rules draw, inverted ones too.
 import shutil
 import tempfile
 from pathlib import Path
+from typing import override
 
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
@@ -101,6 +102,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.mid = Cached(self.data, mid)
         self._open()
 
+    @override
     def teardown(self) -> None:
         if getattr(self, "root", None) is None:
             return

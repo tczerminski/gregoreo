@@ -10,6 +10,7 @@ import math
 import re
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import override
 
 from gregoreo.facts.domain import (
     Delivered,
@@ -63,17 +64,21 @@ class Structure(HTMLParser):
         self.texts: list[str] = []
         self.values: list[str] = []
 
+    @override
     def handle_starttag(self, tag, attrs) -> None:
         self.tags.append((tag, tuple(name for name, _ in attrs)))
         self.values += [value or "" for _, value in attrs]
 
+    @override
     def handle_startendtag(self, tag, attrs) -> None:
         self.handle_starttag(tag, attrs)
         self.tags.append(("/" + tag, ()))
 
+    @override
     def handle_endtag(self, tag) -> None:
         self.tags.append(("/" + tag, ()))
 
+    @override
     def handle_data(self, data) -> None:
         self.texts.append(data)
 
@@ -102,6 +107,7 @@ class Segments(HTMLParser):
         self.layout: float | None = None
         """The first viewBox's width seen: what a width in % is a share of."""
 
+    @override
     def handle_starttag(self, tag, attrs) -> None:
         values = dict(attrs)
         if tag == "svg" and self.layout is None and "viewbox" in values:
@@ -125,9 +131,11 @@ class Segments(HTMLParser):
                 self._in["width"] = values.get("width")
                 self._in["x"] = values.get("x")
 
+    @override
     def handle_startendtag(self, tag, attrs) -> None:
         self.handle_starttag(tag, attrs)
 
+    @override
     def handle_endtag(self, tag) -> None:
         if tag == "text":
             self._word = None
@@ -142,6 +150,7 @@ class Segments(HTMLParser):
             else:
                 self._depth -= 1
 
+    @override
     def handle_data(self, data) -> None:
         if self._word is not None:
             self.words[self._word] += data

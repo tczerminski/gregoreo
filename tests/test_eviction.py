@@ -13,6 +13,7 @@ late).
 """
 
 import dataclasses
+from typing import override
 
 import pytest
 from hypothesis import given, settings
@@ -448,6 +449,7 @@ class _Counting(MemoryMedium):
         super().__init__()
         self.reads: dict[str, int] = {}
 
+    @override
     def open(self, name: str, base: int = 0):
         file = super().open(name, base)
         for method in ("read", "recover"):

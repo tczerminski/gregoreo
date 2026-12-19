@@ -11,6 +11,7 @@ import hashlib
 import math
 import random
 import struct
+from typing import override
 
 import pytest
 from hypothesis import settings
@@ -139,10 +140,12 @@ class FullReplay(TenantLog):
         # hot tail alone, from its snapshot, which this log hides.
         super().__init__(*args, **kwargs, full_read=True)
 
+    @override
     def recover(self):
         _, events = super().recover()
         return None, events
 
+    @override
     def hot_tail_start(self) -> int:
         return 0
 
@@ -561,6 +564,7 @@ def test_a_crash_creating_the_log_starts_it_again() -> None:
 class Buggy(Check):
     """Raises on the value 13: quarantined there, on every replay too."""
 
+    @override
     def evaluate(self, current, sample):
         if sample.value == 13.0:
             raise RuntimeError("bug")
@@ -703,6 +707,7 @@ def test_snapshot_holds_what_went_out_but_the_position_does_not_cover() -> None:
 
 def test_a_section_that_is_not_the_check_type_s_is_corruption() -> None:
     class BadSection(Check):
+        @override
         def snapshot(self) -> bytes:
             return b"\x01"  # a count of 1 and nothing after it
 
@@ -739,6 +744,7 @@ def test_a_snapshot_naming_an_undefined_series_is_refused() -> None:
 
 def _section_not_its_type_s() -> MemoryMedium:
     class BadSection(Check):
+        @override
         def snapshot(self) -> bytes:
             return b"\x01"  # a count of 1 and nothing after it
 
@@ -1329,6 +1335,7 @@ class Fragile(Check):
     def __init__(self) -> None:
         super().__init__("fragile", CPU, 50.0)
 
+    @override
     def evaluate(self, current, sample):
         if Fragile.bad:
             raise MemoryError("out of memory")
@@ -1738,6 +1745,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     def _open_job(self) -> int | None:
         return None if self.job is None else self.job.start
 
+    @override
     def teardown(self) -> None:
         for store in self.stores:
             store.close()

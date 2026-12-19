@@ -15,6 +15,7 @@ import math
 import os
 import tempfile
 from pathlib import Path
+from typing import override
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -254,6 +255,7 @@ class Hooked(DiskMedium):
         super().__init__(directory, base_of, read_only=True)
         self._hook = hook
 
+    @override
     def open(self, name, base: int = 0):
         self._hook(name)
         return super().open(name, base)
@@ -283,6 +285,7 @@ def _busy(data: Path):
 class Counting(LogSeries):
     passes = 0
 
+    @override
     def read(self, *args):
         Counting.passes += 1
         return super().read(*args)
@@ -335,6 +338,7 @@ def test_a_segment_retention_deletes_after_it_was_read_is_accepted(data) -> None
         done: list[int] = []
 
         class Deleting(LogSeries):
+            @override
             def _ended(self, log):
                 if not done:
                     done.append(_retention_deletes_the_oldest(store, clock))
@@ -394,6 +398,7 @@ def test_an_rm_of_the_active_segment_after_it_was_read_is_a_note(data) -> None:
     store.close()
 
     class Removing(LogSeries):
+        @override
         def _ended(self, log):
             (data / active).unlink()
             return super()._ended(log)
@@ -409,6 +414,7 @@ def test_a_disk_error_is_a_note(data) -> None:
     store.close()
 
     class Failing(FileOps):
+        @override
         def open(self, path, flags, mode: int = 0o644):
             if path.endswith(".seg"):
                 raise PermissionError(errno.EACCES, "denied", path)
@@ -429,6 +435,7 @@ class Spying(FileOps):
     def __init__(self) -> None:
         self.calls: list[tuple[str, int]] = []
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         self.calls.append(("open", flags))
         return super().open(path, flags, mode)

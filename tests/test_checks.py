@@ -1,5 +1,6 @@
 import dataclasses
 import math
+from typing import override
 
 import pytest
 
@@ -386,20 +387,25 @@ def test_new_check_type_needs_only_its_own_rule() -> None:
     class FlagCheck(SeriesCheck[FlagState]):
         """Fires while the value is exactly 1."""
 
+        @override
         def definition(self) -> dict[str, object]:
             return {"type": "flag", "name": self.name}
 
+        @override
         def initial(self) -> FlagState:
             return FlagState()
 
+        @override
         @staticmethod
         def encode_state(state: FlagState) -> bytes:
             return bytes([state.firing])
 
+        @override
         @staticmethod
         def decode_state(data: bytes) -> FlagState:
             return FlagState(SeriesPhase.FIRING if data == b"\x01" else SeriesPhase.OK)
 
+        @override
         def evaluate(self, current: FlagState, sample: Sample) -> FlagState:
             return FlagState(SeriesPhase.FIRING if sample.value == 1.0 else SeriesPhase.OK)
 

@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -32,14 +33,17 @@ class Counting(FileOps):
     def _count(self, name: str) -> None:
         self.calls[name] = self.calls.get(name, 0) + 1
 
+    @override
     def pread(self, fd, n, offset):
         self._count("pread")
         return super().pread(fd, n, offset)
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         self._count("open")
         return super().open(path, flags, mode)
 
+    @override
     def listdir(self, path):
         self._count("listdir")
         return super().listdir(path)

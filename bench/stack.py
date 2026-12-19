@@ -71,6 +71,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import override
 
 import psutil
 
@@ -299,6 +300,7 @@ class _ReceiverHandler(BaseHTTPRequestHandler):
             with server.lock:
                 server.first.setdefault(key, got)
 
+    @override
     def log_message(self, *args) -> None:
         pass
 

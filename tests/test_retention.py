@@ -9,6 +9,7 @@ with cause `series_dropped`.
 
 import dataclasses
 import math
+from typing import override
 
 import pytest
 from hypothesis import assume, settings
@@ -106,6 +107,7 @@ class Uncompacted(TenantLog):
     between a drop's segment's delete and the compaction leaves, for as
     long as a test needs it; and the catalog before generations, that only grew."""
 
+    @override
     def compact_catalog(self, next_series_id: int) -> bool:
         return False
 
@@ -961,12 +963,15 @@ class KeepAll(snap.Reference):
         super().__init__(*args, **kwargs)
         self._gone = gone
 
+    @override
     def segments(self) -> list[SegmentInfo]:
         return [s for s in super().segments() if s.start >= self._gone[0]]
 
+    @override
     def _check_files(self, leftovers: set[int]) -> None:
         super()._check_files(leftovers | {s for s in self._files if s < self._gone[0]})
 
+    @override
     def delete_segment(self, start: int) -> None:
         # The segment stays; its memory went with its fact's dispatch
         # (SeriesRegistry.apply), in the reference's store as in the
@@ -976,6 +981,7 @@ class KeepAll(snap.Reference):
         if self._compaction is not None and self._compaction.start == start:
             self.abort_compaction()
 
+    @override
     def compactable(self) -> int | None:
         if self._compaction is not None:
             return None
@@ -1028,6 +1034,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         self.gone = [0]
         super().__init__()
 
+    @override
     def _start(self) -> None:
         checks = self._checks()  # the reference's held to their start's hot tail
         logs = (
@@ -1051,11 +1058,13 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
             for log, n, configured in zip(logs, self.notifiers, checks, strict=True)
         ]
 
+    @override
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
     def append(self, values) -> None:
         super().append(values)
 
     # With every host, as append: see quiet.
+    @override
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
     def raise_in_apply(self, values) -> None:
         super().raise_in_apply(values)
@@ -1068,6 +1077,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         late=st.integers(0, 1),
         value=st.sampled_from([10.0, 99.0]),
     )
+    @override
     def pair(self, cluster, replica, late, value) -> None:
         batch = self._batch([value] * 3)
         batch.append(self._pair_sample(cluster, replica, late, value))
@@ -1115,6 +1125,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         n=st.integers(1, 12),
         torn=st.booleans(),
     )
+    @override
     def crash_during_a_batch(self, values, n, torn) -> None:
         # With every host, as append. Time stays where the lost batch took
         # it: a gap of a ms, as `idle` makes longer ones. It used to go back
@@ -1126,6 +1137,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         # warm-up once read the retained log; it reads the hot tail now.
         super().crash_during_a_batch(values, n, torn)
 
+    @override
     @invariant()
     def the_same(self) -> None:
         subject, reference = self.stores

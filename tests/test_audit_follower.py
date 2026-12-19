@@ -7,6 +7,7 @@ a second, read-only medium on the same directory: the pair `ingest` and
 
 import os
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -277,38 +278,47 @@ class _CountingOps(FileOps):
     def _count(self, name: str) -> None:
         self.calls[name] = self.calls.get(name, 0) + 1
 
+    @override
     def pread(self, fd, n, offset):
         self._count("pread")
         return super().pread(fd, n, offset)
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         self._count("open")
         return super().open(path, flags, mode)
 
+    @override
     def write(self, fd, data):
         self._count("write")
         return super().write(fd, data)
 
+    @override
     def fsync(self, fd) -> None:
         self._count("fsync")
         super().fsync(fd)
 
+    @override
     def truncate(self, fd, size) -> None:
         self._count("truncate")
         super().truncate(fd, size)
 
+    @override
     def unlink(self, path) -> None:
         self._count("unlink")
         super().unlink(path)
 
+    @override
     def sync_directory(self, path) -> None:
         self._count("sync_directory")
         super().sync_directory(path)
 
+    @override
     def mkdir(self, path) -> None:
         self._count("mkdir")
         super().mkdir(path)
 
+    @override
     def lock(self, fd) -> None:
         self._count("lock")
         super().lock(fd)
@@ -415,6 +425,7 @@ class _FailingOps(_CountingOps):
         self.fail = 0
         self.error = OSError(5, "Input/output error")
 
+    @override
     def pread(self, fd, n, offset):
         if self.fail:
             self.fail -= 1
@@ -430,6 +441,7 @@ class _NoOpen(_CountingOps):
         self.error = error
         self.fail = 0
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         if self.fail and str(path).endswith(AUDIT):
             self.fail -= 1
@@ -505,6 +517,7 @@ class _FailingFrom(FileOps):
     def __init__(self) -> None:
         self.at: int | None = None
 
+    @override
     def pread(self, fd, n, offset):
         if self.at is not None and offset >= self.at:
             raise OSError(5, "Input/output error")

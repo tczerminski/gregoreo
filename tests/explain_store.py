@@ -6,6 +6,7 @@ returns a fresh one, for one store or one config.
 """
 
 import math
+from typing import override
 
 from gregoreo.facts.domain import Labels, SampleAppended
 from gregoreo.facts.domain.checks import Check
@@ -54,6 +55,7 @@ class Switch(Receipts):
     def __init__(self, up: bool = False) -> None:
         self.up = up
 
+    @override
     def notify(self, notification) -> tuple[Receipt, ...]:
         if not self.up:
             raise NotifierUnavailable("the pager is down")
@@ -67,6 +69,7 @@ class NanBuggy(Check):
     def __init__(self) -> None:
         super().__init__("nanny", TEMP, 0.9, independent_by=["host"])
 
+    @override
     def apply(self, entry) -> None:
         event = entry.event
         if isinstance(event, SampleAppended) and math.isnan(event.sample.value):

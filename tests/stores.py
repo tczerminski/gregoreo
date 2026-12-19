@@ -7,6 +7,7 @@ test's directory.
 
 import os
 from collections.abc import Callable, Iterable, Iterator
+from typing import override
 
 from gregoreo.facts.domain import (
     DomainEvent,
@@ -213,6 +214,7 @@ class KeepingLog(TenantLog):
         # record file (HEADER_SIZE plus payload, per record).
         self._col_sizes: dict[int, int] = {}
 
+    @override
     def begin_compaction(self, start: int) -> None:
         self._ready()
         if start != (compactable := self.compactable()):
@@ -222,6 +224,7 @@ class KeepingLog(TenantLog):
         self._compaction = TenantLog.Compaction(start, None)  # type: ignore[arg-type]
         self._col_sizes[start] = 0
 
+    @override
     def write_compaction(self, records) -> None:
         c = self._open_compaction()
         if c.end is not None or any(t == RecordType.COL_END for t, _ in records[:-1]):
@@ -238,6 +241,7 @@ class KeepingLog(TenantLog):
             else:
                 hash_record(c.hash, offset, rtype, payload)
 
+    @override
     def retire_segment(self, start: int) -> None:
         # TenantLog's checks, then nothing: the `.seg` stays the segment's form.
         c = self._compaction
@@ -248,6 +252,7 @@ class KeepingLog(TenantLog):
             raise ValueError(f"no durable SegmentCompacted of segment {start} with its .col's hash")
         self._compaction = None
 
+    @override
     def abort_compaction(self) -> None:
         if (c := self._compaction) is None:
             return
@@ -256,12 +261,14 @@ class KeepingLog(TenantLog):
         self._compaction = None
         del self._col_sizes[c.start]
 
+    @override
     def close(self) -> None:
         # An open job has no file here to close: forgotten, as a closed
         # TenantLog's is (its partial `.col` is resolved at the next start).
         self._compaction = None
         super().close()
 
+    @override
     def _resolve_compacted(
         self, start: int, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
     ) -> str:
@@ -270,6 +277,7 @@ class KeepingLog(TenantLog):
             return "seg"
         return super()._resolve_compacted(start, has_seg, col, fact)
 
+    @override
     def _expected_file(self, entry: ManifestEntry) -> tuple[str, int]:
         # A compacted entry is still its `.seg` here, at the `.seg`'s size;
         # the entry keeps the `.col`'s, as the subject's does.
@@ -277,6 +285,7 @@ class KeepingLog(TenantLog):
             return segment_name(entry.start), entry.end - entry.start
         return super()._expected_file(entry)
 
+    @override
     def size(self) -> int:
         total = super().size()
         for start in self._facts:  # the retained compacted segments

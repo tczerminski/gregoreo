@@ -18,6 +18,7 @@ import threading
 import urllib.error
 import urllib.request
 from types import MappingProxyType
+from typing import override
 
 import pytest
 
@@ -269,6 +270,7 @@ class BuggyCheck(Check):
     def __init__(self, name: str = "high_latency") -> None:
         super().__init__(name, {"job": "api"}, threshold=0.9, independent_by=["instance"])
 
+    @override
     def evaluate(self, current, sample):
         if sample.value == POISON:
             raise ZeroDivisionError("float division by zero")
@@ -561,6 +563,7 @@ def test_the_store_says_a_batch_is_durable_before_its_round() -> None:
     told = []
 
     class Watching(Notifier):
+        @override
         def notify(self, notification):
             told.append(("notify", list(seen)))
             return super().notify(notification)

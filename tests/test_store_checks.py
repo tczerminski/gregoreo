@@ -1,6 +1,7 @@
 import math
 import random
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -244,6 +245,7 @@ class SeenCheck(Check):
         super().__init__(name, CPU, threshold=0.9, **kwargs)
         self.seen: list[int] = []
 
+    @override
     def apply(self, entry) -> None:
         if isinstance(entry.event, SampleAppended):
             self.seen.append(entry.lsn)

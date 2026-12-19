@@ -16,6 +16,7 @@ import os
 import shutil
 from collections import Counter
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -130,9 +131,11 @@ def _scenario(journal: Journal):
 class _Unsynced(FileOps):
     """The real calls, but no sync: what the check's own restart writes needn't last."""
 
+    @override
     def fsync(self, fd: int) -> None:
         pass
 
+    @override
     def sync_directory(self, path) -> None:
         pass
 
@@ -264,11 +267,13 @@ class ForgetsCreateSync(CachingOps):
     strict = False  # it breaks the model's rule on purpose
     _created = False
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         fd = super().open(path, flags, mode)
         self._created = bool(flags & os.O_EXCL)
         return fd
 
+    @override
     def sync_directory(self, path) -> None:
         if self._created:
             self._created = False
@@ -281,10 +286,12 @@ class ForgetsMkdirSync(CachingOps):
 
     _skip = 0
 
+    @override
     def mkdir(self, path) -> None:
         super().mkdir(path)
         self._skip = 2
 
+    @override
     def sync_directory(self, path) -> None:
         if self._skip:
             self._skip -= 1
@@ -298,10 +305,12 @@ class ForgetsUnlinkSync(CachingOps):
     strict = False  # it breaks the model's rule on purpose
     _unlinked = False
 
+    @override
     def unlink(self, path) -> None:
         super().unlink(path)
         self._unlinked = True
 
+    @override
     def sync_directory(self, path) -> None:
         if self._unlinked:
             self._unlinked = False
@@ -312,6 +321,7 @@ class ForgetsUnlinkSync(CachingOps):
 class ForgetsFsync(CachingOps):
     """A mutant WriteAheadLog: an append returns without its bytes being durable."""
 
+    @override
     def fsync(self, fd):
         if self._call("fsync"):
             raise self._fail("fsync")
@@ -526,21 +536,25 @@ class _Traced(CachingOps):
     def _note(self, path) -> None:
         self.on[len(self.calls)] = os.path.relpath(os.fspath(path), self.root)
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         fd = super().open(path, flags, mode)
         self._fd_paths[fd] = os.fspath(path)
         self._note(path)
         return fd
 
+    @override
     def write(self, fd, data):
         wrote = super().write(fd, data)
         self._note(self._fd_paths[fd])
         return wrote
 
+    @override
     def unlink(self, path) -> None:
         super().unlink(path)
         self._note(path)
 
+    @override
     def sync_directory(self, path) -> None:
         super().sync_directory(path)
         self._note(path)
@@ -942,6 +956,7 @@ class _FailsOneSync(FileOps):
         self.poisoned: int | None = None
         self.after: list[str] = []
 
+    @override
     def fsync(self, fd: int) -> None:
         self.syncs += 1
         if fd == self.poisoned:
@@ -951,16 +966,19 @@ class _FailsOneSync(FileOps):
             raise OSError(errno.EIO, "injected EIO")
         super().fsync(fd)
 
+    @override
     def write(self, fd: int, data: bytes) -> int:
         if fd == self.poisoned:
             self.after.append("write")
         return super().write(fd, data)
 
+    @override
     def truncate(self, fd: int, size: int) -> None:
         if fd == self.poisoned:
             self.after.append("truncate")
         super().truncate(fd, size)
 
+    @override
     def close(self, fd: int) -> None:
         if fd == self.poisoned:
             self.poisoned = None

@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -475,6 +476,7 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch() -> None:
     # decisions around it, never alone (ADR 0031: auditing it alone would
     # move the audit past decisions not yet in it).
     class Buggy(Check):
+        @override
         def evaluate(self, current, sample):
             if sample.value == 666.0:
                 raise ZeroDivisionError("bug")

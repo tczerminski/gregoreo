@@ -16,6 +16,7 @@ import threading
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -73,9 +74,11 @@ class NoSync(FileOps):
     """A writer's FileOps without the syncs: fifty writes in milliseconds, for
     the tests of timing (the reader sees the same bytes either way)."""
 
+    @override
     def fsync(self, fd) -> None:
         pass
 
+    @override
     def sync_directory(self, path) -> None:
         pass
 
@@ -404,6 +407,7 @@ class _FailingReads(FileOps):
     def __init__(self) -> None:
         self.fail = 0
 
+    @override
     def pread(self, fd, n, offset):
         if self.fail:
             self.fail -= 1
@@ -419,6 +423,7 @@ class _NoFiles(FileOps):
         self.error = error
         self.fail = 0
 
+    @override
     def open(self, path, flags, mode: int = 0o644):
         if self.fail:
             self.fail -= 1

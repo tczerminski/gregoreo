@@ -22,6 +22,7 @@ import shutil
 import tempfile
 from itertools import product
 from pathlib import Path
+from typing import override
 from unittest import mock
 
 import pytest
@@ -434,6 +435,7 @@ class JournalMachine(RuleBasedStateMachine):
         self.open_patch = mock.patch(JOURNAL_OPEN, self.writes.open, create=True)
         self.open_patch.start()
 
+    @override
     def teardown(self) -> None:
         self.patch.stop()
         self.open_patch.stop()

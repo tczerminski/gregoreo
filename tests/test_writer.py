@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from pathlib import Path
+from typing import override
 
 import pytest
 from hypothesis import settings
@@ -298,6 +299,7 @@ class MergedEqualsSequential(RuleBasedStateMachine):
         assert _data(self.b) == _data(self.a)
         assert _decided(self.b, self.recorders[1]) == _decided(self.a, self.recorders[0])
 
+    @override
     def teardown(self) -> None:
         for recorder, store in zip(self.recorders, (self.a, self.b), strict=True):
             recorder.down = False
