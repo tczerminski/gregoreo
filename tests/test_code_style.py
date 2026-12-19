@@ -439,6 +439,25 @@ def test_a_method_a_test_class_overrides_is_a_hook():
     # A generic base, by its class.
     typed = "class Typed(Log[int]):\n    def _replay(self):\n        return 1\n"
     assert violations({"log.py": base}, {"tests/t.py": typed}) == ([], [])
+    # A method of a class made inside a function, overridden by a test class
+    # whose base is a parameter named as that class (the server's handler).
+    made = (
+        "def handler():\n"
+        "    class Handler:\n"
+        "        def do_POST(self):\n"
+        "            return self._read_body()\n"
+        "\n"
+        "        def _read_body(self):\n"
+        "            return b''\n"
+        "\n"
+        "    return Handler\n"
+    )
+    found = "m.py:6 handler.Handler._read_body (only caller: handler.Handler.do_POST)"
+    named = "def _logging(Handler):\n    class Logged(Handler):\n        def _read_body(self):\n            return b'x'\n"
+    assert violations({"m.py": made}, {"tests/t.py": named}) == ([], [])
+    # A base that is any other variable is not followed: the override is unseen.
+    unnamed = named.replace("Handler", "base")
+    assert violations({"m.py": made}, {"tests/t.py": unnamed}) == ([found], [])
     # A test class of the same method name that inherits nothing of it: no hook.
     alike = "class Machine(RuleBasedStateMachine):\n    def _replay(self):\n        return 1\n"
     assert violations({"log.py": base}, {"tests/t.py": alike}) == (

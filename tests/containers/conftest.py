@@ -523,16 +523,21 @@ class Gregoreo:
                 log.close()
 
 
-def _logging(base: type, gregoreo: Gregoreo) -> type:
+def _logging(Handler: type, gregoreo: Gregoreo) -> type:
     """The request-log hook: gregoreo's own handler, recording each answer.
 
     A subclass set in `serve`'s `ready` callback, so production code has no
     hook for it. It keeps the body that `_read_body` read, and in `_reply`
     (every answer goes through it, once) records the request with its
     status; a write answered 204 is decoded again here, so a test knows
-    exactly which samples gregoreo acknowledged."""
+    exactly which samples gregoreo acknowledged.
 
-    class Logged(base):  # type: ignore[misc, valid-type]
+    `Handler` is the class `http_ingest.handler` made (the server's
+    RequestHandlerClass), named as it is named there: tests/test_code_style.py
+    matches bases by simple name, so it sees that `_read_body` and `_reply`
+    are overridden here and keeps them methods."""
+
+    class Logged(Handler):  # type: ignore[misc, valid-type]
         _body: bytes | None = None
 
         def do_POST(self) -> None:  # noqa: N802 (http.server's name)
