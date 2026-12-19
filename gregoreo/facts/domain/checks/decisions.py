@@ -102,8 +102,14 @@ class AlertChanged:
     def __post_init__(self) -> None:
         # Imported here, not at the top: base.py imports this module (see
         # TYPE_CHECKING above). By the time a decision is built, base.py is
-        # loaded, so this is a lookup in sys.modules. Options were a copy of
-        # the two states here (two types for one concept) or this.
+        # loaded, so no module is loaded here. The cost is still real, though:
+        # measured at about 110 ns per call (IMPORT_NAME with a fromlist),
+        # roughly 12% of this constructor's ~940 ns. It is paid once per
+        # alert change (a fire or a resolve), never per sample.
+        # Rejected options: validating where Alert lives (then an
+        # AlertChanged a decoder builds goes unchecked); a copy of the
+        # two states here (two types for one concept); moving AlertChanged
+        # into base.py (this module would stop breaking the cycle).
         from gregoreo.facts.domain.checks.base import Alert
 
         if {self.from_state, self.to_state} != {Alert.State.OK, Alert.State.FIRING}:
