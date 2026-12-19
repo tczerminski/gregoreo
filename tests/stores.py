@@ -7,7 +7,7 @@ test's directory.
 
 import os
 from collections.abc import Callable, Iterable, Iterator
-from typing import override
+from typing import TypeIs, override
 
 from gregoreo.facts.domain import (
     DomainEvent,
@@ -104,6 +104,13 @@ def disk_events(directory: str | os.PathLike[str]) -> list[Recorded[DomainEvent]
 def memory_events(medium: MemoryMedium) -> list[Recorded[DomainEvent]]:
     """Every event a restart of `medium` recovers (`medium` dies, as in a crash)."""
     return _events(medium.crash())
+
+
+def holds[E](entry: Recorded, kind: type[E]) -> TypeIs[Recorded[E]]:
+    """Whether the entry's event is a `kind`: `isinstance(entry.event, kind)`,
+    said of the entry, so a test keeping the entry (its LSN, its cause) knows
+    its event's type too."""
+    return isinstance(entry.event, kind)
 
 
 def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:

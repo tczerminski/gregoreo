@@ -38,6 +38,7 @@ from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from tests.faults import for_each_failure
+from tests.stores import holds
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
@@ -87,7 +88,7 @@ def event_at(m: MemoryMedium, lsn: int):
 
 
 def configs(m: MemoryMedium) -> list[Recorded[ConfigApplied]]:
-    return [r for r in events(m) if isinstance(r.event, ConfigApplied)]
+    return [r for r in events(m) if holds(r, ConfigApplied)]
 
 
 def what(n: Notification) -> tuple[Any, ...]:
@@ -119,6 +120,7 @@ def test_changing_a_check_closes_the_old_identity_and_announces_the_new() -> Non
         pass
     old, new = n.sent
     assert old == CheckRemoved("cpu_high", cpu_high(0.9).version, configs(m)[1].lsn)
+    assert isinstance(new, AlertTransition)
     assert what(new) == ("cpu_high", OK, FIRING)
     assert new.lsn == old.lsn
     assert new.version == cpu_high(0.8).version != old.version
@@ -159,6 +161,7 @@ def _removed_while_down() -> tuple[MemoryMedium, int, tuple[Notification, ...]]:
         fired = s.append(CPU, 1, 1.0)
     with open_memory_store(m, [], RecordingNotifier(down=True)) as s:
         owed = s.pending
+    assert fired is not None
     return m, fired, owed
 
 
@@ -297,7 +300,7 @@ def test_the_first_start_with_checks_writes_config_applied_before_any_sample() -
     with open_memory_store(m, [cpu_high()]) as s:
         lsn = s.append(CPU, 1, 1.0)
     [applied] = configs(m)
-    assert applied.lsn < lsn
+    assert lsn is not None and applied.lsn < lsn
 
 
 def test_a_new_check_on_old_data_announces_where_its_warm_up_ended() -> None:
@@ -311,7 +314,7 @@ def test_a_new_check_on_old_data_announces_where_its_warm_up_ended() -> None:
     with open_memory_store(m, [cpu_high(), mem_high()], n):
         pass
     [t] = n.sent
-    assert what(t) == ("cpu_high", OK, FIRING)
+    assert isinstance(t, AlertTransition) and what(t) == ("cpu_high", OK, FIRING)
     assert (t.lsn, t.timestamp) == (configs(m)[0].lsn, 3)
 
 
@@ -502,7 +505,7 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
             pass
         heard = sent + n.sent
         log = events(m)
-        applied = [r for r in log if isinstance(r.event, ConfigApplied)]
+        applied = [r for r in log if holds(r, ConfigApplied)]
         at_config = {r.lsn for r in applied}
         samples = [r.lsn for r in log if isinstance(r.event, SampleAppended)]
 

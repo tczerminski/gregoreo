@@ -18,7 +18,7 @@ import shutil
 import struct
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, override
+from typing import Any, TypeIs, override
 
 import pytest
 from hypothesis import event, given, settings
@@ -56,8 +56,10 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesPhase,
     SeriesPhaseChanged,
+    SeriesState,
 )
 from gregoreo.facts.domain.checks.batch import CheckBatch
+from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -68,7 +70,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import TimeSeriesStore
 from tests import test_snapshots as snap
 from tests.hypothesis_profiles import examples
-from tests.stores import compact_inline, disk_events, memory_events, open_disk_store
+from tests.stores import compact_inline, disk_events, holds, memory_events, open_disk_store
 from tests.test_drop_series import _store
 from tests.test_quarantine import _copy, _files
 from tests.test_retention import Clock
@@ -99,15 +101,17 @@ def _log(m: MemoryMedium) -> list[Recorded]:
     return memory_events(_copy(m))
 
 
-def _is_decision(entry: Recorded) -> bool:
+def _is_decision(entry: Recorded) -> TypeIs[Recorded[Decision]]:
     return isinstance(entry.event, SeriesPhaseChanged | AlertChanged)
 
 
-def _units(events: list[Recorded]) -> list[tuple[Recorded, list[Recorded]]]:
+def _units(
+    events: list[Recorded],
+) -> list[tuple[Recorded[SampleAppended], list[Recorded[Decision]]]]:
     """Each sample with the decision entries that follow it."""
-    units: list[tuple[Recorded, list[Recorded]]] = []
+    units: list[tuple[Recorded[SampleAppended], list[Recorded[Decision]]]] = []
     for entry in events:
-        if isinstance(entry.event, SampleAppended):
+        if holds(entry, SampleAppended):
             units.append((entry, []))
         elif _is_decision(entry):
             units[-1][1].append(entry)
@@ -311,7 +315,8 @@ def test_nothing_recorded_for_a_subscribed_check() -> None:
         check = _per_host()
         s.subscribe(check)
         s.append(host("a"), 1, 99.0)
-        assert check.state(SeriesId(1)).firing  # it did decide
+        state = check.state(SeriesId(1))
+        assert state is not None and state.firing  # it did decide
     assert _decisions(m) == []
 
 
@@ -422,7 +427,7 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
 # --- a check that raises while deciding ----------------------------------------------
 
 
-class _RaisingBatch(CheckBatch):
+class _RaisingBatch(CheckBatch[SeriesState]):
     @override
     def decide(self, series_id, sample):
         if sample.value == 66.0:
@@ -461,7 +466,7 @@ def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> 
     ]
     [fact] = [e.event for e in events if isinstance(e.event, CheckQuarantined)]
     assert fact.identity == fragile.identity and fact.failed_lsn == b1 != a1
-    assert fact.error.type == "ZeroDivisionError"
+    assert fact.error.type == "ZeroDivisionError" and fact.cause is not None
     assert (fact.cause.labels, fact.cause.timestamp, fact.cause.value, fact.cause.lsn) == (
         Labels.of(host("b")),
         1,
@@ -489,7 +494,7 @@ def test_a_check_raising_when_deciding_a_refused_sample_is_never_undone() -> Non
         s.append(host("a"), 1, 99.0)
         assert s.quarantined == ()
     assert [type(d) for d in _decisions(m)] == [SeriesPhaseChanged, AlertChanged]
-    assert not [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
+    assert not [e for e in _log(m) if holds(e, CheckQuarantined)]
 
 
 class BuggyOn66(Check):
@@ -510,7 +515,7 @@ def _fold_agrees(m: MemoryMedium, checks) -> None:
     """Each fresh check, fed the log, decides at each sample exactly what the
     log recorded of its identity there, and the log records nothing else."""
     events = _log(m)
-    recorded: dict[tuple[str, int], list[Any]] = {}
+    recorded: dict[tuple[str, int | None], list[Any]] = {}
     for entry in events:
         if _is_decision(entry):
             d = entry.event
@@ -523,6 +528,8 @@ def _fold_agrees(m: MemoryMedium, checks) -> None:
                     applied = check.identity in identities
                 case SeriesPhaseChanged() | AlertChanged():
                     continue
+                case _:
+                    pass  # every other fact is applied as it is
             check.apply(entry)
             decided = check.decided()
             check.drain()
@@ -583,7 +590,7 @@ def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(refuse
     _fold_agrees(m, checks())
     with _open(m.crash(), checks()) as s:
         assert s.quarantined == ()
-    assert not [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
+    assert not [e for e in _log(m) if holds(e, CheckQuarantined)]
 
 
 def test_a_refused_unit_keeps_an_earlier_raise_s_silence() -> None:
@@ -684,7 +691,7 @@ def test_a_check_quarantined_at_a_sample_leaves_that_sample_s_decisions_inert() 
     assert audit == []
 
 
-class _Forgets(CheckBatch):
+class _Forgets(CheckBatch[SeriesState]):
     @override
     def decide(self, series_id, sample):
         super().decide(series_id, sample)
@@ -719,10 +726,10 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
         [a] = s.append_batch([(host("a"), 1, 99.0)]).lsns
         assert a is not None
         assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
-        [fact] = [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
+        [fact] = [e for e in _log(m) if holds(e, CheckQuarantined)]
         assert notifier.sent == []
         assert s.pending == ()
-    assert not [e for e in _log(m) if isinstance(e.event, Delivered) and e.lsn < fact.lsn]
+    assert not [e for e in _log(m) if holds(e, Delivered) and e.lsn < fact.lsn]
     assert fact.event.failed_lsn == a and fact.event.error == _forgotten(1)
     assert fact.event.cause == QuarantineCause(Labels.of(host("a")), 1, 99.0, a)
     found = _files(m)
@@ -975,7 +982,7 @@ def test_a_dropped_pending_series_ends_its_lifecycle_in_the_audit() -> None:
         s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, 99.0), (host("b"), 2, 10.0)])
         s.drop_series({"host": "a"}, "decommissioned")
         audit = list(s.audit())
-    [drop] = [e for e in _log(m) if isinstance(e.event, SeriesDropped)]
+    [drop] = [e for e in _log(m) if holds(e, SeriesDropped)]
     [closing] = [e for e in audit if isinstance(e, PhaseEntry) and e.cause is Cause.SERIES_DROPPED]
     a = Labels.of(host("a"))
     assert closing == PhaseEntry(
@@ -992,7 +999,7 @@ def test_a_dropped_pending_series_ends_its_lifecycle_in_the_audit() -> None:
         DropCause(DropReason.OPERATOR, "decommissioned", a),
     )
     # Derived at the drop, never written to the WAL.
-    assert [e.event.to_phase for e in _log(m) if _is_decision(e)] == [PENDING]
+    assert [e.event.to_phase for e in _log(m) if holds(e, SeriesPhaseChanged)] == [PENDING]
 
 
 def test_a_subscribed_check_s_drop_closing_stays_out_of_the_audit() -> None:
@@ -1026,7 +1033,7 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
         s.drop_series({"host": "a"}, "decommissioned")
         audit = list(s.audit())
     events = _log(m)
-    [drop] = [e for e in events if isinstance(e.event, SeriesDropped)]
+    [drop] = [e for e in events if holds(e, SeriesDropped)]
     a, group = Labels.of(host("a")), Labels((("host", "a"),))
     assert [e.event for e in events if _is_decision(e)] == [
         _phase(live, 2, OK, FIRING, 2, 1),
@@ -1047,14 +1054,16 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     ]  # fmt: skip
     # The differential: a fresh check fed the log decides the same closing.
     fold = check()
+    decided: list[Decision] = []
     for entry in events:
         if not _is_decision(entry):
             fold.apply(entry)
             decided = fold.decided()
             fold.drain()
-    assert [(d.from_phase, d.to_phase, d.window) for d in decided] == [
-        (RESOLVING, OK, Window(3, 2))
-    ]
+    # The last entry is the drop: its decisions are phase changes only.
+    closed = [d for d in decided if isinstance(d, SeriesPhaseChanged)]
+    assert closed == decided
+    assert [(d.from_phase, d.to_phase, d.window) for d in closed] == [(RESOLVING, OK, Window(3, 2))]
     whole = _audit_stream(m)
     # A restart leaves the audit as it is; one that lost the drop's audit
     # write derives the same closings again.
@@ -1229,8 +1238,9 @@ def test_decided_is_part_of_the_check_protocol() -> None:
         def decided(self):
             return []
 
-    class NoBatch(With):
-        batch = None  # a member that is not there
+    # A member that is not there: None, as for __hash__. Made with type():
+    # a class statement would override With's method with a non-method.
+    NoBatch = type("NoBatch", (With,), {"batch": None})
 
     assert not isinstance(Without(), DecidingProjection)
     assert isinstance(With(), DecidingProjection)
@@ -1285,7 +1295,7 @@ def test_decisions_go_to_plain_projections_only_live_and_on_replay() -> None:
 # --- the ledger: recorded against recomputed ------------------------------------------
 
 
-def _sample(lsn: int) -> Recorded:
+def _sample(lsn: int) -> Recorded[SampleAppended]:
     return Recorded(lsn, SampleAppended(SeriesId(1), Sample(lsn, 99.0)))
 
 
@@ -1294,7 +1304,7 @@ _FIRED = _phase(_HOT, 1, OK, FIRING, 7, 1)
 _OPENED = _alert(_HOT, NO_GROUP, 1, ALERT_OK, ALERT_FIRING)
 
 
-def _entry(decision, lsn: int, cause: int) -> Recorded:
+def _entry(decision: Decision, lsn: int, cause: int) -> Recorded[Decision]:
     return Recorded(lsn, decision, cause)
 
 
@@ -1302,12 +1312,12 @@ def test_the_ledger_matches_what_was_recomputed_in_order() -> None:
     from gregoreo.ingest.application.deciding import DecisionLedger
 
     ledger = DecisionLedger()
-    assert ledger.applied(_sample(7), {_HOT.identity: [_FIRED, _OPENED]}) is None
+    ledger.applied(_sample(7), {_HOT.identity: [_FIRED, _OPENED]})
     assert ledger.recorded(_entry(_FIRED, 30, 7)) is None
     assert ledger.ended(_entry(_FIRED, 30, 7)) == []
     assert ledger.recorded(_entry(_OPENED, 70, 7)) is None
     assert ledger.ended(_sample(120)) == []
-    assert ledger.applied(_sample(120), {_HOT.identity: []}) is None
+    ledger.applied(_sample(120), {_HOT.identity: []})
     assert ledger.close() == []
 
 
@@ -1319,10 +1329,10 @@ def test_opening_a_sample_reports_nothing_its_end_does() -> None:
 
     identity = _HOT.identity
     ledger = DecisionLedger()
-    assert ledger.applied(_sample(7), {identity: [_FIRED]}) is None
+    ledger.applied(_sample(7), {identity: [_FIRED]})
     assert ledger.ended(_entry(_OPENED, 30, 7)) == []  # one of its decisions: still open
     assert ledger.ended(_sample(120)) == [Mismatch(identity, _sample(7), None, _FIRED)]
-    assert ledger.applied(_sample(120), {identity: []}) is None
+    ledger.applied(_sample(120), {identity: []})
     assert ledger.close() == []
 
 
@@ -1403,7 +1413,7 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     end = _log(m)[-1].lsn
     with _open(m, checks()) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
-    [fact] = [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
+    [fact] = [e for e in _log(m) if holds(e, CheckQuarantined)]
     assert fact.lsn > end and (fact.event.failed_lsn, fact.event.error) == (seven, error)
     found = _files(m)
     with _open(m.crash(), checks()) as s:
@@ -1430,7 +1440,7 @@ def _series_runs(draw):
     return runs
 
 
-def _interleave(runs: dict[str, Any], order: list[str]) -> list[tuple[dict, int, float]]:
+def _interleave(runs: dict[str, Any], order: list[str]) -> list[tuple[dict[str, str], int, float]]:
     """The runs as one batch, taking the next sample of the host `order` names."""
     cursors = dict.fromkeys(runs, 0)
     batch = []
@@ -1444,7 +1454,7 @@ def _interleave(runs: dict[str, Any], order: list[str]) -> list[tuple[dict, int,
     return batch
 
 
-def _by_sample(m: MemoryMedium) -> dict[str, Any]:
+def _by_sample(m: MemoryMedium) -> dict[tuple[Labels, int], list[tuple[Labels, str, Any]]]:
     """(labels, time) of each sample -> its decisions, series named by labels."""
     events = _log(m)
     labels = {
@@ -1499,7 +1509,7 @@ def _checks_per_host():
     ]
 
 
-_DEFINITIONS = [
+_DEFINITIONS: list[dict[str, Any]] = [
     {},
     {"debounce": Samples(2)},
     {"debounce": Samples(3), "resolve_debounce": Samples(2)},
@@ -1544,7 +1554,7 @@ def _ops(draw):
 
 
 def _fleet(definition: int, grouped: bool) -> list[Check]:
-    group = {"independent_by": ["host"]} if grouped else {}
+    group: dict[str, Any] = {"independent_by": ["host"]} if grouped else {}
     return [
         Check("moving", CPU, 50.0, **_DEFINITIONS[definition], **group),
         Check("steady", CPU, 50.0, debounce=Samples(2), **group),
@@ -1593,7 +1603,7 @@ def test_recorded_decisions_equal_a_fresh_fold(run) -> None:
         )  # fmt: skip
         assert fold.identity == check.identity
         applied = False
-        recorded = {}
+        recorded: dict[int | None, list[Decision]] = {}
         for entry in events:
             if _is_decision(entry) and (entry.event.check, entry.event.version) == (
                 check.name,
@@ -1606,6 +1616,8 @@ def test_recorded_decisions_equal_a_fresh_fold(run) -> None:
                     applied = check.identity in identities
                 case SeriesPhaseChanged() | AlertChanged():
                     continue
+                case _:
+                    pass  # every other fact is applied as it is
             fold.apply(entry)
             decided = fold.decided()
             fold.drain()
@@ -1623,10 +1635,13 @@ def test_recorded_decisions_equal_a_fresh_fold(run) -> None:
                     and e.lsn == entry.lsn
                     and (e.check, e.version) == (check.name, check.version)
                 ]
+                # A drop's decisions are phase changes only.
+                dropped = [d for d in decided if isinstance(d, SeriesPhaseChanged)]
+                assert dropped == decided
                 assert [(e.from_phase, e.window) for e in closings] == [
-                    (d.from_phase, d.window) for d in decided
+                    (d.from_phase, d.window) for d in dropped
                 ]
-                for d in decided:
+                for d in dropped:
                     event(f"dropped out of {d.from_phase.name}")
         assert recorded == {}
     for edge in sorted(seen, key=lambda e: e.name):
@@ -1683,7 +1698,7 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
             compacted.append(start)
         pending = s.pending
     assert len(compacted) >= 2
-    times = {
+    times: dict[int | None, int] = {
         e.lsn: e.event.sample.timestamp for e in _log(m) if isinstance(e.event, SampleAppended)
     }
     expected = [

@@ -30,7 +30,7 @@ from gregoreo.facts.domain import (
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.facts.domain.checks import Alert, Cause, Check, SeriesPhase
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, Check, SeriesPhase
 from gregoreo.facts.domain.series import Series
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import (
@@ -47,6 +47,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
+from tests.stores import holds
 from tests.test_quarantine import _copy
 
 CPU = {"__name__": "cpu"}
@@ -163,7 +164,7 @@ def test_retention_does_not_change_any_decision(seed) -> None:
         # The log as the projections saw it, without the deletions' facts;
         # and each notification's LSN as its record's place in that log.
         kept = [(lsn, e) for lsn, e in recorder.entries if not isinstance(e, RetentionForced)]
-        place = {}
+        place: dict[int, int] = {}
         for i, (lsn, _) in enumerate(kept):
             place.setdefault(lsn, i)
         # Facts name LSNs too (a delivery's up_to, each delivery's record):
@@ -279,7 +280,8 @@ def test_without_retention_nothing_is_deleted() -> None:
         assert [x.timestamp for _, _, x in s.read_series(CPU, 0, 10)] == [1, 2, 3]
         # Memory is the hot tail all the same (docs/adr/0042, "Memory is the
         # hot tail"): the newest closed segment holds 3, the log the rest.
-        assert [x.timestamp for x in s._registry.get(Labels.of(CPU)).samples] == [3]
+        series = s._registry.get(Labels.of(CPU))
+        assert series is not None and [x.timestamp for x in series.samples] == [3]
 
 
 def test_disk_limit_deletes_early_and_records_it() -> None:
@@ -403,7 +405,7 @@ def test_old_samples_leave_ram_but_latest_still_answers() -> None:
         clock.now = 1150  # cutoff 1050
         s.append({**CPU, "host": "new"}, 1100, 4.0)  # rolls: retention evicts
         new = s._registry.get(Labels.of({**CPU, "host": "new"}))
-        assert new.samples == [Sample(1100, 4.0)]
+        assert new is not None and new.samples == [Sample(1100, 4.0)]
         # A series with none within the TTL is not kept to say nothing: it is
         # dropped (docs/adr/0030), as the same roll's eviction empties it.
         assert set(s._registry.last_timestamps()) == {new.id}
@@ -413,7 +415,11 @@ def test_old_samples_leave_ram_but_latest_still_answers() -> None:
         # The same labels written again are a new series.
         s.append({**CPU, "host": "old"}, 1101, 5.0)
         again = s._registry.get(Labels.of({**CPU, "host": "old"}))
-        assert again.id not in (new.id, SeriesId(1)) and again.samples == [Sample(1101, 5.0)]
+        assert (
+            again is not None
+            and again.id not in (new.id, SeriesId(1))
+            and again.samples == [Sample(1101, 5.0)]
+        )
 
 
 def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list[Any]:
@@ -518,16 +524,19 @@ def test_a_restart_does_not_bring_evicted_samples_back() -> None:
             s.append_batch([({"__name__": "a"}, t, 1.0), ({"__name__": "b"}, t, 1.0)])
             t += 1
         # Both go on, so neither is dropped; a's old samples are evicted.
-        assert min(x.timestamp for x in s._registry.get(Labels.of(A)).samples) >= 95 - 10
+        a = s._registry.get(Labels.of(A))
+        assert a is not None and min(x.timestamp for x in a.samples) >= 95 - 10
         # The newest closed segment holds a's samples up to 29 (and b's at 95).
-        old = [r for r in s._log.replay(0) if isinstance(r.event, SampleAppended)]
+        old = [r for r in s._log.replay(0) if holds(r, SampleAppended)]
         assert old[0].event.sample.timestamp < 95 - 10
     with _store(m.crash(), clock, Retention(ttl_ms=10), segment_size=400) as s:
-        assert min(x.timestamp for x in s._registry.get(Labels.of(A)).samples) >= 85
+        a = s._registry.get(Labels.of(A))
+        assert a is not None and min(x.timestamp for x in a.samples) >= 85
     with _store(m.crash(), clock, None, segment_size=400) as s:
         # without retention, nothing is evicted by time (by position it
         # still is: memory is the hot tail, which here starts before 85)
-        assert s._registry.get(Labels.of(A)).samples[0].timestamp < 85
+        a = s._registry.get(Labels.of(A))
+        assert a is not None and a.samples[0].timestamp < 85
 
 
 def test_a_series_drops_only_samples_before_the_cutoff() -> None:
@@ -559,7 +568,7 @@ def test_bounds_are_checked_before_a_series_is_defined() -> None:
     with pytest.raises(TooFarInFuture):
         batch.record(Labels.of(CPU), Sample(21, 1.0))
     [definition, _] = batch.record(Labels.of(CPU), Sample(10, 1.0))
-    assert definition.series_id == SeriesId(1)
+    assert isinstance(definition, SeriesDefined) and definition.series_id == SeriesId(1)
 
 
 # --- series past the TTL are dropped at the roll (docs/adr/0030) -------------------
@@ -714,7 +723,11 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
     def check(m: MemoryMedium) -> None:
         with _store(m, Clock(1201), None, hot(), snap._down(), segment_size=64) as s:
             records = list(s._log.replay(0))
-            owed = {(n.to_state, n.cause, n.lsn) for n in s.pending}
+            # No check is removed here: every notification owed is a transition.
+            assert all(isinstance(n, AlertTransition) for n in s.pending)
+            owed = {
+                (n.to_state, n.cause, n.lsn) for n in s.pending if isinstance(n, AlertTransition)
+            }
             delivered = s._delivered
             alive = {labels for _, labels, _ in s.latest(CPU)}
         fired = [
@@ -722,7 +735,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
             for r in records
             if isinstance(r.event, SampleAppended) and r.event.series_id == SeriesId(1)
         ]
-        drops = [r for r in records if isinstance(r.event, SeriesDropped)]
+        drops = [r for r in records if holds(r, SeriesDropped)]
         assert {(state, cause) for state, cause, _ in owed} <= {
             (Alert.State.FIRING, Cause.SAMPLE),
             (Alert.State.OK, Cause.SERIES_DROPPED),
@@ -961,15 +974,16 @@ class KeepAll(snap.Reference):
 
     def __init__(self, *args, gone: list[int], **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self._gone = gone
+        # Not `_gone`: TenantLog has its own (a read-only full read's files gone).
+        self._first_kept = gone
 
     @override
     def segments(self) -> list[SegmentInfo]:
-        return [s for s in super().segments() if s.start >= self._gone[0]]
+        return [s for s in super().segments() if s.start >= self._first_kept[0]]
 
     @override
     def _check_files(self, leftovers: set[int]) -> None:
-        super()._check_files(leftovers | {s for s in self._files if s < self._gone[0]})
+        super()._check_files(leftovers | {s for s in self._files if s < self._first_kept[0]})
 
     @override
     def delete_segment(self, start: int) -> None:
@@ -977,7 +991,7 @@ class KeepAll(snap.Reference):
         # (SeriesRegistry.apply), in the reference's store as in the
         # subject's, and a replay of either dispatches that fact again.
         starts = [s.start for s in self.segments()]
-        self._gone[0] = max(self._gone[0], starts[starts.index(start) + 1])
+        self._first_kept[0] = max(self._first_kept[0], starts[starts.index(start) + 1])
         if self._compaction is not None and self._compaction.start == start:
             self.abort_compaction()
 
@@ -1370,7 +1384,9 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl() -> None:
             for t, v in enumerate(values, 1):
                 clock.now = t
                 lsns.append(s.append(CPU, t, v))
-            assert s._log.hot_tail_start() > lsns[0]  # the 99 is before the hot tail
+            assert (
+                lsns[0] is not None and s._log.hot_tail_start() > lsns[0]
+            )  # the 99 is before the hot tail
         restored, fresh = Check("hot", CPU, 50.0), Check("new", CPU, 50.0)
         with _store(_copy(m), clock, retention, [restored], snap._down()):
             pass
@@ -1414,6 +1430,7 @@ def test_the_retention_machine_deletes_an_older_col_under_an_open_job() -> None:
     machine.compact()
     older = [start for start, compacted in segments() if compacted]
     machine.compaction_begin()
+    assert machine.job is not None
     job = machine.job.start
     assert len(older) == 2 and job > older[-1]
     machine.compaction_write(1)

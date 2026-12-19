@@ -21,7 +21,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert, Cause, Check, Duration, SeriesPhase
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, Check, Duration, SeriesPhase
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
@@ -44,7 +44,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import copied, delete_oldest
+from tests.stores import copied, delete_oldest, holds
 from tests.test_retention import Clock, Recorder, Uncompacted
 
 CPU = {"__name__": "cpu"}
@@ -83,8 +83,8 @@ def _store(
         raise
 
 
-def _drops(store: TimeSeriesStore) -> list[Recorded]:
-    return [r for r in store._log.replay(0) if isinstance(r.event, SeriesDropped)]
+def _drops(store: TimeSeriesStore) -> list[Recorded[SeriesDropped]]:
+    return [r for r in store._log.replay(0) if holds(r, SeriesDropped)]
 
 
 def _hosts(store: TimeSeriesStore) -> dict[str, SeriesId]:
@@ -184,7 +184,8 @@ def test_the_same_labels_after_a_drop_are_a_new_series() -> None:
         s.append(host("a"), 2, 99.0)
         assert _hosts(s) == {"a": SeriesId(2)}
         assert list(hot.states()) == [SeriesId(2)]
-        assert hot.state(SeriesId(2)).phase is SeriesPhase.PENDING
+        state = hot.state(SeriesId(2))
+        assert state is not None and state.phase is SeriesPhase.PENDING
         s.append(host("a"), 4, 99.0)
     assert [(n.to_state, n.cause, n.series_id) for n in notifier.sent] == [
         (FIRING, Cause.SAMPLE, SeriesId(1)),
@@ -203,7 +204,8 @@ def test_an_undelivered_firing_then_a_drop_delivers_both_in_order() -> None:
     with _store(m, Clock(), hot(), snap._down()) as s:
         s.append(host("a"), 1, 99.0)
         s.drop_series({"host": "a"}, "")
-        owed = [(n.to_state, n.cause) for n in s.pending]
+        assert all(isinstance(n, AlertTransition) for n in s.pending)  # no check removed
+        owed = [(n.to_state, n.cause) for n in s.pending if isinstance(n, AlertTransition)]
         assert owed == [(FIRING, Cause.SAMPLE), (OK, Cause.SERIES_DROPPED)]
     for log in (TenantLog, snap.FullReplay):
         notifier = snap.Notifier()
@@ -414,7 +416,10 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing() -> N
     def check(m: MemoryMedium) -> None:
         with _store(m, Clock(5), [Check("hot", CPU, 50.0)], snap._down()) as s:
             records = list(s._log.replay(0))
-            owed = {(n.to_state, n.cause, n.lsn) for n in s.pending}
+            assert all(isinstance(n, AlertTransition) for n in s.pending)  # no check removed
+            owed = {
+                (n.to_state, n.cause, n.lsn) for n in s.pending if isinstance(n, AlertTransition)
+            }
             delivered, hosts = s._delivered, _hosts(s)
         fired = [
             r.lsn
@@ -647,12 +652,14 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
         newest = s._registry.newest_samples()
         s.drop_series({"host": "a"}, "")
         if stale == "check":
-            hot.snapshot = lambda: held
+            vars(hot)["snapshot"] = lambda: held
         else:
             # The newest samples alike, as the codec requires them to agree.
-            s._registry.last_timestamps = lambda: last
-            s._registry.newest_samples = lambda: newest
-        s._log._segment_size = 1  # the next round rolls
+            vars(s._registry)["last_timestamps"] = lambda: last
+            vars(s._registry)["newest_samples"] = lambda: newest
+        log = s._log
+        assert isinstance(log, TenantLog)
+        log._segment_size = 1  # the next round rolls
         s.append(host("b"), 2, 10.0)
     m = m.crash()
     assert len(snap._segments(m)) == 2
@@ -681,8 +688,9 @@ def _catalog_append(m: MemoryMedium, payload: bytes) -> None:
 
 
 def _rewrite_catalog_drop(m: MemoryMedium, lsn: int, ids: tuple[SeriesId, ...]) -> None:
-    entries = m._files[CATALOG].entries
-    *rest, (record_lsn, rtype, _) = entries
+    *rest, last = m._files[CATALOG].entries
+    assert isinstance(last, tuple)  # a whole record, not a torn one
+    record_lsn, rtype, _ = last
     assert rtype == RecordType.CATALOG_DROPS
     m._files[CATALOG].entries = [*rest, (record_lsn, rtype, encode_catalog_drops(lsn, ids))]
 
@@ -739,7 +747,7 @@ def test_a_restart_from_the_composition_root_reads_drops_too() -> None:
 # --- the catalog shrinks: generations (docs/adr/0030) ----------------------------------
 
 
-def _entries(m: MemoryMedium, name: str) -> dict[str, Any]:
+def _entries(m: MemoryMedium, name: str) -> dict[int, SeriesDefined | CatalogDrop]:
     """A generation's entries, base and appended: WAL LSN -> definition or drop."""
     return snap._catalog_entries(m, name)
 
@@ -793,7 +801,12 @@ def test_ids_are_not_reused_after_the_highest_was_compacted_away() -> None:
     m, clock = _highest_compacted()
     [current] = snap._generations(m)
     assert current != CATALOG
-    assert [e.series_id for e in _entries(m, current).values()] == [SeriesId(1), SeriesId(2)]
+    # Definitions only: a drop left in the generation fails the comparison.
+    entries = _entries(m, current).values()
+    assert [e.series_id if isinstance(e, SeriesDefined) else e for e in entries] == [
+        SeriesId(1),
+        SeriesId(2),
+    ]
     for log in (TenantLog, snap.FullReplay):
         m, other = snap._fork(m)
         with _store(other, clock, segment_size=32, retention=_TTL, log=log) as s:
@@ -924,7 +937,9 @@ def test_restart_after_the_drop_segment_is_gone_but_before_compaction_keeps_the_
             assert _hosts(s) == {"b": SeriesId(2)}
         [current] = snap._generations(other)
         assert current != CATALOG
-        assert SeriesId(1) not in {e.series_id for e in _entries(other, current).values()}
+        kept = _entries(other, current).values()
+        assert all(isinstance(e, SeriesDefined) for e in kept)  # no drop left either
+        assert SeriesId(1) not in {e.series_id for e in kept if isinstance(e, SeriesDefined)}
         with _store(other.crash(), later, log=log) as s:
             assert _hosts(s) == {"b": SeriesId(2)}
 
