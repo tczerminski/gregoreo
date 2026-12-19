@@ -85,8 +85,22 @@ happened, and what was in the page cache is not proof of what is on disk.
 
 ## Running and testing
 
+```sh
+uv run python -m gregoreo deliver --data data --journal journal.jsonl
+```
+
+Its composition root, `compose.py`, opens the data directory read-only
+first and the journal after it, so a refused data directory leaves no
+journal behind; then it polls every 200 ms until SIGTERM or SIGINT. The
+exit code follows the `Deliverer`'s final state: 0 once STOPPED; once
+FAILED, 65 for damage in the audit and 70 for a journal that failed. An
+unusable `--data` or journal path is 2, before the first poll. The table:
+[docs/features.md](../../docs/features.md#handing-notifications-on-deliver).
+
 Its tests run in the gates (AGENTS.md, "Gates"):
 `docker compose --profile dev run --rm gates`. The domain and the use case
 are tested over in-memory fakes of the two ports, and each port's contract
 suite runs on the fake and on the real adapter, so a fake cannot drift
-([docs/development.md](../../docs/development.md)).
+([docs/development.md](../../docs/development.md)). The process itself, in
+this process: `tests/test_deliver_main.py`; as a real process beside
+`ingest` and `query`: `tests/test_end_to_end.py` (`-m process`).

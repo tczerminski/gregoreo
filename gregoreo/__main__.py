@@ -1,7 +1,8 @@
 """`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`,
 `python -m gregoreo verify --data <dir> [--config <dir>]`,
-`python -m gregoreo explain <check> --data <dir> [...]` and
-`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]`.
+`python -m gregoreo explain <check> --data <dir> [...]`,
+`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]` and
+`python -m gregoreo deliver --data <dir> --journal <file>`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 tenant's config from `--config` (`load_config`), its log on a `DiskMedium` in
@@ -102,6 +103,10 @@ cold segments the series cache keeps (256 MiB by default). It prints
 A damaged audit or log is not an exit: `query` keeps what it folded and
 says why it stopped following in `/api/shard`'s `reader`.
 
+`deliver --data DIR --journal FILE` journals the notifications in the
+audit in `--data` (read-only) into FILE; its wiring and exit codes are its
+composition root's, gregoreo/deliver/compose.py.
+
 Every command, on a platform other than Linux (ADR 0052), exits 2 before it
 opens anything, with one line on stderr naming the container to run it in.
 """
@@ -117,6 +122,7 @@ from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
+from gregoreo.deliver import compose
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -210,7 +216,12 @@ def main(
         default=DEFAULT_CACHE_BYTES,
         help="decoded cold segments kept in memory, in bytes (default 256 MiB)",
     )
+    deliver = commands.add_parser("deliver", help="journal the audit's notifications")
+    deliver.add_argument("--data", required=True, help="the data directory, read-only")
+    deliver.add_argument("--journal", required=True, help="the journal file, appended to")
     args = parser.parse_args(argv)
+    if args.command == "deliver":
+        return compose.run(Path(args.data), Path(args.journal), on_signal)
     try:
         if args.command == "verify":
             config = None if args.config is None else Path(args.config)

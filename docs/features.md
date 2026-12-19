@@ -648,6 +648,31 @@ queue state. Pending (a series over its threshold, waiting for its
 debounce) is not shown until a fact records it. What surprises:
 [gregoreo/query/docs/gotchas.md](../gregoreo/query/docs/gotchas.md#a-dead-check-keeps-its-history).
 
+### Handing notifications on: `deliver`
+
+```sh
+uv run python -m gregoreo deliver --data data --journal journal.jsonl
+```
+
+`deliver` follows `audit.log` in `--data` read-only, without a lock, as
+`query` does, and appends each alert transition and check removal to the
+journal, one compact JSON line each, synced line by line. It polls every
+200 ms and resumes after the journal's last complete line, so a restart
+neither repeats nor skips a notification (a torn last line is journaled
+again). It reports no `Delivered` to `ingest` yet, so `ingest`'s own
+delivery keeps refusing and `/status` keeps saying `delivery_failing`. The
+journal's lines and the resume rule:
+[gregoreo/deliver/docs/journal.md](../gregoreo/deliver/docs/journal.md).
+
+Exit codes, with one line on stderr for each but 0:
+
+| Code | Meaning |
+|---|---|
+| 0 | after SIGTERM or SIGINT, after the poll in progress |
+| 2 | unusable arguments: a `--data` that can't be opened, a journal that can't be opened (its directory missing, a directory, no permission), a missing `--journal`; the data directory is checked first, so a refused start creates no journal |
+| 65 | `audit.log` can't be followed (damage): what came before it was journaled, and a restart can't repair it |
+| 70 | the journal failed while running (a write or a sync): fail-stop, and the restart resumes from the journal |
+
 ### As a library
 
 The same composition as `ingest`, with a notifier that prints:
@@ -684,8 +709,8 @@ check language and its watermark, ADR
 [0044](adr/0044-the-check-language-and-the-config-compiler.md)). The
 watermark decides that a series is absent while the tenant's data time
 moves on; a wholly silent tenant moves no data time, so noticing it needs
-the wall-clock ticks of the same ADR. Also not there: a real
-notifier, archive plugins, cold storage
+the wall-clock ticks of the same ADR. Also not there: a
+notifier to another host (`deliver` journals on its own host only), archive plugins, cold storage
 for compacted segments and the audit log, decisions recorded as WAL
 events (ADR [0031](adr/0031-audit-log.md)), PromQL and the Prometheus
 query API in `query`, the MCP server that explains alerts to agents, the
@@ -703,15 +728,16 @@ gregoreo/
 ├── ingest/            # the write path: TimeSeriesStore, SeriesRegistry, the writer, remote write
 ├── query/             # the shard explorer: ShardView, Explorer, SeriesCache, LiveShard, the page, explain
 ├── compact/           # the planned compaction process (compaction runs inside ingest today)
+├── deliver/           # follows the audit, journals each notification; compose.py wires it
 ├── verify/            # the read-only full check of a log, a tool, not a process
 ├── __init__.py        # a docstring; imports nothing from gregoreo
-└── __main__.py        # python -m gregoreo ingest | verify | explain | query
+└── __main__.py        # python -m gregoreo ingest | verify | explain | query | deliver
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```
 
 [facts](../gregoreo/facts/README.md), [ingest](../gregoreo/ingest/README.md),
 [query](../gregoreo/query/README.md), [compact](../gregoreo/compact/README.md),
-[verify](../gregoreo/verify/README.md).
+[deliver](../gregoreo/deliver/README.md), [verify](../gregoreo/verify/README.md).
 
 How to test, benchmark and develop it: [docs/development.md](development.md).

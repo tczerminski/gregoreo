@@ -49,7 +49,7 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 | Suite | In the container (`gates`, `dev`) | CI |
 | --- | --- | --- |
 | The gates: `pytest` with and without the fuzzer, `ruff` | yes, `gates` | `test` job, same image |
-| `-m process` | yes, `dev` | `test` job, same image |
+| `-m process`, the end-to-end test of `ingest`, `query` and `deliver` included | yes, `dev` | `test` job, same image |
 | The deep profile | yes, `dev` | nightly, `deep`, same image |
 | `-m timelapse` | yes, `dev` | nightly, `timelapse`, same image |
 | `-m js` | no: the image has no node and no Chrome | `js` job, runner's CPython |
@@ -174,9 +174,13 @@ or harness, or the corpora
 
 Four more markers are left out of the plain run too:
 
-- `process` starts and `kill -9`s real `python -m gregoreo ingest`
-  processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it,
-  in the gates' image.
+- `process` starts and kills real `python -m gregoreo` processes:
+  `ingest`, `query` and `deliver` (about 30 s):
+  `uv run pytest -m process --no-cov`. CI runs it, in the gates' image.
+  Its end-to-end test (`tests/test_end_to_end.py`) runs all three on one
+  host: samples enter `ingest` by remote write, `query` shows the alert,
+  and `deliver`'s journal is read back, also after a restart and after a
+  torn last line.
 - `js` runs the status page's script (`gregoreo/query/adapters/http/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about
