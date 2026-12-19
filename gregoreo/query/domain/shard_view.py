@@ -118,8 +118,11 @@ class ShardView:
     write it came in (its reader says the offset of each write); ask the rest.
 
     Assumes an audit the scanner accepted (AuditScanner: SOURCE_LSN never goes
-    down, at one LSN the fact, then its closings, then its announcements). It
-    refuses nothing: what is valid is the scanner's to decide, once.
+    down, at one LSN the fact, then its closings, then its announcements):
+    what is valid is the scanner's to decide, once. It refuses one thing
+    itself, a removal with no config at its LSN, which the scanner refuses
+    too: a precondition of `apply` for a caller that folds without a
+    scanner, checked before anything changes.
     """
 
     @dataclass(slots=True)
@@ -177,7 +180,7 @@ class ShardView:
         # Each notification a decision made, in LSN order: (LSN, notification,
         # the episodes it tells of).
         self._decided_in_order: list[tuple[int, _Notice, list[EpisodeRecord]]] = []
-        # While delivery fails (from the failing decision's LSN, `_owed_from`):
+        # While delivery fails (from the failing decision's LSN, `_outage`'s):
         # each notification at or after it with no delivery, with the episodes
         # it tells of. Kept as the fold goes, so the board's count costs O(1)
         # per entry. Options were counting at each answer (every episode's
@@ -186,7 +189,10 @@ class ShardView:
         # failing. Its keys are ingest's own notifications, not episodes: its
         # size is the number `/status` says is pending.
         self._owed: dict[_Notice, list[EpisodeRecord]] = {}
-        self._owed_from: int | None = None
+        # The DeliveryFailing that opened the open delivery problem, None
+        # while delivery works: the first of an outage, as Problems keeps it,
+        # held so a reader (evidence's `blocked_by`) need not find it again.
+        self._outage: DeliveryFailingEntry | None = None
         self._timeline: list[ShardView.Placed] = []
 
     @property
@@ -241,7 +247,7 @@ class ShardView:
             """A notification a decision made, telling of `episodes`: owed at once
             while delivery fails (no delivery can come before its decision)."""
             self._decided_in_order.append((lsn, notice, episodes))
-            if self._owed_from is not None:
+            if self._outage is not None:
                 _owe(notice, episodes)
 
         # The phases: the closures the entry's kinds call, then the entry's
@@ -272,7 +278,6 @@ class ShardView:
             """Delivery failed at the decision at `from_lsn`: every notification
             since, with no delivery, is owed (evidence.py's `blocked_by`, per
             episode). The deliveries so far are read once, here, per outage."""
-            self._owed_from = from_lsn
             start = bisect_left(self._decided_in_order, from_lsn, key=lambda d: d[0])
             told = {identity[:4] for identity in self._delivered}
             for _, (check, version, group, lsn), episodes in self._decided_in_order[start:]:
@@ -351,7 +356,7 @@ class ShardView:
                                 episode.closed_by == "removed" and episode.closing_lsn == entry.lsn
                             ):
                                 episode = EpisodeRecord(
-                                    name, entry.version, group, group_key(group), entry.lsn
+                                    name, entry.version, group, group_key(group), entry
                                 )
                                 check.episodes.append(episode)
                                 self._newest[(name, group)] = episode
@@ -398,7 +403,8 @@ class ShardView:
                 # by a config would show a removal and not the change that made it)
                 # or every closing (this).
                 config = self._last_config
-                # Ingest audits it so; an audit that doesn't is damaged.
+                # The scanner refuses such an audit first (AuditScanner._caused);
+                # this is `apply`'s own precondition, for a fold without one.
                 if config is None or config.entry.lsn != entry.lsn:
                     raise ValueError("a check removed by no config at its LSN")
                 _advance()
@@ -487,7 +493,10 @@ class ShardView:
                     self._failing.append(episode)
                 # `ingest` writes one DeliveryFailing per outage; were a second
                 # one written inside it, starting again adds nothing new (a
-                # set, and every decision since the first is in it already).
+                # set, and every decision since the first is in it already),
+                # and the first stays the outage's, as it stays the problem's.
+                if self._outage is None:
+                    self._outage = entry
                 _start_owing(failing.lsn)
                 _place(entry)
             case DeliveryRestoredEntry():
@@ -495,7 +504,7 @@ class ShardView:
                 for episode in self._failing:
                     episode.facts.append(held)
                 self._failing = []
-                self._owed, self._owed_from = {}, None
+                self._owed, self._outage = {}, None
                 _place(entry)
             case PhaseEntry():
                 # Not folded yet: a series' lifecycle is read from these once
@@ -580,6 +589,11 @@ class ShardView:
     def problems(self) -> tuple[Problem, ...]:
         """The open problems, as `/status` has them (oldest first)."""
         return self._problems.open()
+
+    def outage(self) -> DeliveryFailingEntry | None:
+        """The DeliveryFailing that opened the open delivery problem; None while
+        delivery works."""
+        return self._outage
 
     def owed(self) -> int:
         """The notifications owed while delivery fails: those at or after the

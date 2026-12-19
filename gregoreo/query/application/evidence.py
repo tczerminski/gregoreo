@@ -77,7 +77,6 @@ from gregoreo.facts.domain.audit import (
     CheckRemovedEntry,
     ConfigEntry,
     DeliveredEntry,
-    DeliveryFailingEntry,
     HALeaderEntry,
     TransitionEntry,
 )
@@ -506,13 +505,9 @@ _ABSENT = object()
 
 
 def _opened(episode: Episode) -> Opened:
-    # The opening transition is the episode's first fact: an episode is made
-    # by the FIRING that opens it (`ShardView.apply`'s `_transition`), and every fact
-    # after it is appended behind it.
-    first = episode.facts[0]
-    # ShardView opens each episode so; an audit that doesn't is damaged.
-    if not isinstance(first, TransitionEntry):
-        raise ValueError("an episode opens with its transition")
+    # The FIRING that made the episode (`ShardView.apply`'s `_transition`),
+    # which the episode carries from then on.
+    first = episode.opening
     return {
         "lsn": first.lsn,
         "at": first.timestamp,
@@ -611,14 +606,11 @@ def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
     counts) is not reproduced in these answers: those are the store's numbers now,
     computed from its pending queue, which no fact the view keeps holds.
     """
-    failing = next((p for p in view.problems() if p.kind == "delivery_failing"), None)
-    if failing is None:
+    # The DeliveryFailing that opened the open delivery problem, as the view
+    # holds it (its LSN is the problem's id); None while delivery works.
+    entry = view.outage()
+    if entry is None:
         return None
-    # The problem's own fact is on the timeline, at its LSN (ShardView.apply).
-    [entry] = view.timeline(failing.since_lsn + 1, 1)
-    # ShardView.apply puts it there; an audit that doesn't is damaged.
-    if not isinstance(entry, DeliveryFailingEntry):
-        raise ValueError("no delivery failing fact where its problem says")
     from_lsn = entry.fact.lsn
     delivered = {(d.version, d.lsn) for e in episode.deliveries for d in e.delivered.deliveries}
     owed = [

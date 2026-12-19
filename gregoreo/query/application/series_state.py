@@ -146,7 +146,9 @@ class State:
     type Applied = Rolled | Cataloged | Recorded[DomainEvent]
 
     def apply(self, change: State.Applied) -> None:
-        def _roll() -> None:
+        # `start` and `manifest` are passed: the match below binds them after
+        # this def, and a closure reading them would depend on that order.
+        def _roll(start: int, manifest: tuple[ManifestEntry, ...]) -> None:
             """A new active segment: the newest closed one before it leaves the hot
             tail, its samples into the LRU as they are (a read of its file would
             give the same), its definitions to the catalog, which holds them."""
@@ -163,7 +165,7 @@ class State:
 
         match change:
             case Rolled(start, manifest):
-                _roll()
+                _roll(start, manifest)
             case Cataloged(definitions, drops, fresh):
                 if fresh:
                     self.catalog_definitions, self.catalog_drops = [], []
