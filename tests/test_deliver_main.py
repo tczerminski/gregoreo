@@ -21,7 +21,7 @@ import signal
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -29,6 +29,7 @@ from gregoreo.__main__ import main
 from gregoreo.deliver.adapters.audit.followed_audit import FollowedAudit
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.application.deliverer import Deliverer
+from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -186,7 +187,7 @@ class AtOnce:
     def __init__(self) -> None:
         self.installed: list[int] = []
 
-    def __call__(self, number: int, handler) -> None:
+    def __call__(self, number: int, handler: Callable[[int, object], object]) -> None:
         self.installed.append(number)
         handler(number, None)
 
@@ -310,7 +311,7 @@ def test_an_io_error_opening_the_data_exits_70(
     # Patched where `deliver` opens its medium, as `query`'s EIO test patches
     # its own opening (tests/test_query_main.py): EIO is the disk failing,
     # not the arguments, so 70, which a supervisor restarts.
-    def failing(*args, **options):
+    def failing(*args: object, **options: object) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error", str(data))
 
     monkeypatch.setattr("gregoreo.deliver.compose.DiskMedium", failing)
@@ -339,14 +340,14 @@ def test_deliver_polls_again_until_a_stop_arrives(
         timeouts.append(timeout)
         return self.is_set()
 
-    def counted(self, *args, **options):
+    def counted(self: AuditFollower, max_writes: int | None = None) -> list[AuditEntry]:
         nonlocal polls
         polls += 1
         if polls == 2:
             assert sorted(handlers) == sorted([signal.SIGTERM, signal.SIGINT])
             resolved.extend(appended(config, data, (T + 15_000, 0.5)))
             handlers[signal.SIGTERM](signal.SIGTERM, None)
-        return poll(self, *args, **options)
+        return poll(self, max_writes)
 
     monkeypatch.setattr(threading.Event, "wait", wait)
     monkeypatch.setattr(AuditFollower, "poll", counted)

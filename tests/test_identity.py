@@ -82,7 +82,7 @@ def events(m: MemoryMedium) -> list[Recorded]:
         log.close()
 
 
-def event_at(m: MemoryMedium, lsn: int):
+def event_at(m: MemoryMedium, lsn: int) -> object:
     [event] = [r.event for r in events(m) if r.lsn == lsn]
     return event
 
@@ -407,7 +407,7 @@ def test_config_applied_reaches_every_projection() -> None:
         def __init__(self) -> None:
             self.seen: list[Any] = []
 
-        def apply(self, entry) -> None:
+        def apply(self, entry: Recorded) -> None:
             self.seen.append(entry.event)
 
     m = MemoryMedium()
@@ -439,7 +439,9 @@ def test_config_applied_lists_identities_sorted_and_unique() -> None:
         ConfigApplied("", ("a@1", "a@1"), 0)
 
 
-def _decided(check, version, host, frm, to, lsn) -> AlertTransition:
+def _decided(
+    check: str, version: str, host: str, frm: Alert.State, to: Alert.State, lsn: int
+) -> AlertTransition:
     group = Labels.of({"host": host})
     return AlertTransition(
         check, version, group, frm, to, lsn, 0, SeriesId(1), Labels.of(CPU), 0.0, Cause.SAMPLE
@@ -485,7 +487,8 @@ def test_an_alert_goes_from_ok_to_firing_or_back() -> None:
     pending = SeriesPhase.PENDING  # a series' phase, never an alert's state
     for frm, to in ((OK, OK), (FIRING, FIRING), (OK, pending), (pending, FIRING)):
         with pytest.raises(ValueError):
-            _decided("a", "1", "x", frm, to, 1)
+            # A series phase where an alert state belongs: the refusal under test.
+            _decided("a", "1", "x", frm, to, 1)  # type: ignore[arg-type]
 
 
 # --- a failure at every write (docs/adr/0024) ---------------------------------

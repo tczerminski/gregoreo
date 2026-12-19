@@ -31,7 +31,7 @@ from decimal import Decimal
 from html.parser import HTMLParser
 from typing import Any, override
 
-from tests.board_tools import tree
+from tests.board_tools import Node, tree
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 EPOCH_MS = re.compile(r"(?<!\w)\d{12,14}(?!\w)")
@@ -50,12 +50,12 @@ class _Shown(HTMLParser):
         self._code = 0
 
     @override
-    def handle_starttag(self, tag, attrs) -> None:
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.texts += [v for k, v in attrs if k in self.SAID and v]
         self._code += tag in ("script", "style")
 
     @override
-    def handle_endtag(self, tag) -> None:
+    def handle_endtag(self, tag: str) -> None:
         self._code -= tag in ("script", "style")
 
     @override
@@ -98,7 +98,7 @@ def selector(labels: Mapping[str, Any]) -> str:
     return f"temp{{{rest}}}"
 
 
-def charts(html: str):
+def charts(html: str) -> list[Node]:
     return [n for n in tree(html).walk() if n.tag == "svg" and "chart" in n.classes()]
 
 

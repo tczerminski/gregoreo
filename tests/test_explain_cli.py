@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -24,7 +25,7 @@ from gregoreo.ingest.application.config import load_config
 from gregoreo.query import open_explorer
 from gregoreo.query.adapters.cli.explain_cli import changed_line, delivery_line, parse_group
 from gregoreo.query.application.evidence import EpisodeDelivery, check, evidence
-from gregoreo.query.domain.episodes import group_key
+from gregoreo.query.domain.episodes import Episode, group_key
 from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot
 from tests.stores import open_disk_store
 
@@ -74,7 +75,7 @@ def tree(path: Path) -> list[tuple[str, int, int, int]]:
     )
 
 
-def episodes(data: Path):
+def episodes(data: Path) -> list[Episode]:
     with open_explorer(data, None) as explorer:
         explorer.refresh()
         return explorer.view.episodes("hot")
@@ -355,7 +356,7 @@ def test_a_bad_config_exits_2(
 def test_an_io_error_opening_the_data_exits_70(
     capsys: pytest.CaptureFixture[str], data: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail(*args, **kwargs):
+    def fail(*args: object, **kwargs: object) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error")
 
     monkeypatch.setattr("gregoreo.__main__.open_explorer", fail)
@@ -461,7 +462,7 @@ HOST_A = Labels.of({"host": "a"})
         ("host=žółw", {"host": "žółw"}),
     ],
 )
-def test_a_label_set_names_its_group(text: str, labels) -> None:
+def test_a_label_set_names_its_group(text: str, labels: dict[str, str]) -> None:
     expected = Labels.of(labels)
     assert parse_group(text) == (group_key(expected), expected)
 

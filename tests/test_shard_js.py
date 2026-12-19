@@ -373,14 +373,14 @@ def raw_text(node: Node) -> str:
 FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
 
 
-def a_delta():
+def a_delta() -> tuple[str, list[dict[str, Any]], set[str]]:
     """The page before a delivery failed, the delta that says it did, and the
     keys of the rows whose words that delta changes (or that are new)."""
     before = page_of(folded(config(1, "cpu@v1"), firing(2))[0])
     view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
     fragments = delta_fragments(view, rows)
     old = {n.attrs["data-key"]: raw_text(n) for n in tree(before).having("data-key")}
-    changed = set()
+    changed: set[str] = set()
     for section in oob_sections(fragments):
         for row in tree(json_html(section)).having("data-key"):
             if old.get(row.attrs["data-key"]) != raw_text(row):
@@ -444,7 +444,7 @@ def test_every_keyed_row_moves_under_a_name_its_key_gives_it() -> None:
     the same before and after a swap, unique on the page, so the browser
     moves it from its old place to its new one."""
     before, sections, _ = a_delta()
-    steps = [["query", "[data-key]"]]
+    steps: list[list[object]] = [["query", "[data-key]"]]
     steps += [["oob", section] for section in sections]
     steps += [["query", "[data-key]"]]
     [answers] = run_page({"body": body_of(before), "steps": steps})
@@ -476,17 +476,15 @@ def test_the_boards_rows_each_get_their_own_name(board: Board) -> None:  # noqa:
 # that listen to them (`htmx:sseMessage`, and a swap for an `sse-swap`).
 
 
-def _open_alert(board) -> dict[str, Any]:  # noqa: F811
+def _open_alert(board: Board) -> Board.Alert:  # noqa: F811
     [alert] = [a for a in board.alerts if a["check"] == "hot" and a["evidence"]["closed"] is None][
         :1
     ]
-    found: dict[str, Any] = alert
-    return found
+    return alert
 
 
-def _open_page(board) -> str:  # noqa: F811
-    html: str = _open_alert(board)["html"]
-    return html
+def _open_page(board: Board) -> str:  # noqa: F811
+    return _open_alert(board)["html"]
 
 
 def _group(board: Board) -> Labels:  # noqa: F811

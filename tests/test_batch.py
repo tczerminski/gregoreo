@@ -17,7 +17,16 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert, Check, Duration, Samples, SeriesPhase, SeriesState
+from gregoreo.facts.domain.checks import (
+    Alert,
+    AlertTransition,
+    Check,
+    Duration,
+    Notification,
+    Samples,
+    SeriesPhase,
+    SeriesState,
+)
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
@@ -205,7 +214,7 @@ def test_a_torn_batch_is_lost_whole(path: Path) -> None:
 
 
 def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path: Path) -> None:
-    def checks():
+    def checks() -> list[Check]:
         return [
             Check("cpu", {"__name__": "cpu"}, 0.9, debounce=Duration(1)),
             Check("all", {}, 0.5),
@@ -229,17 +238,19 @@ def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path: Path) 
 
 
 def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -> None:
-    sent = []
+    sent: list[Notification] = []
 
     class Notifier:
-        def notify(self, transition) -> tuple[()]:
+        def notify(self, transition: Notification) -> tuple[()]:
             sent.append(transition)
             return ()
 
     check = Check("cpu", {"__name__": "cpu"}, 0.9, independent_by=["host"])
     with open_disk_store(path, [check], Notifier()) as s:
         result = s.append_batch([(CPU_A, 1, 1.0), (CPU_B, 1, 0.1), (CPU_B, 2, 1.0)])
-    assert [(t.lsn, t.to_state) for t in sent] == [
+    alerts = [t for t in sent if isinstance(t, AlertTransition)]
+    assert alerts == sent  # no check was removed
+    assert [(t.lsn, t.to_state) for t in alerts] == [
         (result.lsns[0], FIRING),
         (result.lsns[2], FIRING),
     ]
@@ -339,10 +350,10 @@ def test_a_single_append_of_a_duplicate_has_no_lsn() -> None:
 
 
 def test_same_timestamp_other_value_is_a_conflict() -> None:
-    transitions = []
+    transitions: list[Notification] = []
 
     class Notifier:
-        def notify(self, transition) -> tuple[()]:
+        def notify(self, transition: Notification) -> tuple[()]:
             transitions.append(transition)
             return ()
 

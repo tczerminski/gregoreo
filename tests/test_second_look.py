@@ -61,7 +61,7 @@ def _state(look: Look) -> SecondLook:
 
 
 @pytest.mark.parametrize(("edge", "to"), list(EDGES.items()), ids=str)
-def test_each_edge_through_judge(edge, to) -> None:
+def test_each_edge_through_judge(edge: tuple[Look, Outcome, bool], to: Look) -> None:
     look, outcome, repeated = edge
     where: str | None
     verdict: str | None
@@ -95,9 +95,13 @@ def test_a_stopped_follower_is_never_judged_again(outcome: Outcome) -> None:
         judge(stopped, outcome, "here", "damage")
 
 
-def _reference(runs):
+def _reference(
+    runs: list[tuple[Outcome, str | None, str | None]],
+) -> tuple[Look, object, str | None]:
     """The rule in words, for a run of (outcome, place, verdict)."""
-    look, where, verdict = F, None, None
+    look = F
+    where: str | None = None
+    verdict: str | None = None
     for outcome, place, said in runs:
         if look is S:
             break
@@ -121,15 +125,19 @@ def _reference(runs):
         max_size=12,
     )
 )
-def test_judge_agrees_with_the_rule_over_any_run(runs) -> None:
+def test_judge_agrees_with_the_rule_over_any_run(runs: list[tuple[Outcome, str, str]]) -> None:
     state = SecondLook(F)
-    for outcome, place, said in runs:
+    for outcome, a_place, a_verdict in runs:
+        place: str | None = a_place
+        said: str | None = a_verdict
         if state.look is S:
             break
         if outcome is CLEAN:
             place, said = None, None
         state = judge(state, outcome, place, said)
-    clean = [(o, *((None, None) if o is CLEAN else (p, v))) for o, p, v in runs]
+    clean: list[tuple[Outcome, str | None, str | None]] = [
+        (o, None, None) if o is CLEAN else (o, p, v) for o, p, v in runs
+    ]
     assert (state.look, state.where, state.verdict) == _reference(clean)
 
 

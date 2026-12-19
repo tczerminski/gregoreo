@@ -54,7 +54,11 @@ def config(lsn: int, *identities: str) -> ConfigEntry:
 
 
 def firing(
-    lsn: int, check: str = "cpu", version: str = "v1", group: Labels = WEB, cause=Cause.SAMPLE
+    lsn: int,
+    check: str = "cpu",
+    version: str = "v1",
+    group: Labels = WEB,
+    cause: Cause = Cause.SAMPLE,
 ) -> TransitionEntry:
     sample = DecidingSample(group, 0.97) if cause is Cause.SAMPLE else None
     return TransitionEntry(
@@ -72,7 +76,11 @@ def firing(
 
 
 def resolved(
-    lsn: int, check: str = "cpu", version: str = "v1", group: Labels = WEB, cause=Cause.SAMPLE
+    lsn: int,
+    check: str = "cpu",
+    version: str = "v1",
+    group: Labels = WEB,
+    cause: Cause = Cause.SAMPLE,
 ) -> TransitionEntry:
     sample = DecidingSample(group, 0.12) if cause is Cause.SAMPLE else None
     drop = DropCause(DropReason.OPERATOR, "gone", group) if cause is Cause.SERIES_DROPPED else None
@@ -97,16 +105,11 @@ def phase(
     series: Labels = WEB,
     dropped: DropReason | None = None,
     note: str = "gone",
-):
+) -> PhaseEntry:
     """A series' lifecycle edge (PhaseEntry): a sample's OK -> FIRING with no wait,
     the sample's time and a window of that one sample; or, with `dropped`, the
     drop's closing of a FIRING series, with no window (`note` only for an
     operator's drop)."""
-    # Imported here, not above: every test module that builds entries imports
-    # this one, and a name the code does not have yet must fail only the
-    # tests that use it.
-    from gregoreo.facts.domain.audit import PhaseEntry
-
     ok, fired = SeriesPhase.OK, SeriesPhase.FIRING
     if dropped is None:
         sample = DecidingSample(series, 0.97)

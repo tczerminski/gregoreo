@@ -83,13 +83,18 @@ def page(board: Board) -> Node:  # noqa: F811
     return tree(found[0]["html"])
 
 
-def body_of(page) -> list[dict[str, Any]]:
+def body_of(page: Node) -> list[dict[str, Any]]:
     [body] = page.tagged("body")
     return [as_json(child) for child in body.children if not isinstance(child, str)]
 
 
 def scenario(
-    page, steps: Sequence[object], *, width: float, reduced: bool = False, body=None
+    page: Node,
+    steps: Sequence[object],
+    *,
+    width: float,
+    reduced: bool = False,
+    body: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "body": body_of(page) if body is None else body,
@@ -266,7 +271,7 @@ def test_the_readout_shows_the_servers_values_as_text_never_its_own(page: Node) 
 # The marble replay.
 
 
-def diagrams(page) -> list[Any]:
+def diagrams(page: Node) -> list[Any]:
     """The page's wide marble diagrams: its opening's and its resolving's (a
     phone's layout of each, `data-phone`, aside)."""
     found = [

@@ -8,7 +8,7 @@ resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.
 
 import contextlib
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, override
 
@@ -35,6 +35,7 @@ from gregoreo.facts.domain.checks import (
     Duration,
 )
 from gregoreo.facts.domain.checks.base import Notification
+from gregoreo.facts.domain.delivery import Delivery
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
@@ -81,7 +82,7 @@ def scrape(rows: dict[str, str]) -> list[list[Any]]:
     ]
 
 
-def heard(notifications) -> list[tuple[Any, ...]]:
+def heard(notifications: Iterable[AlertTransition]) -> list[tuple[Any, ...]]:
     """(group, state, t in s, causing host) per alert notification."""
     return [
         (dict(n.group.pairs), n.to_state, n.timestamp // 1000, dict(n.labels.pairs)["host"])
@@ -314,7 +315,7 @@ def test_changing_independent_by_is_a_new_identity() -> None:
 # --- delivery ----------------------------------------------------------------------
 
 
-def _key(n) -> tuple[Any, ...]:
+def _key(n: AlertTransition | Delivery) -> tuple[Any, ...]:
     return (n.check, n.version, n.group, n.lsn)
 
 
@@ -434,7 +435,7 @@ def test_restored_check_decides_like_the_original_at_alert_level() -> None:
 # --- config ------------------------------------------------------------------------
 
 
-def _check_file(tmp_path: Path, **extra) -> Path:
+def _check_file(tmp_path: Path, **extra: object) -> Path:
     path = tmp_path / "checks" / "cpu.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
