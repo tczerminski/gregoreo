@@ -413,7 +413,10 @@ or alert history for good. gregoreo is tested the way
   the whole log, and a local start equals a full read;
 - time-lapses over simulated weeks of compaction and retention;
 - real Prometheus and vmagent in containers, checked against what they
-  scraped.
+  scraped;
+- types checked by mypy at its strictest, over the code, the tests and the
+  benchmarks, with every warning an error and no `assert` in the code
+  ([ADR 0068](docs/adr/0068-types-are-checked-at-the-strictest-level.md)).
 
 Details and how to run each suite: [docs/development.md](docs/development.md#how-it-is-tested).
 

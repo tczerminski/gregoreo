@@ -152,9 +152,9 @@ allow-list.
   none at module or class level, in a decorator, a default value or an
   annotation, is folded into F as a closure. A candidate with no reference
   is dead code and is removed.
-- **Matching is by name, and conservative.** A same-named attribute
-  anywhere counts as a reference, so a collision exempts a helper rather
-  than flagging one wrongly.
+- **References are resolved, not matched by name** (see the second
+  amendment below). Matching first went by name, conservatively: a
+  same-named attribute anywhere counted as a reference.
 - **Exemptions by rule, never by name:** a decorated candidate; a name
   defined as a method in more than one class of `gregoreo/` (an override,
   a base or a Protocol hook); a method a class in `tests/` overrides,
@@ -202,3 +202,39 @@ allow-list.
   measured on their own. ADR 0022 makes the Python reference readable
   first and leaves speed to Rust, which this rule does not bind
   (ADR 0065).
+
+## Amended 2026-12-19: the guard reads its references from mypy
+
+Matching by name was conservative in the wrong direction: `self._run` in
+one class kept another module's `_run` from being flagged, and each fold
+exposed helpers that a same-named attribute had hidden, so the exemption
+counts moved with every fold. Receiver heuristics (`self._x` reaches only
+methods, `<module>._x` only that module) narrowed it and still guessed.
+
+Decided: the guard takes its references from the type checker. `mypy
+--export-ref-info` writes, for every name and attribute expression, the
+fully qualified target it resolves to; a candidate's references are the
+entries that target it (a module function `a._h`, a method `a.C._h`, or
+the method reached through a subclass). The AST is still read for what
+mypy does not report: the candidates, decorators, overrides (test
+classes included), and whether a reference sits at module or class level.
+
+- **No fallback.** An attribute mypy cannot resolve (a receiver typed
+  `Any`, or untyped) is not counted as a reference to anything; it is
+  listed as unresolved, and a test refuses any. Once the type gate is green
+  (ADR 0068) every receiver is typed, so the list is empty and the guard
+  is exact.
+- **One mypy run per test session**, on a copy of the sources in a
+  temporary directory with its own cache, shared by every test that needs
+  references.
+- **A differential.** A second checker, written independently and
+  matching by name and receiver, is kept beside it: once every helper is
+  folded, no collision hides one, and the two must agree exactly on the
+  package.
+
+Options were keeping name matching with receiver rules (cheap, and still
+a guess wherever two classes share a private name) or another resolver
+(pyright exports no resolved references in a stable form; a hand-written
+resolver would be a type checker of its own). The cost: the fast gate runs
+mypy once more, and the guard depends on the gate being green.
+

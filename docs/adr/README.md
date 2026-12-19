@@ -66,5 +66,6 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0063 | [On-call lines: several people on call at once, one person per line](0063-on-call-lines-and-their-invariants.md) | Accepted (direction; not implemented yet); amends 0059 |
 | 0064 | [A check has no type, and a check no version of which runs is "removed"](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) | Accepted (with checks submitted as facts); amends 0043; its rename list amended by 0066 |
 | 0065 | [One repository, one directory per process, adapters beside their process; everything on one host for an end-to-end test](0065-one-directory-per-process.md) | Accepted; amends 0018, 0032, 0036, 0044, 0048, 0059 |
-| 0066 | [Names in the code are the glossary's terms](0066-names-in-the-code-are-the-glossarys-terms.md) | Accepted; amends 0048, 0064; amended 2026-12-19 (the closure rule held by a test) |
+| 0066 | [Names in the code are the glossary's terms](0066-names-in-the-code-are-the-glossarys-terms.md) | Accepted; amends 0048, 0064; amended 2026-12-19 (the closure rule held by a test; the guard reads its references from mypy) |
 | 0067 | [Facts form a causal graph: each fact names the earlier facts that caused it](0067-facts-form-a-causal-dag.md) | Accepted (direction; each fact kind implements it when it is added or changed); amends 0031, 0045 |
+| 0068 | [Types are checked at the strictest level, and warnings are errors](0068-types-are-checked-at-the-strictest-level.md) | Accepted; the closure guard of 0066 reads its references from it |

@@ -765,15 +765,16 @@ test here, and to the Rust port, which is tested against this version.
   resolve to the config written.
 - **Where:** `tests/lazyfs/driver.py`; `tests/test_lazyfs_driver.py`.
 
-### The closure guard matches names, and follows a test class's base by its simple name
+### The closure guard resolves references through mypy, and follows a test class's base by its simple name
 
-- **You might expect:** `tests/test_code_style.py` knows which function
-  calls which, so a single-use helper is always found.
-- **What happens instead:** it matches by name alone. Any `ast.Name` or
-  `ast.Attribute` with the helper's name, anywhere in `gregoreo/`, counts
-  as a reference, so a same-named attribute elsewhere (`x._read` on an
-  unrelated object) exempts a helper the guard would otherwise flag. It
-  errs toward silence, never toward a wrong fold.
+- **You might expect:** `tests/test_code_style.py` matches a helper's name
+  wherever it appears.
+- **What happens instead:** it reads the targets mypy resolves
+  (`mypy --export-ref-info`), so `self._run` in one class and another
+  module's `_run` are told apart. An attribute mypy cannot resolve (an
+  `Any` or untyped receiver) reaches nothing and is listed as unresolved,
+  which a test refuses: a new untyped receiver fails the guard, not only
+  the type gate. An annotation holds no reference.
 - **And:** a method a class in `tests/` overrides is a hook, found by
   inheritance with each base matched by its simple name. A base given by a
   variable is followed only when the variable carries the class's name
@@ -781,6 +782,40 @@ test here, and to the Rust port, which is tested against this version.
   `tests/containers/conftest.py`); rename it and the override is unseen,
   the hook reads as single-use, and the guard asks for a fold a test
   would break.
+- **And:** the exemption counts are pinned at the fixpoint, after every
+  fold; a fold can still move them (a helper whose callers become one
+  closure's turns from "two callers" into a fold of its own).
 - **Where:** `tests/test_code_style.py`; ADR
   [0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md)
-  ("Amended 2026-12-19").
+  (both amendments of 2026-12-19).
+
+### mypy's narrowing has edges the type gate meets
+
+- **You might expect:** a check the code already makes is a check mypy
+  sees.
+- **What happens instead,** each met while the gate was set up (mypy
+  2.5.0, ADR [0068](adr/0068-types-are-checked-at-the-strictest-level.md)):
+  - narrowing does not reach a closure defined before it, nor one where
+    the variable is assigned after the `def`. Arrange no reassignment after
+    the closure, or bind a new local; else pass the value, with a comment;
+  - a class pattern does not narrow a generic: `match entry: case
+    Recorded(event=SampleAppended())` leaves `entry` a
+    `Recorded[DomainEvent]`. `holds(entry, SampleAppended)` (a `TypeIs`)
+    does;
+  - `state.phase is SeriesPhase.FIRING` does not narrow `state` to
+    `SeriesState.Firing`: match on the variant's class;
+  - `row["kind"] == "x"` narrows a union of `TypedDict`s to the first
+    member of that kind only, and `"key" in row` narrows only `@final`
+    `TypedDict`s in a flat union (an alias nested inside the union blocks
+    it);
+  - a `TypedDict` built with `**` is refused when one of its `NotRequired`
+    keys is in no `**` item: spell such a row out;
+  - a field first assigned in a closure that `__init__` runs before it
+    assigns the field breaks the field's inference: assign fields first;
+  - a constrained type variable (`E: (A, B)`) takes no union of its
+    constraints;
+  - the zstd stubs type `decompressed_size` as `int`, though it is `None`
+    for a streamed frame.
+- **And:** ruff's B023 flags a loop variable a lambda catches even where
+  the lambda runs at once; `functools.partial` binds it and says so.
+- **Where:** `gregoreo/`, everywhere the gate checks.

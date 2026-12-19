@@ -826,7 +826,10 @@ as JSON: what opened and closed it (each decision with its `cause` and
 deliveries, the `definitions` of every identity it names, and its
 *derived claims*. The one shape `gregoreo explain`, `query`'s API and page,
 and the planned MCP server all show, and the shape every future check
-operator's facts must read as. → `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+operator's facts must read as. Typed as `EvidenceAnswer`, a `TypedDict`
+with exactly the answer's keys; its facts are *fact rows*.
+→ `query/application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md),
+[ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md)
 
 **Evidence line (`alert_cards._evidence`).** The last line of an alert page's
 card that states a fact (why, status once closed, who knows when
@@ -889,6 +892,15 @@ change: the new version's `config_applied` and the old one's
 card's link to the shard timeline targets index 0; the live timeline's
 trim deletes by the full id. On an alert page a decision's row is `d-<lsn>`. →
 [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Fact row (`FactRow`).** One fact as an answer shows it: the head every row
+has (`lsn`, `at`, `clock`, `position`, and `role` on an episode's facts),
+then `kind` and the kind's own keys, one `TypedDict` per kind
+(`TransitionRow`, `ConfigAppliedRow`, `CheckQuarantinedRow`, …), `@final`,
+in one flat union so a reader narrows a row by its keys. An episode's
+config row is `EpisodeConfigRow` (evidence.py), which always has its `change`. Built by
+`fact`, from decoded facts of the same release only.
+→ `query/application/facts.py`, [ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md)
 
 **Fail-stop.** What `ingest` does when the log fails at runtime (a failed
 write or sync): it stops accepting, answers what waits with 503, and exits
@@ -1680,11 +1692,16 @@ else about a series is asked of its phase.
 → `facts/domain/checks/check.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md),
 [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
-**Series state (`SeriesState`).** One series' place in a check's
-automaton: its *series phase*, the window of a `pending` or `resolving`
-phase (`since`, `count`) and the time of its last sample (`last_seen`,
-for `max_gap`). What a check's snapshot section holds per series, in the
-check's own codec. → [`checks/check.py`](../gregoreo/facts/domain/checks/check.py)
+**Series state (`SeriesState`, one of `SeriesState.Variant`).** One
+series' place in a check's automaton, one variant per *series phase*, each
+holding only what its phase has: `SeriesState.OK` (`last_seen`, none before
+the first sample), `SeriesState.Pending` and `SeriesState.Resolving` (the
+phase's `window`, `since` and `count`, and `last_seen`), `SeriesState.Firing`
+(`last_seen`). `last_seen` is the time of the series' last sample, for
+`max_gap`. Each variant names its `phase` and whether it is `firing`. What a
+check's snapshot section holds per series, in its own 23-byte codec
+(`SeriesState.encode`, `SeriesState.decode`).
+→ [`checks/series_state.py`](../gregoreo/facts/domain/checks/series_state.py)
 
 **Shard.** One WAL and its one writer, `ingest`: the unit that orders
 facts. Every page of the shard explorer is one shard's. Today a shard is
