@@ -162,6 +162,7 @@ class Lane:
             P.RESOLVING: (False, self.resolve_debounce, P.OK, "RESOLVED"),
         }
         if m.phase in waiting:
+            assert m.since is not None  # a waiting phase has its window open
             stays, debounce, then, done = waiting[m.phase]
             if above is not stays:
                 # The other side: the wait is abandoned.
@@ -236,6 +237,7 @@ class PhaseMachine(RuleBasedStateMachine):
             taken = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
             expected = None if taken is None else taken[0]
             assert after == m.state()
+            assert before is not None and after is not None  # the series is defined
             edge = Check.edge(before, after)
             assert (None if edge is None else edge.name) == expected
             assert decided == self._decisions(lane, was, taken, self.series)

@@ -40,6 +40,11 @@ def data(tmp_path: Path) -> Path:
 # --- the follower's rules ----------------------------------------------------------------
 
 
+def _problem(cache: SeriesCache) -> str | None:
+    """The cache's problem, read afresh after a poll changed it."""
+    return cache.problem
+
+
 def _damage(path: Path, at: int) -> None:
     raw = bytearray(path.read_bytes())
     raw[at] ^= 0xFF
@@ -62,7 +67,8 @@ def test_damage_needs_the_same_verdict_twice(data: Path) -> None:
             cache.poll()
             assert cache.problem is None  # once: a restart's rewrite, maybe
             cache.poll()
-            assert cache.problem is not None and "corrupted" in cache.problem
+            problem = _problem(cache)
+            assert problem is not None and "corrupted" in problem
             answer = _cached(cache, A, 0, 100)
             assert answer["points"] == []
             assert answer["note"] == f"the log refused the read: {cache.problem}"
@@ -223,7 +229,8 @@ def test_a_cold_segment_gone_before_the_poll_saw_why_is_read_again_after_it(data
         with open_series_cache(data, cache_bytes=0) as cache:
             start = compact_inline(store)  # the .seg retired; not polled yet
             answer = _cached(cache, A, 0, 100)
-            assert answer["points"] == [] and "changed under the read" in answer["note"]
+            assert answer["points"] == []
+            assert "changed under the read" in (answer["note"] or "")
             cache.poll()
             _same(cache, data, [(A, 0, 100)])
             assert start == 0
@@ -281,7 +288,7 @@ def test_a_damaged_cold_segment_is_a_note(data: Path) -> None:
     with open_series_cache(data) as cache:
         answer = _cached(cache, A, 0, 100)
         assert answer["points"] == []
-        assert answer["note"].startswith("the log refused the read: ")
+        assert (answer["note"] or "").startswith("the log refused the read: ")
 
 
 def test_an_anchor_rewritten_is_a_problem_at_once(data: Path) -> None:
