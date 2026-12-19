@@ -12,7 +12,23 @@ import pytest
 
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.status_json import iso_time
-from gregoreo.query.application.evidence import check, evidence
+from gregoreo.ingest.application.config import Config
+from gregoreo.query.application.evidence import (
+    CheckAnswer,
+    Closed,
+    EpisodeSummary,
+    EvidenceAnswer,
+    Opened,
+    Period,
+    check,
+    evidence,
+)
+from gregoreo.query.application.facts import (
+    CheckQuarantinedRow,
+    FactRow,
+    HALeaderChangedRow,
+    TransitionRow,
+)
 from gregoreo.query.application.strips import (
     episode_strip,
     history_spans,
@@ -33,7 +49,7 @@ def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def explained(data: Path, name: str = "hot", config=None) -> dict[str, Any]:
+def explained(data: Path, name: str = "hot", config: Config | None = None) -> EvidenceAnswer:
     with explored(data, config) as explorer:
         episode = only_episode(explorer, name)
         found = evidence(
@@ -68,7 +84,7 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data) -> None:
     found = explained(data, config=tenant(hot(0.8)))
     old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
     drawn = episode_strip(found, 0, 10_000, 800)
-    found = re.findall(
+    shown = re.findall(
         r'<g class="band"><title>([^<]*)</title><rect x="([^"]*)"[^>]*width="([^"]*)"'
         r'[^>]*fill="([^"]*)"',
         drawn,
@@ -87,7 +103,7 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data) -> None:
     bands = [
         (title, fill)
         for _, _, title, fill in sorted(
-            (at(x), at(x) + at(width), title, fill) for title, x, width, fill in found
+            (at(x), at(x) + at(width), title, fill) for title, x, width, fill in shown
         )
     ]
     assert [title.split(" · LSN")[0] for title, _ in bands] == [
@@ -156,13 +172,10 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data) -> None:
     with explored(data, tenant(hot(0.8))) as explorer:
         view = explorer.view
         drawn = [
-            episode_strip(
-                evidence(view, "hot", e.group_key, e.opening_lsn, explorer.definition),
-                0,
-                10_000,
-                800,
-            )
+            episode_strip(found, 0, 10_000, 800)
             for e in view.episodes("hot")
+            if (found := evidence(view, "hot", e.group_key, e.opening_lsn, explorer.definition))
+            is not None
         ]
     titled = [
         pair for svg in drawn for pair in assert_every_titled_element_has_an_lsn_and_a_clock(svg)
@@ -247,11 +260,11 @@ def test_a_check_dropped_by_config_ends_its_last_band_at_the_closing(data) -> No
     assert band.end == 1_000  # placed at the last data time before the removal
 
 
-def fixture_evidence(*transitions: tuple[str, str, int]) -> dict[str, Any]:
+def fixture_evidence(*transitions: tuple[str, str, int]) -> EvidenceAnswer:
     """Evidence of fixture transitions (from, to, at): what a later branch's
     PENDING and RESOLVING facts are expected to read as (a transition row
     whose state is "pending" or "resolving")."""
-    rows = [
+    rows: list[TransitionRow] = [
         {
             "kind": "transition",
             "lsn": lsn,
@@ -269,6 +282,15 @@ def fixture_evidence(*transitions: tuple[str, str, int]) -> dict[str, Any]:
         for lsn, (src, dst, at) in enumerate(transitions, start=1)
     ]
     opening = next(row for row in rows if row["to"] == "firing")
+    assert opening["at"] is not None
+    opened: Opened = {
+        "lsn": opening["lsn"],
+        "at": opening["at"],
+        "clock": "data",
+        "cause": opening["cause"],
+        "identity": opening["identity"],
+        "inputs": opening["inputs"],
+    }
     return {
         "lsn": len(rows),
         "check": "cpu",
@@ -277,11 +299,11 @@ def fixture_evidence(*transitions: tuple[str, str, int]) -> dict[str, Any]:
         "definitions": {"cpu@v1": {"definition": None, "source": None, "note": "not recorded"}},
         "group": {},
         "group_key": "0" * 16,
-        "opened": {k: opening[k] for k in ("lsn", "at", "clock", "cause", "identity", "inputs")},
+        "opened": opened,
         "closed": None,
         "quarantined_since": None,
         "blocked_by": None,
-        "facts": rows,
+        "facts": [*rows],
         "deliveries": [],
         "pending": "recorded from the next release",
     }
@@ -326,7 +348,62 @@ def test_when_says_the_clock_or_that_there_is_none() -> None:
 # A check's history, by LSN.
 
 
-def answer_of(data: Path, name: str, config=None) -> dict[str, Any]:
+def _history(
+    lsn: int,
+    section: Check.State,
+    periods: list[Period],
+    episodes: list[EpisodeSummary],
+    facts: list[FactRow],
+) -> CheckAnswer:
+    """A check's answer of the parts history_spans reads; the rest as for a
+    check of one identity with no definition recorded."""
+    return {
+        "lsn": lsn,
+        "name": "cpu",
+        "section": section,
+        "identities": ["cpu@v1"],
+        "live_identity": None,
+        "periods": periods,
+        "definitions": {},
+        "episodes": episodes,
+        "facts": facts,
+        "pending": "",
+    }
+
+
+def _episode(
+    group: dict[str, str], opened: int, closed: int | None, key: str = "0" * 16
+) -> EpisodeSummary:
+    """An episode of `group` opened and closed at those LSNs (None: open);
+    its decisions' other parts are not what history_spans reads."""
+    closing: Closed | None = None
+    if closed is not None:
+        closing = {
+            "lsn": closed,
+            "at": closed,
+            "clock": "data",
+            "cause": "sample",
+            "identity": "cpu@v1",
+            "inputs": [],
+            "drop": None,
+        }
+    return {
+        "group_key": key,
+        "group": group,
+        "identity": "cpu@v1",
+        "opened": {
+            "lsn": opened,
+            "at": opened,
+            "clock": "data",
+            "cause": "sample",
+            "identity": "cpu@v1",
+            "inputs": [],
+        },
+        "closed": closing,
+    }
+
+
+def answer_of(data: Path, name: str, config: Config | None = None) -> CheckAnswer:
     with explored(data, config) as explorer:
         found = check(explorer.view, name, explorer.definition)
     assert found is not None
@@ -362,25 +439,25 @@ def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant() -> None
     """A quarantine whose closing config changed no check of this name (a
     subscribed identity's) ends where its fact is: no fact of the check says
     when it ended, and none is invented."""
-    found = {
-        "lsn": 20,
-        "name": "cpu",
-        "section": "dead",
-        "periods": [],
-        "episodes": [],
-        "facts": [
+    found = _history(
+        20,
+        "dead",
+        [],
+        [],
+        [
             {
                 "kind": "check_quarantined",
                 "lsn": 10,
                 "at": 1,
                 "clock": "wall",
+                "position": {"offset": 10, "index": 0},
                 "identity": "cpu@v9",
                 "failed_lsn": 9,
                 "failure": None,
                 "error": "E: x",
             }
         ],
-    }
+    )
     spans, lo, hi = history_spans(found)
     assert [(s.kind, s.start, s.end) for s in spans] == [("quarantined", 10, 11), ("dead", 11, 21)]
 
@@ -400,7 +477,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
     """FROZEN from 200 to 300 laid over FIRING from 100 to 500: FIRING, FROZEN,
     FIRING again, as a quarantine closed by a later config would read."""
     found = fixture_evidence(("ok", "firing", 100), ("firing", "ok", 500))
-    quarantine = {
+    quarantine: CheckQuarantinedRow = {
         "kind": "check_quarantined",
         "lsn": 2,
         "at": 7,
@@ -412,7 +489,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
         "failure": {"lsn": 2, "labels": {}, "timestamp": 200, "value": 1.0},
         "error": "E: x",
     }
-    leader = {
+    leader: HALeaderChangedRow = {
         "kind": "ha_leader_changed",
         "lsn": 3,
         "at": 300,
@@ -422,9 +499,10 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
         "cluster": "eu",
         "previous": "a",
         "leader": "b",
-        "sample": None,
+        "sample": {"labels": {"__name__": "up"}, "value": 1.0, "timestamp": 300},
     }
-    closing = {**found["facts"][1], "lsn": 4}
+    closing = found["facts"][1].copy()
+    closing["lsn"] = 4
     found["facts"] = [found["facts"][0], quarantine, leader, closing]
     found["quarantined_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
     spans = state_spans(found, placed(found), 0, 1_000)
@@ -441,17 +519,13 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two() -> None:
 
 
 def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span() -> None:
-    found = {
-        "lsn": 30,
-        "name": "cpu",
-        "section": "live",
-        "periods": [{"from": 1, "to": None}],
-        "episodes": [
-            {"group": {"host": "a"}, "opened": {"lsn": 5}, "closed": {"lsn": 20}},
-            {"group": {"host": "a"}, "opened": {"lsn": 20}, "closed": None},
-        ],
-        "facts": [],
-    }
+    found = _history(
+        30,
+        "live",
+        [{"from": 1, "to": None}],
+        [_episode({"host": "a"}, 5, 20), _episode({"host": "a"}, 20, None)],
+        [],
+    )
     spans, _, _ = history_spans(found)
     # Closed and reopened at one LSN by the same group: one segment, not two.
     assert [(s.kind, s.start, s.end) for s in spans] == [("ok", 1, 5), ("firing", 5, 31)]
@@ -461,7 +535,7 @@ def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
     """FROZEN from 200 to 300 laid over FIRING from 100 to 250 and the OK after
     it: FIRING cut at 200, OK kept from 300 on."""
     found = fixture_evidence(("ok", "firing", 100), ("firing", "ok", 250))
-    quarantine = {
+    quarantine: CheckQuarantinedRow = {
         "kind": "check_quarantined",
         "lsn": 2,
         "at": 7,
@@ -473,7 +547,7 @@ def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
         "failure": {"lsn": 2, "labels": {}, "timestamp": 200, "value": 1.0},
         "error": "E: x",
     }
-    leader = {
+    leader: HALeaderChangedRow = {
         "kind": "ha_leader_changed",
         "lsn": 3,
         "at": 300,
@@ -483,9 +557,10 @@ def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
         "cluster": "eu",
         "previous": "a",
         "leader": "b",
-        "sample": None,
+        "sample": {"labels": {"__name__": "up"}, "value": 1.0, "timestamp": 300},
     }
-    closing = {**found["facts"][1], "lsn": 4}
+    closing = found["facts"][1].copy()
+    closing["lsn"] = 4
     found["facts"] = [found["facts"][0], quarantine, leader, closing]
     found["quarantined_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
     spans = state_spans(found, placed(found), 0, 1_000)
@@ -497,24 +572,15 @@ def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:
     ]
 
 
-def _check_with(groups: int) -> dict[str, Any]:
+def _check_with(groups: int) -> CheckAnswer:
     """A live check whose `groups` hosts each fired once, in turn."""
-    return {
-        "lsn": 10 * groups + 10,
-        "name": "cpu",
-        "section": "live",
-        "periods": [{"from": 1, "to": None}],
-        "episodes": [
-            {
-                "group": {"host": f"h{i}"},
-                "group_key": f"{i:016x}",
-                "opened": {"lsn": 10 * i + 2},
-                "closed": {"lsn": 10 * i + 8},
-            }
-            for i in range(groups)
-        ],
-        "facts": [],
-    }
+    return _history(
+        10 * groups + 10,
+        "live",
+        [{"from": 1, "to": None}],
+        [_episode({"host": f"h{i}"}, 10 * i + 2, 10 * i + 8, f"{i:016x}") for i in range(groups)],
+        [],
+    )
 
 
 def test_two_groups_taking_turns_are_a_lane_each_not_one_series_flapping() -> None:
@@ -566,9 +632,12 @@ def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(
         store.append(B, 1_000, math.nan)
     found = explained(data, "nanny", tenant(nanny()))
     facts = placed(found)
-    [(_, quarantine)] = [(t, row) for t, row in facts if row["kind"] == "check_quarantined"]
+    [quarantine] = [row for _, row in facts if row["kind"] == "check_quarantined"]
+    assert quarantine["failure"] is not None
     assert quarantine["failure"]["timestamp"] == 1_000  # the setting: b lags a day
-    last_data = max(row["at"] for _, row in facts if row["clock"] == "data")
+    last_data = max(
+        at for _, row in facts if row["clock"] == "data" and (at := row["at"]) is not None
+    )
     assert last_data == DAY + 1_000
     places = [t for t, _ in facts]
     assert places == sorted(places), places
