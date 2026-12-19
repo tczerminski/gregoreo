@@ -404,10 +404,9 @@ class TimeSeriesStore:
         # of push's cost with 1,000 checks (a sample reached 13 of them, the
         # drain all 1,000). Options were a "has transitions" flag on the
         # DecidingProjection protocol, which every check type would have to
-        # keep right, or the
-        # store tracking whom it dispatched to, which it knows anyway. The
-        # second keeps the protocol as it is, for the price of a set lookup
-        # per dispatched event.
+        # keep right, or the store tracking whom it dispatched to, which it
+        # knows anyway. The second keeps the protocol as it is, for the
+        # price of a set lookup per dispatched event.
         self._check_ids = {id(c) for c in self._checks}
         self._touched: dict[int, DecidingProjection] = {}
         names = [c.name for c in self._checks]
@@ -2060,10 +2059,9 @@ class TimeSeriesStore:
         # Only a SeriesCheck has a codec (snapshot/restore). Options for
         # other deciding projections were a codec method on the
         # DecidingProjection protocol (every check, test doubles too, would
-        # need one) or this: one without a
-        # codec gets no section and warms up from the hot tail on every
-        # start (see subscribe), which is correct, only slower, and forgets
-        # what it saw before the hot tail.
+        # need one) or this: one without a codec gets no section and warms
+        # up from the hot tail on every start (see subscribe), which is
+        # correct, only slower, and forgets what it saw before the hot tail.
         #
         # Nor a check quarantined before the snapshot. The store never writes a
         # section for one (a quarantined check is out of _checks), so one
