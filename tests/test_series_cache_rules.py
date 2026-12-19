@@ -8,6 +8,7 @@ inside a read). The same answers on real stores: tests/test_series_cache.py.
 import threading
 import time
 from array import array
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, override
 
@@ -29,9 +30,16 @@ from gregoreo.facts.domain.events import DropReason
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.facts.domain.snapshot import ManifestEntry
 from gregoreo.query.application import series_state
-from gregoreo.query.application.chart import LogMoved, LogRefused, Selector, series_window
+from gregoreo.query.application.chart import (
+    ChartAnswer,
+    LogMoved,
+    LogRefused,
+    Point,
+    Selector,
+    series_window,
+)
 from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
-from gregoreo.query.application.series_feed import Block, Cataloged, Reset, Rolled
+from gregoreo.query.application.series_feed import Block, Cataloged, Columns, Reset, Rolled
 from gregoreo.query.application.single_flight import Flights
 
 CPU = {"__name__": "cpu"}
@@ -40,7 +48,9 @@ B = {**CPU, "host": "b"}
 C = {**CPU, "host": "c"}
 
 
-def _cached(cache: SeriesCache, labels, start: int, end: int, as_of=None) -> dict[str, Any]:
+def _cached(
+    cache: SeriesCache, labels, start: int, end: int, as_of: int | None = None
+) -> ChartAnswer:
     return series_window(cache, Selector(Labels.of(labels)), start, end, as_of_lsn=as_of)
 
 
@@ -69,7 +79,8 @@ class Script:
         self.cols: dict[int, dict[int, list[list[tuple[int, float]]]]] = {}
         self.heads: dict[int, dict[int, int]] = {}
         self.calls: list[tuple[str, int]] = []
-        self.during: dict[str, object] = {}  # call name -> what to do while in it
+        # call name -> what to do while in it: raise, or call
+        self.during: dict[str, Exception | Callable[[], object] | None] = {}
         self.wanted: list[Any] = []  # the series each `columns` call asked for
 
     def poll(self):
@@ -140,7 +151,9 @@ def _scripted(cache_bytes: int = DEFAULT_CACHE_BYTES) -> tuple[Script, SeriesCac
     return script, cache
 
 
-def _points(cache: SeriesCache, host: str, start: int = 0, end: int = 100, as_of=None) -> list[Any]:
+def _points(
+    cache: SeriesCache, host: str, start: int = 0, end: int = 100, as_of: int | None = None
+) -> list[Point]:
     return _cached(cache, {**CPU, "host": host}, start, end, as_of)["points"]
 
 
@@ -217,7 +230,7 @@ def test_retention_drops_a_segment_and_says_so() -> None:
 def test_events_that_change_no_series_change_nothing() -> None:
     script, cache = _scripted()
     before = _points(cache, "a")
-    script.queued = [Recorded(160, Delivered((), 5))]
+    script.queued = [Recorded(160, Delivered(5, ()))]
     cache.poll()
     assert _points(cache, "a") == before
 
@@ -264,7 +277,8 @@ def test_a_roll_takes_the_old_hot_segment_out_of_the_hot_tail() -> None:
     assert _points(cache, "a", 3, 4) == [(3, 3.0)]
     assert script.calls == []  # moved into the LRU as they were: not read again
     # Its definition left with it: what the catalog holds is what stays.
-    assert _cached(cache, C, 0, 100)["note"].startswith("no series")
+    note = _cached(cache, C, 0, 100)["note"]
+    assert note is not None and note.startswith("no series")
 
 
 def test_a_fresh_catalog_replaces_and_an_appended_one_adds() -> None:
@@ -529,7 +543,7 @@ def test_a_fold_is_applied_without_the_lock(monkeypatch: pytest.MonkeyPatch) -> 
     assert held == [False, False, True]  # a poll's changes, applied at once
 
 
-def test_a_series_loaded_meanwhile_is_not_loaded_again() -> None:
+def test_a_series_loaded_meanwhile_is_not_loaded_again(monkeypatch: pytest.MonkeyPatch) -> None:
     # A reader that saw the series missing from a part-read .seg leads a
     # load only after another's load for it ended and kept it: the leader
     # looks again before reading, so one read, and its bytes counted once.
@@ -541,23 +555,29 @@ def test_a_series_loaded_meanwhile_is_not_loaded_again() -> None:
     cache.poll()
     _points(cache, "a")  # the .seg read in part: series a only
     calls = len(script.calls)
-    once = cache._flights.once
+    once = cache._column_flights.once
+    met: list[tuple[series_state.State, int, object]] = []
 
-    def after_another(key, load):
+    def after_another(
+        key: tuple[series_state.State, int, object], load: Callable[[], Columns]
+    ) -> Columns:
         if isinstance(key[2], int):  # a series of a .seg read in part
+            met.append(key)
             once(key, load)
         return once(key, load)
 
-    cache._flights.once = after_another
+    monkeypatch.setattr(cache._column_flights, "once", after_another)
     _points(cache, "b")
+    assert met  # the other reader's load did come first
     assert len(script.calls) == calls + 1
     state = cache._state
     entry = state.cold[0]
+    assert entry.series is not None  # a .seg's entry holds series
     held = sum(series_state.columns_bytes(c) for c in entry.series.values())
     assert entry.size == state.cold_bytes == held
 
 
-def test_a_block_decoded_meanwhile_is_not_decoded_again() -> None:
+def test_a_block_decoded_meanwhile_is_not_decoded_again(monkeypatch: pytest.MonkeyPatch) -> None:
     # A reader that saw a block missing leads its decode only after another's
     # decode of it ended and kept it: the leader looks again before reading,
     # so one read per block, and its bytes counted once. The other reader's
@@ -566,19 +586,25 @@ def test_a_block_decoded_meanwhile_is_not_decoded_again() -> None:
     script, cache = _scripted(cache_bytes=10**6)
     script.queued = [Recorded(120, SegmentCompacted(0, 100, bytes(32), 1))]
     cache.poll()
-    once = cache._flights.once
+    once = cache._column_flights.once
+    met: list[tuple[series_state.State, int, object]] = []
 
-    def after_another(key, load):
+    def after_another(
+        key: tuple[series_state.State, int, object], load: Callable[[], Columns]
+    ) -> Columns:
         if isinstance(key[2], tuple):  # a block's place: (offset, within)
+            met.append(key)
             once(key, load)
         return once(key, load)
 
-    cache._flights.once = after_another
+    monkeypatch.setattr(cache._column_flights, "once", after_another)
     assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
+    assert met  # the other reader's decode did come first
     assert script.calls.count(("block", 0)) == 2  # series a's two blocks, each read once
     state = cache._state
     entry = state.cold[0]
     held = sum(series_state.columns_bytes(c) for c in entry.decoded.values())
+    assert entry.blocks is not None  # a .col's entry holds blocks
     held += sum(series_state.block_bytes(b) for found in entry.blocks.values() for b in found)
     assert entry.size == state.cold_bytes == held
 
