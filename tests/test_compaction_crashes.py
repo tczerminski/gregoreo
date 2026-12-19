@@ -33,10 +33,10 @@ from typing import override
 
 import pytest
 
-from gregoreo.facts.domain import SegmentCompacted
+from gregoreo.facts.domain import Recorded, SegmentCompacted
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.event_log import Recorded, RecordType
+from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import (
     TenantLog,
@@ -284,8 +284,8 @@ def _verify(
         # Cut during the rolls: what was written so far, the batch in flight
         # in it whole or not at all. The rolls' own sweeps are elsewhere
         # (test_tenant_log, test_disk_crashes); this is the scenario's.
-        first = state.plan.checkpoints[0].events
-        assert events == first[: len(events)], "the log is no prefix of what was written"
+        written = state.plan.checkpoints[0].events
+        assert events == written[: len(events)], "the log is no prefix of what was written"
         gone, reached = False, None
     else:
         first, last = allowed
@@ -629,7 +629,7 @@ _POINTS = {
 }
 
 
-def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[State, object]:
+def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[State, Path]:
     """Phase 1: the protocol cut at call n; the restart's state, and the directory.
 
     The restart redoes the protocol, so it may leave any checkpoint from
