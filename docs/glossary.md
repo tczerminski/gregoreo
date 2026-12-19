@@ -60,7 +60,7 @@ the *check state*): filled in its colour, `ok` green and `firing` red.
 → `facts/domain/checks/base.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Alert change (`AlertChanged`).** A *decision*: the alert of one group
-went OK → FIRING or back, as the log records it. It holds the check, its
+went ok → firing or back, as the log records it. It holds the check, its
 version, the group, the series whose sample moved the alert, and the two
 states; no LSN and no sample, so the same decision made again on replay
 compares equal. The *alert transition* is the same decision as delivered,
@@ -68,8 +68,8 @@ built from it; the audit holds a sample's as the `TransitionEntry` made
 from the recorded one, not from the decision made again. A drop's alert
 closing has none: it stays a derived `AlertTransition`. → [`checks/decisions.py`](../gregoreo/facts/domain/checks/decisions.py)
 
-**Alert transition (`AlertTransition`).** A decision: an alert went OK →
-FIRING or back, at the LSN of the record that caused it (a sample, a
+**Alert transition (`AlertTransition`).** A decision: an alert went ok →
+firing or back, at the LSN of the record that caused it (a sample, a
 config, a drop: its `cause`). Derived from the log, never written to it;
 replay makes the same ones again. One kind of *notification*.
 → [ADR 0028](adr/0028-a-check-is-one-alert.md),
@@ -80,7 +80,7 @@ or more named checks: `1` while every one's alert is firing, else `0`,
 per key. Its arguments are check references (a name and a version),
 never streams, in order and with no two equal, so the check's identity
 does not depend on the order an author wrote them in. A named check is
-OK for a key from the first sample it evaluated for it; one that has
+ok for a key from the first sample it evaluated for it; one that has
 never evaluated the key gives *no value*. A check over it
 has one condition, `above 0.5`. See *`any_firing`*.
 → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 9.14;
@@ -389,7 +389,7 @@ reads a clock. An operator never mixes the two. → [gregoreo/facts/docs/check-l
 `cause.signature`).** The *signature* tag of an
 episode's closing ([ADR 0067](adr/0067-facts-form-a-causal-dag.md); the
 code name stays). What closed an episode:
-the sample that moved its last firing series back to OK (`sample`), the
+the sample that moved its last firing series back to ok (`sample`), the
 drop of that series (`drop`, shown as the cause `series_dropped`), or the
 removal of the check (`removed`). The answers carry it in the one cause
 vocabulary (`facts.cause_of_closing`); the page writes it as
@@ -572,7 +572,7 @@ live check. → `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-
 **Debounce (`debounce`, `resolve_debounce`; `Samples`, `Duration`).** How
 long a `threshold` check's condition must hold before the series fires
 (`debounce`) or resolves (`resolve_debounce`). Meanwhile the series is
-PENDING (or RESOLVING, still FIRING to the outside), with a window: its
+pending (or resolving, still firing to the outside), with a window: its
 first sample's time and its count of samples. Each debounce is `None` (no
 wait), `Samples(n)` (the n-th sample in a row on the same side, the one
 that opened the window counted as the first, so `Samples(1)` is the same
@@ -670,12 +670,13 @@ refused. A `.col`'s non-sample items are read through it, by `skim` and
 `expand` alike. → [`event_log.py`](../gregoreo/facts/infrastructure/event_log.py)
 
 **Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
-dot on an alert's chart, since a dot is an event: FIRED, RESOLVED,
-PENDING ENTERED or RESOLVING ENTERED. It is looked up by the state the
-decision enters, so it names the edge in the past tense for every edge
-recorded today (OK to FIRING and back); a RESOLVING to FIRING dot would
-read FIRED. A state word (FIRING, OK; `STATE_LABELS`) names what lasts, a
-strip's segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+dot on an alert's chart, since a dot is an event: fired, closed,
+pending entered or resolving entered, in lowercase as every state word
+on the page. It is looked up by the state the decision enters, so it
+names the edge in the past tense for every edge recorded today: ok to
+firing reads fired, firing back to ok reads closed (the episode it
+ends). A resolving to firing dot would read fired. A state word (firing, ok) names what lasts, a strip's
+segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **Deliver (`gregoreo/deliver`).** The process that follows `audit.log`
 read-only and hands each *audited notification* to its *notification
@@ -775,10 +776,10 @@ writer is stuck (a notifier blocking a delivery round).
 [`problems.py`](../gregoreo/facts/domain/problems.py)
 
 **Episode (`Episode`).** One alert of a check, (check name, group), from
-the FIRING that opens it to the transition or removal that closes it
+the firing that opens it to the transition or removal that closes it
 (`closed_by`: `sample`, `drop` or `removed`), addressed by (check,
 `group_key`, opening LSN). A version change while it is open (the old
-identity removed, the new one announcing FIRING at the config's LSN)
+identity removed, the new one announcing firing at the config's LSN)
 continues it. `group_key` is the first 16 hex digits of the sha256 of the
 group's labels. → `query/domain/episodes.py`, `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
@@ -902,7 +903,7 @@ the medium exactly as found. The log takes writes only after it.
 or more rows alternating `delivery_failing` and `delivery_restored`,
 collapsed into one line (`delivery failing ↔ restored ×N`, N the failures,
 from when to when) that opens to every one of its facts. On a check's
-page, three or more resolved episodes of one series next to each other
+page, three or more closed episodes of one series next to each other
 in the newest-first list are collapsed the same way (`pages.EPISODE_RUN`), saying how long each lasted (`each 15s`). A delta that would group the live timeline
 otherwise than a fresh render re-sends the whole list.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
@@ -975,8 +976,8 @@ is silent" is an ordinary check. → [ADR 0020](adr/0020-sharding-kubernetes-nat
 **Illegal transition (`IllegalTransition`).** A state/event pair a
 machine's table has no row for. It is refused, never ignored, and is a
 `ValueError`. Two uses: in facts, a move of a series between phases that
-the *transition table* has no row for (OK → RESOLVING, PENDING →
-RESOLVING, FIRING → PENDING, RESOLVING → PENDING, staying in OK or FIRING,
+the *transition table* has no row for (ok → resolving, pending →
+resolving, firing → pending, resolving → pending, staying in ok or firing,
 or any move a config causes): `edge_of` raises it, and so does a check's
 `evaluate` if its match ever produced such a move, which quarantines the
 check. In `deliver`, its two machines (`Deliverer.TRANSITIONS`,
@@ -1260,8 +1261,8 @@ Each change is a fact, so who was on call at a past instant is a fold
 over the log stopped at that LSN. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **One alert per check (`independent_by`).** A check evaluates each series on
-its own, but reports one alert: FIRING when its first series fires,
-resolved when its last stops. `independent_by: ["cluster"]` makes one
+its own, but reports one alert: firing when its first series fires,
+ok again when its last stops. `independent_by: ["cluster"]` makes one
 alert per value of the listed labels (a *group*).
 → [ADR 0028](adr/0028-a-check-is-one-alert.md), [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md)
 
@@ -1318,7 +1319,7 @@ the rest of the path is. Its markup is ARIA's breadcrumb navigation
 
 **Pending (`store.pending`).** Notifications decided but not yet accepted by
 the notifier, in LSN order. Kept in every snapshot, so a restart still owes
-them. Not the PENDING series state of a check (a series waiting out its
+them. Not the pending series state of a check (a series waiting out its
 `debounce`). → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
 **Phase edge (`PhaseEdge`).** The name of one allowed move of a series in
@@ -1326,7 +1327,7 @@ the series phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
 `RESOLVING_ENTERED`, `RESOLVING_CANCELLED`, `RESOLVED`, `WINDOW_RESTARTED`
 (a sample past `max_gap` restarts the running *window* and keeps the
 phase) and `DROPPED` (the series was dropped). Named for what happened, not
-for the pair of phases: OK → FIRING and PENDING → FIRING are both `FIRED`.
+for the pair of phases: ok → firing and pending → firing are both `FIRED`.
 `Check.edge(before, after)` names the edge one sample took, or
 None when the phase is the same and no window restarted (a count going up).
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
@@ -1334,7 +1335,7 @@ None when the phase is the same and no window restarted (a count going up).
 **Phase entry (`PhaseEntry`, audit kind 13).** The audit's entry for one
 *series phase change*: the check and version, the series by its labels,
 the two phases, the time (the sample's, or the drop's `at`), the *window*
-(None only for a drop out of FIRING) and its cause, the sample (labels and
+(None only for a drop out of firing) and its cause, the sample (labels and
 value) or the drop (reason, note). Checked as `SeriesPhaseChanged` checks
 itself. At one SOURCE_LSN, per check identity, its phase entries (by
 series) come before its alert's transitions, as in the WAL. A recorded
@@ -1987,10 +1988,10 @@ people (escalation). Today there is none: samples must arrive in strict
 order per series (vmagent with `-remoteWrite.queues=1`). Its own ADR is
 planned. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 4: the watermark"
 
-**Window (`Window`).** A running debounce window of a PENDING or RESOLVING
+**Window (`Window`).** A running debounce window of a pending or resolving
 series: `since`, the data time of its first sample, and `count`, the samples
 in it, at least 1 (a window opens with its first sample, so an empty one is
-refused). OK and FIRING have none. See *debounce*.
+refused). ok and firing have none. See *debounce*.
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
 **Window (of an operator, planned).** The points an operator keeps per
@@ -2000,7 +2001,7 @@ same two forms as a debounce, whose window is `Window` in the code.
 → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5.5
 
 **Window rule (`phases.check_window`).** Which *window* a *phase edge*
-records: none only for a `DROPPED` out of FIRING, every other edge one;
+records: none only for a `DROPPED` out of firing, every other edge one;
 an edge that opens a window (`PENDING_ENTERED`, `RESOLVING_ENTERED`,
 `WINDOW_RESTARTED`) with a count of 1. Next to `edge_of`, the other half
 of what makes a phase change possible; `SeriesPhaseChanged` and

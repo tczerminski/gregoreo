@@ -1,7 +1,13 @@
-# 0061: One word per state, one colour per word
+# 61. One word per state, one colour per word
 
-Status: Accepted, 2026-12-17. Amends ADR 0045 (its derived claim
-`frozen_since` is `quarantined_since`, and the pages' state words).
+- Status: Accepted; amends [0045](0045-query-process-and-explain.md) (its
+  derived claim `frozen_since` is `quarantined_since`, and the pages'
+  state words)
+- Date: 2026-12-17
+- Renamed by [0066](0066-names-in-the-code-are-the-glossarys-terms.md):
+  the types this record names are now `SeriesPhase` (was
+  `ThresholdPhase`), `Alert.State` and `SeriesPhase.FIRING` (was
+  `CheckState`) and `Check.State` (was `Section`)
 
 ## Context
 

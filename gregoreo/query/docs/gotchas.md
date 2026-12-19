@@ -26,8 +26,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   firing), so a firing segment can be zero wide. The other way round is not clamped: a
   quarantine by a producer a day ahead is placed a day ahead, and a
   decision after a re-arm, at its own (earlier) data time, is drawn before
-  it. A data-time fact keeps its own time on purpose: a PENDING decided
-  before the FIRING that opened the episode is drawn before the opening.
+  it. A data-time fact keeps its own time on purpose: a pending decided
+  before the firing that opened the episode is drawn before the opening.
 - **Why:** data time can lie far from wall time (a backfill, a skewed
   producer); plotting both on one axis would put a config hours away from
   the decisions it changed. Audit order is the truth about order.
@@ -108,14 +108,14 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   episode fills the chart and the lead-in shows what came before.
 - **Where:** `fitted` in `gregoreo/query/application/alert_page.py`.
 
-### A marble diagram starts at the last OK sample, not at the series' first
+### A marble diagram starts at the last ok sample, not at the series' first
 
 - **You might expect:** an alert page's marble diagram to replay the series
   from its first sample, as the docs' engine does.
 - **What happens:** it folds the check's machine from the last sample at
   or below the threshold before the opening (or the last above it before
-  the resolving), whose state is known without the series' history: OK
-  (FIRING) with no window. That sample's own notification is the decision
+  the resolving), whose state is known without the series' history: ok
+  (firing) with no window. That sample's own notification is the decision
   recorded at its time, if any: on a flapping series it is the closing of
   the episode before, linked to its fact. A test holds the rows equal to
   the engine's over the series' every sample.
@@ -125,7 +125,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   `LiveShard.lead_in`) for the diagram, and the chart's answer stays as it
   is. A fold that still starts inside the wait (the samples read begin
   after it) is not drawn at all: its edge would say PEND where the audit
-  says FIRING, and the section says "no opening diagram" instead.
+  says firing, and the section says "no opening diagram" instead.
 - **Why:** a replay from the first sample reads the series' whole history
   for every page view.
 - **Where:** `fold`, `_start` and `diagrams` (the honesty guard) in
@@ -191,7 +191,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   holds the rects, lines and series. Its strokes are
   `vector-effect: non-scaling-stroke`; otherwise a 1.5 px line would be
   4.5 px wide when stretched three times. A pattern stretches too (its 45°
-  stripes lean flat), so whatever is hatched (PENDING, RESOLVING, a version
+  stripes lean flat), so whatever is hatched (pending, resolving, a version
   whose definition was not recorded, the no-samples band) is drawn in the
   outer SVG, its x and width in %, its tile in user space. A label's
   offset from its dot is in layout units, so it stretches a little with
@@ -306,6 +306,23 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** [ADR 0061](../../../docs/adr/0061-one-word-per-state-one-colour-per-word.md);
   `alert_cards.episode_badges`, `fragments.open_alerts`.
 
+### A quarantined or dead check's series rows say the series' own state
+
+- **You might expect:** a quarantined check's page to badge every series
+  row `quarantined` (and a dead check's `dead`), as each row's strip ends
+  in the check's overlay.
+- **What happens:** a row's badge and its `data-state` are the series'
+  own state: `firing` while it has an open episode, else `ok`. The check's
+  state stands on the check axis (the page's h1, the crumb, the
+  `quarantined` marker beside its name); the strip keeps its overlay, so
+  its last segment can say `quarantined` or `dead` beside a `firing` or
+  `ok` badge.
+- **Why:** one word per axis (ADR 0061): a series is ok or firing, and
+  quarantined or dead is what the check is. A row that said the check's
+  state would hide which series still fire while nothing decides for
+  them.
+- **Where:** `pages._series_rows`; `strips.history_spans` for the strip.
+
 ### The marble diagram is the one place a phase is in capitals
 
 - **You might expect:** every state word on a page in lowercase, as the
@@ -339,11 +356,11 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** a dot's past-tense word (`fired`, `closed`) to name
   the edge it decided.
 - **What happens:** the word is looked up by the state the decision
-  enters (`DECISION_WORDS`). For every edge recorded today, OK to FIRING
-  and back, that is the edge's past tense. A RESOLVING to FIRING dot, an
+  enters (`DECISION_WORDS`). For every edge recorded today, ok to firing
+  and back, that is the edge's past tense. A resolving to firing dot, an
   aborted resolve, would read `fired`, though nothing fired, and a pending
   to ok dot `closed`.
-- **Why:** an alert transition is only OK to FIRING or back until phase
+- **Why:** an alert transition is only ok to firing or back until phase
   facts are in the log; keying the word by both states waits for them.
 - **Where:** `DECISION_WORDS` in `gregoreo/query/application/svg.py`.
 
@@ -431,7 +448,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Where:** `gregoreo/query/application/fragments.py` (`PAGE_ROWS`,
   `_timeline_delta`, `timeline_page`), `gregoreo/query/adapters/http/static/shard.js`.
 
-### A FIRING duration moves only when a sample arrives
+### A firing duration moves only when a sample arrives
 
 - **You might expect:** "firing 12 min so far" on an open alert to count up
   with the wall clock, and a duration for every state.
@@ -440,11 +457,11 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   log holds, in data time; with no new sample it stands still. A closed
   episode says how long it fired, opening to closing (on its alert page's
   status card, `lasted … data`). A closing with no
-  data time (a removal) or a wall-clock end says no duration. PENDING and
-  RESOLVING say none, and a check row still has no count of series.
+  data time (a removal) or a wall-clock end says no duration. The pending and
+  resolving phases say none, and a check row still has no count of series.
 - **Why:** data time is the alert's own clock: a wall-clock "so far" would
   move while no sample arrives, and a replay would say another thing than
-  the live page. PENDING and RESOLVING durations wait for the facts of
+  the live page. Pending and resolving durations wait for the facts of
   those states (explorer part 2); inferred from samples, they would not be
   read from the audit.
 - **Where:** `firing_html` in `gregoreo/query/application/page_parts.py`;
@@ -501,7 +518,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 ### An episode a config opened has no chart
 
 - **You might expect:** every alert's page to chart the series that fired.
-- **What happens:** an alert announced FIRING by a config (a new check
+- **What happens:** an alert announced firing by a config (a new check
   meeting a series already over its threshold) names no sample: its
   `inputs` are empty, and its page has facts and no chart.
 - **Why:** the chart shows the series the facts name, never one guessed

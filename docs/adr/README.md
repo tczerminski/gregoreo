@@ -61,8 +61,8 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0058 | [ext4 is the recommended filesystem: many small synced appends, no parallel writes](0058-ext4-is-the-recommended-filesystem.md) | Accepted |
 | 0059 | [Notification adapters, on-call schedules, overrides and escalations](0059-notification-adapters-on-call-and-escalations.md) | Accepted (direction; not implemented yet) |
 | 0060 | [A browser replay demo on GitHub Pages](0060-browser-replay-demo-on-github-pages.md) | Accepted (direction; not implemented yet) |
-| 0061 | [One word per state, one colour per word: the domain's words on three axes, a palette derived in OKLCH](0061-one-word-per-state-one-colour-per-word.md) | Accepted; amends 0045 |
-| 0062 | [UI work starts with a prototype on target data](0062-ui-work-starts-with-a-prototype-on-target-data.md) | Accepted; refines 0047 |
+| 0061 | [One word per state, one colour per word: the domain's words on three axes, a palette derived in OKLCH](0061-one-word-per-state-one-colour-per-word.md) | Accepted; amends 0045; its type names renamed by 0066 |
+| 0062 | [UI work starts with a prototype on target data](0062-ui-work-starts-with-a-prototype-on-target-data.md) | Accepted; the mock port and the snapshot check not implemented yet; refines 0047 |
 | 0063 | [On-call lines: several people on call at once, one person per line](0063-on-call-lines-and-their-invariants.md) | Accepted (direction; not implemented yet); amends 0059 |
 | 0064 | [A check has no type, and a check no version of which runs is "removed"](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) | Accepted (with checks submitted as facts); amends 0043; its rename list amended by 0066 |
 | 0065 | [One repository, one directory per process, adapters beside their process; everything on one host for an end-to-end test](0065-one-directory-per-process.md) | Accepted; amends 0018, 0032, 0036, 0044, 0048, 0059 |

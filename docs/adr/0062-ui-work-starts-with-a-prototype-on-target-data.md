@@ -1,6 +1,6 @@
 # 62. UI work starts with a prototype on target data
 
-- Status: Accepted
+- Status: Accepted; the mock port and the snapshot check not implemented yet
 - Date: 2026-12-18
 - Refines: [0047](0047-tests-by-a-separate-author.md) (what comes before
   the tests when the change is a page)
