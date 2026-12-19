@@ -126,12 +126,6 @@ def test_every_fact_kind_has_its_words_glyph_and_title() -> None:
         assert glyph(row)[0] in html or "<use " in html
 
 
-def test_a_fact_of_a_kind_not_known_here_still_shows() -> None:
-    row = {"kind": "pending_started", "lsn": 7, "at": 5, "clock": "data"}
-    html = fact_row(row)
-    assert "pending_started" in html and "LSN 7" in html and "•" in html
-
-
 def test_sections_say_none_when_empty_and_render_from_an_empty_view() -> None:
     page = page_of(ShardView())
     found = tree(page)

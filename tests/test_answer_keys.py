@@ -57,20 +57,17 @@ def _part(module: str, name: str, required: str, optional: str = "") -> Part:
 
 FACTS = "query.application.facts"
 EVIDENCE = "query.application.evidence"
-HEAD = "kind lsn at clock"
-"""Every fact row's head; `role` (an episode's facts only) and `position`
-(only where the reader has one) are its conditional keys."""
-HEAD_OPTIONAL = "role position"
+HEAD = "kind lsn at clock position"
+"""Every fact row's head; `role`, on an episode's facts only, is its
+conditional key."""
+HEAD_OPTIONAL = "role"
 
 ROWS = {
     "transition": _part(
         FACTS, "TransitionRow", f"{HEAD} identity from to cause inputs drop", HEAD_OPTIONAL
     ),
     "check_removed": _part(FACTS, "CheckRemovedRow", f"{HEAD} identity cause", HEAD_OPTIONAL),
-    # `change`: only on an episode's facts (evidence.py, `_change`).
-    "config_applied": _part(
-        FACTS, "ConfigAppliedRow", f"{HEAD} sha identities", f"{HEAD_OPTIONAL} change"
-    ),
+    "config_applied": _part(FACTS, "ConfigAppliedRow", f"{HEAD} sha identities", HEAD_OPTIONAL),
     "operator_drop": _part(FACTS, "OperatorDropRow", f"{HEAD} note series", HEAD_OPTIONAL),
     "ttl_drop": _part(FACTS, "TTLDropRow", f"{HEAD} count lowest highest", HEAD_OPTIONAL),
     "retention_forced": _part(
@@ -95,6 +92,11 @@ ROWS = {
 """One row per fact kind, by its `kind`."""
 
 PARTS = {
+    # A config among an episode's facts: with the change it made to the
+    # episode (evidence.py, `_change`), always.
+    "EpisodeConfigRow": _part(
+        EVIDENCE, "EpisodeConfigRow", f"{HEAD} sha identities change", HEAD_OPTIONAL
+    ),
     "PositionObject": _part(FACTS, "PositionObject", "offset index"),
     "InputSample": _part(FACTS, "InputSample", "labels value timestamp"),
     "DropObject": _part(FACTS, "DropObject", "reason note series"),
@@ -176,7 +178,10 @@ PARTS = {
 # (or a list of them), dispatched by its kind.
 NESTED: dict[str, dict[str, tuple[str, str]]] = {
     "transition": {"inputs": ("InputSample", "list"), "drop": ("DropObject", "one")},
-    "config_applied": {"change": ("Change", "one")},
+    "EpisodeConfigRow": {
+        "change": ("Change", "one"),
+        "position": ("PositionObject", "one"),
+    },
     "delivered": {"deliveries": ("RoundDelivery", "list")},
     "ha_leader_changed": {"sample": ("InputSample", "one")},
     "ha_config_applied": {"config": ("HAPolicy", "one")},
@@ -242,17 +247,13 @@ def _walk(seen: Seen, name: str, value: dict[str, Any], *, episode: bool) -> Non
     """Record `value` as part `name`, then each part it holds.
 
     `episode`: a row among an episode's facts (an evidence answer's), where
-    `role` and a config's `change` are. Every answer's rows are read with
-    their place in the audit, so each has its `position`."""
+    `role` is; a config there is an EpisodeConfigRow."""
+    if episode and name == "config_applied":
+        name = "EpisodeConfigRow"
     keys = frozenset(value)
     seen.keys.setdefault(name, []).append(keys)
-    if name in ROWS:
-        conditions = {"role": episode, "position": True}
-        if name == "config_applied":
-            conditions["change"] = episode
-        for key, holds in conditions.items():
-            if (key in keys) != holds:
-                seen.wrong.append(f"{name}.{key} {'missing' if holds else 'present'}: {value}")
+    if (name in ROWS or name == "EpisodeConfigRow") and ("role" in keys) != episode:
+        seen.wrong.append(f"{name}.role {'missing' if episode else 'present'}: {value}")
     for key, (part, shape) in NESTED.get(name, {}).items():
         held = value.get(key)
         if held is None:
@@ -406,7 +407,6 @@ def test_a_conditional_key_is_there_exactly_when_documented(seen: Seen) -> None:
 def test_every_condition_is_met_and_unmet_somewhere(seen: Seen) -> None:
     """A rule never exercised both ways would pass whatever the answers did."""
     assert {"role" in keys for keys in seen.keys["transition"]} == {True, False}
-    assert {"change" in keys for keys in seen.keys["config_applied"]} == {True, False}
 
 
 # --- the types --------------------------------------------------------------

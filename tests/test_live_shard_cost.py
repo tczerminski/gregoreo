@@ -87,7 +87,7 @@ def test_a_request_reads_no_file_however_long_the_history(tmp_path: Path, episod
         assert live.alert("hot", KEY_A, opened) is not None
         assert live.timeline(None, 100)["lsn"] > 0
         chart = live.series("hot", KEY_A, opened)
-        assert chart["points"][-1] == [1_000 * (2 * episodes + 1), 0.97]
+        assert chart["points"][-1] == (1_000 * (2 * episodes + 1), 0.97)
         assert (audit, series) == ({}, {})
 
 

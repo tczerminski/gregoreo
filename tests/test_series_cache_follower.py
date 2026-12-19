@@ -486,11 +486,11 @@ def test_the_same_failure_at_a_new_place_is_doubted_again(data) -> None:
             ops.at = first
             cache.poll()
             assert cache.problem is None
-            assert _cached(cache, A, 0, 100)["points"] == [[0, 0.0], [10, 1.0], [20, 2.0]]
+            assert _cached(cache, A, 0, 100)["points"] == [(0, 0.0), (10, 1.0), (20, 2.0)]
             ops.at = second  # the same error, one record further on
             cache.poll()
             assert cache.problem is None
-            assert _cached(cache, A, 0, 100)["points"][-1] == [30, 3.0]
+            assert _cached(cache, A, 0, 100)["points"][-1] == (30, 3.0)
             cache.poll()  # the same error at the same place: an I/O error is
             assert cache.problem is None  # never believed (second_look.py)
             assert cache.doubt == EIO
@@ -513,7 +513,7 @@ def test_during_a_doubt_a_held_series_answers_and_an_unheld_one_says_why_not(dat
         with medium:
             assert cache.problem is None
             held = _cached(cache, A, 0, 100)
-            assert held["points"] == [[0, 0.0], [10, 1.0], [20, 2.0]]
+            assert held["points"] == [(0, 0.0), (10, 1.0), (20, 2.0)]
             assert held["note"] == HELD_NOTE
             unheld = _cached(cache, C, 0, 100)
             assert unheld["points"] == []
@@ -564,7 +564,7 @@ def test_an_io_doubt_is_never_believed_and_reads_on_once_it_goes(data, kind, pol
             cache.poll()
             assert cache.problem is None and cache.doubt is None
             answer = _cached(cache, C, 0, 100)
-            assert (answer["points"], answer["note"]) == ([[30, 5.0]], None)
+            assert (answer["points"], answer["note"]) == ([(30, 5.0)], None)
             assert _cached(cache, A, 0, 100)["note"] is None
 
 
@@ -577,4 +577,4 @@ def test_a_clean_poll_after_a_doubt_reads_what_it_missed(data) -> None:
             cache.poll()
             assert cache.problem is None
             answer = _cached(cache, C, 0, 100)
-            assert (answer["points"], answer["note"]) == ([[30, 5.0]], None)
+            assert (answer["points"], answer["note"]) == ([(30, 5.0)], None)

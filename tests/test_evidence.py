@@ -742,7 +742,7 @@ def test_every_audit_entry_kind_is_a_fact_row_or_named_as_none() -> None:
     assert union - set(excluded) <= held, union - set(excluded) - held
     words: dict[type, str] = {}
     for entry in EVERY_KIND:
-        row = fact(entry)
+        row = fact(entry, Position(0, 0))
         assert row["lsn"] == entry.lsn
         assert words.setdefault(type(entry), row["kind"]) == row["kind"]
     assert len(set(words.values())) == len(words), words
@@ -1165,7 +1165,7 @@ def test_the_shard_says_what_burns_and_what_is_broken(data) -> None:
 def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
     """A check that raised on no sample (a config's announcement): its fact row
     still has `failure`, null, one shape whatever the quarantine."""
-    row = fact(quarantined(3, sampled=False))
+    row = fact(quarantined(3, sampled=False), Position(0, 0))
     assert (row["kind"], row["failure"]) == ("check_quarantined", None)
     assert "cause" not in row
 
@@ -1264,7 +1264,12 @@ def test_every_shard_fact_kind_reads_on_its_own() -> None:
         DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90)),
         DeliveryRestoredEntry(10, DeliveryRestored(100)),
     )
-    rows = [fact(entry) for entry in view.timeline(None, 100)][::-1]
+    # Each row's position is where the fold wrote it; the kinds' own fields are
+    # what is compared here.
+    rows = [
+        {key: value for key, value in fact(entry, Position(0, 0)).items() if key != "position"}
+        for entry in view.timeline(None, 100)
+    ][::-1]
     assert rows == [
         {
             "kind": "ha_config_applied",

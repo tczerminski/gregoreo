@@ -85,7 +85,7 @@ def test_a_fresh_cache_answers_as_a_fresh_read(data) -> None:
         assert len(store._log.segments()) > 4
     with open_series_cache(data) as cache:
         _same(cache, data, [(A, 0, 1_000), (B, 100, 300), (A, 880, 900), (C, 0, 10)])
-        assert _cached(cache, A, 0, 1_000)["points"][0] == [0, 0.0]
+        assert _cached(cache, A, 0, 1_000)["points"][0] == (0, 0.0)
 
 
 def test_the_cache_follows_rolls_compaction_and_retention(data) -> None:
@@ -120,7 +120,7 @@ def test_a_series_dropped_and_written_again_is_named_by_its_lsn(data) -> None:
         cache.poll()
         queries = [(A, 0, 100, first), (A, 0, 100, again), (A, 0, 100), (A, 0, 100, 0)]
         _same(cache, data, queries)
-        assert _cached(cache, A, 0, 100, first)["points"] == [[10, 1.0]]
+        assert _cached(cache, A, 0, 100, first)["points"] == [(10, 1.0)]
 
 
 def test_a_dropped_series_below_the_hot_tail_resolves_from_the_catalog(data) -> None:
@@ -132,7 +132,7 @@ def test_a_dropped_series_below_the_hot_tail_resolves_from_the_catalog(data) -> 
         assert store._log.hot_tail_start() > first
     with open_series_cache(data) as cache:
         _same(cache, data, [(A, 0, 100, first), (A, 0, 100)])
-        assert _cached(cache, A, 0, 100, first)["points"] == [[10, 1.0]]
+        assert _cached(cache, A, 0, 100, first)["points"] == [(10, 1.0)]
 
 
 def test_groups_select_as_a_check_does(data) -> None:
@@ -258,7 +258,7 @@ def test_series_cache_ignores_decisions(data) -> None:
                 # after theirs, as IDs only grow.
                 _fill(store, clock, [t])
                 list(store._log.append_encoded([TenantLog.encode(decided(t))]))
-                written.append([t, t / 10])
+                written.append((t, t / 10))
             cache.poll()
             now = clock.now + 1
             _same(cache, data, [(C, 0, now), (A, 0, now), (C, now - 150, now - 20)])
