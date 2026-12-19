@@ -139,7 +139,7 @@ class _Unsynced(FileOps):
         pass
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | os.PathLike[str]) -> None:
         pass
 
 
@@ -175,11 +175,11 @@ def _recovered(root: str | PathLike[str]) -> tuple[dict[Labels, tuple[int, float
         raise AssertionError(f"recovery failed: {error!r}") from error
 
 
-def _check(journal: Journal):
+def _check(journal: Journal) -> Callable[[Path], None]:
     """The acknowledgement rule: every call that returned is there, the one that
     raised may or may not be, and nothing never written is."""
 
-    def check(root) -> None:
+    def check(root: Path) -> None:
         seen, logged = _recovered(root)
         # Sample by sample: the log holds exactly what was acknowledged, from
         # the first sample retention kept on, with the one in flight in its
@@ -295,7 +295,7 @@ class ForgetsMkdirSync(CachingOps):
         self._skip = 2
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | os.PathLike[str]) -> None:
         if self._skip:
             self._skip -= 1
             return
@@ -331,7 +331,7 @@ class ForgetsFsync(CachingOps):
 
 
 @pytest.mark.parametrize("mutant", [ForgetsCreateSync, ForgetsMkdirSync])
-def test_a_forgotten_directory_sync_is_caught(mutant) -> None:
+def test_a_forgotten_directory_sync_is_caught(mutant: type[CachingOps]) -> None:
     # The sweep is only worth its runtime if it fails on the bugs it exists
     # for. A forgotten create sync: a segment whose records were synced, in a
     # directory whose entry for it was not, is gone after a power cut, and
@@ -534,16 +534,16 @@ class _Traced(CachingOps):
     """CachingOps noting the path each open, write, unlink and directory sync acted on,
     by the call's number (as fail_after counts them)."""
 
-    def __init__(self, root, **kwargs) -> None:
+    def __init__(self, root: str | os.PathLike[str], **kwargs: Any) -> None:
         super().__init__(root, **kwargs)
         self.on: dict[int, str] = {}
         self._fd_paths: dict[int, str] = {}
 
-    def _note(self, path) -> None:
+    def _note(self, path: str | os.PathLike[str]) -> None:
         self.on[len(self.calls)] = os.path.relpath(os.fspath(path), self.root)
 
     @override
-    def open(self, path, flags: int, mode: int = 0o644) -> int:
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         fd = super().open(path, flags, mode)
         self._fd_paths[fd] = os.fspath(path)
         self._note(path)
@@ -570,7 +570,7 @@ def _is_segment(path: str) -> bool:
     return path.startswith("wal/") and path.endswith(".seg")
 
 
-def _second_write_after_create(probe: _Traced, kind, skip: str) -> int:
+def _second_write_after_create(probe: _Traced, kind: Callable[[str], bool], skip: str) -> int:
     """The second write to the first file `kind` accepts created after the start
     (not `skip`): a cut there leaves the file begun, its header only."""
     for n, call in enumerate(probe.calls, 1):
@@ -582,7 +582,7 @@ def _second_write_after_create(probe: _Traced, kind, skip: str) -> int:
     raise AssertionError(f"no {skip!r}-like file created")
 
 
-def _sync_after_unlink(probe: _Traced, kind) -> int:
+def _sync_after_unlink(probe: _Traced, kind: Callable[[str], bool]) -> int:
     """The directory sync right after the first unlink of a file `kind` accepts:
     cut cleanly there, the unlink is undone."""
     for n, call in enumerate(probe.calls, 1):
@@ -595,7 +595,7 @@ def _sync_after_unlink(probe: _Traced, kind) -> int:
 # Each point: where in phase 1 it cuts, and what a restart on what it left must
 # do (a kind of call the unfaulted restart makes), so the sweep is shown to cut
 # inside it. A roll ("create") always: the batch after the restart rolls.
-_POINTS = {
+_POINTS: dict[str, tuple[Callable[[_Traced], int], set[str]]] = {
     # The last batch's write: torn, a torn tail the restart truncates.
     "mid-append": (lambda p: max(n for n, c in enumerate(p.calls, 1) if c == "write"), set()),
     # A new segment with its header and no whole snapshot: deleted at
@@ -651,7 +651,7 @@ def _copy(root: Path, to: Path) -> Path:
     return to
 
 
-def _restart(base: list[Op], journal: Journal):
+def _restart(base: list[Op], journal: Journal) -> Callable[[CachingOps], None]:
     """Phase 2: a new process on the cut directory, and two batches (a roll).
 
     At the clock of the newest batch phase 1 acknowledged, as the rule's
@@ -798,7 +798,7 @@ def _deciding_scenario(
     return scenario
 
 
-def _deciding_state(root) -> tuple[Any, ...]:
+def _deciding_state(root: Path) -> tuple[Any, ...]:
     """What a start of `root` makes of it, through the real calls without syncs."""
     from tests.stores import events_from
 
@@ -886,7 +886,7 @@ def test_every_system_call_crash_of_a_deciding_batch_recovers_its_state(tmp_path
     # derived, never recorded, so recovery derives them again from the drop.
     closings_left_to_recovery = 0
 
-    def check(root) -> None:
+    def check(root: Path) -> None:
         nonlocal fact_left_to_recovery, closings_left_to_recovery
         in_flight = len(journal) - 1
         if in_flight < len(_DECIDING_OPS) and _DECIDING_OPS[in_flight][0] == "drop":
@@ -1055,7 +1055,7 @@ def _sweep_history(root: Path, ops: FileOps) -> None:
                 m.close()
 
 
-def _sweep_decisions(root) -> tuple[Counter[Any], Counter[Any], int]:
+def _sweep_decisions(root: Path) -> tuple[Counter[Any], Counter[Any], int]:
     """After recovery by a new store: the WAL's recorded decisions and the
     audit's, each counted by the LSN of the sample that caused them, and the
     number of segments."""

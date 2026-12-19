@@ -9,6 +9,7 @@ tests (test_fuzz_decoders.py) look for the cases nobody thought of.
 import dataclasses
 import os
 import struct
+from collections.abc import Sequence
 from typing import Any, override
 
 import pytest
@@ -222,7 +223,7 @@ def test_well_formed_records_read_back_as_written() -> None:
         ),
     ],
 )
-def test_a_corrupted_record_stops_recovery(rtype, payload) -> None:
+def test_a_corrupted_record_stops_recovery(rtype: int, payload: bytes) -> None:
     with pytest.raises(WALCorrupted):
         _recovered(rtype, payload)
 
@@ -321,9 +322,9 @@ def _drop_payload(
     at: int = 0,
     note: bytes = b"",
     count: int | None = None,
-    ids=(1, 2),
+    ids: Sequence[int] = (1, 2),
     tail: bytes = b"",
-    note_len=None,
+    note_len: int | None = None,
 ) -> bytes:
     return (
         struct.pack("<Bq", reason, at)
@@ -359,7 +360,7 @@ def test_the_control_for_the_damaged_drop_records_is_valid() -> None:
         (_drop_payload()[: 9 + 2 + 2], "truncated"),  # cut inside the count
     ],
 )
-def test_a_damaged_series_dropped_record_is_corruption(payload, match: str) -> None:
+def test_a_damaged_series_dropped_record_is_corruption(payload: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_series_dropped(payload)
     with pytest.raises(WALCorrupted):
@@ -449,7 +450,7 @@ def test_the_control_for_the_damaged_leader_changes_is_valid() -> None:
         (_change(leader=b"a"), "leader change not as we write them"),
     ],
 )
-def test_a_damaged_leader_change_is_corruption(payload, match: str) -> None:
+def test_a_damaged_leader_change_is_corruption(payload: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.EVENTS, payload))
     with pytest.raises(WALCorrupted):
@@ -511,7 +512,7 @@ def test_the_control_for_the_damaged_ha_configs_is_valid() -> None:
         (_ha_config(timeout=0), "HA config not as we write them: .*failover_timeout"),
     ],
 )
-def test_a_damaged_ha_config_record_is_corruption(payload, match: str) -> None:
+def test_a_damaged_ha_config_record_is_corruption(payload: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         decode_ha_config_applied(payload)
     with pytest.raises(WALCorrupted):
@@ -580,7 +581,7 @@ def test_an_error_value_is_made_from_any_exception() -> None:
 class _RaisingName(type):
     @override
     @property
-    def __name__(cls):  # type: ignore[override]
+    def __name__(cls) -> str:  # type: ignore[override]
         raise RuntimeError("a __name__ that raises")
 
 
@@ -635,7 +636,7 @@ class _NumberMessage(Exception):
     ],
 )
 def test_an_error_value_is_made_from_names_and_messages_that_are_not_plain_str(
-    error, expected
+    error: BaseException, expected: ErrorValue
 ) -> None:
     value = ErrorValue.of(error)
     assert value == expected
@@ -654,7 +655,9 @@ def test_an_error_value_is_made_from_names_and_messages_that_are_not_plain_str(
         (_SurrogateName("E", (Exception,), {})(), "Bad\\udcffError"),
     ],
 )
-def test_an_error_value_is_made_from_any_exception_type(error, expected) -> None:
+def test_an_error_value_is_made_from_any_exception_type(
+    error: BaseException, expected: str
+) -> None:
     value = ErrorValue.of(error)
     assert value.type == expected
     [(_, payload, _)] = pack_fact(CheckQuarantined("c@1", 0, None, value, 0))
@@ -710,6 +713,21 @@ FAILING = [
     DeliveryFailing("", "", Labels(()), 2**64 - 1, ErrorValue("OSError", "ü" * 512), -(2**63)),
 ]
 RESTORED = [DeliveryRestored(1_700_000_000_000), DeliveryRestored(-(2**63))]
+
+
+def _pack_problem(
+    event: CheckQuarantined | DeliveryFailing | DeliveryRestored,
+) -> Sequence[tuple[int, bytes, DomainEvent]]:
+    """pack_fact of a problem fact of any kind: its type variable takes one at a time."""
+    match event:
+        case CheckQuarantined():
+            return pack_fact(event)
+        case DeliveryFailing():
+            return pack_fact(event)
+        case DeliveryRestored():
+            return pack_fact(event)
+
+
 # Labels the log accepts one by one, but not in one record: 64 KiB and more.
 HUGE = Labels.of({"a": "x" * 40_000, "b": "x" * 40_000})
 
@@ -722,8 +740,10 @@ HUGE = Labels.of({"a": "x" * 40_000, "b": "x" * 40_000})
         *((RecordType.DELIVERY_RESTORED, e) for e in RESTORED),
     ],
 )
-def test_a_problem_fact_round_trips(rtype, event) -> None:
-    [(written_type, payload, part)] = pack_fact(event)
+def test_a_problem_fact_round_trips(
+    rtype: int, event: CheckQuarantined | DeliveryFailing | DeliveryRestored
+) -> None:
+    [(written_type, payload, part)] = _pack_problem(event)
     assert (written_type, part) == (rtype, event)  # one record, never split
     # A quarantine's record comes after the one it failed on.
     lsn = event.failed_lsn + 1 if isinstance(event, CheckQuarantined) else 4096
@@ -816,10 +836,12 @@ def test_delivery_failing_and_restored_are_laid_out_as_documented() -> None:
         (DeliveryFailing("c", "v", HUGE, 0, ERROR, 0), "exceeds a record"),
     ],
 )
-def test_a_problem_fact_that_cannot_be_written_is_refused(event, match: str) -> None:
+def test_a_problem_fact_that_cannot_be_written_is_refused(
+    event: CheckQuarantined | DeliveryFailing | DeliveryRestored, match: str
+) -> None:
     # ValueError before anything is written, as for every other fact.
     with pytest.raises(ValueError, match=match):
-        pack_fact(event)
+        _pack_problem(event)
 
 
 def _quarantined(
@@ -827,8 +849,8 @@ def _quarantined(
     identity: bytes = b"c",
     labels: bytes = b"",
     tail: bytes = b"",
-    error=None,
-    cause=None,
+    error: bytes | None = None,
+    cause: bytes | None = None,
     count: int = 0,
 ) -> bytes:
     """A CHECK_QUARANTINED payload: failed LSN 4, by default with a cause at 4."""
@@ -839,7 +861,9 @@ def _quarantined(
     return body + (error if error is not None else _str(b"E") + _str(b"m")) + tail
 
 
-def _failing(labels: bytes | None = None, tail: bytes = b"", error=None, kind: int = 0) -> bytes:
+def _failing(
+    labels: bytes | None = None, tail: bytes = b"", error: bytes | None = None, kind: int = 0
+) -> bytes:
     return (
         struct.pack("<qQB", 9, 4, kind)
         + _str(b"c")
@@ -936,7 +960,7 @@ _TYPE_TOO_LONG = _str(b"E" * 129) + _str(b"m")
         (RecordType.DELIVERY_RESTORED, b"\x00" * 9, "trailing bytes in delivery restored"),
     ],
 )
-def test_a_damaged_problem_fact_is_corruption(rtype, payload, match: str) -> None:
+def test_a_damaged_problem_fact_is_corruption(rtype: int, payload: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, rtype, payload))
     with pytest.raises(WALCorrupted):
@@ -992,6 +1016,6 @@ _COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST, 1))
         (struct.pack("<QQQ", 0, 5, 0) + _DIGEST, "0 bytes"),
     ],
 )
-def test_a_damaged_segment_compacted_record_is_corruption(payload, match: str) -> None:
+def test_a_damaged_segment_compacted_record_is_corruption(payload: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.SEGMENT_COMPACTED, payload))
