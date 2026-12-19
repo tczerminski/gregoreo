@@ -144,7 +144,7 @@ class Early(Check):
         return super().evaluate(current, Sample(sample.timestamp - 1, sample.value))
 
 
-def double(kind, **kwargs) -> Check:
+def double(kind: type[Check], **kwargs: Any) -> Check:
     made = kind("hot", CPU, 50.0, independent_by=["host"], **kwargs)
     assert made.identity == hot(**kwargs).identity  # the same identity: same definition()
     return made
@@ -205,9 +205,12 @@ def _mismatch(samples, kwargs, kind, at, recorded, recomputed) -> None:
     assert audit == [*live_audit, CheckQuarantinedEntry(fact.lsn, fact.event)]
     at_k = [e for e in audit if isinstance(e, PhaseEntry | TransitionEntry) and e.lsn == k]
     if recorded is not None:
-        assert [(e.from_phase, e.to_phase, e.window) for e in at_k[:1]] == [
-            (recorded.from_phase, recorded.to_phase, recorded.window)
-        ]
+        assert at_k and isinstance(at_k[0], PhaseEntry), at_k
+        assert (at_k[0].from_phase, at_k[0].to_phase, at_k[0].window) == (
+            recorded.from_phase,
+            recorded.to_phase,
+            recorded.window,
+        )
     else:
         assert at_k == []
 
@@ -281,12 +284,13 @@ def test_a_mismatch_in_a_batch_quarantines_once_at_its_sample() -> None:
 class _Lies(CheckBatch):
     @override
     def decide(self, series_id, sample):
-        return [
-            replace(d, window=Window(d.window.since - 1, d.window.count))
-            if isinstance(d, SeriesPhaseChanged)
-            else d
-            for d in super().decide(series_id, sample)
-        ]
+        def lie(d):
+            if not isinstance(d, SeriesPhaseChanged):
+                return d
+            assert d.window is not None, d
+            return replace(d, window=Window(d.window.since - 1, d.window.count))
+
+        return [lie(d) for d in super().decide(series_id, sample)]
 
 
 class Liar(Check):
@@ -313,6 +317,7 @@ def test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit()
         live = list(s.audit())
     entries = [e for e in live if isinstance(e, PhaseEntry | TransitionEntry) and e.lsn == a1]
     assert [type(e) for e in entries] == [PhaseEntry, TransitionEntry]
+    assert isinstance(entries[0], PhaseEntry)
     assert entries[0].window == Window(0, 1)  # the recorded, early window
     m = m.crash()
     del m._files[AUDIT].entries[audited:]
@@ -642,7 +647,7 @@ def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
     from tests.explain_store import WALL, Receipts
     from tests.explain_store import hot as temp_hot
     from tests.stores import disk_events, open_disk_store
-    from tests.test_verify import Clock as VerifyClock
+    from tests.test_local_recovery import Clock as VerifyClock
     from tests.test_verify import _built, _memory_store
 
     def facts(directory) -> list[Any]:
@@ -656,9 +661,11 @@ def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
         before = facts(directory)
         for _ in range(2):
             with open_disk_store(directory, checks(), notifier, lambda: WALL) as s:
-                assert [(q.projection.identity, q.error.type) for q in s.quarantined] == list(
-                    quarantined
-                )
+                held = []
+                for q in s.quarantined:
+                    assert isinstance(q.projection, Check), q.projection
+                    held.append((q.projection.identity, q.error.type))
+                assert held == list(quarantined)
         assert facts(directory) == before
 
     board = tmp_path / "board"
