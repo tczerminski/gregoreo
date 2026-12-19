@@ -17,7 +17,7 @@ import contextlib
 import dataclasses
 import functools
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
@@ -218,7 +218,9 @@ class _Spying(MemoryMedium):
         for method in ("read", "recover"):
             real = getattr(file, method)
 
-            def spied(*args, real: float = real, name: str = name, **kwargs):
+            def spied(
+                *args: Any, real: Callable[..., Any] = real, name: str = name, **kwargs: Any
+            ) -> Iterator[Any]:
                 self.reads.add(name)
                 for record in real(*args, **kwargs):
                     self.records[name] += 1
