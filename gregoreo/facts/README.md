@@ -16,7 +16,7 @@ share only what is in this package.
   the snapshot's state (`snapshot.py`), the log's layout as a read sees it
   (`layout.py`) and the shared JSON shape (`status_json.py`). A pure
   domain: the standard library and itself, nothing else
-  (`tests/test_layering.py`, `tests/test_check_purity.py`).
+  (`tests/test_architecture.py`, `tests/test_check_purity.py`).
 - `infrastructure/`: the log's formats and their versions (the record
   file, the segment's EVENTS, the snapshot, the `.col`, the catalog, the
   audit), the medium they are written on (`medium.py`, `disk_medium.py`),
