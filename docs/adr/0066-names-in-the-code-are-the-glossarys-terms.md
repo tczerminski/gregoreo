@@ -181,18 +181,21 @@ allow-list.
     (`_bystanders`, `_touch`, `_apply_to`);
   - once per remote write request: the decoder's five (`_expect`,
     `_sample`, `_time_series`, `_label`, `_string`);
-  - once per batch: `Writer._write`'s two (`_gather`, `_part`),
+  - once per item the writer takes: `Writer._handle`'s two (`_fail`,
+    `_run_posted`);
+  - once per batch: `Writer._handle`'s two more (`_gather`, `_part`, below
+    its return for a posted item),
     `TimeSeriesStore.append_batch`'s `_bounds` and `encode_events`'
     `_encode_entry`;
-  - once per delivery round: `TimeSeriesStore.deliver`'s two (`_retain`,
-    `_snapshot`) and `_deliver_round`'s two (`_record_round`,
+  - once per delivery round: `TimeSeriesStore.deliver`'s three (`_forget`,
+    `_retain`, `_snapshot`) and `_deliver_round`'s two (`_record_round`,
     `_delivery_fact`);
-  - once per compaction job started: `Compactor.maybe_start`'s five, defined
+  - once per compaction job started: `Compactor.maybe_start`'s six, defined
     below its early returns, so a batch that starts no job pays nothing.
 
   Where only a rare branch calls them they are defined in it, so an
-  in-order sample pays nothing: `CanonicalOrder.place`'s `_check_order` in
-  the decision case, `RecordBatch.record`'s `_is_duplicate` and `_bits` for
+  in-order sample pays nothing: `CanonicalOrder.place`'s `_fail` and
+  `_check_order` in the decision case, `RecordBatch.record`'s `_is_duplicate` and `_bits` for
   a sample not after its series' last. Where a closure would run once per
   sample or per record for little, it is inline instead:
   `HABatch.decide`'s leader lookup and `TenantLog.append_encoded`'s

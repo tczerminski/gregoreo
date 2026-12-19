@@ -172,58 +172,56 @@ class State:
                 self.catalog_definitions += definitions
                 self.catalog_drops += drops
             case Recorded():  # pragma: no branch (State.Applied's three are every case)
-                self._record(change.lsn, change.event)
-
-    def _record(self, lsn: int, event: DomainEvent) -> None:
-        # A LogFeed rolls into a segment before any of its events (the port's
-        # contract); a feed that doesn't is refused rather than guessed at.
-        if self.active is None:
-            raise ValueError("an event before any segment")
-        hot = self.hot[self.active]
-        match event:
-            case SampleAppended(series_id, sample):
-                columns = hot.series.get(series_id)
-                if columns is None:
-                    columns = hot.series[series_id] = (array("Q"), array("d"))
-                columns[0].append(sample.timestamp)
-                columns[1].append(sample.value)
-                if hot.newest is None or sample.timestamp > hot.newest:
-                    hot.newest = sample.timestamp
-                if self.newest is None or sample.timestamp > self.newest:
-                    self.newest = sample.timestamp
-            case SeriesDefined(series_id, labels):
-                hot.definitions.append((lsn, series_id, labels))
-            case SeriesDropped(series_ids=series_ids):
-                hot.drops.append((lsn, series_ids))
-            case RetentionForced(start=start):
-                # Out of the manifest, the hot tail and the LRU: retention owns
-                # it from its fact on, though its file may wait for the delete.
-                self.manifest.pop(start, None)
-                self.hot.pop(start, None)
-                self.drop_cold(start)
-            case SegmentCompacted(start=start, physical_hash=physical_hash, size=size):
-                entry = self.manifest[start]
-                self.manifest[start] = replace(
-                    entry, compacted=True, physical_hash=physical_hash, size=size
-                )
-                # The invariant of a .seg read in part (the class docstring).
-                cold = self.cold.get(start)
-                if isinstance(cold, Cold.Seg) and not cold.whole:
-                    self.drop_cold(start)
-            # Every other fact moves no series' samples: named, not a default,
-            # so a fact kind added later is a type error here until placed.
-            case (  # pragma: no branch (every event kind is a case)
-                Delivered()
-                | ConfigApplied()
-                | HALeaderChanged()
-                | HAConfigApplied()
-                | CheckQuarantined()
-                | DeliveryFailing()
-                | DeliveryRestored()
-                | SeriesPhaseChanged()
-                | AlertChanged()
-            ):
-                pass
+                lsn, event = change.lsn, change.event
+                # A LogFeed rolls into a segment before any of its events (the port's
+                # contract); a feed that doesn't is refused rather than guessed at.
+                if self.active is None:
+                    raise ValueError("an event before any segment")
+                hot = self.hot[self.active]
+                match event:
+                    case SampleAppended(series_id, sample):
+                        columns = hot.series.get(series_id)
+                        if columns is None:
+                            columns = hot.series[series_id] = (array("Q"), array("d"))
+                        columns[0].append(sample.timestamp)
+                        columns[1].append(sample.value)
+                        if hot.newest is None or sample.timestamp > hot.newest:
+                            hot.newest = sample.timestamp
+                        if self.newest is None or sample.timestamp > self.newest:
+                            self.newest = sample.timestamp
+                    case SeriesDefined(series_id, labels):
+                        hot.definitions.append((lsn, series_id, labels))
+                    case SeriesDropped(series_ids=series_ids):
+                        hot.drops.append((lsn, series_ids))
+                    case RetentionForced(start=start):
+                        # Out of the manifest, the hot tail and the LRU: retention owns
+                        # it from its fact on, though its file may wait for the delete.
+                        self.manifest.pop(start, None)
+                        self.hot.pop(start, None)
+                        self.drop_cold(start)
+                    case SegmentCompacted(start=start, physical_hash=physical_hash, size=size):
+                        entry = self.manifest[start]
+                        self.manifest[start] = replace(
+                            entry, compacted=True, physical_hash=physical_hash, size=size
+                        )
+                        # The invariant of a .seg read in part (the class docstring).
+                        cold = self.cold.get(start)
+                        if isinstance(cold, Cold.Seg) and not cold.whole:
+                            self.drop_cold(start)
+                    # Every other fact moves no series' samples: named, not a default,
+                    # so a fact kind added later is a type error here until placed.
+                    case (  # pragma: no branch (every event kind is a case)
+                        Delivered()
+                        | ConfigApplied()
+                        | HALeaderChanged()
+                        | HAConfigApplied()
+                        | CheckQuarantined()
+                        | DeliveryFailing()
+                        | DeliveryRestored()
+                        | SeriesPhaseChanged()
+                        | AlertChanged()
+                    ):
+                        pass
 
     # The LRU.
 

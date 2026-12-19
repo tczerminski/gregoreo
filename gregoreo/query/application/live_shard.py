@@ -347,6 +347,13 @@ class LiveShard:
         follower having one consumer, this thread, and the lock is held only
         to apply.
         """
+
+        def _forget() -> None:
+            """Keep no delta: a client older than the view's position gets a reset."""
+            self._deltas.clear()
+            self._rows = 0
+            self._base = self._explorer.view.position
+
         read = self._explorer.read(self._writes_per_poll)
         self._series.poll()
         with self._lock:
@@ -357,38 +364,31 @@ class LiveShard:
                 # The view moved by the entries applied before the failure,
                 # with no delta of them: every client older than now is reset,
                 # never left with a gap it can't see, and woken to get it.
-                self._forget()
+                _forget()
                 self._changed.notify_all()
                 raise
             self._note_reader()
             if rows:
-                if live:
-                    self._keep(tuple(rows))
+                if live and len(rows) <= self._kept_rows:
+                    # Kept as a live delta, the oldest dropped past
+                    # `kept_deltas` or `kept_rows`.
+                    self._deltas.append(tuple(rows))
+                    self._rows += len(rows)
+                    while len(self._deltas) > self._kept_deltas or self._rows > self._kept_rows:
+                        dropped = self._deltas.popleft()
+                        self._rows -= len(dropped)
+                        self._base = dropped[-1][0]
+                elif live:
+                    # A delta longer than every kept row: none is kept, so a
+                    # client older than now gets a reset.
+                    _forget()
                 else:
                     # A catch-up's chunk is history, not a change: no client
                     # can have seen part of it but one that connected during
                     # the catch-up, which a reset serves as well.
-                    self._forget()
+                    _forget()
                 self._changed.notify_all()
             return not self._explorer.caught_up
-
-    def _keep(self, delta: tuple[Row, ...]) -> None:
-        """Keep a live delta, dropping the oldest past `kept_deltas` or `kept_rows`."""
-        if len(delta) > self._kept_rows:
-            self._forget()
-            return
-        self._deltas.append(delta)
-        self._rows += len(delta)
-        while len(self._deltas) > self._kept_deltas or self._rows > self._kept_rows:
-            dropped = self._deltas.popleft()
-            self._rows -= len(dropped)
-            self._base = dropped[-1][0]
-
-    def _forget(self) -> None:
-        """Keep no delta: a client older than the view's position gets a reset."""
-        self._deltas.clear()
-        self._rows = 0
-        self._base = self._explorer.view.position
 
     def run(self, interval: float = POLL_INTERVAL_S) -> None:
         """Tick until `stop`: at once again while the audit is behind, else every

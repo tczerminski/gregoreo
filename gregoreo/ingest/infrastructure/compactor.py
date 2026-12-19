@@ -237,7 +237,20 @@ class Compactor:
         # A job's steps, each a closure posted to the writer thread in turn,
         # defined once there is a job to run (most calls return above):
         # the timeout (_expired) or the build's answer (_built), each slice,
-        # the commit; any of them may give the job up (_given_up).
+        # the commit; any of them may give the job up (_given_up). Each is
+        # posted through _step, which is passed `job`, as each step is: an
+        # item compares the job it was made for with the current one.
+        def _step(job: Compactor.Job, step: Callable[[Compactor.Job], None]) -> Callable[[], None]:
+            """`step(job)` as a writer item, which does nothing once `job` is not the
+            current job any more (given up, timed out, or closed): its late items,
+            a killed build's answer for one, are dropped here, in one place."""
+
+            def run() -> None:
+                if job is self._job:
+                    step(job)
+
+            return run
+
         def _expired(job: Compactor.Job) -> None:
             """The timeout's item: kill the build and give up, unless it answered already."""
             if job.future.done():
@@ -273,7 +286,7 @@ class Compactor:
                 _given_up(job.start, "was cancelled: its segment is no longer compactable")
                 return
             job.built = built
-            self._post(self._step(job, _slice))
+            self._post(_step(job, _slice))
 
         def _slice(job: Compactor.Job) -> None:
             """Append the next slice: as many records as fit in `slice_bytes`, at least one.
@@ -292,7 +305,7 @@ class Compactor:
                 _given_up(job.start, "was cancelled: retention deleted its segment")
                 return
             job.at = end
-            self._post(self._step(job, _slice if end < len(records) else _commit))
+            self._post(_step(job, _slice if end < len(records) else _commit))
 
         def _commit(job: Compactor.Job) -> None:
             if not self._store.compaction_commit(job.start, job.built.physical_hash):
@@ -375,12 +388,12 @@ class Compactor:
         # thread blocked in future.result(timeout) per job (the same thread,
         # less plainly) or killing the pool from the timer's thread (state
         # touched off the writer thread, raced by the build's own answer).
-        job.timer = self._timer(self._timeout_s, self._post, (self._step(job, _expired),))
+        job.timer = self._timer(self._timeout_s, self._post, (_step(job, _expired),))
         job.timer.daemon = True
         job.timer.start()
         # From the pool's thread (or here, if the future is done already):
         # only a post, so the answer is handled on the writer thread.
-        future.add_done_callback(lambda _: self._post(self._step(job, _built)))
+        future.add_done_callback(lambda _: self._post(_step(job, _built)))
 
     def close(self) -> None:
         """Stop starting jobs, and end the child: after the writer stopped.
@@ -394,21 +407,6 @@ class Compactor:
             self._job.timer.cancel()
             self._job = None
         self._discard_executor()
-
-    # --- posting a step to the writer thread (the steps: maybe_start's closures) -----
-
-    def _step(
-        self, job: Compactor.Job, step: Callable[[Compactor.Job], None]
-    ) -> Callable[[], None]:
-        """`step(job)` as a writer item, which does nothing once `job` is not the
-        current job any more (given up, timed out, or closed): its late items,
-        a killed build's answer for one, are dropped here, in one place."""
-
-        def run() -> None:
-            if job is self._job:
-                step(job)
-
-        return run
 
     def _discard_executor(self) -> None:
         """Drop the pool, killing its worker if it is a process: never waits for it."""

@@ -230,6 +230,23 @@ class ShardView:
         def _place(entry: AuditEntry) -> None:
             self._timeline.append(ShardView.Placed(entry.lsn, self._offset, self._index, entry))
 
+        def _check(name: str, identity: str) -> ShardView.CheckRecord:
+            check = self._checks.get(name)
+            if check is None:
+                check = self._checks[name] = ShardView.CheckRecord()
+            check.identities.setdefault(identity)
+            return check
+
+        def _decided(
+            check: str, version: str, group: Labels | None, lsn: int
+        ) -> list[EpisodeRecord]:
+            """The episodes of the notification (check, version, group, lsn): its
+            decision's, or for a removal's closing (group None) every one it closed."""
+            if group is None:
+                return self._removals.get((check, version, lsn), [])
+            found = self._decisions.get((check, version, group, lsn))
+            return [] if found is None else [found]
+
         def _owe(notice: _Notice, episodes: list[EpisodeRecord]) -> None:
             # Mirrors ingest's own rule (TimeSeriesStore.__init__, where it rebuilds `_pending`):
             # a removal's closing supersedes every earlier decision of its
@@ -320,7 +337,7 @@ class ShardView:
                             start, _ = check.periods[-1]
                             check.periods[-1] = (start, entry.lsn)
                         else:
-                            check = self._check(name, identity)
+                            check = _check(name, identity)
                             if name not in before:
                                 check.periods.append((entry.lsn, None))
                         check.live = identity
@@ -342,7 +359,7 @@ class ShardView:
 
                 def _transition() -> None:
                     name, group = entry.check, entry.group
-                    check = self._check(name, f"{name}@{entry.version}")
+                    check = _check(name, f"{name}@{entry.version}")
                     episode = self._open.get((name, group))
                     if entry.to_state is Alert.State.FIRING:
                         if episode is None:
@@ -411,7 +428,7 @@ class ShardView:
                 identity = f"{entry.check}@{entry.version}"
                 # Typed as every case's hold, not as this case's first.
                 held: Held[AuditEntry] = _held(entry)
-                self._check(entry.check, identity).facts.append(held)
+                _check(entry.check, identity).facts.append(held)
                 closed = list(self._open_by_identity.pop(identity, {}).values())
                 for episode in closed:
                     del self._open[(episode.check, episode.group)]
@@ -434,7 +451,7 @@ class ShardView:
                     # Its position is its round's entry: a reader of the file finds the
                     # round there and this delivery in it.
                     own = DeliveredEntry(entry.lsn, Delivered(entry.delivered.up_to, (delivery,)))
-                    episodes = self._decided(
+                    episodes = _decided(
                         delivery.check, delivery.version, delivery.group, delivery.lsn
                     )
                     held = [_held(own) for _ in episodes]
@@ -446,7 +463,7 @@ class ShardView:
                     if not episodes:
                         # No decision of it in the audit (a subscribed check's), or a
                         # removal that closed nothing: the check's, labelled by being here.
-                        check = self._check(delivery.check, f"{delivery.check}@{delivery.version}")
+                        check = _check(delivery.check, f"{delivery.check}@{delivery.version}")
                         held = [_held(own)]
                         check.facts.append(held[0])
                     return held
@@ -474,7 +491,7 @@ class ShardView:
             case CheckQuarantinedEntry():
                 identity = entry.fact.identity
                 held = _held(entry)
-                self._check(_name(identity), identity).facts.append(held)
+                _check(_name(identity), identity).facts.append(held)
                 # Its open alerts are quarantined here: the check no longer decides.
                 for episode in self._open_by_identity.get(identity, {}).values():
                     episode.facts.append(held)
@@ -486,9 +503,7 @@ class ShardView:
             case DeliveryFailingEntry():
                 failing = entry.fact
                 held = _held(entry)
-                for episode in self._decided(
-                    failing.check, failing.version, failing.group, failing.lsn
-                ):
+                for episode in _decided(failing.check, failing.version, failing.group, failing.lsn):
                     episode.facts.append(held)
                     self._failing.append(episode)
                 # `ingest` writes one DeliveryFailing per outage; were a second
@@ -518,25 +533,6 @@ class ShardView:
                 # no deliveries (a round whose notifications nobody was to be
                 # told of: a position, but a fact, and no fact is hidden).
                 _place(entry)
-
-    # Folding.
-
-    def _check(self, name: str, identity: str) -> ShardView.CheckRecord:
-        check = self._checks.get(name)
-        if check is None:
-            check = self._checks[name] = ShardView.CheckRecord()
-        check.identities.setdefault(identity)
-        return check
-
-    def _decided(
-        self, check: str, version: str, group: Labels | None, lsn: int
-    ) -> list[EpisodeRecord]:
-        """The episodes of the notification (check, version, group, lsn): its
-        decision's, or for a removal's closing (group None) every one it closed."""
-        if group is None:
-            return self._removals.get((check, version, lsn), [])
-        found = self._decisions.get((check, version, group, lsn))
-        return [] if found is None else [found]
 
     # Answers: values, built when asked.
 

@@ -1407,6 +1407,42 @@ class TimeSeriesStore:
         a roll, retention deletes what is past the tenant's TTL.
         """
 
+        # The phases: the closures (the round's retention, a sibling for each
+        # deletion it makes, and the snapshot a roll starts with), then the
+        # round, the roll and the retention pass.
+        #
+        # `now` is passed: it is _retain's, not this scope's.
+        def _forget(segment: Segment, reason: str, now: int) -> None:
+            """Delete the oldest closed segment for retention: its RetentionForced first,
+            written, dispatched and audited, then the segment (_delete_segment).
+
+            Every deletion is a durable fact before its file goes (docs/adr/0042,
+            "Every deletion is a fact before its file goes"), a TTL's as a disk
+            limit's: the log's manifest is then derived at every LSN from the
+            newest snapshot and the facts after it, and a start can tell a
+            segment retention deleted from one that went missing. The record
+            first, then the delete (see RetentionForced): a crash in between
+            leaves a fact naming a segment still there, which the next start
+            deletes (_delete_up_to). Audited before the delete too
+            (docs/adr/0031): the fact is in the active segment, so a start would
+            catch the audit up from it either way, but until that start audit.log
+            is all a reader of it alone (the audit dashboard) has, and at no
+            crash point may it show less than the medium lost: every segment gone
+            is a RetentionEntry already there. Options were the delete first (a
+            crash between left the file gone and the audit silent until the next
+            start) or this, at no cost: the audit write happens either way.
+
+            `now` is the pass's (_retain), the one its cutoff came from: the
+            fact's `at` then says when the decision was made, the same for every
+            deletion of a pass. Reading the clock again per fact would stamp a
+            deletion with a time its cutoff was not computed from.
+            """
+            recorded = self._log.append(RetentionForced(segment.start, segment.end, reason, now))
+            for entry in recorded:
+                self._dispatch(entry)
+            self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
+            self._delete_segment(segment.start)
+
         # `retention` is passed, self._retention as the caller found it not None.
         def _retain(retention: Retention) -> bool:
             """One retention pass, after a roll (docs/adr/0029); True if it dropped series.
@@ -1436,7 +1472,7 @@ class TimeSeriesStore:
                 newest = segment.newest_timestamp
                 if newest is not None and newest >= cutoff:
                     break
-                self._forget(segment, "ttl", now)
+                _forget(segment, "ttl", now)
             # The disk limit, off unless configured: over it, the oldest closed
             # segment goes even within its TTL, the active one never (so the
             # limit is a target, not a quota). Like Prometheus' retention.size,
@@ -1447,7 +1483,7 @@ class TimeSeriesStore:
                 *closed, _ = self._log.segments()
                 if not closed:
                     break
-                self._forget(closed[0], "max_disk_bytes", now)
+                _forget(closed[0], "max_disk_bytes", now)
             # docs/adr/0030. Series nobody has written to within the TTL are
             # dropped, in one record. The comparison is ADR 0029's: the series'
             # newest sample time against the wall clock minus the TTL, as for
@@ -1678,37 +1714,6 @@ class TimeSeriesStore:
                 pass
         if written or self._unaudited:
             self._audit(written)
-
-    def _forget(self, segment: Segment, reason: str, now: int) -> None:
-        """Delete the oldest closed segment for retention: its RetentionForced first,
-        written, dispatched and audited, then the segment (_delete_segment).
-
-        Every deletion is a durable fact before its file goes (docs/adr/0042,
-        "Every deletion is a fact before its file goes"), a TTL's as a disk
-        limit's: the log's manifest is then derived at every LSN from the
-        newest snapshot and the facts after it, and a start can tell a
-        segment retention deleted from one that went missing. The record
-        first, then the delete (see RetentionForced): a crash in between
-        leaves a fact naming a segment still there, which the next start
-        deletes (_delete_up_to). Audited before the delete too
-        (docs/adr/0031): the fact is in the active segment, so a start would
-        catch the audit up from it either way, but until that start audit.log
-        is all a reader of it alone (the audit dashboard) has, and at no
-        crash point may it show less than the medium lost: every segment gone
-        is a RetentionEntry already there. Options were the delete first (a
-        crash between left the file gone and the audit silent until the next
-        start) or this, at no cost: the audit write happens either way.
-
-        `now` is the pass's (_retain), the one its cutoff came from: the
-        fact's `at` then says when the decision was made, the same for every
-        deletion of a pass. Reading the clock again per fact would stamp a
-        deletion with a time its cutoff was not computed from.
-        """
-        recorded = self._log.append(RetentionForced(segment.start, segment.end, reason, now))
-        for entry in recorded:
-            self._dispatch(entry)
-        self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
-        self._delete_segment(segment.start)
 
     def _delete_segment(self, start: int) -> None:
         """Delete the oldest closed segment; a compaction of it is cancelled with it."""

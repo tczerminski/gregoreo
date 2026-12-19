@@ -69,18 +69,8 @@ class LogSeries:
 
     def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
         log = TenantLog(self._medium, read_only=True)
-        try:
-            return self._read(log, selector, as_of_lsn, start, end)
-        except FileNotFoundError as error:
-            raise LogMoved(str(error)) from error
-        except (WALCorrupted, LogNotCreated, OSError) as error:
-            raise LogRefused(str(error)) from error
-        finally:
-            log.close()
 
-    def _read(
-        self, log: TenantLog, selector: Selector, as_of_lsn: int | None, start: int, end: int
-    ) -> SeriesPass:
+        # Read by the try below once it has bound `hot` and `series_id`.
         def _points() -> tuple[tuple[tuple[int, float], ...], int | None]:
             """The series' points in the window, and what retention deleted of it.
 
@@ -142,44 +132,53 @@ class LogSeries:
             points += [(t, v) for lsn, sid, t, v in hot if sid == series_id and lsn >= oldest]
             return tuple(points), lost_up_to
 
-        replay = log.recover()[1]
-        # The catalog first (open as soon as `recover` returns): which series
-        # the selector may mean, so the drain below keeps their samples.
-        defined: list[tuple[int, int, Labels]] = []
-        drops: list[tuple[int, tuple[int, ...]]] = []
-        for lsn, entry in log.catalog_entries():
-            if isinstance(entry, CatalogDrop):
-                drops.append((lsn, entry.series_ids))
-            else:
-                defined.append((lsn, entry.series_id, entry.labels))
-        wanted = {series_id for _, series_id, labels in defined if selector.selects(labels)}
-        # The whole local read: its checks (the files against the manifest,
-        # the forms settled) run as its last event is read, and the segments
-        # are what they say only after them. The hot tail is decoded here
-        # anyway, so its samples of the wanted series are kept as they pass,
-        # and it is not read a second time. Options were `read_series` over
-        # every segment after the drain (what this did: the hot tail, up to
-        # 2 x 64 MiB, decoded twice per chart) or this. The replay's own
-        # definitions and drops too: the catalog may lag the WAL by the last
-        # write; one LSN in both is the same entry.
-        hot: list[tuple[int, int, int, float]] = []
-        for r in replay:
-            event = r.event
-            if isinstance(event, SampleAppended):
-                t = event.sample.timestamp
-                if event.series_id in wanted and start <= t < end:
-                    hot.append((r.lsn, event.series_id, t, event.sample.value))
-            elif isinstance(event, SeriesDefined):
-                defined.append((r.lsn, event.series_id, event.labels))
-                if selector.selects(event.labels):
-                    wanted.add(event.series_id)
-            elif isinstance(event, SeriesDropped):
-                drops.append((r.lsn, event.series_ids))
-        matches = series_selected(defined, drops, selector, as_of_lsn)
-        if len(matches) != 1:
-            return SeriesPass(tuple(labels for _, labels in matches), (), None, self._ended(log))
-        [(series_id, labels)] = matches
-        return SeriesPass((labels,), *_points(), self._ended(log))
+        try:
+            replay = log.recover()[1]
+            # The catalog first (open as soon as `recover` returns): which series
+            # the selector may mean, so the drain below keeps their samples.
+            defined: list[tuple[int, int, Labels]] = []
+            drops: list[tuple[int, tuple[int, ...]]] = []
+            for lsn, entry in log.catalog_entries():
+                if isinstance(entry, CatalogDrop):
+                    drops.append((lsn, entry.series_ids))
+                else:
+                    defined.append((lsn, entry.series_id, entry.labels))
+            wanted = {series_id for _, series_id, labels in defined if selector.selects(labels)}
+            # The whole local read: its checks (the files against the manifest,
+            # the forms settled) run as its last event is read, and the segments
+            # are what they say only after them. The hot tail is decoded here
+            # anyway, so its samples of the wanted series are kept as they pass,
+            # and it is not read a second time. Options were `read_series` over
+            # every segment after the drain (what this did: the hot tail, up to
+            # 2 x 64 MiB, decoded twice per chart) or this. The replay's own
+            # definitions and drops too: the catalog may lag the WAL by the last
+            # write; one LSN in both is the same entry.
+            hot: list[tuple[int, int, int, float]] = []
+            for r in replay:
+                event = r.event
+                if isinstance(event, SampleAppended):
+                    t = event.sample.timestamp
+                    if event.series_id in wanted and start <= t < end:
+                        hot.append((r.lsn, event.series_id, t, event.sample.value))
+                elif isinstance(event, SeriesDefined):
+                    defined.append((r.lsn, event.series_id, event.labels))
+                    if selector.selects(event.labels):
+                        wanted.add(event.series_id)
+                elif isinstance(event, SeriesDropped):
+                    drops.append((r.lsn, event.series_ids))
+            matches = series_selected(defined, drops, selector, as_of_lsn)
+            if len(matches) != 1:
+                return SeriesPass(
+                    tuple(labels for _, labels in matches), (), None, self._ended(log)
+                )
+            [(series_id, labels)] = matches
+            return SeriesPass((labels,), *_points(), self._ended(log))
+        except FileNotFoundError as error:
+            raise LogMoved(str(error)) from error
+        except (WALCorrupted, LogNotCreated, OSError) as error:
+            raise LogRefused(str(error)) from error
+        finally:
+            log.close()
 
     def _ended(self, log: TenantLog) -> dict[int, bool]:
         """The segments this pass opened whose file is gone now: start to whether

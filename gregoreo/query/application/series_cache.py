@@ -211,14 +211,6 @@ class SeriesCache:
                 self._problem = self._feed.problem
                 self._doubt = self._feed.doubt
 
-    def _keep(self, state: State, segment: int, keep: Callable[[], None]) -> None:
-        """Hold what a read loaded, unless the segment's retention came meanwhile.
-        A state swapped out meanwhile may take it too: nothing references that
-        state but the read that holds it, so the keep is unobservable."""
-        with self._lock:
-            if segment in state.manifest:
-                keep()
-
     # Reading: the SeriesLog port.
 
     def _check(self) -> tuple[State, int]:
@@ -296,6 +288,14 @@ class SeriesCache:
                 plan.append((segment, compacted, found))
             oldest, oldest_compacted, _ = retained[0]
 
+        def _keep(segment: int, keep: Callable[[], None]) -> None:
+            """Hold what a read loaded, unless the segment's retention came meanwhile.
+            A state swapped out meanwhile may take it too: nothing references that
+            state but the read that holds it, so the keep is unobservable."""
+            with self._lock:
+                if segment in state.manifest:
+                    keep()
+
         def _entry(segment: int, compacted: bool) -> Cold.Variant:
             """The segment's entry, from the LRU, or loaded once and kept: a `.col`'s
             index, a `.seg` whole when it fits the budget, else its one series."""
@@ -318,7 +318,7 @@ class SeriesCache:
                         # Its absence too: a series not in the segment isn't read again.
                         series.setdefault(series_id, _NO_SAMPLES)
                     entry = Cold.Seg(series, whole, size=sum(map(columns_bytes, series.values())))
-                self._keep(state, segment, lambda: state.insert(segment, entry))
+                _keep(segment, lambda: state.insert(segment, entry))
                 return entry
 
             return self._flights.once((state, segment, None), load)
@@ -369,7 +369,7 @@ class SeriesCache:
                     state.cold.move_to_end(segment)
                     state.evict()
 
-            self._keep(state, segment, keep)
+            _keep(segment, keep)
 
         def _series(segment: int, entry: Cold.Seg) -> Columns:
             """One more series of a `.seg` read in part (its absence kept too)."""

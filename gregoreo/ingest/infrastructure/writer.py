@@ -423,14 +423,42 @@ class Writer:
         return item
 
     def _handle(self, item: Writer.Request | Writer.Posted) -> None:
-        if isinstance(item, Writer.Posted):
-            self._run_posted(item)
-        else:
-            self._write(item)
+        """A posted item, run; or a request and whatever else waits, as one
+        batch, every request answered, then `after_batch`, then the posted
+        item the batch stopped at, if any."""
 
-    def _write(self, first: Writer.Request) -> None:
-        """`first` and whatever else waits, as one batch; every request answered.
-        Then `after_batch`, then the posted item the batch stopped at, if any."""
+        # The phases: the closures (a failure, a posted item; a batch's two
+        # below the posted item's return), then the item run or the batch
+        # written and answered.
+        def _fail(requests: list[Writer.Request], error: Exception) -> None:
+            logger.critical(
+                "the writer failed under a batch or a posted item; exiting", exc_info=error
+            )
+            refused = self._refuse(
+                LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later"
+            )
+            for request in requests:
+                if not request.future.done():  # those answered before the error keep theirs
+                    request.future.set_exception(self._unavailable(refused, error))
+            self._drain(refused, error)
+            self._on_fatal()
+
+        def _run_posted(posted: Writer.Posted) -> None:
+            # The same rule as a batch's: what an item raises is a log failure
+            # (it may have changed the medium halfway), never a writer thread
+            # that dies quietly. Then a view, as after a batch: an item may
+            # write (a compaction's fact), and /status must not fall behind.
+            try:
+                posted.work()
+                self._publish()
+            except Exception as error:
+                _fail([], error)
+
+        if isinstance(item, Writer.Posted):
+            _run_posted(item)
+            return
+
+        # Below the posted item's return: only a batch pays for the closures.
 
         def _gather() -> Writer.Posted | None:
             """Add to `batch` whatever else waits, until it reaches the cap or meets a
@@ -460,7 +488,7 @@ class Writer:
                 tuple(i - start for i in result.not_leader if start <= i < end),
             )
 
-        batch = [first]
+        batch = [item]
         # Everything in here, not only append_batch: an error in gathering,
         # splitting or answering (a bug) would otherwise end the writer thread
         # with no refusal set, and every later request would wait for ever.
@@ -481,32 +509,10 @@ class Writer:
             # After the answers: a compaction it starts holds up none of them.
             self._after_batch()
         except Exception as error:
-            self._fail(batch, error)
+            _fail(batch, error)
             return
         if posted is not None:
-            self._run_posted(posted)
-
-    def _run_posted(self, posted: Writer.Posted) -> None:
-        # The same rule as a batch's: what an item raises is a log failure
-        # (it may have changed the medium halfway), never a writer thread
-        # that dies quietly. Then a view, as after a batch: an item may
-        # write (a compaction's fact), and /status must not fall behind.
-        try:
-            posted.work()
-            self._publish()
-        except Exception as error:
-            self._fail([], error)
-
-    def _fail(self, batch: list[Writer.Request], error: Exception) -> None:
-        logger.critical("the writer failed under a batch or a posted item; exiting", exc_info=error)
-        refused = self._refuse(
-            LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later"
-        )
-        for request in batch:
-            if not request.future.done():  # those answered before the error keep their answer
-                request.future.set_exception(self._unavailable(refused, error))
-        self._drain(refused, error)
-        self._on_fatal()
+            _run_posted(posted)
 
     def _refuse(self, refusal: type[Unavailable], reason: str) -> tuple[type[Unavailable], str]:
         """Refuse every new request from now on; the refusal in force, returned:

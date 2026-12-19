@@ -216,30 +216,30 @@ class CanonicalOrder:
                 return None
             case SeriesPhaseChanged() | AlertChanged():
                 # Defined here, not above the match: only a decision pays for
-                # the closure, never a sample (one per sample, at sample rate).
+                # the closures, never a sample (one per sample, at sample rate).
+                def _fail(reason: str) -> NoReturn:
+                    raise self._refuse(reason)
+
                 def _check_order() -> None:
                     identity, last = f"{event.check}@{event.version}", self._last
                     if isinstance(event, SeriesPhaseChanged):
                         if last is not None and identity <= f"{last.check}@{last.version}":
-                            self._fail("decision identities not ascending")
+                            _fail("decision identities not ascending")
                     elif not (
                         isinstance(last, SeriesPhaseChanged)
                         and f"{last.check}@{last.version}" == identity
                         and CROSSING.get(last.edge) == (event.from_state, event.to_state)
                     ):
-                        self._fail("an alert change not after its phase change crossing FIRING")
+                        _fail("an alert change not after its phase change crossing FIRING")
 
                 if self._sample is None:
-                    self._fail("a decision not directly after its sample")
+                    _fail("a decision not directly after its sample")
                 sample_at, series_id = self._sample
                 if event.series_id != series_id:
-                    self._fail("a decision of another series than its sample")
+                    _fail("a decision of another series than its sample")
                 _check_order()
                 self._last = event
                 return at - sample_at
             case _:
                 self._sample = self._last = None
                 return None
-
-    def _fail(self, reason: str) -> NoReturn:
-        raise self._refuse(reason)
