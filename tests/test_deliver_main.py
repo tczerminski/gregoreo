@@ -1,0 +1,210 @@
+"""`python -m gregoreo deliver --data DIR --journal FILE`: the command, in this process.
+
+`main` runs with an `on_signal` that calls the handler at once, as SIGTERM
+arriving right after the handlers are installed would: one poll runs, then
+`deliver` stops. Real adapters throughout: a data directory written by
+`open_tenant_store` and a journal file. The real process, beside a real
+`ingest` and `query`, is tests/test_end_to_end.py (`-m process`).
+
+Every refusal asserts its one exact line on stderr, so argparse's own
+refusal of an unknown command cannot pass for it, and that `tmp_path` is
+byte for byte as it was.
+"""
+
+import errno
+import json
+import os
+import signal
+from pathlib import Path
+
+import pytest
+
+from gregoreo.__main__ import main
+from gregoreo.facts.infrastructure.audit_follower import AuditFollower
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
+from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.ingest import open_tenant_store
+from gregoreo.ingest.application.config import load_config
+from gregoreo.ingest.application.delivery import Refusing
+
+# The wire config tests/test_main.py uses: one check, no `independent_by`, so
+# every series is in the one group {}.
+CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
+T = 1_765_000_000_000
+SERIES = {"__name__": "temp", "host": "a"}
+
+
+@pytest.fixture
+def config(tmp_path) -> Path:
+    directory = tmp_path / "config"
+    (directory / "checks").mkdir(parents=True)
+    (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
+    return directory
+
+
+@pytest.fixture
+def data(tmp_path) -> Path:
+    directory = tmp_path / "data"
+    directory.mkdir()
+    return directory
+
+
+def tree(path: Path) -> list[tuple[str, int, int, bytes | None]]:
+    """Every entry under `path`: its name, size, mode and bytes (None for a directory)."""
+    return sorted(
+        (
+            str(p.relative_to(path)),
+            p.lstat().st_size,
+            p.lstat().st_mode,
+            None if p.is_dir() else p.read_bytes(),
+        )
+        for p in path.rglob("*")
+    )
+
+
+def written(config: Path, data: Path) -> list[int]:
+    """hot fires at T on 0.95 and resolves at T + 15 s on 0.5; the samples' LSNs."""
+    with (
+        DiskMedium(data, base_of) as medium,
+        open_tenant_store(medium, load_config(config), Refusing(), lambda: T + 60_000) as store,
+    ):
+        fired = store.append(SERIES, T, 0.95)
+        resolved = store.append(SERIES, T + 15_000, 0.5)
+    assert fired is not None and resolved is not None
+    return [fired, resolved]
+
+
+class AtOnce:
+    """An `on_signal` that keeps each handler and calls it at once: a stop is asked
+    before the first poll has run."""
+
+    def __init__(self) -> None:
+        self.installed: list[int] = []
+
+    def __call__(self, number, handler) -> None:
+        self.installed.append(number)
+        handler(number, None)
+
+
+def deliver(data: Path, journal: Path) -> tuple[int, AtOnce]:
+    signals = AtOnce()
+    code = main(["deliver", "--data", str(data), "--journal", str(journal)], on_signal=signals)
+    return code, signals
+
+
+def refused(capsys, data: Path, journal: Path, code: int) -> str:
+    """`deliver` expected to exit `code`: nothing on stdout, one line on stderr."""
+    assert deliver(data, journal)[0] == code
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.count("\n") == 1 and err.endswith("\n"), err
+    return err
+
+
+def test_deliver_journals_what_a_real_log_holds_and_exits_0(capsys, tmp_path, config, data):
+    fired, resolved = written(config, data)
+    [check] = load_config(config).checks
+    before = tree(data)
+    journal = tmp_path / "journal.jsonl"
+    code, signals = deliver(data, journal)
+    assert code == 0
+    assert sorted(signals.installed) == sorted([signal.SIGTERM, signal.SIGINT])
+    assert capsys.readouterr().out == ""
+    raw = journal.read_bytes()
+    assert raw.endswith(b"\n") and raw.count(b"\n") == 2
+    first, second = (json.loads(line) for line in raw.splitlines())
+    common = {
+        "notification": "alert_transition",
+        "check": "hot",
+        "version": check.version,
+        "group": {},
+        "cause": "sample",
+        "series": SERIES,
+    }
+    positions = []
+    for line, lsn, states, timestamp, value in (
+        (first, fired, ("ok", "firing"), T, 0.95),
+        (second, resolved, ("firing", "ok"), T + 15_000, 0.5),
+    ):
+        offset, index = line.pop("audit_offset"), line.pop("audit_index")
+        assert type(offset) is int and type(index) is int and offset >= 0 and index >= 0
+        positions.append((offset, index))
+        assert line == common | {
+            "lsn": lsn,
+            "from": states[0],
+            "to": states[1],
+            "timestamp": timestamp,
+            "value": value,
+        }
+    assert positions[0] < positions[1]
+    assert tree(data) == before  # read-only (ADR 0065)
+
+
+def test_a_missing_data_directory_is_refused_with_2_and_writes_nothing(capsys, tmp_path):
+    missing = tmp_path / "nowhere"
+    before = tree(tmp_path)
+    err = refused(capsys, missing, tmp_path / "journal.jsonl", 2)
+    assert err == f"data directory {missing}: No such file or directory: {missing}\n"
+    assert tree(tmp_path) == before  # the data directory is checked before the journal opens
+
+
+def test_a_journal_in_a_missing_directory_is_refused_with_2_and_creates_nothing(
+    capsys, tmp_path, data
+):
+    journal = tmp_path / "nowhere" / "journal.jsonl"
+    before = tree(tmp_path)
+    err = refused(capsys, data, journal, 2)
+    assert err == f"journal {journal}: No such file or directory: {journal}\n"
+    assert tree(tmp_path) == before
+
+
+def test_a_journal_that_is_a_directory_is_refused_with_2(capsys, tmp_path, data):
+    journal = tmp_path / "journal.d"
+    journal.mkdir()
+    before = tree(tmp_path)
+    err = refused(capsys, data, journal, 2)
+    assert err == f"journal {journal}: Is a directory: {journal}\n"
+    assert tree(tmp_path) == before
+
+
+def test_damage_in_the_audit_exits_65(capsys, tmp_path, data):
+    # A log that is not an audit (a record and no header first): damage the
+    # follower believes on its first poll (tests/test_audit_follower.py).
+    with DiskMedium(data) as medium:
+        file = medium.open(AUDIT)
+        list(file.recover())
+        file.append(RecordType.AUDIT, b"\x00x")
+    before = tree(data)
+    with DiskMedium(data, read_only=True) as reader:
+        follower = AuditFollower(reader)
+        assert follower.poll() == []
+        problem = follower.problem
+    assert problem is not None
+    journal = tmp_path / "journal.jsonl"
+    err = refused(capsys, data, journal, 65)
+    assert err == f"data directory {data}: audit.log can't be followed: {problem}\n"
+    assert journal.read_bytes() == b""
+    assert tree(data) == before
+
+
+def test_a_journal_write_failure_exits_70(capsys, monkeypatch, tmp_path, config, data):
+    written(config, data)  # its syncs run before the failure is installed
+
+    def failing(fd: int) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, "fsync", failing)
+    journal = tmp_path / "journal.jsonl"
+    err = refused(capsys, data, journal, 70)
+    assert err == f"journal {journal}: Input/output error\n"
+    # The line was written, its sync failed: fail-stop after the first one.
+    assert journal.read_bytes().count(b"\n") == 1
+
+
+def test_deliver_without_journal_is_a_usage_error(capsys, data):
+    with pytest.raises(SystemExit) as exited:
+        main(["deliver", "--data", str(data)], on_signal=AtOnce())
+    assert exited.value.code == 2
+    assert "the following arguments are required: --journal" in capsys.readouterr().err

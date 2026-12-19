@@ -13,7 +13,7 @@ testpaths = ["tests"]
 # The container tests (tests/containers) are deselected: they need a container
 # runtime and minutes, and sit outside the gate. `-m containers` runs them
 # (a later -m replaces this one), with --no-cov. The same for the tests that
-# start and kill a real `python -m gregoreo ingest` (`-m process`): tens of
+# start and kill real `python -m gregoreo` processes (`-m process`): tens of
 # seconds of child processes, whose coverage this process can't see; the
 # in-process tests of `main` (tests/test_main.py) keep __main__.py at 100%.
 # And the LazyFS power cuts (`-m lazyfs`, tests/lazyfs): a Linux container
@@ -26,7 +26,7 @@ testpaths = ["tests"]
 addopts = '--cov --cov-report=term-missing -m "not containers and not process and not lazyfs and not timelapse and not js"'
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",
-    "process: starts and kills a real `python -m gregoreo ingest` (tests/test_main.py, test_kill9.py)",
+    "process: starts and kills real `python -m gregoreo` processes: ingest, query, deliver",
     "lazyfs: power cuts over LazyFS in a Linux container (tests/lazyfs)",
     "timelapse: long time-lapses of compaction and retention (tests/test_compaction_store.py), nightly",
     "js: the page script under node (tests/test_shard_js.py); skipped where node is absent",
