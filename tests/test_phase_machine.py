@@ -97,6 +97,20 @@ class Model:
     count: int = 0
     last_seen: int | None = None
 
+    def state(self) -> SeriesState.Variant:
+        """The check's state this model says it holds: the variant of its
+        phase, built from the model's fields."""
+        if self.phase is P.OK:
+            return SeriesState.OK(self.last_seen)
+        assert self.last_seen is not None  # every other phase is entered by a sample
+        if self.phase is P.FIRING:
+            return SeriesState.Firing(self.last_seen)
+        assert self.since is not None
+        window = Window(self.since, self.count)
+        if self.phase is P.PENDING:
+            return SeriesState.Pending(window, self.last_seen)
+        return SeriesState.Resolving(window, self.last_seen)
+
 
 def _held(debounce: Debounce | None, since: int, count: int, now: int) -> bool:
     if debounce is None:
@@ -220,7 +234,7 @@ class PhaseMachine(RuleBasedStateMachine):
             was = m.phase
             taken = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
             expected = None if taken is None else taken[0]
-            assert after == SeriesState(m.phase, m.since, m.count, m.last_seen)
+            assert after == m.state()
             edge = Check.edge(before, after)
             assert (None if edge is None else edge.name) == expected
             assert decided == self._decisions(lane, was, taken, self.series)
@@ -311,9 +325,7 @@ class PhaseMachine(RuleBasedStateMachine):
             )
             lane.check.restore(data, {self.series: self._labels()})
             m = lane.model
-            assert lane.check.state(self.series) == SeriesState(
-                m.phase, m.since, m.count, m.last_seen
-            )
+            assert lane.check.state(self.series) == m.state()
             assert lane.check.decided() == []
             event(f"restart: in {m.phase.name}")
 

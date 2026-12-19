@@ -39,6 +39,7 @@ from gregoreo.facts.domain.checks import (
     kinds,
 )
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
+from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.audit_codec import (
     decode_audit_record,
@@ -107,21 +108,34 @@ def test_a_series_fires_exactly_in_firing_and_resolving() -> None:
         SeriesPhase.RESOLVING: True,
     }
     assert set(expected) == set(SeriesPhase)  # every phase, none forgotten
-    assert {phase: SeriesState(phase).firing for phase in SeriesPhase} == expected
+    window = Window(0, 1)
+    states: list[SeriesState.Variant] = [
+        SeriesState.OK(),
+        SeriesState.Pending(window, 0),
+        SeriesState.Firing(0),
+        SeriesState.Resolving(window, 0),
+    ]
+    assert {state.phase: state.firing for state in states} == expected
 
 
-# Biased: the window's and the gap rule's edge values (None, 0, the largest
-# u64 and u32) mixed with random ones. Whether a series fires is its phase's
-# answer alone, whatever the window and the last sample hold.
-_TIMES = st.one_of(st.none(), st.sampled_from([0, 1, 2**64 - 1]), st.integers(0, 2**64 - 1))
-_COUNTS = st.one_of(st.sampled_from([0, 1, 2**32 - 1]), st.integers(0, 2**32 - 1))
+# Biased: the window's and the gap rule's edge values (0, the largest u64 and
+# u32) mixed with random ones. Whether a series fires is its phase's answer
+# alone, whatever the window and the last sample hold.
+_TIMES = st.one_of(st.sampled_from([0, 1, 2**64 - 1]), st.integers(0, 2**64 - 1))
+_COUNTS = st.one_of(st.sampled_from([1, 2**32 - 1]), st.integers(1, 2**32 - 1))
+_WINDOWS = st.builds(Window, _TIMES, _COUNTS)
+_STATES = st.one_of(
+    st.builds(SeriesState.OK, st.none() | _TIMES),
+    st.builds(SeriesState.Pending, _WINDOWS, _TIMES),
+    st.builds(SeriesState.Firing, _TIMES),
+    st.builds(SeriesState.Resolving, _WINDOWS, _TIMES),
+)
 
 
 @settings(max_examples=examples(100), deadline=None)
-@given(phase=st.sampled_from(SeriesPhase), since=_TIMES, count=_COUNTS, last_seen=_TIMES)
-def test_whether_a_series_fires_is_its_phase_alone(phase, since, count, last_seen) -> None:
-    state = SeriesState(phase, since, count, last_seen)
-    assert state.firing is (phase in (SeriesPhase.FIRING, SeriesPhase.RESOLVING))
+@given(state=_STATES)
+def test_whether_a_series_fires_is_its_phase_alone(state: SeriesState.Variant) -> None:
+    assert state.firing is (state.phase in (SeriesPhase.FIRING, SeriesPhase.RESOLVING))
 
 
 # --- a stored code 1 is refused, and the refusal changes nothing -------------

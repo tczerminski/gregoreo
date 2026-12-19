@@ -24,6 +24,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhase,
     SeriesState,
 )
+from gregoreo.facts.domain.checks.phases import Window
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 PENDING = SeriesPhase.PENDING  # a series' phase: an alert is never pending
@@ -62,6 +63,21 @@ class Move:
     from_state: Watched
     to_state: Watched
     lsn: int
+
+
+def state_of(
+    phase: SeriesPhase, since: int | None, count: int, last_seen: int
+) -> SeriesState.Variant:
+    """The variant of `phase`, from the edge table's columns: OK and FIRING
+    have no window (since None, count 0), PENDING and RESOLVING one."""
+    if phase is SeriesPhase.OK:
+        return SeriesState.OK(last_seen)
+    if phase is SeriesPhase.FIRING:
+        return SeriesState.Firing(last_seen)
+    assert since is not None
+    if phase is SeriesPhase.PENDING:
+        return SeriesState.Pending(Window(since, count), last_seen)
+    return SeriesState.Resolving(Window(since, count), last_seen)
 
 
 def outward(state) -> Watched:
@@ -217,7 +233,8 @@ def test_threshold_gap_is_per_series() -> None:
     for ts in range(10, 100, 10):  # host b keeps reporting; host a goes quiet
         feed(check, log.sample(2, ts, 0.1))
     assert feed(check, log.sample(1, 100, 1.0)) == []  # gap for host a: still PENDING
-    assert check.state(SeriesId(1)).since == 100
+    state = check.state(SeriesId(1))
+    assert isinstance(state, SeriesState.Pending) and state.window.since == 100
 
 
 # Every edge of the threshold automaton, as (phase, since, count) -> sample -> (phase, since, count).
@@ -277,16 +294,23 @@ def test_threshold_automaton_edge(
         "max_gap": 60,
     } | overrides
     check = Check("cpu_high", CPU, **params)
-    before = SeriesState(from_phase, since, count, last_seen=100)
+    before = state_of(from_phase, since, count, last_seen=100)
     after = check.evaluate(before, Sample(ts, value))
-    assert after == SeriesState(to_phase, to_since, to_count, ts)
+    assert after == state_of(to_phase, to_since, to_count, ts)
     # Every state evaluate makes is one the snapshot codec keeps exactly.
     assert Check.decode_state(Check.encode_state(after)) == after
 
 
 def test_threshold_resolving_is_still_firing_from_outside() -> None:
-    assert SeriesState(SeriesPhase.RESOLVING).firing
-    assert {outward(SeriesState(p)) for p in SeriesPhase} == {OK, PENDING, FIRING}
+    window = Window(0, 1)
+    assert SeriesState.Resolving(window, 0).firing
+    states = [
+        SeriesState.OK(),
+        SeriesState.Pending(window, 0),
+        SeriesState.Firing(0),
+        SeriesState.Resolving(window, 0),
+    ]
+    assert {outward(s) for s in states} == {OK, PENDING, FIRING}
 
 
 # --- What every check gets from SeriesCheck ---------------------------------
@@ -419,7 +443,7 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule() -> None:
     for ts in (50, 100, 150):  # each NaN is < max_gap after the previous one
         feed(check, log.sample(1, ts, NAN))
     assert feed(check, log.sample(1, 160, 1.0)) == []  # 160 since the last real sample: gap
-    assert check.state(SeriesId(1)) == SeriesState(SeriesPhase.PENDING, 160, 1, 160)
+    assert check.state(SeriesId(1)) == SeriesState.Pending(Window(160, 1), 160)
 
 
 # --- Configuration --------------------------------------------------------
@@ -715,7 +739,7 @@ def test_gap_restarts_the_count() -> None:
     # 25 of silence > max_gap: the two samples before it can't vouch for
     # what happened in between, so this sample is the window's first.
     assert _phases(check, log, (30, ABOVE)) == [PENDING]
-    assert check.state(SeriesId(1)) == SeriesState(SeriesPhase.PENDING, 30, 1, 30)
+    assert check.state(SeriesId(1)) == SeriesState.Pending(Window(30, 1), 30)
     assert _phases(check, log, (35, ABOVE), (40, ABOVE)) == [PENDING, FIRING]
 
 
@@ -738,7 +762,7 @@ def test_duration_debounce_counts_samples_too() -> None:
     check = Check("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
     log = _one_series(check)
     _phases(check, log, (0, ABOVE), (10, ABOVE), (20, ABOVE))
-    assert check.state(SeriesId(1)) == SeriesState(SeriesPhase.PENDING, 0, 3, 20)
+    assert check.state(SeriesId(1)) == SeriesState.Pending(Window(0, 3), 20)
 
 
 # --- The alert's transition and the recorded alert change ---------------------

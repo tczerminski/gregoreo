@@ -75,6 +75,7 @@ from gregoreo.facts.domain.checks import (
     MalformedState,
     Samples,
     SeriesPhaseChanged,
+    SeriesState,
 )
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.ha import HAConfig
@@ -1314,6 +1315,9 @@ def _series_state_holds(data, timestamp, value) -> None:
     except MalformedState:
         return
     assert Check.encode_state(state) == data
+    # Only OK is a state before any sample: every other phase decodes with
+    # its last sample, HAS_LAST_SEEN set (the byte after COUNT).
+    assert isinstance(state, SeriesState.OK) or data[14] == 1
     for check in _ONE_OF_EACH_DEBOUNCE:
         after = check.evaluate(state, Sample(timestamp, value))
         assert Check.decode_state(Check.encode_state(after)) == after
@@ -1346,7 +1350,20 @@ def _series_state_bytes(draw):
     )
 
 
-@given(_series_state_bytes(), st.sampled_from([0, 1, 100, 2**64 - 1]) | _U64, _NEXT_VALUE)
+# Known hostile: each phase entered by a sample, its window right, but no
+# last sample; refused.
+_NO_LAST_SAMPLE = [
+    struct.pack("<BBQIBQ", 1, 1, 0, 1, 0, 0),
+    struct.pack("<BBQIBQ", 2, 0, 0, 0, 0, 0),
+    struct.pack("<BBQIBQ", 3, 1, 0, 1, 0, 0),
+]
+
+
+@given(
+    _series_state_bytes() | st.sampled_from(_NO_LAST_SAMPLE),
+    st.sampled_from([0, 1, 100, 2**64 - 1]) | _U64,
+    _NEXT_VALUE,
+)
 def test_threshold_shaped_state_decodes_exactly_or_is_refused(data, timestamp, value) -> None:
     _series_state_holds(data, timestamp, value)
 

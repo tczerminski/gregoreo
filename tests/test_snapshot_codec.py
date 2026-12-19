@@ -33,6 +33,7 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -60,10 +61,10 @@ class AnyLabels(dict):
 @pytest.mark.parametrize(
     "state",
     [
-        SeriesState(),
-        SeriesState(SeriesPhase.PENDING, 5, 1, 9),
-        SeriesState(SeriesPhase.RESOLVING, 0, 3, 2**64 - 1),
-        SeriesState(SeriesPhase.FIRING, None, 0, 7),
+        SeriesState.OK(),
+        SeriesState.Pending(Window(5, 1), 9),
+        SeriesState.Resolving(Window(0, 3), 2**64 - 1),
+        SeriesState.Firing(7),
     ],
 )
 def test_series_state_round_trips(state) -> None:
@@ -74,8 +75,10 @@ def test_series_state_round_trips(state) -> None:
 def test_state_codec_round_trips_count(count) -> None:
     # The count goes with its window's start: both of a PENDING or RESOLVING
     # window, so a restart in the middle of one carries on counting.
-    for phase in (SeriesPhase.PENDING, SeriesPhase.RESOLVING):
-        state = SeriesState(phase, 40, count, 50)
+    for state in (
+        SeriesState.Pending(Window(40, count), 50),
+        SeriesState.Resolving(Window(40, count), 50),
+    ):
         assert Check.decode_state(Check.encode_state(state)) == state
 
 
@@ -126,10 +129,29 @@ def test_state_decoder_refuses_a_window_its_phase_does_not_have(phase, has_since
 
 def test_none_and_zero_are_different_states() -> None:
     # None is encoded explicitly: a sample last seen at 0 is not no sample seen.
-    none = Check.encode_state(SeriesState(SeriesPhase.OK, None, 0, None))
-    zero = Check.encode_state(SeriesState(SeriesPhase.OK, None, 0, 0))
+    none = Check.encode_state(SeriesState.OK(None))
+    zero = Check.encode_state(SeriesState.OK(0))
     assert none != zero
     for data in (none, zero):  # both are states evaluate can make, so both decode
+        Check.decode_state(data)
+
+
+@pytest.mark.parametrize(
+    "phase, has_since, count",
+    [
+        (SeriesPhase.PENDING, 1, 1),
+        (SeriesPhase.FIRING, 0, 0),
+        (SeriesPhase.RESOLVING, 1, 1),
+    ],
+    ids=["PENDING", "FIRING", "RESOLVING"],
+)
+def test_state_decoder_refuses_a_phase_entered_by_no_sample(phase, has_since, count) -> None:
+    # Only OK is a state before any sample; every other phase is entered by
+    # one, so it has a last sample. Without it the gap rule would measure from
+    # nothing: a state evaluate never makes, refused, not repaired.
+    code = {SeriesPhase.PENDING: 1, SeriesPhase.FIRING: 2, SeriesPhase.RESOLVING: 3}[phase]
+    data = struct.pack("<BBQIBQ", code, has_since, 0, count, 0, 0)
+    with pytest.raises(MalformedState):
         Check.decode_state(data)
 
 
@@ -137,8 +159,8 @@ def test_none_and_zero_are_different_states() -> None:
     "decode, data",
     [
         (Check.decode_state, b""),
-        (Check.decode_state, Check.encode_state(SeriesState())[:-1]),
-        (Check.decode_state, Check.encode_state(SeriesState()) + b"x"),
+        (Check.decode_state, Check.encode_state(SeriesState.OK())[:-1]),
+        (Check.decode_state, Check.encode_state(SeriesState.OK()) + b"x"),
         (Check.decode_state, b"\x09" + bytes(22)),  # unknown phase
         (Check.decode_state, b"\x00\x02" + bytes(21)),  # a flag that is neither 0 nor 1
         (Check.decode_state, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value

@@ -11,6 +11,7 @@ import pytest
 
 from gregoreo.facts.domain import CheckQuarantined, Sample
 from gregoreo.facts.domain.checks import Cause, Check, SeriesPhase, SeriesState
+from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from tests.stores import memory_events
@@ -106,16 +107,16 @@ def test_the_named_illegal_moves_are_refused_for_a_sample(before, after) -> None
 def test_edge_of_a_state_pair() -> None:
     E = _phases().PhaseEdge
     edge = Check.edge
-    ok, firing = SeriesState(P.OK, last_seen=10), SeriesState(P.FIRING, last_seen=10)
+    ok, firing = SeriesState.OK(10), SeriesState.Firing(10)
     # No phase change and no window restarted: no fact.
-    assert edge(ok, SeriesState(P.OK, last_seen=20)) is None
-    assert edge(firing, SeriesState(P.FIRING, last_seen=20)) is None
-    pending = SeriesState(P.PENDING, 10, 1, 10)
-    assert edge(pending, SeriesState(P.PENDING, 10, 2, 20)) is None
-    assert edge(pending, SeriesState(P.PENDING, 90, 1, 90)) is E.WINDOW_RESTARTED
-    resolving = SeriesState(P.RESOLVING, 10, 2, 15)
-    assert edge(resolving, SeriesState(P.RESOLVING, 10, 3, 20)) is None
-    assert edge(resolving, SeriesState(P.RESOLVING, 90, 1, 90)) is E.WINDOW_RESTARTED
+    assert edge(ok, SeriesState.OK(20)) is None
+    assert edge(firing, SeriesState.Firing(20)) is None
+    pending = SeriesState.Pending(Window(10, 1), 10)
+    assert edge(pending, SeriesState.Pending(Window(10, 2), 20)) is None
+    assert edge(pending, SeriesState.Pending(Window(90, 1), 90)) is E.WINDOW_RESTARTED
+    resolving = SeriesState.Resolving(Window(10, 2), 15)
+    assert edge(resolving, SeriesState.Resolving(Window(10, 3), 20)) is None
+    assert edge(resolving, SeriesState.Resolving(Window(90, 1), 90)) is E.WINDOW_RESTARTED
     # A phase change is the table's.
     assert edge(ok, pending) is E.PENDING_ENTERED
     assert edge(pending, ok) is E.PENDING_CANCELLED
@@ -141,16 +142,16 @@ class SkipsToResolving(Check):
 
     def _step(self, current, sample):
         if current.phase is P.OK and sample.value > self.threshold:
-            return SeriesState(P.RESOLVING, sample.timestamp, 1, sample.timestamp)
+            return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)
         return super()._step(current, sample)
 
 
 def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks() -> None:
     check = SkipsToResolving()
     # A legal move still goes through: the table is asked, not a blanket refusal.
-    assert check.evaluate(SeriesState(), Sample(1, 0.1)) == SeriesState(last_seen=1)
+    assert check.evaluate(SeriesState.OK(), Sample(1, 0.1)) == SeriesState.OK(1)
     with pytest.raises(_phases().IllegalTransition):
-        check.evaluate(SeriesState(), Sample(2, 1.0))
+        check.evaluate(SeriesState.OK(), Sample(2, 1.0))
 
 
 def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact() -> None:
@@ -165,7 +166,6 @@ def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact() -> Non
 
 
 def test_a_window_holds_at_least_one_sample() -> None:
-    Window = _phases().Window
     window = Window(since=0, count=1)
     assert (window.since, window.count) == (0, 1)
     assert Window(1_000, 7) == Window(1_000, 7)
@@ -194,13 +194,13 @@ def test_the_phase_is_one_enum_wherever_it_is_imported_from() -> None:
 # fmt: off
 STATES_WRITTEN_BEFORE = [
     ("01" "01" "e803000000000000" "03000000" "01" "b004000000000000",
-     SeriesState(P.PENDING, 1_000, 3, 1_200)),
+     SeriesState.Pending(Window(1_000, 3), 1_200)),
     ("02" "00" "0000000000000000" "00000000" "01" "b004000000000000",
-     SeriesState(P.FIRING, None, 0, 1_200)),
-    ("03" "01" "0000000000000000" "01000000" "00" "0000000000000000",
-     SeriesState(P.RESOLVING, 0, 1, None)),
+     SeriesState.Firing(1_200)),
+    ("03" "01" "0000000000000000" "01000000" "01" "0000000000000000",
+     SeriesState.Resolving(Window(0, 1), 0)),
     ("00" "00" "0000000000000000" "00000000" "00" "0000000000000000",
-     SeriesState(P.OK)),
+     SeriesState.OK()),
 ]
 # fmt: on
 

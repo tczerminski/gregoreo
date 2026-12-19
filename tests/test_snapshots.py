@@ -38,6 +38,7 @@ from gregoreo.facts.domain.checks import (
     Duration,
     MalformedState,
     Samples,
+    SeriesState,
 )
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
@@ -410,7 +411,8 @@ def test_restart_mid_count_window_equals_live() -> None:
         ]
         assert len(cpu_samples) == 2 and max(cpu_samples) < s._log.hot_tail_start()
         [state] = hot[0].states().values()
-        assert (state.since, state.count) == (1, 2)
+        assert isinstance(state, SeriesState.Pending | SeriesState.Resolving)
+        assert (state.window.since, state.window.count) == (1, 2)
         s.append(CPU, 7, 60.0)
     assert [_plain(n) for n in restarted.sent] == [_plain(n) for n in live.sent]
     assert [(n.check, n.to_state) for n in live.sent] == [("hot", Alert.State.FIRING)]

@@ -13,6 +13,7 @@ from gregoreo.facts.domain.checks import (
     Duration,
     Samples,
     SeriesPhase,
+    SeriesState,
 )
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -283,7 +284,8 @@ def test_subscribe_warms_up_from_hot_tail() -> None:
     # Tracked although defined in segment 0, long before the hot tail; and
     # above 0.9 only since the hot tail's first sample, not since t=100.
     [state] = late.states().values()
-    assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
+    assert isinstance(state, SeriesState.Pending)
+    assert state.window.since == hot_samples[0][1]
 
 
 def test_recovery_warms_up_new_check_from_hot_tail() -> None:
@@ -297,7 +299,8 @@ def test_recovery_warms_up_new_check_from_hot_tail() -> None:
         pass
     assert late.seen == [lsn for lsn, _ in hot_samples]
     [state] = late.states().values()
-    assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
+    assert isinstance(state, SeriesState.Pending)
+    assert state.window.since == hot_samples[0][1]
     assert notifier.sent == []  # PENDING announces nothing (docs/adr/0028)
 
 
@@ -386,7 +389,8 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
     assert _segments(m)[-1].start == newest  # no roll: X's old section is still there
     assert back.seen == [lsn for lsn, _ in hot_samples]
     [state] = back.states().values()
-    assert (state.phase, state.since) == (PENDING, hot_samples[0][1])
+    assert isinstance(state, SeriesState.Pending)
+    assert state.window.since == hot_samples[0][1]
     # The old object was FIRING (above 0.9 since t=100); the new one tells
     # receivers nothing.
     assert [n for n in notifier.sent if n.check == back.name] == []
