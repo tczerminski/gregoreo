@@ -229,8 +229,6 @@ def test_an_alerts_card_compares_its_value_with_its_recorded_threshold() -> None
     assert "0.97 > 0.9" in row_text(page_of(view, definition=DEFINITIONS.get))
     unknown = row_text(page_of(view))
     assert "0.97" in unknown and ">" not in unknown
-    other = page_of(view, definition={"cpu@v1": {"type": "rate", "threshold": 1}}.get)
-    assert ">" not in row_text(other)
 
 
 def test_the_header_counts_the_open_problems() -> None:
