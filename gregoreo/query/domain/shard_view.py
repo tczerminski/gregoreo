@@ -136,7 +136,7 @@ class ShardView:
         identities: dict[str, None] = field(default_factory=dict)
         live: str | None = None
         periods: list[tuple[int, int | None]] = field(default_factory=list)
-        facts: list[Held] = field(default_factory=list)
+        facts: list[Held[AuditEntry]] = field(default_factory=list)
         episodes: list[EpisodeRecord] = field(default_factory=list)
 
     @dataclass(frozen=True, slots=True)
@@ -173,9 +173,11 @@ class ShardView:
         self._removals: dict[tuple[str, str, int], list[EpisodeRecord]] = {}
         # The identity of every delivery folded -> where it is held, so an
         # at-least-once repeat is folded into it (`also_at`), not dropped.
-        self._delivered: dict[tuple[str, str, Labels | None, int, str, str, str], list[Held]] = {}
+        self._delivered: dict[
+            tuple[str, str, Labels | None, int, str, str, str], list[Held[DeliveredEntry]]
+        ] = {}
         # The newest config, as held: what a version change's episode shows.
-        self._last_config: Held | None = None
+        self._last_config: Held[AuditEntry] | None = None
         # The episodes whose delivery failed since the last DeliveryRestored.
         self._failing: list[EpisodeRecord] = []
         # Each notification a decision made, in LSN order: (LSN, notification,
@@ -345,7 +347,8 @@ class ShardView:
                 _transition()
             case CheckRemovedEntry():
                 identity = f"{entry.check}@{entry.version}"
-                held = self._held(entry)
+                # Typed as every case's hold, not as this case's first.
+                held: Held[AuditEntry] = self._held(entry)
                 self._check(entry.check, identity).facts.append(held)
                 closed = list(self._open_by_identity.pop(identity, {}).values())
                 # The config that made the removal explains it, in the episode before
@@ -367,7 +370,7 @@ class ShardView:
                 _decision(entry.lsn, (entry.check, entry.version, None, entry.lsn), closed)
             case DeliveredEntry() if entry.delivered.deliveries:
                 # Defined here: only a delivered entry pays for the closure.
-                def _deliver(delivery: Delivery) -> list[Held]:
+                def _deliver(delivery: Delivery) -> list[Held[DeliveredEntry]]:
                     """Hold one delivery where it belongs; returns where it is held."""
                     # Each delivery kept on its own, in an entry of its round: the round's
                     # LSN and position, with this one delivery. Options were the round's
@@ -468,7 +471,7 @@ class ShardView:
         check.identities.setdefault(identity)
         return check
 
-    def _held(self, entry: AuditEntry) -> Held:
+    def _held[E: AuditEntry](self, entry: E) -> Held[E]:
         return Held(entry, self._offset, self._index)
 
     def _place(self, entry: AuditEntry) -> None:

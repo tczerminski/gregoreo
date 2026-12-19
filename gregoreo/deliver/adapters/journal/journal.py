@@ -162,7 +162,7 @@ class Journal:
         # edge: the half line is a torn tail, which the next open seals.
         self._tail = step(Journal.TRANSITIONS, self._tail, Journal.Event.APPENDED)
         offset, index = position
-        line = {
+        line: dict[str, object] = {
             "notification": (
                 "alert_transition" if isinstance(notification, TransitionEntry) else "check_removed"
             ),

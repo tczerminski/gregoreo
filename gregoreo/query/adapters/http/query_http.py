@@ -93,6 +93,7 @@ away: its write fails and its thread ends.
 import json
 import logging
 import re
+import socket
 import socketserver
 import sys
 import threading
@@ -427,11 +428,9 @@ def respond(
                 return _found(live.alert(name, key, lsn), f"episode {name}/{key}/{lsn}")
             case ["api", "timeline"]:
                 _only("before", "limit")
-                before = params.get("before")
+                given = params.get("before")
                 limit = _limit(params.get("limit", str(DEFAULT_LIMIT)))
-                return _json(
-                    live.timeline(None if before is None else _lsn(before, "before"), limit)
-                )
+                return _json(live.timeline(None if given is None else _lsn(given, "before"), limit))
             case ["api", "series"]:
                 _only("check", "group_key", "opening_lsn")
                 name = _required("check")
@@ -441,7 +440,10 @@ def respond(
             case ["events"]:
                 _only("after")
                 return Stream(_after())
-        return _error(404, "no such route")
+            # A real default, not an arm after exhaustive cases: a path is any
+            # list of strings, and every one not routed above is a 404.
+            case _:
+                return _error(404, "no such route")
     except _BadRequest as refusal:
         return _error(400, str(refusal))
 
@@ -458,14 +460,16 @@ def sse_frame(event: Event | None) -> bytes:
     return ("\n".join(lines) + "\n\n").encode()
 
 
-def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPRequestHandler]:
-    """The request handler, over the server's `live`."""
+def handler(
+    live: LiveShard, coalesce: float, keepalive: float, timeout: float
+) -> type[BaseHTTPRequestHandler]:
+    """The request handler, over `live`: read from this closure, as ingest's
+    handler reads its writer, not from the server (typed as socketserver's
+    base, it does not know a `live`)."""
 
     class Handler(BaseHTTPRequestHandler):
-        server: _Server
-
         def answer(self, method: str) -> None:
-            reply = respond(self.server.live, method, self.path, self.headers.get("Last-Event-ID"))
+            reply = respond(live, method, self.path, self.headers.get("Last-Event-ID"))
             if isinstance(reply, Stream):
                 self.stream(reply.after)
                 return
@@ -490,7 +494,7 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             write = self.wfile.write
             try:
                 write(b": connected\n\n")
-                self.server.live.follow(
+                live.follow(
                     after,
                     lambda event: write(sse_frame(event)),
                     coalesce=coalesce,
@@ -499,7 +503,7 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             except ConnectionError, TimeoutError:
                 pass  # the client went away, or stopped reading: its thread ends here
 
-        def __getattr__(self, name: str):
+        def __getattr__(self, name: str) -> Callable[[], None]:
             # http.server dispatches a request by looking up `do_<METHOD>`, and
             # answers its own 501 page when there is none. Every method is
             # routed to `respond` instead, which answers 405 JSON for any but
@@ -511,7 +515,9 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             raise AttributeError(name)
 
         @override
-        def send_error(self, code: int, message: str | None = None, explain=None) -> None:
+        def send_error(
+            self, code: int, message: str | None = None, explain: str | None = None
+        ) -> None:
             """The standard library's own refusals, before a request reaches a
             route (a target past 64 KiB: 414; too many or too long headers:
             431; a bad request line or version: 400; a version from 2.0 up:
@@ -542,7 +548,7 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
                 self.wfile.write(body)
 
         @override
-        def log_message(self, *args) -> None:
+        def log_message(self, *args: object) -> None:
             pass  # a line per request is noise; the answers say what went wrong
 
     Handler.timeout = timeout
@@ -556,15 +562,6 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
 
-    def __init__(
-        self,
-        address: tuple[str, int],
-        handler_class: type[BaseHTTPRequestHandler],
-        live: LiveShard,
-    ) -> None:
-        self.live = live
-        super().__init__(address, handler_class)
-
     @override
     def server_bind(self) -> None:
         # No reverse DNS for server_name (http_ingest.py's _Server says why).
@@ -573,7 +570,9 @@ class _Server(ThreadingHTTPServer):
         self.server_name, self.server_port = str(host), int(port)
 
     @override
-    def handle_error(self, request, client_address) -> None:
+    def handle_error(
+        self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
+    ) -> None:
         # A client that went away is everyday, not a traceback; anything else is a bug.
         if isinstance(sys.exception(), ConnectionError | TimeoutError):
             logger.info("client %s gone", client_address)
@@ -600,7 +599,7 @@ def serve_query(
     it). On the way out `live` stops (the poller and every stream end)
     before the server closes.
     """
-    server = _Server((host, port), handler(coalesce, keepalive, timeout), live)
+    server = _Server((host, port), handler(live, coalesce, keepalive, timeout))
     poller = threading.Thread(target=live.run, args=(interval,), name="gregoreo-query-poller")
     try:
         poller.start()

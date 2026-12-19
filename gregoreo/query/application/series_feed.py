@@ -16,7 +16,7 @@ from typing import Protocol
 from gregoreo.facts.domain import DomainEvent, Labels, Recorded
 from gregoreo.facts.domain.snapshot import ManifestEntry
 
-type Columns = tuple[array, array]
+type Columns = tuple[array[int], array[float]]
 """A series' samples in one segment: timestamps ("Q", the WAL's u64) and values
 ("d"), in log order."""
 

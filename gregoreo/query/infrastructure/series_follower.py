@@ -52,7 +52,7 @@ read (frames, CRCs, header, whole), as a local start's first read of it is.
 
 import contextlib
 from array import array
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Collection, Generator, Iterable, Iterator, Mapping
 
 from gregoreo.facts.domain import SampleAppended, SeriesDefined
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
@@ -213,12 +213,12 @@ class LogFollower:
                 return
             name = catalog_name(self._generation)
             what = f"catalog generation {self._generation}"
-            entries = []
+            appended: list[tuple[int, object]] = []
             for record in self._after(name, 0, self._catalog_anchor, what):
-                entries += catalog_record_entries(record[1], record[2])
+                appended += catalog_record_entries(record[1], record[2])
                 self._catalog_anchor = record
-            if entries:
-                yield _cataloged(entries, fresh=False)
+            if appended:
+                yield _cataloged(appended, fresh=False)
 
         def _fold() -> Iterator[Change]:
             """The log from its files, as a local start reads it: H, then A."""
@@ -243,7 +243,7 @@ class LogFollower:
             finally:
                 file.close()
 
-        def _enter(start: int) -> Iterator[Change]:
+        def _enter(start: int) -> Generator[Change, None, bool]:
             """Segment `start`, from its head: Rolled, then its events; False, giving
             nothing, while its head is not whole."""
             file = self._medium.open(segment_name(start), start)
@@ -445,6 +445,9 @@ class LogFollower:
                     self._col_header(next(records, None), start)
                 reader = self._head_of(records, start)
                 assert reader.snapshot is not None
-                return snapshot_codec.decode(reader.snapshot).last_timestamps
+                # Keyed by plain ints, as query's series ids are (series_feed.py):
+                # a copy, once per oldest segment (the cache keeps it).
+                found = snapshot_codec.decode(reader.snapshot).last_timestamps
+                return {int(series_id): t for series_id, t in found.items()}
             finally:
                 file.close()

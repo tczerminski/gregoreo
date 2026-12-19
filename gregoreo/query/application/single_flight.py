@@ -17,16 +17,18 @@ from gregoreo.query.application.chart import LogRefused
 
 
 @dataclass
-class _Flight:
+class _Flight[T]:
     """A load under way: the callers that want it too wait for `done`, then
-    share its `value`, or its `error`."""
+    share its `value` (a list of one once loaded), or its `error`."""
 
     done: threading.Event = field(default_factory=threading.Event)
-    value: object = None
+    # A list of one, not `T | None`: a waiter unpacks it as a T, with no
+    # None to rule out (a load may itself answer None).
+    value: list[T] = field(default_factory=list)
     error: BaseException | None = None
 
 
-class Flights[K: Hashable]:
+class Flights[K: Hashable, T]:
     """Loads under way, by key. A key is free again once its load ended: what
     to keep of a load is the caller's (it looks again as the next leader).
 
@@ -38,9 +40,9 @@ class Flights[K: Hashable]:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._flights: dict[K, _Flight] = {}
+        self._flights: dict[K, _Flight[T]] = {}
 
-    def once[T](self, key: K, load: Callable[[], T]) -> T:
+    def once(self, key: K, load: Callable[[], T]) -> T:
         with self._lock:
             flight = self._flights.get(key)
             leader = flight is None
@@ -56,10 +58,12 @@ class Flights[K: Hashable]:
                 except Exception:
                     copy = LogRefused(str(flight.error))
                 raise copy from flight.error
-            return flight.value  # type: ignore[return-value]
+            [value] = flight.value
+            return value
         try:
-            flight.value = load()
-            return flight.value  # type: ignore[return-value]
+            value = load()
+            flight.value.append(value)
+            return value
         except BaseException as error:
             flight.error = error
             raise

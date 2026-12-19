@@ -29,6 +29,16 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
 )
+from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
+from gregoreo.facts.domain.delivery import Delivered
+from gregoreo.facts.domain.events import (
+    CheckQuarantined,
+    ConfigApplied,
+    DeliveryFailing,
+    DeliveryRestored,
+    HAConfigApplied,
+    HALeaderChanged,
+)
 from gregoreo.facts.domain.snapshot import ManifestEntry
 from gregoreo.query.application.series_feed import Block, Cataloged, Change, Columns, Rolled
 
@@ -175,6 +185,20 @@ class State:
                 cold = self.cold.get(start)
                 if cold is not None and not cold.whole:
                     self.drop_cold(start)
+            # Every other fact moves no series' samples: named, not a default,
+            # so a fact kind added later is a type error here until placed.
+            case (
+                Delivered()
+                | ConfigApplied()
+                | HALeaderChanged()
+                | HAConfigApplied()
+                | CheckQuarantined()
+                | DeliveryFailing()
+                | DeliveryRestored()
+                | SeriesPhaseChanged()
+                | AlertChanged()
+            ):
+                pass
 
     # The LRU.
 

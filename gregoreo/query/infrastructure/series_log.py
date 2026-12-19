@@ -26,7 +26,7 @@ log) or a fresh local read per chart (this): the reader's memory is a
 pass's, and each chart is the log as a start would read it now.
 """
 
-from gregoreo.facts.domain import SampleAppended, SeriesDefined, SeriesDropped
+from gregoreo.facts.domain import SampleAppended, SeriesDefined, SeriesDropped, SeriesId
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.facts.domain.snapshot import Snapshot
@@ -125,7 +125,7 @@ class LogSeries:
             # exact for the series charted.
             lost_up_to = None
             if oldest > 0:
-                lost_up_to = snapshot(oldest).last_timestamps.get(series_id)
+                lost_up_to = snapshot(oldest).last_timestamps.get(SeriesId(series_id))
             points: list[tuple[int, float]] = []
             for segment, _ in retained:
                 if segment in replayed:
@@ -133,7 +133,7 @@ class LogSeries:
                 seen = newest[segment]
                 if seen is None or seen < start:
                     continue
-                before = snapshot(segment).last_timestamps.get(series_id)
+                before = snapshot(segment).last_timestamps.get(SeriesId(series_id))
                 if before is not None and before >= end:
                     break
                 points += [

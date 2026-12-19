@@ -68,11 +68,14 @@ class Position:
     also_at: tuple[tuple[int, int], ...] = ()
 
 
-@dataclass(slots=True)
-class Held:
+# Frozen (its list still grows), so Held is covariant in its entry's type: an
+# episode's deliveries are Held[DeliveredEntry], and one is also a check's
+# fact, a Held[AuditEntry].
+@dataclass(frozen=True, slots=True)
+class Held[E: AuditEntry]:
     """An entry while it is held, with its place; `also_at` grows with repeats."""
 
-    entry: AuditEntry
+    entry: E
     offset: int
     index: int
     also_at: list[tuple[int, int]] = field(default_factory=list)
@@ -119,9 +122,9 @@ class EpisodeRecord:
     opening_lsn: int
     closing_lsn: int | None = None
     closed_by: ClosedBy | None = None
-    facts: list[Held] = field(default_factory=list)
-    # Each holds a DeliveredEntry (`ShardView.apply`'s `_deliver`).
-    deliveries: list[Held] = field(default_factory=list)
+    facts: list[Held[AuditEntry]] = field(default_factory=list)
+    # Each holds its round's entry with one delivery (`ShardView.apply`'s `_deliver`).
+    deliveries: list[Held[DeliveredEntry]] = field(default_factory=list)
 
     def answer(self) -> Episode:
         return Episode(

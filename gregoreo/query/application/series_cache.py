@@ -93,6 +93,7 @@ import threading
 from array import array
 from bisect import bisect_left
 from collections.abc import Callable, Mapping
+from functools import partial
 
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.query.application.chart import (
@@ -140,10 +141,13 @@ class SeriesCache:
         # state, under the lock, so a read sees the two of one poll.
         self._doubt: str | None = None
         self._state = State(cache_bytes)
-        # Loads under way, by (state, segment, what): what is the series of a
-        # `.seg` read in part, a `.col`'s block place, "head", or None for a
-        # segment's own load.
-        self._flights: Flights[tuple[State, int, object]] = Flights()
+        # Loads under way, by (state, segment, what), one map per kind of
+        # value so a waiter's value is typed as its leader's: a segment's own
+        # load (what: None), a series of a `.seg` read in part or a `.col`'s
+        # block place (columns), and the oldest segment's newest times ("head").
+        self._flights: Flights[tuple[State, int, None], Cold] = Flights()
+        self._column_flights: Flights[tuple[State, int, object], Columns] = Flights()
+        self._head_flights: Flights[tuple[State, int, str], Mapping[int, int]] = Flights()
 
     @property
     def problem(self) -> str | None:
@@ -244,7 +248,7 @@ class SeriesCache:
         the series, when a segment was ever deleted (its start is not 0).
         """
 
-        def _window(columns: Columns | None) -> tuple[list, int | None]:
+        def _window(columns: Columns | None) -> tuple[list[tuple[int, float]], int | None]:
             """The samples in the window, start <= timestamp < end, and the newest sample's time
             (None for none): two bisects, and a copy of what is between them."""
             if columns is None or not columns[0]:
@@ -283,7 +287,7 @@ class SeriesCache:
             retained.append((active, False, state.hot[active].newest))
             # Each segment the window may reach: the hot tail's points taken
             # now (a copy, under the lock), a cold one's read below, without it.
-            plan: list[tuple[int, bool, tuple[list, int | None] | None]] = []
+            plan: list[tuple[int, bool, tuple[list[tuple[int, float]], int | None] | None]] = []
             for segment, compacted, newest in retained:
                 if newest is None or newest < start:
                     continue
@@ -320,7 +324,9 @@ class SeriesCache:
             return self._flights.once((state, segment, None), load)
 
         # The segment is passed: the loop below rebinds `segment` and `compacted`.
-        def _cold_window(segment: int, compacted: bool) -> tuple[list, int | None]:
+        def _cold_window(
+            segment: int, compacted: bool
+        ) -> tuple[list[tuple[int, float]], int | None]:
             """A cold segment's samples of the series in the window, and its newest
             time of the series: from the LRU, or read through the feed and kept.
 
@@ -332,14 +338,14 @@ class SeriesCache:
                 with self._lock:
                     columns = entry.series.get(series_id)
                 if columns is None and not entry.whole:
-                    columns = self._flights.once(
+                    columns = self._column_flights.once(
                         (state, segment, series_id),
                         lambda: self._series(state, segment, entry, series_id),
                     )
                 return _window(columns)
             assert entry.blocks is not None
             blocks = entry.blocks.get(series_id, ())
-            window_points: list = []
+            window_points: list[tuple[int, float]] = []
             for block in blocks:
                 if block.max_ts < start or block.min_ts >= end:
                     continue
@@ -347,8 +353,9 @@ class SeriesCache:
                 with self._lock:
                     columns = entry.decoded.get(place)
                 if columns is None:
-                    columns = self._flights.once(
-                        (state, segment, place), lambda b=block: _block(segment, entry, b)
+                    # The block bound now (partial), as the loop rebinds it.
+                    columns = self._column_flights.once(
+                        (state, segment, place), partial(_block, segment, entry, block)
                     )
                 window_points += _window(columns)[0]
             return window_points, blocks[-1].max_ts if blocks else None
@@ -389,7 +396,7 @@ class SeriesCache:
                         state.lost = (oldest, found)
                 return found
 
-            return self._flights.once((state, oldest, "head"), load)
+            return self._head_flights.once((state, oldest, "head"), load)
 
         lost_up_to = None
         if oldest > 0:

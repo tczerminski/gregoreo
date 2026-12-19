@@ -557,8 +557,10 @@ def ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:
     writer drained and its store closed. A second signal asks again, which
     is harmless.
     """
+    # str(): typeshed allows a bytes host; an AF_INET server's is a str, as
+    # the servers' own server_bind reads it.
     host, port = server.server_address[:2]
-    print(f"gregoreo listening on {host}:{port}", file=sys.stderr, flush=True)
+    print(f"gregoreo listening on {str(host)}:{port}", file=sys.stderr, flush=True)
 
     def stop(number: int, frame: object) -> None:
         threading.Thread(target=server.shutdown, name="gregoreo-stop", daemon=True).start()

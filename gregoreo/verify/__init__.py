@@ -185,11 +185,45 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     if not medium.names():
         raise LogNotCreated("no log: the medium holds none of the log's files")
     before = _layout()
+    # The last pass's refusal, named when every pass saw the log move.
+    failure: Exception | None = None
     for _ in range(retries):
         try:
             report, gone = _verify_pass()
         except (WALCorrupted, FileNotFoundError) as error:
             failure = error
+            after = _layout()
+            # Explained, so read again, when:
+            # - a file went while the manifest was read again (a deletion in
+            #   progress);
+            # - both reads succeeded (or only the second did) and they differ:
+            #   a fact since then deleted or retired a segment;
+            # - the pass missed a file it listed and the second read accepts the
+            #   directory as it is now: a local start would. That is a writer
+            #   deleting by its own rules without changing the manifest (a
+            #   retire whose fact was read already, an aborted compaction's
+            #   `.col`, a stale catalog generation; a restart of `ingest` during
+            #   verify deletes the last two). An operator's `rm` of a file the
+            #   manifest lists is still refused, by that second read.
+            # A second read that refuses is no evidence: the pass's refusal
+            # stands. Options for the missing file were the manifest alone (what
+            # this did: a false corruption beside every restart of `ingest`),
+            # also comparing the catalog generation (it misses the `.col` and
+            # the retire) or this, at the cost of accepting an `rm` of a file no
+            # fact or manifest entry needs, which a writer would delete anyway.
+            missed = isinstance(error, FileNotFoundError)
+            if after is _MOVING or (after is not None and (after != before or missed)):
+                # The next pass is compared with the log as it is now, not as it
+                # was before this one: a pass that then fails on a log that
+                # stood still is damage, raised by its own refusal at once, not
+                # read a third time and reported as a log that kept moving.
+                before = after
+                continue
+            if isinstance(error, FileNotFoundError):
+                raise WALCorrupted(
+                    f"{error.filename}: listed, then missing when read, and no fact says it went"
+                ) from error
+            raise error
         else:
             if not gone:
                 return report
@@ -206,38 +240,6 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
             failure = WALCorrupted(f"{first}: read, then gone while the log moved")
             before = after
             continue
-        after = _layout()
-        # Explained, so read again, when:
-        # - a file went while the manifest was read again (a deletion in
-        #   progress);
-        # - both reads succeeded (or only the second did) and they differ:
-        #   a fact since then deleted or retired a segment;
-        # - the pass missed a file it listed and the second read accepts the
-        #   directory as it is now: a local start would. That is a writer
-        #   deleting by its own rules without changing the manifest (a
-        #   retire whose fact was read already, an aborted compaction's
-        #   `.col`, a stale catalog generation; a restart of `ingest` during
-        #   verify deletes the last two). An operator's `rm` of a file the
-        #   manifest lists is still refused, by that second read.
-        # A second read that refuses is no evidence: the pass's refusal
-        # stands. Options for the missing file were the manifest alone (what
-        # this did: a false corruption beside every restart of `ingest`),
-        # also comparing the catalog generation (it misses the `.col` and
-        # the retire) or this, at the cost of accepting an `rm` of a file no
-        # fact or manifest entry needs, which a writer would delete anyway.
-        missed = isinstance(failure, FileNotFoundError)
-        if after is _MOVING or (after is not None and (after != before or missed)):
-            # The next pass is compared with the log as it is now, not as it
-            # was before this one: a pass that then fails on a log that
-            # stood still is damage, raised by its own refusal at once, not
-            # read a third time and reported as a log that kept moving.
-            before = after
-            continue
-        if isinstance(failure, FileNotFoundError):
-            raise WALCorrupted(
-                f"{failure.filename}: listed, then missing when read, and no fact says it went"
-            ) from failure
-        raise failure
     # With the last refusal: beside a busy `ingest` every pass may see the log
     # move, and a real damage must still be named.
     raise LogKeptMoving(
