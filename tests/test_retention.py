@@ -29,7 +29,7 @@ from gregoreo.facts.domain import (
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.facts.domain.checks import Alert, Cause, Check
+from gregoreo.facts.domain.checks import Alert, Cause, Check, SeriesPhase
 from gregoreo.facts.domain.series import Series
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import (
@@ -1364,8 +1364,9 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():
             pass
         with _store(m.crash(), clock, retention, [fresh], snap._down()):
             pass
-        states.append([[x.firing for x in c.states().values()] for c in (restored, fresh)])
-    assert states == [[[True], [False]]] * 2
+        states.append([[x.phase for x in c.states().values()] for c in (restored, fresh)])
+    # No debounce either way, so FIRING and OK are the only phases reachable.
+    assert states == [[[SeriesPhase.FIRING], [SeriesPhase.OK]]] * 2
 
 
 def test_the_composition_root_passes_retention_on():
