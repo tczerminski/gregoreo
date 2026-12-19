@@ -3,6 +3,7 @@ import os
 import struct
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import ModuleType
 from typing import Any, override
 
 import pytest
@@ -106,7 +107,7 @@ def test_recover_truncates_garbage_after_last_record(path: Path, wal: WriteAhead
 # in for the real ones only for the test; monkeypatch puts the real ones back.
 
 
-def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch: pytest.MonkeyPatch):
+def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch: pytest.MonkeyPatch) -> list[ModuleType]:
     """`wal` and `disk_medium` as an import loads them where fcntl.F_FULLFSYNC exists."""
     import fcntl
     import importlib.util
@@ -115,7 +116,7 @@ def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch: pytest.MonkeyPatch):
     import gregoreo.facts.infrastructure as infrastructure
 
     monkeypatch.setattr(fcntl, "F_FULLFSYNC", 51, raising=False)  # macOS' value
-    loaded = []
+    loaded: list[ModuleType] = []
     for name in ("wal", "disk_medium"):  # disk_medium imports wal: wal first
         qualified = f"gregoreo.facts.infrastructure.{name}"
         spec = importlib.util.spec_from_file_location(qualified, sys.modules[qualified].__file__)
@@ -140,19 +141,19 @@ def _recording_syncs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     calls: list[tuple[object, ...]] = []
     real_open, real_fsync, real_fdatasync = os.open, os.fsync, os.fdatasync
 
-    def opening(path, flags, *rest):
+    def opening(path: str | os.PathLike[str], flags: int, *rest: int) -> int:
         calls.append(("open", str(path), flags))
         return real_open(path, flags, *rest)
 
-    def fsyncing(fd):
+    def fsyncing(fd: int) -> None:
         calls.append(("fsync", fd_path(fd)))
-        return real_fsync(fd)
+        real_fsync(fd)
 
-    def fdatasyncing(fd):
+    def fdatasyncing(fd: int) -> None:
         calls.append(("fdatasync", fd_path(fd)))
-        return real_fdatasync(fd)
+        real_fdatasync(fd)
 
-    def controlling(fd, command, *rest) -> int:
+    def controlling(fd: int, command: int, *rest: object) -> int:
         calls.append(("fcntl", command))
         return 0
 
@@ -212,28 +213,29 @@ def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(
 
     from gregoreo.facts.infrastructure.wal import sync_directory
 
-    calls = []
+    calls: list[tuple[str, int | None]] = []
     real_open, real_fcntl, real_fsync = os.open, fcntl.fcntl, os.fsync
 
-    def opening(path, flags, *rest):
+    def opening(path: str | os.PathLike[str], flags: int, *rest: int) -> int:
         calls.append(("open", flags))
         return real_open(path, flags, *rest)
 
-    def controlling(fd, command, *rest):
+    def controlling(fd: int, command: int, *rest: int) -> int:
         calls.append(("fcntl", command))
         return real_fcntl(fd, command, *rest)
 
-    def syncing(fd):
+    def syncing(fd: int) -> None:
         calls.append(("fsync", None))
-        return real_fsync(fd)
+        real_fsync(fd)
 
     monkeypatch.setattr(os, "open", opening)
     monkeypatch.setattr(fcntl, "fcntl", controlling)
     monkeypatch.setattr(os, "fsync", syncing)
     sync_directory(tmp_path)
     monkeypatch.undo()
-    flags = calls[0][1]
     assert calls[0][0] == "open"
+    flags = calls[0][1]
+    assert flags is not None
     assert flags & os.O_DIRECTORY and flags & os.O_CLOEXEC
     assert flags & os.O_ACCMODE == os.O_RDONLY
     assert calls[1:] == [("fsync", None)]
@@ -266,7 +268,7 @@ class _Ops(FileOps):
         self._fsync = fsync
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | os.PathLike[str]) -> None:
         if self._fail_sync_directory:
             raise OSError("sync failed")
         self.synced.append(os.fspath(path))
@@ -303,14 +305,14 @@ def test_a_log_whose_directory_cannot_be_synced_is_not_opened(tmp_path: Path) ->
     assert _open_fds() == before  # and its descriptor is not leaked
 
 
-def _wal_with(path, ops):
+def _wal_with(path: Path, ops: FileOps) -> WriteAheadLog:
     log = WriteAheadLog(path, ops=ops)
     list(log.recover())
     return log
 
 
 def test_a_short_write_is_an_error_and_the_end_stays(path: Path) -> None:
-    def short(fd, data):
+    def short(fd: int, data: bytes) -> int:
         return os.write(fd, data[:3])
 
     log = _wal_with(path, _Ops(write=short))
@@ -321,7 +323,7 @@ def test_a_short_write_is_an_error_and_the_end_stays(path: Path) -> None:
     log.close()
 
 
-def _fail(fd):
+def _fail(fd: int) -> None:
     raise OSError("fsync failed")
 
 
@@ -506,13 +508,13 @@ def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(
     list(log.recover())
     first = log.append(0, b"first")
     real = os.fdatasync
-    calls = []
+    calls: list[int] = []
 
-    def failing_once(fd):
+    def failing_once(fd: int) -> None:
         calls.append(fd)
         if len(calls) == 1:
             raise OSError(errno.EIO, os.strerror(errno.EIO))
-        return real(fd)
+        real(fd)
 
     if where == "truncate":
         with open(path, "ab") as raw:
@@ -555,7 +557,7 @@ class _Calls(FileOps):
         self.flags: list[int] = []
 
     @override
-    def open(self, path, flags: int, mode: int = 0o644) -> int:
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         self.flags.append(flags)
         return super().open(path, flags, mode)
 
@@ -570,12 +572,12 @@ class _Calls(FileOps):
         super().truncate(fd, size)
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | os.PathLike[str]) -> None:
         self.calls.append("sync_directory")
         super().sync_directory(path)
 
 
-def _written(path, *payloads: bytes) -> None:
+def _written(path: Path, *payloads: bytes) -> None:
     log = WriteAheadLog(path)
     list(log.recover())
     for payload in payloads:

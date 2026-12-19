@@ -10,8 +10,9 @@ import dataclasses
 import hashlib
 import random
 import struct
+from collections.abc import Callable, Collection, Iterable
 from compression import zstd
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 import pytest
 from hypothesis import event, given, settings
@@ -22,6 +23,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
+    DomainEvent,
     DropReason,
     ErrorValue,
     HALeaderChanged,
@@ -49,6 +51,7 @@ from gregoreo.facts.infrastructure.compacted import (
     COL_RECORD_TARGET,
     MAX_BLOCK_SAMPLES,
     MAX_COL_SPAN,
+    BlockEntry,
     build,
     expand,
     is_complete,
@@ -95,7 +98,7 @@ def _defined(series: int) -> list[Any]:
     ]
 
 
-def _closed_segment(steps) -> list[tuple[int, int, bytes]]:
+def _closed_segment(steps: Iterable[Any]) -> list[tuple[int, int, bytes]]:
     """The first segment's records, after `steps` were written to it and it rolled.
 
     A step is a batch (a list of one sample's events each) or a fact.
@@ -128,7 +131,7 @@ def _on_medium(records: list[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]
     return list(file.read())
 
 
-def _compacted(records) -> list[tuple[int, int, bytes]]:
+def _compacted(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes]]:
     return _on_medium(build(LOG, records[0][0], records).records)
 
 
@@ -145,11 +148,13 @@ def _reseal(col: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes]]:
     return [*out, (offset, end_type, end[:-32] + hasher.digest())]
 
 
-def _of(col, rtype) -> list[tuple[int, int, bytes]]:
+def _of(col: list[tuple[int, int, bytes]], rtype: int) -> list[tuple[int, int, bytes]]:
     return [r for r in col if r[1] == rtype]
 
 
-def _read(col, entry):
+def _read(
+    col: list[tuple[int, int, bytes]], entry: BlockEntry
+) -> tuple[int, list[int], list[float]]:
     """One block, as a selective read finds it: its record by offset, then its place in it."""
     [payload] = [p for offset, _, p in col if offset == entry.offset]
     return read_block(payload, entry.within, entry.length)
@@ -203,7 +208,7 @@ _FACTS = st.one_of(
 )
 
 
-def _in_time_order(steps):
+def _in_time_order(steps: list[Any]) -> list[Any]:
     """`steps` with each series' sample times sorted and made strictly increasing,
     every sample where it was: what a store writes (its registry refuses a
     sample that isn't newer than its series' newest, OutOfOrderSample), and
@@ -221,7 +226,7 @@ def _in_time_order(steps):
             ts[i] = max(ts[i], ts[i - 1] + 1)
     left = {series_id: iter(ts) for series_id, ts in times.items()}
 
-    def moved(e):
+    def moved(e: DomainEvent) -> DomainEvent:
         if not isinstance(e, SampleAppended):
             return e
         return SampleAppended(e.series_id, Sample(next(left[e.series_id]), e.sample.value))
@@ -241,7 +246,7 @@ _STEPS = st.lists(
 
 @settings(deadline=None, max_examples=60)
 @given(_STEPS)
-def test_expand_rebuilds_every_record(steps) -> None:
+def test_expand_rebuilds_every_record(steps: list[Any]) -> None:
     records = _closed_segment(steps)
     col = _compacted(records)
     assert list(expand(col)) == records
@@ -334,7 +339,9 @@ def test_values_all_nan_have_a_nan_range() -> None:
 # --- bounds -----------------------------------------------------------------
 
 
-def _busy(count: int, value=lambda t: t * 0.5) -> list[tuple[int, int, bytes]]:
+def _busy(
+    count: int, value: Callable[[int], float] = lambda t: t * 0.5
+) -> list[tuple[int, int, bytes]]:
     batches = [
         [_sample(0, 15_000 * t, value(t)) for t in range(start, min(start + 1000, count))]
         for start in range(0, count, 1000)
@@ -513,7 +520,7 @@ def test_expand_refuses(
 
 
 def test_build_refuses_what_its_own_reader_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(col):
+    def refuse(col: object) -> NoReturn:
         raise WALCorrupted("no")
 
     monkeypatch.setattr(compacted, "expand", refuse)
@@ -538,16 +545,17 @@ _STREAMS = (RecordType.COL_RECORDS, RecordType.COL_FRAME, RecordType.COL_INDEX)
 # taken from the builder, so a forged `.col` doesn't depend on its internals.
 
 
-def _with_offsets(parts):
+def _with_offsets(parts: Iterable[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]:
     """(offset, type, payload) as a record file from 0 assigns them on append."""
-    out, offset = [], 0
+    out: list[tuple[int, int, bytes]] = []
+    offset = 0
     for rtype, payload in parts:
         out.append((offset, rtype, payload))
         offset += HEADER_SIZE + len(payload)
     return out
 
 
-def _pack(blocks):
+def _pack(blocks: Iterable[bytes]) -> list[bytes]:
     """Blocks (heads included) into COL_BLOCK payloads as `build` packs them:
     greedily, in order, each payload as full as COL_RECORD_TARGET allows."""
     payloads: list[bytes] = []
@@ -558,7 +566,7 @@ def _pack(blocks):
     return payloads
 
 
-def _stream_records(rtype, stream):
+def _stream_records(rtype: int, stream: bytes) -> list[tuple[int, bytes]]:
     """A stream as `build` writes it: one zstd frame, cut every COL_RECORD_TARGET
     bytes; no record for an empty stream."""
     if not stream:
@@ -570,7 +578,9 @@ def _stream_records(rtype, stream):
     ]
 
 
-def _seal(parts, index=None):
+def _seal(
+    parts: list[tuple[int, bytes]], index: tuple[int, int] | None = None
+) -> list[tuple[int, int, bytes]]:
     """`.col` records from (type, payload) parts and a COL_END with the right
     physical hash; it points at the COL_INDEX records unless `index` says where."""
     col = _with_offsets(parts)
@@ -585,12 +595,14 @@ def _seal(parts, index=None):
     )
 
 
-def _stream(parts, rtype) -> bytes:
+def _stream(parts: list[tuple[int, bytes]], rtype: int) -> bytes:
     payloads = b"".join(p for t, p in parts if t == rtype)
     return zstd.decompress(payloads) if payloads else b""
 
 
-def _sections(col):
+def _sections(
+    col: list[tuple[int, int, bytes]],
+) -> tuple[list[tuple[int, bytes]], list[bytes], dict[int, bytes]]:
     """(head records, framed blocks, streams): the blocks unpacked, one bytes each."""
     parts = [(rtype, payload) for _, rtype, payload in col[:-1]]
     head = [r for r in parts if r[0] not in (RecordType.COL_BLOCK, *_STREAMS)]
@@ -607,7 +619,13 @@ def _framed(series_id: int, block: bytes) -> bytes:
     return struct.pack("<QI", series_id, len(block)) + block
 
 
-def _assemble(head, blocks, streams, index=None, packed=None):
+def _assemble(
+    head: list[tuple[int, bytes]],
+    blocks: list[bytes],
+    streams: dict[int, bytes],
+    index: tuple[int, int] | None = None,
+    packed: list[bytes] | None = None,
+) -> list[tuple[int, int, bytes]]:
     """A `.col` from sections; blocks packed as `build` packs them unless `packed`
     gives the COL_BLOCK payloads."""
     packed = _pack(blocks) if packed is None else packed
@@ -617,7 +635,7 @@ def _assemble(head, blocks, streams, index=None, packed=None):
     return _seal(parts, index)
 
 
-def _header(head, **changes):
+def _header(head: list[tuple[int, bytes]], **changes: Any) -> list[tuple[int, bytes]]:
     version, *fields = struct.unpack("<B16sQQ32s32s", head[0][1])
     named = dict(zip(["log_id", "start", "end", "prev_hash", "chain_hash"], fields, strict=True))
     named.update(changes)
@@ -730,14 +748,15 @@ def _forged(how: str) -> tuple[list[Any], str]:
             _, _, _, end, *_ = struct.unpack("<B16sQQ32s32s", head[0][1])
             start = _U64 - 1 - end + 5  # the records end 5 bytes past 2**64 - 1
             segment = decode_segment_header(head[1][0], head[1][1])
-            moved = encode_segment_header(dataclasses.replace(segment, start=start))
-            head = [head[0], (RecordType.SEGMENT_HEADER, moved), *head[2:]]
-            moved = _header(head, start=start, end=_U64 - 1)
-            return _assemble(moved, blocks, streams), "past its header's end"
+            header = encode_segment_header(dataclasses.replace(segment, start=start))
+            head = [head[0], (RecordType.SEGMENT_HEADER, header), *head[2:]]
+            return _assemble(_header(head, start=start, end=_U64 - 1), blocks, streams), (
+                "past its header's end"
+            )
         case "span over MAX_COL_SPAN":
             start = struct.unpack("<B16sQQ32s32s", head[0][1])[2]
-            longer = _header(head, end=start + MAX_COL_SPAN + 1)
-            return _assemble(longer, blocks, streams), f"spans {MAX_COL_SPAN + 1} bytes"
+            spanning = _header(head, end=start + MAX_COL_SPAN + 1)
+            return _assemble(spanning, blocks, streams), f"spans {MAX_COL_SPAN + 1} bytes"
         case "end before start":
             end = struct.unpack("<B16sQQ32s32s", head[0][1])[3]
             return _assemble(_header(head, start=end + 1), blocks, streams), "before it starts"
@@ -875,7 +894,7 @@ def test_ratio() -> None:
     ("built_at", "read_at", "series"), [(16 << 10, None, 5_000), (None, 16 << 10, 20_000)]
 )
 def test_col_record_target_is_part_of_the_format(
-    monkeypatch: pytest.MonkeyPatch, built_at, read_at, series: int
+    monkeypatch: pytest.MonkeyPatch, built_at: int | None, read_at: int | None, series: int
 ) -> None:
     # COL_RECORD_TARGET is not a tuning knob: a stream is one zstd frame cut
     # every COL_RECORD_TARGET bytes, and `expand` holds a file to that one cut
@@ -981,7 +1000,12 @@ def test_expand_refuses_a_series_whose_blocks_overlap_in_time() -> None:
 # physical hash made right.
 
 
-def _range_read(col, series_ids, start_ts: int = 0, end_ts=2**64) -> list[tuple[int, int, float]]:
+def _range_read(
+    col: list[tuple[int, int, bytes]],
+    series_ids: Collection[int],
+    start_ts: int = 0,
+    end_ts: int = 2**64,
+) -> list[tuple[int, int, float]]:
     file = MemoryMedium().open("wal/00000000000000000000.col")
     list(file.recover())
     for _, rtype, payload in col:
@@ -1034,9 +1058,9 @@ def test_a_range_read_refuses_an_index_entry_inside_a_block() -> None:
 # what `skim` says equals what a full `expand` says.
 
 
-def _expanded_answer(records) -> list[Any]:
+def _expanded_answer(records: list[tuple[int, int, bytes]]) -> list[Any]:
     """The non-sample events, from the records."""
-    others = []
+    others: list[Any] = []
     for lsn, rtype, payload in records:
         if rtype in (RecordType.SEGMENT_HEADER, RecordType.SNAPSHOT, RecordType.SNAPSHOT_END):
             continue
@@ -1046,19 +1070,21 @@ def _expanded_answer(records) -> list[Any]:
     return others
 
 
-def _skims_as_it_expands(records) -> None:
+def _skims_as_it_expands(records: list[tuple[int, int, bytes]]) -> None:
     assert compacted.skim(_compacted(records)).events == _expanded_answer(records)
 
 
 @settings(deadline=None, max_examples=60)
 @given(_STEPS)
-def test_skim_says_what_expand_says(steps) -> None:
+def test_skim_says_what_expand_says(steps: list[Any]) -> None:
     _skims_as_it_expands(_closed_segment(steps))
 
 
 @settings(deadline=None, max_examples=40)
 @given(_STEPS, st.integers(1, 3))
-def test_skim_says_what_expand_says_with_many_blocks_per_series(steps, block: int) -> None:
+def test_skim_says_what_expand_says_with_many_blocks_per_series(
+    steps: list[Any], block: int
+) -> None:
     # Blocks of 1 to 3 samples: every busy series in several blocks, so the
     # index names a series more than once (the FRAME's codes count each once).
     with pytest.MonkeyPatch.context() as patch:
@@ -1077,7 +1103,7 @@ def test_skim_of_a_busy_series_in_several_blocks() -> None:
 def test_skim_decodes_no_block(monkeypatch: pytest.MonkeyPatch) -> None:
     col = _compacted(_busy(5_000))
 
-    def refuse(*_):
+    def refuse(*_: object) -> NoReturn:
         raise AssertionError("a block was decoded")
 
     monkeypatch.setattr(compacted, "read_block", refuse)
@@ -1212,7 +1238,7 @@ def _decided_segment() -> list[tuple[int, int, bytes]]:
     return _closed_segment(_DECIDED_STEPS)
 
 
-def _decided_in(records) -> list[Any]:
+def _decided_in(records: list[tuple[int, int, bytes]]) -> list[Any]:
     """Each decision of the segment's records with the LSN of the sample
     entry before it in its record: the WAL's own decoder, not a `.col`."""
     out = []
@@ -1247,7 +1273,7 @@ def test_a_segment_with_decisions_expands_byte_for_byte() -> None:
     assert [i for i in entries if i[0] in (3, 4)] == written
 
 
-def _items(streams) -> list[tuple[bytes, bool]]:
+def _items(streams: dict[int, bytes]) -> list[tuple[bytes, bool]]:
     """RECORDS' items, each with whether it is an entry of an EVENTS record
     (FRAME's code 0) or a whole record's payload, read by the format's
     layout (compacted.py's docstring)."""
@@ -1320,7 +1346,9 @@ def test_a_col_refuses_a_decision_caused_before_the_log_s_start() -> None:
 # comes after a whole non-EVENTS record (ConfigApplied) and a sample.
 
 
-def _back_forged(records, which: int, back: int):
+def _back_forged(
+    records: list[tuple[int, int, bytes]], which: int, back: int
+) -> tuple[list[tuple[int, int, bytes]], list[tuple[int, int, bytes]], Any]:
     """The segment's records with decision `which` given BACK `back`, and their
     `.col`: RECORDS and the chain hash forged alike, so the `.col` holds
     exactly the forged records."""
@@ -1400,7 +1428,7 @@ _GROUP = st.dictionaries(
 
 
 @st.composite
-def _decisions(draw, series: int) -> list[Any]:
+def _decisions(draw: st.DrawFn, series: int) -> list[Any]:
     """A sample's decisions in their canonical order: identities ascending,
     each a phase change, then its alert change when the move crosses FIRING."""
     n = draw(st.sampled_from([1, 2, 2, 3, 4]))  # mostly several
@@ -1419,7 +1447,7 @@ def _decisions(draw, series: int) -> list[Any]:
 
 
 @st.composite
-def _decided(draw) -> list[Any]:
+def _decided(draw: st.DrawFn) -> list[Any]:
     series = draw(_SERIES)
     head = []
     if draw(st.booleans()):
@@ -1432,7 +1460,7 @@ _UNITS = st.one_of(_decided(), _decided(), _SAMPLE_EVENTS, _DEFINITION_EVENTS, _
 
 
 @st.composite
-def _steps_with_decisions(draw) -> list[Any]:
+def _steps_with_decisions(draw: st.DrawFn) -> list[Any]:
     steps = draw(st.lists(st.lists(_UNITS, min_size=1, max_size=5) | _FACTS, max_size=6))
     if not steps or draw(st.booleans()):
         steps.append([draw(_decided())])  # the segment's last sample decided

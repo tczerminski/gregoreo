@@ -5,22 +5,28 @@ import struct
 import tracemalloc
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from typing import NamedTuple, override
+from typing import NamedTuple, NoReturn, override
 
 import pytest
 
 from gregoreo.facts.domain import (
+    CheckQuarantined,
+    ConfigApplied,
     Delivered,
     Delivery,
+    DeliveryFailing,
+    DeliveryRestored,
+    HAConfigApplied,
     Labels,
     Recorded,
     RetentionForced,
     SampleAppended,
     SegmentCompacted,
     SeriesDefined,
+    SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert, Check
+from gregoreo.facts.domain.checks import Alert, Check, Notification
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.events import CompactionFailed
 from gregoreo.facts.domain.snapshot import Snapshot
@@ -34,7 +40,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_segment_compacted,
     hash_record,
 )
-from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import (
     FRAMING,
     CatalogHeader,
@@ -153,7 +159,7 @@ def test_segment_size_must_be_positive() -> None:
 
 
 def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
-    calls = []
+    calls: list[str] = []
 
     class Spy(TenantLog):
         @override
@@ -162,7 +168,19 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
             return super().append_encoded(batch)
 
         @override
-        def append(self, event):
+        def append[
+            E: (
+                Delivered,
+                ConfigApplied,
+                RetentionForced,
+                SeriesDropped,
+                HAConfigApplied,
+                CheckQuarantined,
+                DeliveryFailing,
+                DeliveryRestored,
+                SegmentCompacted,
+            )
+        ](self, event: E) -> list[Recorded[E]]:
             calls.append("delivered")
             return super().append(event)
 
@@ -172,7 +190,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
             return super().roll(snapshot)
 
     class Notifier:
-        def notify(self, transition):
+        def notify(self, notification: Notification) -> list[Receipt]:
             return []
 
     check = Check("hot", CPU, threshold=10)
@@ -458,7 +476,7 @@ def test_open_memory_store_passes_the_clock_and_closes_on_failure() -> None:
     check = Check("hot", CPU, threshold=10)
 
     class Notifier:
-        def notify(self, transition):
+        def notify(self, notification: Notification) -> list[Receipt]:
             return [Receipt("ops", "", "")]
 
     with open_memory_store(m, [check], Notifier(), clock=lambda: 42) as s:
@@ -473,7 +491,7 @@ def test_open_memory_store_passes_the_clock_and_closes_on_failure() -> None:
 # --- a failure at every write ---------------------------------------------
 
 
-def _check_recovery(returned: list[tuple[int, int]]):
+def _check_recovery(returned: list[tuple[int, int]]) -> Callable[[MemoryMedium], None]:
     """The invariants after any crash: see the module docstring of faults.py."""
 
     def check(m: MemoryMedium) -> None:
@@ -625,7 +643,7 @@ def _rolled(m: MemoryMedium) -> Rolled:
     return Rolled(*starts)
 
 
-def _records(m: MemoryMedium, start: int) -> list[tuple[int, int, bytes]]:
+def _records(m: Medium, start: int) -> list[tuple[int, int, bytes]]:
     """A closed `.seg`'s records, as the child reads them: by name, not through the log."""
     return list(m.open(_segment(start), start).recover(strict=True))
 
@@ -720,7 +738,7 @@ def _verify_refuses(m: MemoryMedium, match: str) -> None:
     assert snap._files(m) == before
 
 
-def _patch(m: MemoryMedium, name: str, rtype: int, change) -> None:
+def _patch(m: MemoryMedium, name: str, rtype: int, change: Callable[[bytes], bytes]) -> None:
     """Rewrite the first record of `rtype` in a file: damage the model has no CRC to catch."""
     entries = m._files[name].entries
     whole = whole_records(m, name)  # the same records, none torn
@@ -963,7 +981,9 @@ def test_a_fact_naming_a_segment_with_no_form_is_refused() -> None:
     _refused_as_found(m, "segment 5: no closed segment in the manifest")
 
 
-def _sealed_unchecked(log: TenantLog, m: MemoryMedium, start: int, built) -> tuple[bytes, int]:
+def _sealed_unchecked(
+    log: TenantLog, m: MemoryMedium, start: int, built: compacted.Built
+) -> tuple[bytes, int]:
     """The open `.col` sealed without the seal's check of its header against the
     manifest, which refuses a `.col` of another segment: the state a `.col`
     replaced on disk after its commit leaves, what recovery must still refuse."""
@@ -1190,7 +1210,7 @@ def test_delete_of_a_col_decodes_no_block(monkeypatch: pytest.MonkeyPatch) -> No
     _compact(log, m, 0)
     log.audit([])
 
-    def refuse(*_):
+    def refuse(*_: object) -> NoReturn:
         raise AssertionError("a block was decoded")
 
     monkeypatch.setattr(compacted, "read_block", refuse)
@@ -1397,7 +1417,9 @@ def test_seal_refuses_a_col_without_its_end() -> None:
     [lambda p: p[:-1] + bytes([p[-1] ^ 1]), lambda p: p + b"x"],
     ids=["another hash", "malformed"],
 )
-def test_seal_refuses_an_end_that_is_not_the_records_written(end) -> None:
+def test_seal_refuses_an_end_that_is_not_the_records_written(
+    end: Callable[[bytes], bytes],
+) -> None:
     # The physical hash is of the file as written: a COL_END that doesn't
     # hash what this log appended is not the builder's file.
     m = MemoryMedium()

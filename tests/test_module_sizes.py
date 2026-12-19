@@ -41,9 +41,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 SPLIT_DUE = {
     # Each with its growth from folding single-use helpers into closures
-    # (indentation) and from the strict type check (refusals, annotations):
-    # no new behaviour.
-    "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26,
+    # (indentation) and from the strict type check (refusals, annotations,
+    # the reasons of its pragmas): no new behaviour.
+    "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2,
     "gregoreo/facts/infrastructure/tenant_log.py": 2819 + 9 + 13,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
     # The one kind of check, its base class folded in, and its series'

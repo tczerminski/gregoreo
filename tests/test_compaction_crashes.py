@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -101,7 +101,7 @@ class Run:
     sealed: tuple[bytes, int]
 
 
-def _begin(log: TenantLog, m, run: Run) -> None:
+def _begin(log: TenantLog, m: Medium, run: Run) -> None:
     # The records are read from the `.seg` by name, as the builder's child
     # process does, and built in this process: the protocol, not the
     # builder, is under test.
@@ -110,8 +110,8 @@ def _begin(log: TenantLog, m, run: Run) -> None:
     log.begin_compaction(_COMPACTED)
 
 
-def _slice(i: int) -> Callable[[TenantLog, object, Run], None]:
-    def write(log: TenantLog, m, run: Run) -> None:
+def _slice(i: int) -> Callable[[TenantLog, Medium, Run], None]:
+    def write(log: TenantLog, m: Medium, run: Run) -> None:
         n = len(run.records)
         log.write_compaction(run.records[n * i // _SLICES : n * (i + 1) // _SLICES])
 
@@ -119,33 +119,33 @@ def _slice(i: int) -> Callable[[TenantLog, object, Run], None]:
     return write
 
 
-def _seal(log: TenantLog, m, run: Run) -> None:
+def _seal(log: TenantLog, m: Medium, run: Run) -> None:
     run.sealed = log.seal_compaction()
 
 
-def _commit(log: TenantLog, m, run: Run) -> None:
+def _commit(log: TenantLog, m: Medium, run: Run) -> None:
     _fact(log, _COMPACTED, run.sealed)
 
 
-def _retire(log: TenantLog, m, run: Run) -> None:
+def _retire(log: TenantLog, m: Medium, run: Run) -> None:
     log.retire_segment(_COMPACTED)
 
 
-def _retention_fact(log: TenantLog, m, run: Run) -> None:
+def _retention_fact(log: TenantLog, m: Medium, run: Run) -> None:
     # Retention's fact, before its delete (local recovery): a step of its
     # own, so a crash between the two reads as a checkpoint.
     forget(log, _COMPACTED)
 
 
-def _delete(log: TenantLog, m, run: Run) -> None:
+def _delete(log: TenantLog, m: Medium, run: Run) -> None:
     log.delete_segment(_COMPACTED)
 
 
-def _abort(log: TenantLog, m, run: Run) -> None:
+def _abort(log: TenantLog, m: Medium, run: Run) -> None:
     log.abort_compaction()
 
 
-Step = Callable[[TenantLog, object, Run], None]
+Step = Callable[[TenantLog, Medium, Run], None]
 _WRITE = (_begin, _slice(0), _slice(1), _slice(2))
 _COMPACT = (*_WRITE, _seal, _commit, _retire)
 SCENARIOS: dict[str, tuple[Step, ...]] = {
@@ -208,7 +208,7 @@ class State:
 
 
 def _run(
-    m: Medium, state: State, observe: Callable[[TenantLog, object], None] | None = None
+    m: Medium, state: State, observe: Callable[[TenantLog, Medium], None] | None = None
 ) -> None:
     """Three rolls, then the scenario's steps, on either medium."""
     state.reset()
@@ -242,7 +242,7 @@ def _plan(name: str) -> Plan:
     would add calls (and so cuts) the scenario doesn't make."""
     plan = Plan(SCENARIOS[name])
 
-    def observe(log: TenantLog, m) -> None:
+    def observe(log: TenantLog, m: Medium) -> None:
         forms = {segment_name(_COMPACTED), compacted_name(_COMPACTED)} & set(m.names())
         plan.checkpoints.append(Checkpoint(list(log.replay(0)), not forms))
 
@@ -251,7 +251,7 @@ def _plan(name: str) -> Plan:
     return plan
 
 
-def _recover(m) -> TenantLog:
+def _recover(m: Medium) -> TenantLog:
     log = _log(m)
     list(log.recover()[1])
     log.finish_recovery()
@@ -321,10 +321,10 @@ class _opened:
     def __init__(self, m: Medium) -> None:
         self.m = m
 
-    def __enter__(self):
+    def __enter__(self) -> Medium:
         return self.m
 
-    def __exit__(self, *exc) -> None:
+    def __exit__(self, *exc: object) -> None:
         if isinstance(self.m, DiskMedium):
             self.m.close()
 
@@ -436,8 +436,8 @@ def _on_disk(state: State) -> Callable[[CachingOps], None]:
     return scenario
 
 
-def _disk_check(state: State):
-    def check(root) -> None:
+def _disk_check(state: State) -> Callable[[Path], None]:
+    def check(root: Path) -> None:
         # On the real files the crash left, without their syncs: the
         # restart's own durability is the two-phase sweep's (below), and
         # its syncs would only slow the sweep (see _recovered in
@@ -447,7 +447,7 @@ def _disk_check(state: State):
     return check
 
 
-def _disk_verify(root, state: State) -> int | None:
+def _disk_verify(root: Path, state: State) -> int | None:
     return _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), lambda: _tree(root), state)
 
 
@@ -515,7 +515,7 @@ class ForgetsColFsync(CachingOps):
     """A `.col` record's append returns before its bytes are durable: at the
     fact's fsync, the `.col` may be still only in the page cache."""
 
-    def __init__(self, root, **kwargs) -> None:
+    def __init__(self, root: str | PathLike[str], **kwargs: Any) -> None:
         super().__init__(root, **kwargs)
         self._col_fds: set[int] = set()
 
@@ -557,7 +557,9 @@ class ForgetsColCreateSync(CachingOps):
 
 
 @pytest.mark.parametrize("mutant", [ForgetsColFsync, ForgetsColCreateSync])
-def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant: type) -> None:
+def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(
+    mutant: type[CachingOps],
+) -> None:
     # A fact durable before its `.col` is: a cut between them leaves a fact
     # whose `.col` is empty, torn or gone, a log recovery refuses.
     state = State(_plan("compact"))
@@ -567,7 +569,9 @@ def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant: 
 
 @pytest.mark.parametrize("mutant", [ForgetsUnlinkSync])
 @pytest.mark.parametrize("name", ["delete-open", "delete-committed", "delete-retired"])
-def test_the_delete_sweep_catches_a_forgotten_unlink_sync(name: str, mutant) -> None:
+def test_the_delete_sweep_catches_a_forgotten_unlink_sync(
+    name: str, mutant: type[CachingOps]
+) -> None:
     # A delete that returned is durable: without its directory sync a cut
     # brings the segment back, and the log alone (before any store's
     # _delete_up_to repairs it by the fact) reads samples a durable
