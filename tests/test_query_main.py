@@ -14,7 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -131,7 +131,7 @@ def test_query_with_bad_cache_bytes_is_a_usage_error(
 def test_an_io_error_opening_the_data_exits_70(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def failing(*args, **options):
+    def failing(*args: object, **options: object) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error", str(tmp_path))
 
     monkeypatch.setattr("gregoreo.__main__.open_live_shard", failing)
@@ -146,7 +146,9 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
     class Bound:
         server_address = ("127.0.0.1", 1)
 
-    def serve(live, host, port, ready, **options):
+    def serve(
+        live: object, host: str, port: int, ready: Callable[[Bound], None], **options: object
+    ) -> NoReturn:
         ready(Bound())
         raise OSError(errno.EBADF, "Bad file descriptor")
 

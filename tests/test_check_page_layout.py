@@ -16,8 +16,9 @@ here: 60 series that fired and resolved, then 7 that fire and stay open.
 """
 
 import json
+import subprocess
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -56,9 +57,9 @@ across the page, none."""
 def _harness(
     tmp_path_factory: pytest.TempPathFactory,
     paths: list[str],
-    fill=lambda data: many(data, 7, 60),
+    fill: Callable[[Path], object] = lambda data: many(data, 7, 60),
     widths: Sequence[int] = WIDE,
-):
+) -> subprocess.CompletedProcess[Any]:
     """The harness run on `paths` of the board `fill` writes (the 67-series
     one unless told), at `widths`."""
     data = tmp_path_factory.mktemp("long-check") / "data"
@@ -173,7 +174,7 @@ def _long_series(data: Path) -> None:
     ids=["both-long", "episodes-longer", "series-longer"],
 )
 def test_a_check_pages_sections_stack_one_gap_apart_however_long_its_lists(
-    tmp_path_factory: pytest.TempPathFactory, fill
+    tmp_path_factory: pytest.TempPathFactory, fill: Callable[[Path], object]
 ) -> None:
     """The check page's sections stand in one column, one SECTION_GAP
     apart, however long each list is (`stacking_found`): with both lists

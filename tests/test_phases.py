@@ -199,7 +199,9 @@ STATES_WRITTEN_BEFORE = [
 
 
 @pytest.mark.parametrize("hex_bytes, state", STATES_WRITTEN_BEFORE)
-def test_a_state_written_before_the_move_still_decodes(hex_bytes: str, state) -> None:
+def test_a_state_written_before_the_move_still_decodes(
+    hex_bytes: str, state: SeriesState.Variant
+) -> None:
     data = bytes.fromhex(hex_bytes)
     assert SeriesState.decode(data) == state
     assert SeriesState.encode(state) == data

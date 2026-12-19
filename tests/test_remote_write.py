@@ -64,7 +64,7 @@ _UNKNOWN = (
 
 
 @given(st.lists(_SERIES, max_size=4))
-def test_matches_the_official_protobuf_decoder(series) -> None:
+def test_matches_the_official_protobuf_decoder(series: list[TimeSeries]) -> None:
     assert decode(encode_write_request(series, snappy=False)) == series
 
 
@@ -197,7 +197,7 @@ def test_a_varint_may_carry_bits_past_64_which_are_dropped() -> None:
         (_ld(1, _ld(2, _field(2, 1, b"12345678"))), "sample timestamp has wire type 1"),
     ],
 )
-def test_refuses_the_wrong_wire_type_for_a_known_field(data, text: str) -> None:
+def test_refuses_the_wrong_wire_type_for_a_known_field(data: bytes, text: str) -> None:
     with pytest.raises(ProtobufError, match=text):
         decode(data)
 

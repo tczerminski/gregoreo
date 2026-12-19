@@ -3,8 +3,10 @@ history grows (operation counts, which carry over to the Rust version, not
 milliseconds), and readers on many threads while the poller folds.
 """
 
+import os
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from os import PathLike
 from pathlib import Path
@@ -45,13 +47,13 @@ class Counting(FileOps):
         return super().open(path, flags, mode)
 
     @override
-    def listdir(self, path) -> list[str]:
+    def listdir(self, path: str | os.PathLike[str]) -> list[str]:
         self._count("listdir")
         return super().listdir(path)
 
 
 @contextmanager
-def counted(data: Path):
+def counted(data: Path) -> Iterator[tuple[LiveShard, dict[str, int], dict[str, int]]]:
     """A LiveShard whose audit and series reads are counted, call by call."""
     audit_ops, series_ops = Counting(), Counting()
     with (
@@ -86,10 +88,12 @@ def test_a_request_reads_no_file_however_long_the_history(tmp_path: Path, episod
     opened = history(data, episodes)
     with counted(data) as (live, audit, series):
         assert live.shard()["lsn"] > 0
-        assert live.check("hot")["episodes"]
+        check = live.check("hot")
+        assert check is not None and check["episodes"]
         assert live.alert("hot", KEY_A, opened) is not None
         assert live.timeline(None, 100)["lsn"] > 0
         chart = live.series("hot", KEY_A, opened)
+        assert chart is not None
         assert chart["points"][-1] == (1_000 * (2 * episodes + 1), 0.97)
         assert (audit, series) == ({}, {})
 

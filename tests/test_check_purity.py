@@ -308,7 +308,7 @@ def _fake_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str,
     monkeypatch.setattr(this, "CHECKS", tmp_path / "gregoreo" / "facts" / "domain" / "checks")
 
 
-def _failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files) -> str:
+def _failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]) -> str:
     _fake_tree(tmp_path, monkeypatch, files)
     with pytest.raises(AssertionError) as caught:
         test_every_check_module_imports_only_pure_modules()

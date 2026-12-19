@@ -28,6 +28,7 @@ and add in a flex or grid parent, with its row gap.
 """
 
 import re
+from collections.abc import Callable
 
 from tests.board_tools import Node, one, tree
 from tests.test_page_layout import _rules_for, _tokens
@@ -91,12 +92,13 @@ def _box(name: str, value: str) -> dict[str, str]:
     base, _, rest = name.partition("-")
     parts = _tokens(value)
     if rest == "":
-        top, right, bottom, left = {
+        spread: dict[int, Callable[[list[str]], tuple[str, ...]]] = {
             1: lambda p: (p[0], p[0], p[0], p[0]),
             2: lambda p: (p[0], p[1], p[0], p[1]),
             3: lambda p: (p[0], p[1], p[2], p[1]),
             4: lambda p: tuple(p),
-        }[len(parts)](parts)
+        }
+        top, right, bottom, left = spread[len(parts)](parts)
         return {
             f"{base}-top": top,
             f"{base}-right": right,

@@ -39,6 +39,7 @@ reads against ticks 0.8 and 0.9, its dot and its title saying its value).
 
 import math
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from hypothesis import event, example, given, settings
@@ -211,7 +212,7 @@ def test_values_beyond_the_contracts_range_still_keep_every_tick_in_the_gutter(
 
 
 @st.composite
-def _ranges(draw) -> list[float]:
+def _ranges(draw: st.DrawFn) -> list[float]:
     power = draw(st.integers(-12, 17))
     base = draw(st.floats(1.0, 9.999)) * 10.0**power * draw(st.sampled_from([1, -1]))
     span = abs(base) * 10.0 ** draw(st.integers(-9, 1)) * draw(st.floats(0.1, 1.0))
@@ -240,7 +241,9 @@ def test_every_ranges_y_ticks_stay_in_the_gutter_and_say_their_values(values: li
 @settings(deadline=None, max_examples=examples(60))
 @given(_episodes())
 @example(([(0, 0.8984375, "firing", "LSN 1 · decision to firing")], True, 0))
-def test_every_generated_episodes_y_ticks_stay_in_the_gutter(episode) -> None:
+def test_every_generated_episodes_y_ticks_stay_in_the_gutter(
+    episode: tuple[list[Any], bool, int],
+) -> None:
     """The generated episodes of tests/test_chart_words.py, at the contract's
     scales (that test measures the pages' widths)."""
     markers, open_end, last = episode

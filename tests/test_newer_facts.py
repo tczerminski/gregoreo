@@ -87,7 +87,7 @@ def _body(html: str) -> Node:
     return one(tree(html).tagged("body"), "body")
 
 
-def _status_stream(board) -> str:  # noqa: F811
+def _status_stream(board: Board) -> str:  # noqa: F811
     return _body(board.status_html).attrs["sse-connect"]
 
 

@@ -60,7 +60,7 @@ def test_spike_multiplies_the_series_for_its_window() -> None:
     assert workload.series_at(window.stop) == 10
 
 
-def tiny(*anomalies) -> Workload:
+def tiny(*anomalies: Anomaly) -> Workload:
     return Workload("steady", n=1, duration=50, seed=0, anomalies=anomalies)
 
 

@@ -43,6 +43,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
 
 from gregoreo.facts.domain import (
+    DomainEvent,
     DropReason,
     Labels,
     Recorded,
@@ -85,6 +86,8 @@ ANY_FORM = st.one_of(
     st.integers(1, 4).map(Samples),
     st.integers(1, 50).map(Duration),
 )
+type _Form = tuple[Debounce | None, Debounce | None, int | None]
+"""A lane's (debounce, resolve_debounce, max_gap)."""
 STEP = 10  # the longest plain step: never past a max_gap
 SILENCE = 40  # every gap rule steps past this, so past every max_gap
 
@@ -203,7 +206,13 @@ class PhaseMachine(RuleBasedStateMachine):
         waits_to_fire=st.tuples(WAITS, NO_WAIT, GAPS),
         drawn=st.tuples(ANY_FORM, ANY_FORM, st.one_of(st.none(), st.integers(5, 40))),
     )
-    def start(self, no_wait, waits_to_resolve, waits_to_fire, drawn) -> None:
+    def start(
+        self,
+        no_wait: _Form,
+        waits_to_resolve: _Form,
+        waits_to_fire: _Form,
+        drawn: _Form,
+    ) -> None:
         self.lanes = [Lane(*f) for f in (no_wait, waits_to_resolve, waits_to_fire, drawn)]
         self.lsn = 0
         self.now = 0
@@ -218,7 +227,7 @@ class PhaseMachine(RuleBasedStateMachine):
         for lane in self.lanes:
             lane.check.apply(defined)
 
-    def _entry(self, event_) -> Recorded:
+    def _entry(self, event_: DomainEvent) -> Recorded:
         self.lsn += 100
         return Recorded(self.lsn, event_)
 

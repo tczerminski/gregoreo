@@ -9,7 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, Delivered, DeliveryFailing, SampleAppended, TooOld
+from gregoreo.facts.domain import (
+    ConfigApplied,
+    Delivered,
+    DeliveryFailing,
+    Recorded,
+    SampleAppended,
+    TooOld,
+)
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
@@ -33,7 +40,7 @@ class Clock:
         return self.now
 
 
-def _config(*checks, ttl_ms: int = 10**12, segment_size: int = 64 << 20) -> Config:
+def _config(*checks: Check, ttl_ms: int = 10**12, segment_size: int = 64 << 20) -> Config:
     return Config(Retention(ttl_ms), segment_size, tuple(checks))
 
 
@@ -75,7 +82,7 @@ def test_open_tenant_store_runs_the_config_s_checks_before_other_projections(
     check = Check("cpu_high", CPU, 0.9)
 
     class Seen:
-        def apply(self, entry) -> None:
+        def apply(self, entry: Recorded) -> None:
             seen.append(type(entry.event).__name__)
 
     with (

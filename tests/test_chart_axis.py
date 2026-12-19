@@ -397,7 +397,7 @@ def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip(
 @settings(deadline=None, max_examples=examples(60))
 @given(_episodes(), st.sampled_from([0, MIDNIGHT - 500]))
 def test_a_generated_episodes_axis_ticks_each_event_and_no_label_overprints_another(
-    episode, offset: int
+    episode: tuple[list[Any], bool, int], offset: int
 ) -> None:
     markers, open_end, last = episode
     markers = [(t + offset, v, s, title) for t, v, s, title in markers]

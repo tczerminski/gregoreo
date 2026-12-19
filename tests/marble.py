@@ -65,6 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from gregoreo.facts.domain import (
+    DomainEvent,
     Labels,
     Recorded,
     Sample,
@@ -316,7 +317,7 @@ def run(m: Marble) -> Marble:
     ids = {name: SeriesId(i) for i, name in enumerate(dict.fromkeys(names), start=1)}
     lsn = 0
 
-    def apply(event) -> None:
+    def apply(event: DomainEvent) -> None:
         nonlocal lsn
         check.apply(Recorded(lsn, event))
         lsn += 1

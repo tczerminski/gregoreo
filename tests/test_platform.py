@@ -124,7 +124,7 @@ def test_every_command_refuses_another_platform_and_changes_nothing(
     tmp_path: Path,
     config: Path,
     platform: str,
-    layout,
+    layout: Callable[[Path], object],
     command: str,
 ) -> None:
     data = tmp_path / "data"

@@ -57,7 +57,7 @@ def test_sample_for_undefined_series_is_rejected() -> None:
 # At the newest time with another value it is a conflict, not out of order:
 # that time is taken (the same value would be a duplicate, test_batch.py).
 @pytest.mark.parametrize("timestamp, error", [(5, SampleConflict), (4, OutOfOrderSample)])
-def test_sample_not_after_the_last_one_is_rejected(timestamp: int, error) -> None:
+def test_sample_not_after_the_last_one_is_rejected(timestamp: int, error: type[Exception]) -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
     for e in registry.record(labels, Sample(5, 1.0)):

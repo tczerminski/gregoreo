@@ -34,7 +34,7 @@ def _quarantined(
     cause: QuarantineCause | None = CAUSE,
     failed_lsn: int = 10,
     error: ErrorValue = BOOM,
-):
+) -> CheckQuarantined:
     return CheckQuarantined(identity, failed_lsn, cause, error, 1_000)
 
 

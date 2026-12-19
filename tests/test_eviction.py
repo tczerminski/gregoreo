@@ -38,7 +38,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
-from tests.stores import forge_snapshots
+from tests.stores import forge_snapshots, tenant_log
 from tests.test_manifest import _head
 from tests.test_snapshots import _files
 
@@ -322,7 +322,13 @@ class Clock:
         return self.now
 
 
-def _store(m: MemoryMedium, *, segment_size: int = 32, retention=None, clock=None):
+def _store(
+    m: MemoryMedium,
+    *,
+    segment_size: int = 32,
+    retention: Retention | None = None,
+    clock: Callable[[], int] | None = None,
+) -> TimeSeriesStore:
     log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
     try:
         return TimeSeriesStore(log, (), None, clock=clock or Clock(), retention=retention)
@@ -362,7 +368,9 @@ def test_resend_at_the_hot_tail_boundary_live_equals_restart() -> None:
     store.append(MEM, 1, 1.0)  # mem's only sample: its newest, long before the hot tail
     t = 1
     while len(store._log.segments()) < 5:  # one series across four segments and more
-        written.append((t, store.append(CPU, t, float(t))))
+        lsn = store.append(CPU, t, float(t))
+        assert lsn is not None
+        written.append((t, lsn))
         t += 1
     hot = store._log.hot_tail_start()
     before = max(time for time, lsn in written if lsn < hot)
@@ -421,13 +429,17 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
     count = len(store._log.segments())
     store.append(CPU, t, float(t))
     assert len(store._log.segments()) == count  # no roll: the registry holds both
-    assert [s.timestamp for s in store._registry.get(Labels.of(CPU)).samples] == [1, t]
+    cpu = store._registry.get(Labels.of(CPU))
+    assert cpu is not None
+    assert [s.timestamp for s in cpu.samples] == [1, t]
     for _ in range(deleted):
         store._forget(store._log.segments()[0], "max_disk_bytes", clock())
     resends = [(CPU, 1, 1.0), (CPU, t, float(t)), (MEM, t - 1, float(t - 1))]
     live = _answers(store, resends)
     assert live[2][:2] == ["OutOfOrderSample", "duplicate"]
-    assert [s.timestamp for s in store._registry.get(Labels.of(CPU)).samples] == [t]
+    cpu = store._registry.get(Labels.of(CPU))
+    assert cpu is not None
+    assert [s.timestamp for s in cpu.samples] == [t]
     store.close()
     restarted = _store(m.crash(), segment_size=128, clock=clock)
     assert _answers(restarted, resends) == live
@@ -484,7 +496,7 @@ def test_a_roll_reads_no_segment(retention: Retention | None) -> None:
     for t in range(1, 4):
         store.append(CPU, t, 1.0)
     count = len(store._log.segments())
-    existing = {s.name for s in store._log.segments()}
+    existing = {s.name for s in tenant_log(store).segments()}
     m.reads.clear()
     t = 4
     while len(store._log.segments()) == count:
@@ -496,7 +508,7 @@ def test_a_roll_reads_no_segment(retention: Retention | None) -> None:
     assert existing and not existing & set(m.reads), m.reads
     assert len(store._log.segments()) == count + 1  # nothing was deleted
     assert {n: c for n, c in m.reads.items() if n.startswith("wal/")} == {
-        store._log.segments()[-1].name: 1
+        tenant_log(store).segments()[-1].name: 1
     }
     store.close()
 
@@ -512,6 +524,7 @@ def test_snapshot_carries_newest_samples() -> None:
         result = store.append_batch(batch)
         for (labels, ts, value), lsn in zip(batch, result.lsns, strict=True):
             series = store._registry.get(Labels.of(labels))
+            assert series is not None and lsn is not None
             newest[series.id] = (Sample(ts, value), lsn)
         t += 1
     start = store._log.segments()[-1].start
@@ -552,7 +565,7 @@ def _undefined_newest() -> MemoryMedium:
     store = _store(m, retention=Retention(ttl_ms=10**9, max_disk_bytes=1), clock=Clock(10))
     newest, times = store._registry.newest_samples, store._registry.last_timestamps
     forge_snapshots(
-        store._log,
+        tenant_log(store),
         lambda taken: dataclasses.replace(
             taken,
             newest_samples={**newest(), SeriesId(99): (Sample(1, 1.0), 0)},
