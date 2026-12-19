@@ -4,6 +4,7 @@ import dataclasses
 import random
 import struct
 import zlib
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -69,18 +70,18 @@ class AnyLabels(dict[SeriesId, Labels]):
     ],
 )
 def test_series_state_round_trips(state) -> None:
-    assert Check.decode_state(Check.encode_state(state)) == state
+    assert SeriesState.decode(SeriesState.encode(state)) == state
 
 
 @pytest.mark.parametrize("count", [1, 2, 2**32 - 1])
-def test_state_codec_round_trips_count(count) -> None:
+def test_state_codec_round_trips_count(count: int) -> None:
     # The count goes with its window's start: both of a PENDING or RESOLVING
     # window, so a restart in the middle of one carries on counting.
     for state in (
         SeriesState.Pending(Window(40, count), 50),
         SeriesState.Resolving(Window(40, count), 50),
     ):
-        assert Check.decode_state(Check.encode_state(state)) == state
+        assert SeriesState.decode(SeriesState.encode(state)) == state
 
 
 @pytest.mark.parametrize(
@@ -88,13 +89,13 @@ def test_state_codec_round_trips_count(count) -> None:
     [(1, 0), (0, 1), (0, 2**32 - 1)],
     ids=["since without a count", "count without since", "big count without since"],
 )
-def test_state_decoder_refuses_inconsistent_count(has_since, count) -> None:
+def test_state_decoder_refuses_inconsistent_count(has_since, count: int) -> None:
     # PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN: a window has a
     # start and at least one sample, and no window has neither. Both other
     # mixes would decode to a state evaluate never makes.
     data = struct.pack("<BBQIBQ", 1, has_since, 0, count, 1, 5)
     with pytest.raises(MalformedState, match="count"):
-        Check.decode_state(data)
+        SeriesState.decode(data)
 
 
 @pytest.mark.parametrize(
@@ -112,7 +113,9 @@ def test_state_decoder_refuses_inconsistent_count(has_since, count) -> None:
         "FIRING with a window",
     ],
 )
-def test_state_decoder_refuses_a_window_its_phase_does_not_have(phase, has_since, count) -> None:
+def test_state_decoder_refuses_a_window_its_phase_does_not_have(
+    phase, has_since, count: int
+) -> None:
     # PENDING and RESOLVING wait out a debounce, so they always carry a
     # window; OK and FIRING never do. A PENDING state without a window would
     # crash the next Duration evaluate (now - None), and an OK state with one
@@ -125,16 +128,16 @@ def test_state_decoder_refuses_a_window_its_phase_does_not_have(phase, has_since
     }[phase]
     data = struct.pack("<BBQIBQ", code, has_since, 0, count, 1, 5)
     with pytest.raises(MalformedState, match="window"):
-        Check.decode_state(data)
+        SeriesState.decode(data)
 
 
 def test_none_and_zero_are_different_states() -> None:
     # None is encoded explicitly: a sample last seen at 0 is not no sample seen.
-    none = Check.encode_state(SeriesState.OK(None))
-    zero = Check.encode_state(SeriesState.OK(0))
+    none = SeriesState.encode(SeriesState.OK(None))
+    zero = SeriesState.encode(SeriesState.OK(0))
     assert none != zero
     for data in (none, zero):  # both are states evaluate can make, so both decode
-        Check.decode_state(data)
+        SeriesState.decode(data)
 
 
 @pytest.mark.parametrize(
@@ -146,25 +149,25 @@ def test_none_and_zero_are_different_states() -> None:
     ],
     ids=["PENDING", "FIRING", "RESOLVING"],
 )
-def test_state_decoder_refuses_a_phase_entered_by_no_sample(phase, has_since, count) -> None:
+def test_state_decoder_refuses_a_phase_entered_by_no_sample(phase, has_since, count: int) -> None:
     # Only OK is a state before any sample; every other phase is entered by
     # one, so it has a last sample. Without it the gap rule would measure from
     # nothing: a state evaluate never makes, refused, not repaired.
     code = {SeriesPhase.PENDING: 1, SeriesPhase.FIRING: 2, SeriesPhase.RESOLVING: 3}[phase]
     data = struct.pack("<BBQIBQ", code, has_since, 0, count, 0, 0)
     with pytest.raises(MalformedState):
-        Check.decode_state(data)
+        SeriesState.decode(data)
 
 
 @pytest.mark.parametrize(
     "decode, data",
     [
-        (Check.decode_state, b""),
-        (Check.decode_state, Check.encode_state(SeriesState.OK())[:-1]),
-        (Check.decode_state, Check.encode_state(SeriesState.OK()) + b"x"),
-        (Check.decode_state, b"\x09" + bytes(22)),  # unknown phase
-        (Check.decode_state, b"\x00\x02" + bytes(21)),  # a flag that is neither 0 nor 1
-        (Check.decode_state, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value
+        (SeriesState.decode, b""),
+        (SeriesState.decode, SeriesState.encode(SeriesState.OK())[:-1]),
+        (SeriesState.decode, SeriesState.encode(SeriesState.OK()) + b"x"),
+        (SeriesState.decode, b"\x09" + bytes(22)),  # unknown phase
+        (SeriesState.decode, b"\x00\x02" + bytes(21)),  # a flag that is neither 0 nor 1
+        (SeriesState.decode, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value
     ],
 )
 def test_malformed_check_state_is_refused(decode, data) -> None:
@@ -202,7 +205,7 @@ def _events(rng: random.Random, series=(1, 2, 3), count: int = 120):
     ],
 )
 @pytest.mark.parametrize("seed", range(5))
-def test_check_restored_from_its_snapshot_decides_like_the_original(make, seed) -> None:
+def test_check_restored_from_its_snapshot_decides_like_the_original(make, seed: int) -> None:
     entries = _events(random.Random(seed))
     k = len(entries) // 2
     original = make()
@@ -280,7 +283,14 @@ def _group(sid: int) -> Labels:
 
 
 def _transition(
-    check, version, sid, lsn, to, labels=None, value: float | None = 1.5, cause=Cause.SAMPLE
+    check,
+    version,
+    sid,
+    lsn,
+    to,
+    labels: Sequence[str] | None = None,
+    value: float | None = 1.5,
+    cause=Cause.SAMPLE,
 ):
     return AlertTransition(
         check,
@@ -1032,7 +1042,7 @@ def _entry(
     physical=bytes(32),
     has: int = 0,
     newest: int = 0,
-    size=None,
+    size: int | None = None,
     chain=_HASH,
 ):
     """One manifest entry's bytes; a `.seg` of END - START bytes unless told otherwise."""

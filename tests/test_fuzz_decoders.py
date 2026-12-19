@@ -17,6 +17,7 @@ import socket
 import struct
 import urllib.parse
 import zlib
+from collections.abc import Sequence
 from compression import zstd
 from email.message import Message
 from typing import Any, override
@@ -703,7 +704,9 @@ def test_segment_compacted_shaped_payload_decodes_exactly_or_is_corruption(paylo
 
 
 @given(_U64, st.integers(1, 2**32), st.binary(min_size=32, max_size=32), st.integers(1, 2**64 - 1))
-def test_a_valid_segment_compacted_record_round_trips(start, length, digest, size) -> None:
+def test_a_valid_segment_compacted_record_round_trips(
+    start, length: int, digest, size: int
+) -> None:
     assume(start + length < 2**64)
     event = SegmentCompacted(start, start + length, digest, size)
     payload = encode_segment_compacted(event)
@@ -711,7 +714,7 @@ def test_a_valid_segment_compacted_record_round_trips(start, length, digest, siz
 
 
 @given(_U64, st.integers(1, 2**32), st.integers(-(2**63), 2**63 - 1), st.text(max_size=20))
-def test_a_valid_retention_forced_record_round_trips(start, length, at, reason) -> None:
+def test_a_valid_retention_forced_record_round_trips(start, length: int, at, reason: str) -> None:
     assume(start + length < 2**64)
     event = RetentionForced(start, start + length, reason, at)
     payload = encode_retention_forced(event)
@@ -749,7 +752,7 @@ def test_drop_shaped_payload_decodes_exactly_or_is_corruption(payload) -> None:
     st.text(max_size=20),
     st.integers(-(2**63), 2**63 - 1),
 )
-def test_a_valid_series_dropped_record_round_trips(ids, reason, note, at) -> None:
+def test_a_valid_series_dropped_record_round_trips(ids, reason: str, note, at) -> None:
     event = SeriesDropped(
         tuple(SeriesId(i) for i in ids), reason, "" if reason is DropReason.TTL else note, at
     )
@@ -1241,7 +1244,7 @@ class _Raising(Exception):
 
 
 @given(_ANY_TEXT, st.booleans())
-def test_an_error_value_is_made_from_any_exception_and_can_be_written(text, raising) -> None:
+def test_an_error_value_is_made_from_any_exception_and_can_be_written(text: str, raising) -> None:
     # A quarantine is written whatever the check raised (docs/adr/0007).
     error = ErrorValue.of(_Raising() if raising else ValueError(text))
     assert len(error.message) <= MAX_ERROR_MESSAGE
@@ -1320,16 +1323,16 @@ _ONE_OF_EACH_DEBOUNCE = [
 
 def _series_state_holds(data, timestamp, value) -> None:
     try:
-        state = Check.decode_state(data)
+        state = SeriesState.decode(data)
     except MalformedState:
         return
-    assert Check.encode_state(state) == data
+    assert SeriesState.encode(state) == data
     # Only OK is a state before any sample: every other phase decodes with
     # its last sample, HAS_LAST_SEEN set (the byte after COUNT).
     assert isinstance(state, SeriesState.OK) or data[14] == 1
     for check in _ONE_OF_EACH_DEBOUNCE:
         after = check.evaluate(state, Sample(timestamp, value))
-        assert Check.decode_state(Check.encode_state(after)) == after
+        assert SeriesState.decode(SeriesState.encode(after)) == after
 
 
 _NEXT_VALUE = st.sampled_from([0.5, 1.0, 2.0])  # below, at and above the threshold
@@ -1385,7 +1388,7 @@ class _AllLabels(dict[SeriesId, Labels]):
 @st.composite
 def _check_snapshot_bytes(draw: st.DrawFn):
     """A check snapshot's shape: COUNT, then SERIES_ID|LENGTH|state per series."""
-    states = st.binary(max_size=8) | st.just(Check.encode_state(_THRESHOLD_STATE))
+    states = st.binary(max_size=8) | st.just(SeriesState.encode(_THRESHOLD_STATE))
     entries = [
         struct.pack("<QI", draw(st.integers(0, 4)), n) + body
         for body in draw(st.lists(states, max_size=3))
@@ -1397,7 +1400,7 @@ def _check_snapshot_bytes(draw: st.DrawFn):
     return data[:cut] if draw(st.booleans()) else data
 
 
-_THRESHOLD_STATE = Check.decode_state(bytes(23))
+_THRESHOLD_STATE = SeriesState.decode(bytes(23))
 
 
 @given(st.binary(max_size=64) | _check_snapshot_bytes())
@@ -2207,7 +2210,7 @@ def test_any_audit_header_decodes_exactly_or_is_corruption(payload, rtype) -> No
 
 
 @given(st.binary(max_size=64), st.integers(0, 4096))
-def test_any_snappy_block_decodes_or_is_refused(block, limit) -> None:
+def test_any_snappy_block_decodes_or_is_refused(block, limit: int) -> None:
     # Nothing but bytes within the limit or a SnappyError: the body is the network's.
     try:
         out = decompress(block, limit)
@@ -2286,7 +2289,9 @@ def test_a_damaged_zstd_frame_decodes_or_is_refused(series, checksum, data) -> N
 
 
 @given(_U64, _HA_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
-def test_an_ha_leader_entry_keeps_any_value_bit_for_bit(lsn, change, labels, bits) -> None:
+def test_an_ha_leader_entry_keeps_any_value_bit_for_bit(
+    lsn, change, labels: Sequence[str], bits
+) -> None:
     # NaN included, with any payload: a staleness marker can elect, so the
     # entry keeps it. Compared by bits, as NaN != NaN.
     value = struct.unpack("<d", struct.pack("<Q", bits))[0]
@@ -2402,12 +2407,12 @@ def _block_exact_or_refused(payload: bytes) -> None:
 
 
 @given(st.binary(max_size=64), st.integers(-1, 12))
-def test_any_bytes_as_timestamps_decode_exactly_or_are_corruption(data, count) -> None:
+def test_any_bytes_as_timestamps_decode_exactly_or_are_corruption(data, count: int) -> None:
     _timestamps_exact_or_refused(data, count)
 
 
 @given(st.binary(max_size=64), st.integers(-1, 12))
-def test_any_bytes_as_values_decode_exactly_or_are_corruption(data, count) -> None:
+def test_any_bytes_as_values_decode_exactly_or_are_corruption(data, count: int) -> None:
     _values_exact_or_refused(data, count)
 
 
@@ -2874,7 +2879,7 @@ _LABEL_NAMES = st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,6}", fullmatch=True)
 @example("{")
 @example("}")
 @example('{a="b"}}')
-def test_a_group_argument_parses_exactly_or_is_refused(text) -> None:
+def test_a_group_argument_parses_exactly_or_is_refused(text: str) -> None:
     """Any text: a key exactly when it is 16 lowercase ASCII hex characters, a
     label set whose key is that set's, or ValueError naming the text; never
     another exception."""
@@ -3029,7 +3034,7 @@ def test_any_route_shaped_target_is_answered_200_400_404_or_405(
 @given(st.text())
 @example("0-0")
 @example("12-3")
-def test_an_event_id_parses_to_the_position_it_writes_or_is_none(text) -> None:
+def test_an_event_id_parses_to_the_position_it_writes_or_is_none(text: str) -> None:
     position = parse_event_id(text)
     if position is not None:
         assert event_id(position) == text

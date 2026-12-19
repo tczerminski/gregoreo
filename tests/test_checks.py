@@ -306,7 +306,7 @@ def test_threshold_automaton_edge(
     after = check.evaluate(before, Sample(ts, value))
     assert after == state_of(to_phase, to_since, to_count, ts)
     # Every state evaluate makes is one the snapshot codec keeps exactly.
-    assert Check.decode_state(Check.encode_state(after)) == after
+    assert SeriesState.decode(SeriesState.encode(after)) == after
 
 
 def test_threshold_resolving_is_still_firing_from_outside() -> None:

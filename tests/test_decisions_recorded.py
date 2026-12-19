@@ -57,6 +57,7 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesPhase,
     SeriesPhaseChanged,
+    SeriesState,
 )
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import Decision
@@ -754,7 +755,13 @@ class _TwoState(Check):
     no phase change before them."""
 
     @override
-    def phase_change(self, series_id, before, after, sample):
+    def phase_change(
+        self,
+        series_id: SeriesId,
+        before: SeriesState.Variant,
+        after: SeriesState.Variant,
+        sample: Sample,
+    ) -> SeriesPhaseChanged | None:
         return None
 
 
