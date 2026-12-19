@@ -12,13 +12,16 @@ in the root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** a `deliver` killed mid-write to go on after the
   line it was writing.
 - **What happens:** the torn line stays in the file, sealed with `\n` at
-  the next open, and the notification it held is written again on a line
-  of its own after it. A reader of the journal sees a fragment that is no
-  JSON object, then the whole line.
-- **Why:** a torn line is not complete, so it is not a position to resume
-  from; rewriting it would break the append-only rule, and appending
-  without the seal would glue the next line onto it. At least once, never
-  a lost or glued line.
+  the next open. A torn line is journaled again unless its JSON object was
+  already whole; then it counts, and the seal only ends it. Otherwise a
+  reader of the journal sees a fragment that is no JSON object, then the
+  whole line.
+- **Why:** a line is a notification exactly when its bytes parse as a JSON
+  object; `\n` terminates a line, it does not commit one, so a whole object
+  missing only its newline counts on every open alike. Rewriting a
+  fragment would break the append-only rule, and appending without the
+  seal would glue the next line onto it. At least once, never a lost or
+  glued line.
 - **Where:** `Journal.__init__` in
   `gregoreo/deliver/adapters/journal/journal.py`, [journal.md](journal.md),
   ADR [0065](../../../docs/adr/0065-one-directory-per-process.md).

@@ -16,12 +16,22 @@ which is rare next to samples. What would change it: a sink that reports
 `Delivered` through the ingest port, which would make the WAL, not this
 file, the record.
 
+Why a line is a notification exactly when its bytes parse as a JSON object:
+"\\n" terminates a line, it does not commit one. A `deliver` killed between
+an object's closing brace and its "\\n" has written the whole notification,
+and the bytes after the seal are those of a whole line, so no reader could
+tell the two apart; counting it on one open and not on the next would make
+the first open and a reopen disagree. Options were "\\n" as the commit
+marker (then a sealed whole object is indistinguishable from a whole line,
+and the rule cannot be kept) or this.
+
 Why the torn-line seal: `deliver` killed mid-write leaves a last line
 without "\\n". Appending after it would glue the next line onto the torn
 one, and both would be lost to a reader. So a torn tail is sealed with
-"\\n" at open: the fragment becomes a line of its own that is no JSON object
-(its closing brace is missing), which no reader takes for a notification,
-and its notification is journaled again after it. Options were truncating
+"\\n" at open. A torn line is journaled again after the seal unless its JSON
+object was already whole; then it counts, and the seal only ends it. A
+fragment cut before the closing brace (or inside a character) is no JSON
+object, which no reader takes for a notification. Options were truncating
 the torn line (a rewrite of bytes already written: the journal is
 append-only) or leaving it (the glued line). The seal is not synced on its
 own: the next line's sync covers it, and a crash before that leaves the
@@ -79,9 +89,13 @@ class Journal:
         else:
             self._tail = Journal.Tail.TORN
         self._last: AuditPosition | None = None
-        # The last complete line that is a notification; a sealed torn line is
-        # complete but no JSON object (nor, cut inside a character, UTF-8).
-        for line in reversed(held.split(b"\n")[:-1]):
+        # The last line whose bytes parse as a JSON object, the piece after the
+        # last "\n" included (a whole object missing only its newline counts,
+        # before the seal as after it, so every open agrees). What does not
+        # parse is skipped: a fragment cut before its closing brace, or inside
+        # a character, and the empty piece after a final "\n". Every line this
+        # writer starts is an object, so a piece that parses is one.
+        for line in reversed(held.split(b"\n")):
             try:
                 written = json.loads(line)
             except ValueError:
@@ -103,12 +117,20 @@ class Journal:
     def notify(self, notification: AuditedNotification, position: AuditPosition) -> None:
         """Append `notification`'s line and sync it.
 
-        A failed write leaves the tail as it was; a failed sync leaves it
-        UNSYNCED, so every later `notify` is refused until a reopen (the line
-        may be whole in the file, or not: only a new open can tell).
+        A write, flush or sync that fails leaves the tail UNSYNCED, so every
+        later `notify` is refused until a reopen: the line may be anywhere
+        between nothing and whole in the file, and only a new open, which
+        reads the real tail, can tell.
         """
-        # Stepped before any byte is written: an illegal append writes nothing.
-        appended = step(Journal.TRANSITIONS, self._tail, Journal.Event.APPENDED)
+        # UNSYNCED is taken before any byte is written, and after `step` has
+        # refused an illegal append (which writes nothing). Why before, not
+        # once the write returned: a write that fails partway leaves half a
+        # line, and a tail still COMPLETE would let the next line be glued
+        # onto it in this process. Options were taking it after the write
+        # (that glue) or reading the file's end again after a failure (a
+        # second reading of the tail, which the reopen already is). No new
+        # edge: the half line is a torn tail, which the next open seals.
+        self._tail = step(Journal.TRANSITIONS, self._tail, Journal.Event.APPENDED)
         offset, index = position
         line = {
             "notification": (
@@ -139,7 +161,7 @@ class Journal:
         # Wire data: compact, and labels in their own characters.
         encoded = json.dumps(line, separators=(",", ":"), ensure_ascii=False) + "\n"
         self._file.write(encoded.encode("utf-8"))
-        self._tail = appended
+        # Only a write that returned holds the whole line: the position moves then.
         self._last = position
         self._file.flush()
         os.fsync(self._file.fileno())

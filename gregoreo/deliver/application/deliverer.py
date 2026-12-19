@@ -93,14 +93,22 @@ class Deliverer:
         # before the source or the sink is called.
         polled = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.POLLED)
         count = 0
-        for position, notification in owed(self._source.poll(), self._after):
-            try:
+        # Fail-stop on both sides: a source whose poll raises is no poll, and
+        # a sink that raises may or may not hold its notification. Either
+        # error steps FAILED and propagates as it is; the remedy is a restart,
+        # which resumes from the sink. Options for the source were retrying in
+        # place (a loop the use case would own, with a policy to tune) or this.
+        # `AuditFollower` already keeps what it can judge (an OSError is a
+        # doubt it retries, damage a `problem`), so what is raised here is an
+        # error no port promised to handle.
+        try:
+            for position, notification in owed(self._source.poll(), self._after):
                 self._sink.notify(notification, position)
-            except Exception:
-                self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.FAILED)
-                raise
-            self._after = position
-            count += 1
+                self._after = position
+                count += 1
+        except Exception:
+            self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.FAILED)
+            raise
         self._state = polled
         if (problem := self._source.problem) is not None:
             self._state = step(Deliverer.TRANSITIONS, self._state, Deliverer.Event.FAILED)

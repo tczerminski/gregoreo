@@ -16,8 +16,9 @@ commands from `TimeSeriesStore`.
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
 A dashed border means planned, not built yet: escalations, cold storage,
-the `compact`, `downsample`, `audit` and `deliver` processes reporting events to `ingest` (`deliver` exists and only journals), decisions recorded as
-WAL events, hash-linked audit chunks, the query side's PromQL (ADR 0032,
+the `compact`, `downsample`, `audit` and `deliver` processes reporting
+events to `ingest` (`deliver` exists and only journals), decisions
+recorded as WAL events, hash-linked audit chunks, the query side's PromQL (ADR 0032,
 ADR 0019 and ADR 0031, amendments of 2026-12-13), the check language
 with its watermark and config compiler (ADR 0044), notification adapters,
 on-call schedules, overrides and escalation policies (ADR 0059), and
@@ -148,10 +149,11 @@ fact (ADR 0017), so delivery progress lives in the log, not in a file.
 `deliver` exists, minimal (ADR 0065): its `Deliverer` follows `audit.log`
 read-only, through its `AuditSource` port, and whenever an alert
 transition or a check removal is audited, hands it to its
-`NotificationSink` port, today the `Journal` (one synced line each), resuming
-after the journal's last complete line. It reports nothing back yet.
+`NotificationSink` port, today the `Journal` (one synced line each),
+resuming after the journal's last line. It reports nothing back yet.
 Planned: delivery moves to `deliver` alone, which reports `Delivered`
-back to `ingest`, the single writer, through the ingest port over UDS. That keeps every wall-clock timer (retries) out of `ingest`,
+back to `ingest`, the single writer, through the ingest port over UDS.
+That keeps every wall-clock timer (retries) out of `ingest`,
 whose checks run on data time (ADR 0032's amendment of 2026-12-13);
 later escalations are checks timed by the wall-clock ticks `deliver`
 reports (ADR 0044).

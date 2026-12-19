@@ -25,20 +25,22 @@ stateDiagram-v2
   FOLLOWING --> FAILED : FAILED
 ```
 
-`FAILED` comes from a sink that raised (fail-stop: the error propagates at
-once, from either state) or from a source that reported a problem after
-the poll (`AuditDamaged`, after `POLLED`).
+`FAILED` comes from a sink that raised or a source whose poll raised
+(fail-stop: the error propagates at once, from either state), or from a
+source that reported a problem after the poll (`AuditDamaged`, after
+`POLLED`).
 
 ## `Journal.Tail`
 
 The journal adapter in [journal.py](../adapters/journal/journal.py). At
 open the tail is read from the file: `EMPTY` (no bytes), `COMPLETE` (ends
 in `\n`) or `TORN` (does not), and a torn tail is sealed with `\n` at
-once. `notify` steps `APPENDED` before writing anything, so a refused one
-writes no byte; it takes the new tail once the line's write returned, and
-`SYNCED` once `os.fsync` returned. A failed sync leaves the tail
-`UNSYNCED`, and every later `notify` is refused until the journal is
-opened again.
+once. `notify` steps `APPENDED` and takes `UNSYNCED` before writing
+anything, so a refused one writes no byte, and `SYNCED` once `os.fsync`
+returned. A write, flush or sync that fails leaves the tail `UNSYNCED`
+(half a line may be in the file), and every later `notify` is refused
+until the journal is opened again, which reads the real tail: a half line
+is `TORN` there and sealed.
 
 ```mermaid
 stateDiagram-v2

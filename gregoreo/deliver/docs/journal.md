@@ -61,14 +61,20 @@ A check removal:
 ## The resume rule
 
 At open, the journal's last position is the audit position of its last
-complete line that is a notification, and `deliver` hands on only the
+line whose bytes parse as a JSON object, and `deliver` hands on only the
 audit's entries strictly after it, compared as pairs (offset, then index).
-A new or empty journal has none, and the whole audit is journaled.
+`\n` terminates a line; it does not commit one. A new or empty journal has
+no position, and the whole audit is journaled.
 
-- A last line without `\n` is torn (a `deliver` killed mid-write). It is
-  sealed with `\n` at open, so the next line starts on a line of its own,
-  and it is not a position: its notification is journaled again after it.
-- A sealed torn line is complete but no JSON object (its closing brace is
-  missing), so it is skipped on every later open too.
+- A last line without `\n` is torn (a `deliver` killed mid-write, or a
+  write that failed partway). It is sealed with `\n` at open, so the next
+  line starts on a line of its own.
+- A torn line is journaled again unless its JSON object was already
+  whole; then it counts, and the seal only ends it. Cut before its closing
+  brace (or inside a character), it is no JSON object and is skipped, on
+  the first open and on every later one alike.
+- A line whose sync failed is in the file whole, so it is the last
+  position on the next open, not journaled again (see the limit in the
+  [README](../README.md#sla-and-failure-behaviour)).
 - A journal that is deleted loses nothing: the next start journals the
   audit from its beginning (docs/adr/0065).

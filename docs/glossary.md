@@ -960,14 +960,15 @@ an *aggregating shard*, written there as a fact, so that the
 aggregating shard's *watermark* is not held back for ever and "shard N
 is silent" is an ordinary check. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
-**Illegal transition (`IllegalTransition`).** A move of a series between
-phases that the *transition table* has no row for: OK → RESOLVING, PENDING →
+**Illegal transition (`IllegalTransition`).** A state/event pair a
+machine's table has no row for. It is refused, never ignored, and is a
+`ValueError`. Two uses: in facts, a move of a series between phases that
+the *transition table* has no row for (OK → RESOLVING, PENDING →
 RESOLVING, FIRING → PENDING, RESOLVING → PENDING, staying in OK or FIRING,
-or any move a config causes. It is refused, never ignored: `edge_of` raises
-it, and so does a check's `evaluate` if its match ever produced
-such a move, which quarantines the check. A `ValueError`. `deliver`'s
-`step` raises its own `IllegalTransition` for a pair its machines'
-tables (`Deliverer.TRANSITIONS`, `Journal.TRANSITIONS`) have no row for.
+or any move a config causes): `edge_of` raises it, and so does a check's
+`evaluate` if its match ever produced such a move, which quarantines the
+check. In `deliver`, its two machines (`Deliverer.TRANSITIONS`,
+`Journal.TRANSITIONS`): `step` raises it, and the object changes nothing.
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py), [`deliver/domain/lifecycle.py`](../gregoreo/deliver/domain/lifecycle.py)
 
 **Index (`COL_INDEX`).** The `.col`'s table of blocks: per block its series,

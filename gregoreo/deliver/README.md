@@ -67,11 +67,21 @@ audit.
 ## SLA and failure behaviour
 
 A notification is journaled within a poll of its audit write. Delivery is
-at least once: a torn last line, or a line whose sync failed, is
-journaled again after a restart. Fail-stop: a sink that raises stops the
-poll at that notification and the `Deliverer` is `FAILED`; damage in the
-audit (`AuditDamaged`) comes after everything before it was journaled.
-Either way the remedy is a restart, which resumes from the journal.
+at least once: a torn last line that is no whole JSON object is journaled
+again after a restart. A line whose sync failed is in the file whole, so
+on reopen it is the last position, not journaled again. Fail-stop: a sink
+or a source that raises stops the poll at once and the `Deliverer` is
+`FAILED`; damage in the audit (`AuditDamaged`) comes after everything
+before it was journaled. Either way the remedy is a restart, which
+resumes from the journal.
+
+A stated limit: after an fsync that failed with EIO, Linux may mark the
+page clean, so a reopen can read the line from the page cache and take it
+as the last position, and the line can later be lost from the disk.
+Fail-stop keeps later lines from being acknowledged on top of it in the
+same process; across a restart the limit stands. It is the lesson
+PostgreSQL learned in 2018: a failed fsync is not retried as if nothing
+happened, and what was in the page cache is not proof of what is on disk.
 
 ## Running and testing
 
