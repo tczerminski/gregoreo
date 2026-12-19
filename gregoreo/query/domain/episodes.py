@@ -91,7 +91,7 @@ class Episode:
     a row in `facts`). `facts`: its transitions, the removal that closed or
     continued it, and the evidence of it (see gregoreo/query/domain/shard_view.py), in
     audit order. `deliveries`: each Delivery of its decisions, one per entry
-    (see `ShardView._deliver`). `positions` and `delivery_positions`, parallel
+    (see `ShardView.apply`'s `_deliver`). `positions` and `delivery_positions`, parallel
     to them, say where each is in audit.log.
     """
 
@@ -120,7 +120,7 @@ class EpisodeRecord:
     closing_lsn: int | None = None
     closed_by: ClosedBy | None = None
     facts: list[Held] = field(default_factory=list)
-    # Each holds a DeliveredEntry (ShardView._deliver).
+    # Each holds a DeliveredEntry (`ShardView.apply`'s `_deliver`).
     deliveries: list[Held] = field(default_factory=list)
 
     def answer(self) -> Episode:

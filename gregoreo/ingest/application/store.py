@@ -397,6 +397,9 @@ class TimeSeriesStore:
         start checks, which could drift apart; verify exists to check what a
         start does) or stopping this one early (this)."""
 
+        # The phases: these closures; the fields; the replay (`for entry in entries`); the
+        # checks end ("Nothing can refuse the log any more") and the repairs run; then the
+        # writes a live store makes too ("The replay loop is over").
         def _ignore(lsn: int) -> None:
             """on_durable's default: nobody is told."""
 
@@ -518,6 +521,8 @@ class TimeSeriesStore:
             self._check_ids -= ids
             return kept
 
+        # `crossed` accumulates across calls: it starts at 0 in the replay
+        # phase below, before the first call.
         def _cross(lsn: int | None) -> None:
             """Replay is at `lsn` (None: past the last entry): seed or roll the registry
             at every start in `starts[crossed:]` at or before it, counting them in

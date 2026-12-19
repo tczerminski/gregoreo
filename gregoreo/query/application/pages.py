@@ -133,6 +133,9 @@ def check_page(
     config versions (a changed definition is a new check, ADR 0026, so a
     version per edit of its file), not with its history."""
 
+    # The phases: the series and definitions' closures; the pages asked for,
+    # checked (None past a list's end); the lists' closures, which read them;
+    # then the page, its facts, state and sections in the order drawn.
     def _last_change(episodes: list[JSON]) -> int:
         """The data time of the series' last edge: its last opening, or its last
         closing by a sample."""

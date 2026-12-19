@@ -118,7 +118,8 @@ def evidence(
     holds no such episode. See the module docstring for the shape."""
 
     def _delivery(entry: DeliveredEntry, position: Position) -> JSON:
-        # The fold holds each delivery in an entry of its own round (ShardView._deliver).
+        # The fold holds each delivery in an entry of its own round
+        # (`ShardView.apply`'s `_deliver`).
         [delivery] = entry.delivered.deliveries
         return {
             "lsn": entry.lsn,
@@ -279,7 +280,7 @@ _ABSENT = object()
 
 def _opened(episode: Episode) -> JSON:
     # The opening transition is the episode's first fact: an episode is made
-    # by the FIRING that opens it (ShardView._transition), and every fact
+    # by the FIRING that opens it (`ShardView.apply`'s `_transition`), and every fact
     # after it is appended behind it.
     first = episode.facts[0]
     assert isinstance(first, TransitionEntry) and first.lsn == episode.opening_lsn

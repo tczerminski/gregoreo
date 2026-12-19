@@ -321,7 +321,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   quarantined or dead is what the check is. A row that said the check's
   state would hide which series still fire while nothing decides for
   them.
-- **Where:** `pages._series_rows`; `strips.history_spans` for the strip.
+- **Where:** `check_page`'s `_series_rows` in `pages.py`; `strips.history_spans` for the strip.
 
 ### The marble diagram is the one place a phase is in capitals
 

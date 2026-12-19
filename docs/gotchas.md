@@ -273,7 +273,7 @@ entry that spans packages stays here.
   every earlier decision of its identity, owed or not, so `ingest` will
   send only the closing. Counting the superseded ones would promise
   notifications that never go out.
-- **Where:** `ShardView._owe` in `gregoreo/query/domain/shard_view.py`; the rule
+- **Where:** `ShardView.apply`'s `_owe` in `gregoreo/query/domain/shard_view.py`; the rule
   it mirrors, where `TimeSeriesStore.__init__` rebuilds `_pending` in
   `gregoreo/ingest/application/store.py`.
 

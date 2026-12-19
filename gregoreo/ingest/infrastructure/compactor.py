@@ -395,7 +395,7 @@ class Compactor:
             self._job = None
         self._discard_executor()
 
-    # --- the steps, on the writer thread --------------------------------------------
+    # --- posting a step to the writer thread (the steps: maybe_start's closures) -----
 
     def _step(
         self, job: Compactor.Job, step: Callable[[Compactor.Job], None]

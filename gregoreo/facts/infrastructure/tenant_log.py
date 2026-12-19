@@ -1363,6 +1363,9 @@ class TenantLog:
         nothing, so a refused log is left exactly as it was found.
         """
 
+        # The phases: the medium's names checked before anything is opened; the
+        # catalog and the audit opened (their closures halfway down); the newest
+        # snapshot found; the segments the replay reads, and the first one's head.
         def _starts(names: Iterable[str], suffix: str) -> set[int]:
             """The starts of the files in wal/ with this suffix."""
             return {
@@ -1677,7 +1680,7 @@ class TenantLog:
         end until it is read to the end, and a hot-tail segment is read
         again by `read_series`. A segment a local start skipped is recovered
         first (_file), strictly, as any first read of it is. A `.col`'s head
-        is its segment's, verbatim, after its COL_HEADER (_read_head), read
+        is its segment's, verbatim, after its COL_HEADER (`recover`'s `_head`), read
         without expanding the rest.
         """
         if self._first is None:
@@ -1855,6 +1858,9 @@ class TenantLog:
         lineage = _Lineage(*self._generation)
         assert self._first is not None
 
+        # The phases: the catalog below the first replayed segment; each segment's
+        # records (`for number, start in enumerate(starts)`); the catalog and the
+        # audit held against what was read; the forms settled (`_settle_forms`).
         def _caused(events: Sequence[Recorded[DomainEvent]]) -> None:
             """WALCorrupted for an HA leader change its record doesn't follow with its
             sample: the next event, or the one after a SeriesDefined (docs/adr/0034).
