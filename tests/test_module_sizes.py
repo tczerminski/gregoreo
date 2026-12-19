@@ -18,7 +18,8 @@ The ceilings:
   `gregoreo/facts/infrastructure/audit_scanner.py` and the codec to
   `gregoreo/facts/infrastructure/audit_codec.py` (it had reached 806);
 - every module of `gregoreo/` added with check decisions recorded in the
-  WAL (ADR 0049), listed by name: 600 each.
+  WAL (ADR 0049), listed by name: 600 each;
+- every module of `deliver`'s hexagon (ADR 0065), listed by name: 600 each.
 """
 
 from pathlib import Path
@@ -46,6 +47,13 @@ NEW_MODULES = [
     "gregoreo/facts/infrastructure/decision_codec.py",
     "gregoreo/facts/infrastructure/phase_entry_codec.py",
     "gregoreo/facts/infrastructure/wire.py",
+    # deliver's hexagon (ADR 0065).
+    "gregoreo/deliver/domain/owed.py",
+    "gregoreo/deliver/domain/lifecycle.py",
+    "gregoreo/deliver/application/ports.py",
+    "gregoreo/deliver/application/deliverer.py",
+    "gregoreo/deliver/adapters/audit/followed_audit.py",
+    "gregoreo/deliver/adapters/journal/journal.py",
 ]
 
 

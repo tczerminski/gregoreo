@@ -689,6 +689,49 @@ def test_an_application_imports_its_own_layer_and_the_domains(tmp_path):
     assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == []
 
 
+DELIVER = {
+    "gregoreo/deliver/__init__.py": "",
+    "gregoreo/deliver/README.md": "# deliver\n",
+    "gregoreo/deliver/docs/notes.md": "Notes.\n",
+    "gregoreo/deliver/adapters/journal/__init__.py": "",
+    "gregoreo/deliver/infrastructure/__init__.py": "",
+}
+
+
+@pytest.mark.parametrize(
+    ("layer", "target", "rules"),
+    [
+        ("domain", "gregoreo.deliver.adapters.journal", (4, 6)),
+        ("domain", "gregoreo.deliver.infrastructure", (4,)),
+        ("application", "gregoreo.deliver.adapters.journal", (5, 6)),
+        ("application", "gregoreo.deliver.infrastructure", (5,)),
+    ],
+)
+def test_deliver_s_core_imports_no_adapter_and_no_infrastructure(tmp_path, layer, target, rules):
+    # deliver's hexagon: its domain and application import neither the
+    # journal adapter nor an infrastructure; only deliver/compose.py wires them.
+    files = {**DELIVER, f"gregoreo/deliver/{layer}/x.py": f"import {target}\n"}
+    importer = f"gregoreo.deliver.{layer}.x"
+    assert _lines(tmp_path, files) == [_import(importer, target, rule) for rule in rules]
+
+
+def test_deliver_s_core_imports_its_domain_and_facts_domain(tmp_path):
+    files = {
+        **DELIVER,
+        "gregoreo/deliver/domain/owed.py": "from gregoreo.facts.domain.audit import AuditEntry\n",
+        "gregoreo/deliver/application/deliverer.py": (
+            "from gregoreo.deliver.domain.owed import owed\n"
+            "from gregoreo.deliver.application.ports import AuditSource\n"
+        ),
+        "gregoreo/deliver/application/ports.py": "",
+        "gregoreo/deliver/adapters/audit/followed_audit.py": (
+            "from gregoreo.facts.infrastructure.audit_follower import AuditFollower\n"
+        ),
+        "gregoreo/facts/infrastructure/audit_follower.py": "",
+    }
+    assert _lines(tmp_path, files) == []
+
+
 # Rules 6 and 7.
 
 
