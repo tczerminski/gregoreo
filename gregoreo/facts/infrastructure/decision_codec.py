@@ -84,12 +84,14 @@ CROSSING = {
 }
 
 
-def encode(event: Decision, back: int) -> bytes:
+def encode(event: Decision, back: int | None) -> bytes:
     """The decision's entry without its TYPE byte (the log writes TYPE and
     dispatches on it, as for its other entries). ValueError for what the
     log can't hold: a decision no sample caused, a BACK outside 1..0xFFFF, a
     string over 0xFFFF bytes, a SINCE or COUNT out of its field's range."""
-    if not 1 <= back <= _MAX_BACK:
+    # None: no sample before it in the record (CanonicalOrder refuses that
+    # first, so the log never gets here with one).
+    if back is None or not 1 <= back <= _MAX_BACK:
         raise ValueError(f"BACK {back} is outside 1..{_MAX_BACK}")
     try:
         match event:

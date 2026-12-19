@@ -353,10 +353,8 @@ def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:
             case HALeaderChanged():
                 return _U8.pack(EntryType.HA_LEADER_CHANGED) + encode_ha_leader_changed(event)
             case SeriesPhaseChanged():
-                assert back is not None  # `place` gives every decision its BACK, or raises
                 return _U8.pack(EntryType.SERIES_PHASE_CHANGED) + decision_codec.encode(event, back)
             case AlertChanged():
-                assert back is not None  # as above
                 return _U8.pack(EntryType.ALERT_CHANGED) + decision_codec.encode(event, back)
             case _:
                 raise TypeError(f"unsupported event {event!r}")

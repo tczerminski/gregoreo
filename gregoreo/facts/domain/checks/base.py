@@ -286,7 +286,7 @@ class SeriesCheck[S: SeriesState](ABC):
         given: tuple[object, ...] = tuple(independent_by)
         if not all(isinstance(n, str) and n for n in given):
             raise ValueError("independent_by must list non-empty label names")
-        names = tuple(independent_by)
+        names = tuple(n for n in given if isinstance(n, str))  # all of them: checked above
         if duplicates := sorted({n for n in names if names.count(n) > 1}):
             raise ValueError(f"independent_by lists a label twice: {', '.join(duplicates)}")
         self.name = name

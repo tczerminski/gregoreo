@@ -37,6 +37,7 @@ had) or both under one record (the audit would then age out with it).
 """
 
 from collections.abc import Callable, Iterator, Sequence
+from typing import Any
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -99,9 +100,7 @@ AUDIT = "audit.log"
 # --- from what the store hands over to an entry -------------------------------------
 
 
-def _transition(audited: Audited) -> TransitionEntry:
-    t = audited.event
-    assert isinstance(t, AlertTransition)
+def _transition(audited: Audited, t: AlertTransition) -> TransitionEntry:
     drop = None
     if t.cause is Cause.SERIES_DROPPED:
         if audited.drop is None:
@@ -122,20 +121,15 @@ def _transition(audited: Audited) -> TransitionEntry:
     )
 
 
-def _check_removed(audited: Audited) -> CheckRemovedEntry:
-    removed = audited.event
-    assert isinstance(removed, CheckRemoved)
+def _check_removed(audited: Audited, removed: CheckRemoved) -> CheckRemovedEntry:
     return CheckRemovedEntry(audited.lsn, removed.check, removed.version)
 
 
-def _config(audited: Audited) -> ConfigEntry:
-    assert isinstance(audited.event, ConfigApplied)
-    return ConfigEntry(audited.lsn, audited.event)
+def _config(audited: Audited, event: ConfigApplied) -> ConfigEntry:
+    return ConfigEntry(audited.lsn, event)
 
 
-def _dropped(audited: Audited) -> OperatorDropEntry | TTLDropEntry:
-    drop = audited.event
-    assert isinstance(drop, SeriesDropped)
+def _dropped(audited: Audited, drop: SeriesDropped) -> OperatorDropEntry | TTLDropEntry:
     ids = drop.series_ids
     if drop.reason is DropReason.TTL:
         return TTLDropEntry(audited.lsn, drop.at, len(ids), ids[0], ids[-1])
@@ -144,53 +138,51 @@ def _dropped(audited: Audited) -> OperatorDropEntry | TTLDropEntry:
     return OperatorDropEntry(audited.lsn, drop.at, drop.note, audited.labels)
 
 
-def _retention(audited: Audited) -> RetentionEntry:
-    assert isinstance(audited.event, RetentionForced)
-    return RetentionEntry(audited.lsn, audited.event)
+def _retention(audited: Audited, event: RetentionForced) -> RetentionEntry:
+    return RetentionEntry(audited.lsn, event)
 
 
-def _delivered(audited: Audited) -> DeliveredEntry:
-    assert isinstance(audited.event, Delivered)
-    return DeliveredEntry(audited.lsn, audited.event)
+def _delivered(audited: Audited, event: Delivered) -> DeliveredEntry:
+    return DeliveredEntry(audited.lsn, event)
 
 
-def _ha_leader(audited: Audited) -> HALeaderEntry:
-    assert isinstance(audited.event, HALeaderChanged)
+def _ha_leader(audited: Audited, event: HALeaderChanged) -> HALeaderEntry:
     if audited.sample is None:
         raise ValueError(f"an HA leader change at LSN {audited.lsn} without its sample")
-    return HALeaderEntry(audited.lsn, audited.event, audited.sample)
+    return HALeaderEntry(audited.lsn, event, audited.sample)
 
 
-def _ha_config(audited: Audited) -> HAConfigEntry:
-    assert isinstance(audited.event, HAConfigApplied)
-    return HAConfigEntry(audited.lsn, audited.event)
+def _ha_config(audited: Audited, event: HAConfigApplied) -> HAConfigEntry:
+    return HAConfigEntry(audited.lsn, event)
 
 
-def _check_quarantined(audited: Audited) -> CheckQuarantinedEntry:
-    assert isinstance(audited.event, CheckQuarantined)
-    return CheckQuarantinedEntry(audited.lsn, audited.event)
+def _check_quarantined(audited: Audited, event: CheckQuarantined) -> CheckQuarantinedEntry:
+    return CheckQuarantinedEntry(audited.lsn, event)
 
 
-def _delivery_failing(audited: Audited) -> DeliveryFailingEntry:
-    assert isinstance(audited.event, DeliveryFailing)
-    return DeliveryFailingEntry(audited.lsn, audited.event)
+def _delivery_failing(audited: Audited, event: DeliveryFailing) -> DeliveryFailingEntry:
+    return DeliveryFailingEntry(audited.lsn, event)
 
 
-def _delivery_restored(audited: Audited) -> DeliveryRestoredEntry:
-    assert isinstance(audited.event, DeliveryRestored)
-    return DeliveryRestoredEntry(audited.lsn, audited.event)
+def _delivery_restored(audited: Audited, event: DeliveryRestored) -> DeliveryRestoredEntry:
+    return DeliveryRestoredEntry(audited.lsn, event)
 
 
-def _segment_compacted(audited: Audited) -> SegmentCompactedEntry:
-    assert isinstance(audited.event, SegmentCompacted)
-    return SegmentCompactedEntry(audited.lsn, audited.event)
+def _segment_compacted(audited: Audited, event: SegmentCompacted) -> SegmentCompactedEntry:
+    return SegmentCompactedEntry(audited.lsn, event)
 
 
 # Every type the audit keeps, to what makes its entry. With DATA_EVENTS it
 # covers every DomainEvent, plus the store's decisions (a test checks it):
 # a type added later without an encoder here fails that test, and the write
 # (encode_entry), rather than being left out (docs/adr/0031).
-AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
+#
+# The event goes to its encoder as Any: a dict can't tie a key's type to its
+# value's parameter. The pairs are this table's, each written once; options
+# were an isinstance check in every encoder (a second statement of the same
+# pairing, at run time) or a match in encode_entry (a third list of the
+# types, beside this one and DATA_EVENTS).
+AUDITED: dict[type, Callable[[Audited, Any], AuditEntry]] = {
     AlertTransition: _transition,
     SeriesPhaseChanged: phase_entry,
     AlertChanged: alert_entry,
@@ -216,7 +208,7 @@ def encode_entry(audited: Audited) -> AuditEntry:
     encoder = AUDITED.get(type(audited.event))
     if encoder is None:
         raise TypeError(f"no audit encoder for {type(audited.event).__name__}")
-    return encoder(audited)
+    return encoder(audited, audited.event)
 
 
 class AuditLog:

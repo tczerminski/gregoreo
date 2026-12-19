@@ -57,13 +57,11 @@ _VALUE = struct.Struct("<d")
 _REASON = struct.Struct("<B")
 
 
-def phase_entry(audited: Audited) -> PhaseEntry:
+def phase_entry(audited: Audited, change: SeriesPhaseChanged) -> PhaseEntry:
     """A series' lifecycle edge as the audit keeps it. A sample's needs that
     sample (labels, value) and its time; a drop's needs the drop (reason,
     note, `at`) and the dropped series' labels, exactly one. ValueError
     for one missing what its entry needs."""
-    change = audited.event
-    assert isinstance(change, SeriesPhaseChanged)
     if change.cause is Cause.SAMPLE:
         if audited.sample is None or audited.timestamp is None:
             raise ValueError(f"a phase change at LSN {audited.lsn} without its sample and time")
@@ -88,15 +86,13 @@ def phase_entry(audited: Audited) -> PhaseEntry:
     )
 
 
-def alert_entry(audited: Audited) -> TransitionEntry:
+def alert_entry(audited: Audited, alert: AlertChanged) -> TransitionEntry:
     """A recorded alert change as the same TransitionEntry (kind 0) its
     delivered AlertTransition makes, byte for byte: the audit says what was
     recorded, in the entry a reader already knows. Options were a kind of
     its own (two entries for one decision, and every reader of kind 0
     changed) or this. Only a sample's decisions are recorded, so the cause
     is SAMPLE and the sample and its time are needed."""
-    alert = audited.event
-    assert isinstance(alert, AlertChanged)
     if audited.sample is None or audited.timestamp is None:
         raise ValueError(f"an alert change at LSN {audited.lsn} without its sample and time")
     return TransitionEntry(
