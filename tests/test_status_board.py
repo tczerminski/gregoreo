@@ -783,6 +783,11 @@ def test_a_check_headers_badge_is_its_state_with_its_count(board):
 
 
 def test_a_check_page_has_a_row_per_series_whose_badge_and_strip_end_agree(board):
+    """A row's badge is the series' own state: firing while it has an open
+    episode, else ok. On a quarantined check too: quarantined is the check's
+    state (its h1), not a series'; there the strip ends in the quarantine's
+    overlay, since nothing decides for any of its series."""
+    seen = set()
     for name, (answer, html) in board.checks.items():
         page = tree(html)
         rows = page.having("data-group")
@@ -791,23 +796,15 @@ def test_a_check_page_has_a_row_per_series_whose_badge_and_strip_end_agree(board
         for row in rows:
             key = row.attrs["data-group"]
             open_ = [e for e in answer["episodes"] if e["group_key"] == key and e["closed"] is None]
-            if answer["section"] == "quarantined":
-                state = "quarantined"  # nothing decides for any of its series
-            elif open_:
-                address = (name, key, open_[0]["opened"]["lsn"])
-                held = [
-                    a
-                    for a in board.alerts
-                    if (a["check"], a["evidence"]["group_key"], a["evidence"]["opened"]["lsn"])
-                    == address
-                ]
-                state = "quarantined" if under_quarantine(held[0]["evidence"]) else "firing"
-            else:
-                state = "ok"
+            state = "firing" if open_ else "ok"
             assert attr(row, "data-state") == state, (name, key)
-            assert first_badge(row).attrs["data-badge"] == state
+            assert first_badge(row).attrs["data-badge"] == state, (name, key)
             strip = one(strips(row), f"strips in {name}'s row of {key}")
-            assert segment_states(strip)[-1] == state, (name, key, segment_states(strip))
+            end = "quarantined" if answer["section"] == "quarantined" else state
+            assert segment_states(strip)[-1] == end, (name, key, segment_states(strip))
+            if answer["section"] == "quarantined":
+                seen.add(state)
+    assert seen == {"firing", "ok"}, seen  # nanny: a, b and c firing, d closed
 
 
 def test_a_closed_episode_is_never_badged_ok_and_open_ones_come_first(board):
@@ -1741,8 +1738,15 @@ def test_nothing_is_fixed_wider_than_a_phone(board):
             if width is not None and not width.endswith("%"):
                 assert float(width) <= PHONE, (node.tag, width)
     for head, body in css_blocks(CSS.read_text()):
-        if any("min-width" in h for h in head[:-1]):
-            continue  # a wide screen's own layout
+        floors = [int(n) for h in head[:-1] for n in re.findall(r"min-width\s*:\s*(\d+)px", h)]
+        if floors:
+            # A wide screen's own layout: its fixed tracks (px, and em at
+            # the page's 13 px) fit the narrowest screen it applies to.
+            for columns in re.findall(r"grid-template-columns\s*:\s*([^;]+)", body):
+                fixed = sum(float(n) for n in re.findall(r"([\d.]+)px", columns))
+                fixed += PAGE_TEXT * sum(float(n) for n in re.findall(r"([\d.]+)em", columns))
+                assert fixed <= max(floors), (head, columns, fixed)
+            continue
         for prop, px in re.findall(r"(?<![-\w])((?:min-)?width|flex-basis)\s*:\s*(\d+)px", body):
             assert int(px) <= PHONE, (head, prop, px)
         for columns in re.findall(r"grid-template-columns\s*:\s*([^;]+)", body):

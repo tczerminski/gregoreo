@@ -21,6 +21,7 @@ import threading
 import pytest
 
 from gregoreo.query import open_live_shard
+from gregoreo.query.application.page_parts import timeline_href
 from tests.test_check_page_pages import build, many
 from tests.test_page_boxes import (  # noqa: F401
     CHECK_SECTIONS,
@@ -77,6 +78,11 @@ def _harness(tmp_path_factory, paths: list[str], fill=lambda data: many(data, 7,
             server.server_close()
             thread.join()
     return done
+
+
+TIMELINE = timeline_href(1 << 40)
+"""The timeline's own page from its newest fact down: `before` past any LSN
+a test board reaches."""
 
 
 def _measured(tmp_path_factory) -> list[dict]:
@@ -186,5 +192,19 @@ def test_the_status_page_with_no_open_alert_stacks_its_sections_one_gap_apart(
     assert done.returncode == 0, done.stderr
     measured = json.loads(done.stdout)
     assert {m["width"] for m in measured} == set(STACKED_AT)
+    found = [f for m in measured for f in stacking_found(m)]
+    assert not found, "\n".join(map(str, found))
+
+
+def test_the_timeline_page_stacks_its_sections_one_gap_apart(tmp_path_factory):
+    """The shard timeline's own page at STACKED_AT: its sections one
+    SECTION_GAP apart, ruled and headed as on every page
+    (`stacking_found`). The gap was measured on the status and check pages
+    only."""
+    done = _harness(tmp_path_factory, [TIMELINE], _all_resolved, STACKED_AT)
+    assert done.returncode == 0, done.stderr
+    measured = json.loads(done.stdout)
+    assert {m["width"] for m in measured} == set(STACKED_AT)
+    assert all("timeline" in {s["id"] for s in m["sections"]} for m in measured)
     found = [f for m in measured for f in stacking_found(m)]
     assert not found, "\n".join(map(str, found))

@@ -1502,3 +1502,50 @@ def test_the_status_pages_sections_stack_one_gap_apart(laid_out):
     assert all("open-alerts" in {s["id"] for s in m["sections"]} for m in pages)
     found = [f for m in pages for f in stacking_found(m)]
     assert not found, "\n".join(map(str, found[:40]))
+
+
+def test_an_alert_pages_sections_stack_one_gap_apart(laid_out):
+    """The board's alert pages at STACKED_AT, in every view: each section
+    one SECTION_GAP under the one above it, ruled and headed as on every
+    page (`stacking_found`). The gap was measured on the status and check
+    pages only."""
+    pages = [m for m in laid_out if m["path"].startswith("/alerts/") and m["width"] in STACKED_AT]
+    assert pages
+    assert all(len(m["sections"]) > 1 for m in pages), [m["path"] for m in pages]
+    found = [f for m in pages for f in stacking_found(m)]
+    assert not found, "\n".join(map(str, found[:40]))
+
+
+MARKER_GAP = 4
+"""The least room, px, between a check's name and the `quarantined` marker
+beside it: a marker touching the name's last letter reads as part of it."""
+
+
+def test_a_quarantined_marker_stands_clear_of_its_checks_name(laid_out):
+    """The marker beside a check's name (an open alert's name cell on the
+    status page, the check's crumb on an alert page) starts at least
+    MARKER_GAP right of the name's last letter, at every width, in every
+    view, where both stand on one line (a marker wrapped to the next line
+    has a line between them)."""
+    found = []
+    beside = {"name": 0, "crumb": 0}
+    for m in laid_out:
+        for marker in m["markers"]:
+            _, top, right, bottom = marker["letter"]
+            left, m_top, _, m_bottom = marker["marker"]
+            if m_top >= bottom or m_bottom <= top:
+                continue  # on another line
+            beside[marker["where"]] += 1
+            if left - right < MARKER_GAP:
+                found.append(
+                    (
+                        m["path"],
+                        m["zone"],
+                        m["width"],
+                        marker["where"],
+                        marker["name"],
+                        left - right,
+                    )
+                )
+    assert all(beside.values()), beside
+    assert not found, "\n".join(map(str, found[:40]))

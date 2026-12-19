@@ -56,7 +56,8 @@
 //     "referenced": [{"fill", "target"}],
 //     "main": [left, top, right, bottom] (a page without one fails the run),
 //     "sections": [{"id", "rect", "rule", "heading"}],
-//     "tokens": {"text", "grid", "background"}
+//     "tokens": {"text", "grid", "background"},
+//     "markers": [{"where", "name", "letter", "marker"}]
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -98,6 +99,9 @@
 //   "transform", "top"}, null with none), as computed.
 // - `tokens`: the colours `var(--text)`, `var(--grid)` and
 //   `var(--background)` compute to, in the form a computed colour takes.
+// - `markers`: each shown `quarantined` marker beside a check's name (in an
+//   open alert's `.name` cell or a crumb): `where` ("name" or "crumb"), the
+//   name's text, the box of its last letter and the marker's box.
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -414,6 +418,36 @@ function measure(slack) {
         },
       };
     });
+  // Each shown `quarantined` marker beside a check's name (an open alert's
+  // name cell, an alert page's crumb of its check): the box of the name's
+  // last letter (the last character of the link's text before it) and the
+  // marker's box.
+  const markers = [...document.querySelectorAll('[data-badge="quarantined"]')]
+    .filter((el) => visible(el) && el.closest(".rows.alerts .name, ol.crumbs > li"))
+    .flatMap((badge) => {
+      const link = badge.parentElement.querySelector("a");
+      if (!link) return [];
+      const texts = [];
+      const walk = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        if (node.data.trim() !== "") texts.push(node);
+      }
+      if (!texts.length) return [];
+      const last = texts[texts.length - 1];
+      const end = last.data.trimEnd().length;
+      const range = document.createRange();
+      range.setStart(last, end - 1);
+      range.setEnd(last, end);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+      if (!rects.length) return [];
+      const letter = rects[rects.length - 1];
+      return [{
+        where: badge.closest("ol.crumbs") ? "crumb" : "name",
+        name: link.textContent.replace(/\s+/g, " ").trim(),
+        letter: [letter.left, letter.top, letter.right, letter.bottom],
+        marker: box(badge),
+      }];
+    });
   // A token as a computed colour takes it: a probe's colour set to it.
   const probe = document.createElement("span");
   document.body.append(probe);
@@ -425,7 +459,7 @@ function measure(slack) {
   probe.remove();
   return {
     overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples,
-    alertRows, referenced, main: box(main), sections, tokens,
+    alertRows, referenced, main: box(main), sections, tokens, markers,
   };
 }
 
@@ -768,10 +802,10 @@ function cdp(url) {
 }
 
 // How long Chrome may take to write its DevTools port. 15 s (300 polls of
-// 50 ms) failed the js job of PR #20's CI run 50134075948, first attempt:
-// the job's first Chrome (tests/test_check_page_layout.py, the first test to
-// lay a page out) wrote no port within 15 s, and the next test's Chrome, in
-// the same job, started and passed about 4 s later. Why the first was slow
+// 50 ms) once failed the js job in CI: the job's first Chrome
+// (tests/test_check_page_layout.py, the first test to lay a page out) wrote
+// no port within 15 s, and the next test's Chrome, in the same job, started
+// and passed about 4 s later. Why the first was slow
 // is not known: its stderr was thrown away, which is why it is kept now
 // (`launch`). Options were a retry (a second Chrome, hiding what the first
 // one said), a warm-up launch before the tests (a fixture every layout test

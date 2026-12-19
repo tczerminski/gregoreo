@@ -40,6 +40,7 @@ and a dead check).
 
 import ast
 import json
+import math
 import re
 from pathlib import Path
 from typing import get_args
@@ -55,7 +56,7 @@ from gregoreo.query.adapters.http.static_files import DIRECTORY
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.domain.episodes import ClosedBy
 from tests.board_tools import Node, badges, css_blocks, one, tree
-from tests.explain_store import WALL, A, B, Receipts, hot, tenant, warm
+from tests.explain_store import WALL, A, B, NanBuggy, Receipts, hot, tenant, warm
 from tests.marble import _PHASES as MARBLE_PHASES
 from tests.stores import open_disk_store
 from tests.test_status_board import board, under_quarantine  # noqa: F401  (the board's module fixture)
@@ -69,7 +70,9 @@ PHASES = frozenset(p.value for p in SeriesPhase)
 ALERT_STATES = frozenset(s.value for s in Alert.State)
 """ADR 0028: an alert is ok or firing, never pending."""
 EPISODE_CLOSED = "closed"
-CHECK_AXIS = frozenset(get_args(Check.State.__value__)) | {"removed"}
+CHECK_STATES = frozenset(get_args(Check.State.__value__))
+"""The check's own states: the marker beside a check's name says one."""
+CHECK_AXIS = CHECK_STATES | {"removed"}
 """The check's sections in the view, and a removed version (`CheckRemoved`)."""
 ALLOWED = PHASES | ALERT_STATES | {EPISODE_CLOSED} | CHECK_AXIS
 """Every value a badge, a state class or a strip segment may carry."""
@@ -322,6 +325,31 @@ def test_the_evidence_and_the_glossary_say_quarantined_never_frozen(board):  # n
     assert found == [], [glossary[max(0, i - 40) : i + 20] for i in found[:5]]
 
 
+GLOSSARY_CAPITALS = re.compile(r"\b(OK|PENDING|FIRING|RESOLVING|FIRED|RESOLVED|PEND|FIRE|RESOLV)\b")
+"""A state or an edge spelled in capitals, in prose."""
+RESOLVED_USED = re.compile(r'(?<!")\bresolved\b(?!")')
+""""resolved" used as a state word; quoted, it is a word named, not used."""
+
+
+def test_the_glossary_spells_a_state_as_the_domain_does():
+    """The glossary defines the words the pages show, so its prose spells a
+    state as they do: lowercase (`ok → firing`), never `OK → FIRING`, and
+    a closed episode is closed, never "resolved". A code span keeps its
+    capitals (an edge's member name, `FIRED`; a marble code, `PEND`), and so
+    do the marble notation's own entries, which describe the diagrams'
+    notation (ADR 0043)."""
+    found = []
+    for paragraph in GLOSSARY.read_text().split("\n\n"):
+        term = re.match(r"\*\*(.+?)\*\*", paragraph.strip(), re.S)
+        if term and "marble" in term[1].lower():
+            continue
+        prose = re.sub(r"`[^`]*`", "", paragraph)
+        for pattern in (GLOSSARY_CAPITALS, RESOLVED_USED):
+            for m in pattern.finditer(prose):
+                found.append(prose[max(0, m.start() - 40) : m.end() + 20].replace("\n", " "))
+    assert found == [], found
+
+
 def identifier_words(name: str) -> list[str]:
     """A name's words: cut at underscores and at a lowercase-to-capital step
     (`quarantined_alerts`, `QuarantinedSince`)."""
@@ -462,6 +490,42 @@ def test_a_quarantined_checks_alert_is_firing_its_marker_beside_the_checks_name(
     assert badges(row)[0].attrs["data-badge"] == "quarantined"
 
 
+def check_crumb(page: Node, name: str) -> Node:
+    """An alert page's crumb of its check: the `li` linking to its page."""
+    return one(
+        [
+            li
+            for li in page.tagged("li")
+            if any(a.attrs.get("href") == check_href(name) for a in li.tagged("a"))
+        ],
+        "crumbs of the check",
+    )
+
+
+def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path):
+    """A quarantine holds an episode until the episode closes
+    (`quarantined_since`'s `until`). nanny fires on a, then raises on a NaN
+    (quarantined); a config without nanny closes the episode (`removed`),
+    the quarantine's `until`. Its alert page shows no `quarantined` beside
+    the check's crumb: the marker says a quarantine holding the episode
+    now, and none does."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [NanBuggy(), warm()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        store.append(A, 2_000, math.nan)  # nanny raises: quarantined
+    with open_disk_store(data, [warm()], Receipts(), lambda: WALL):
+        pass  # a config without nanny closes its episode
+    with open_live_shard(data, tenant(warm())) as live:
+        _caught_up(live)
+        [episode], _, _ = live.snapshot(lambda view: list(view.episodes("nanny")))
+        assert episode.closed_by == "removed", episode.closed_by
+        evidence, _ = live.alert_chart("nanny", episode.group_key, episode.opening_lsn)
+        html = _get(live, alert_href("nanny", episode.group_key, episode.opening_lsn))
+    held = evidence["quarantined_since"]
+    assert held is not None and held["until"] is not None, held
+    assert badges(check_crumb(tree(html), "nanny")) == []
+
+
 def closed_badge(node: Node) -> Node:
     return one([b for b in badges(node) if b.attrs["data-badge"] == EPISODE_CLOSED], "closed")
 
@@ -524,6 +588,49 @@ def test_every_state_on_every_page_is_a_value_of_one_axis(board, closings):  # n
                 stray.append((path, seam, value))
     assert stray == [], sorted(set((s, v) for _, s, v in stray))
     assert {"ok", "firing", "closed", "quarantined", "dead"} <= seen, seen
+
+
+def test_each_seam_says_a_state_of_its_own_axis(board, closings):  # noqa: F811
+    """The union above let a word of one axis stand where another's belongs:
+    a series row said `quarantined`, its check's state. Each seam takes its
+    words from its own axis: a series row (its `data-state` and its state
+    cell's badge) from `SeriesPhase`; an alert's state (an alert page's h1
+    and status card, an episode's item, an open alert's row and state cell)
+    from `Alert.State`, or `closed`; the marker beside a check's name (an
+    open alert's name cell, an alert page's crumb of its check) from
+    `Check.State`."""
+    axes = {"series": PHASES, "alert": ALERT_STATES | {EPISODE_CLOSED}, "marker": CHECK_STATES}
+    seen: dict[str, set[str]] = {seam: set() for seam in axes}
+    stray = []
+
+    def take(path: str, seam: str, values: list[str]) -> None:
+        seen[seam] |= set(values)
+        stray.extend((path, seam, v) for v in values if v not in axes[seam])
+
+    def said(node: Node) -> list[str]:
+        return [b.attrs["data-badge"] for b in badges(node)]
+
+    for path, html in every_page(board, closings).items():
+        page = tree(html)
+        url = path.partition(" ")[2]
+        for row in page.having("data-group"):
+            if row.tag == "li" and "row" in row.classes():
+                take(path, "series", [row.attrs["data-state"], *said(cell(row, "state"))])
+        for item in page.having("data-episode"):
+            take(path, "alert", said(item))
+        if url.startswith("/alerts/"):
+            take(path, "alert", said(one(page.tagged("h1"), "h1")))
+            for card in page.having("data-card", "status"):
+                take(path, "alert", said(card))
+            take(path, "marker", said(check_crumb(page, url.split("/")[2])))
+        if url == "/":
+            for row in page.by_id("open-alerts").having("data-notified"):
+                take(path, "alert", [row.attrs["data-state"], *said(cell(row, "state"))])
+                take(path, "marker", said(cell(row, "name")))
+    assert stray == [], sorted(set((s, v) for _, s, v in stray))
+    assert {"ok", "firing"} <= seen["series"], seen
+    assert {"firing", "closed"} <= seen["alert"], seen
+    assert "quarantined" in seen["marker"], seen
 
 
 def glossary_terms() -> list[set[str]]:

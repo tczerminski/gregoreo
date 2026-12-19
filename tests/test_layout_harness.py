@@ -12,6 +12,7 @@ run in well under a second wherever node is.
 """
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -79,6 +80,11 @@ def test_a_port_written_is_the_browsers_websocket_url(tmp_path):
     }
 
 
-def test_the_first_launchs_wait_cites_the_run_it_failed_in():
-    """The bound is a decision: its why-comment names the failed run."""
-    assert "50134075948" in HARNESS.read_text()
+def test_the_first_launchs_wait_says_what_was_measured():
+    """The bound is a decision: its why-comment keeps what was measured (15 s
+    failed, the next Chrome started about 4 s later), with no workflow ids
+    (a CI run's or a PR's number)."""
+    harness = HARNESS.read_text()
+    comment = harness[: harness.index("const PORT_BOUND_MS")].rpartition("\n\n")[2]
+    assert "15 s" in comment and "4 s later" in comment, comment
+    assert not re.search(r"PR #\d+|\brun \d{6,}|\d{9,}", comment), comment
