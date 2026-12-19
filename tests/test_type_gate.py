@@ -86,7 +86,11 @@ def test_no_type_check_is_switched_off_unlisted() -> None:
 # mypy's exhaustive-match proves the cases, so the arm goes.
 PRAGMAS = [
     "gregoreo/facts/infrastructure/column_codec.py: if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)",
+    "gregoreo/facts/infrastructure/tenant_log.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
+    "gregoreo/ingest/application/store.py: ):  # pragma: no cover (the case matched its event)",
+    "gregoreo/ingest/application/store.py: if not holds(entry, SeriesDropped):  # pragma: no cover (the case matched its event)",
+    "gregoreo/ingest/application/store.py: if not is_decision(entry):  # pragma: no cover (the case matched its event)",
     "gregoreo/ingest/infrastructure/compactor.py: def exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)",
     "gregoreo/ingest/infrastructure/writer.py: def exit_process() -> None:  # pragma: no cover (it would end the test run)",
 ]

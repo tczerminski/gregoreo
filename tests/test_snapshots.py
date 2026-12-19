@@ -11,7 +11,7 @@ import hashlib
 import math
 import random
 import struct
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any, override
 
 import pytest
@@ -19,6 +19,7 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
+from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
@@ -754,6 +755,24 @@ def test_a_section_that_is_not_the_check_type_s_is_corruption() -> None:
     with pytest.raises(WALCorrupted, match="snapshot"):
         open_memory_store(m, [Check("hot", CPU, 50.0)], segment_size=64)
     assert _files(m) == before
+
+
+def test_a_log_with_segments_but_no_snapshot_is_refused() -> None:
+    # A log that keeps segments keeps the snapshot the first of them opens
+    # with; a port that names a segment to replay from and gives no snapshot
+    # is damaged, refused as a damaged snapshot is, and is given nothing.
+    class StartsWithoutSnapshot(MemoryEventLog):
+        @override
+        def replay_starts(self) -> list[int]:
+            return [0]
+
+        @override
+        def append_encoded(self, batch: Sequence[int]) -> Iterator[tuple[int, list[int]]]:
+            raise AssertionError("a refused start writes nothing")
+
+    log = StartsWithoutSnapshot()
+    with pytest.raises(MalformedState, match="segment 0: no snapshot to replay from"):
+        TimeSeriesStore(log, _checks(), None, clock=lambda: 0)
 
 
 def test_a_snapshot_naming_an_undefined_series_is_refused() -> None:

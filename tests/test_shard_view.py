@@ -8,6 +8,7 @@ then its announcements) and read back what it says.
 """
 
 import ast
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -818,3 +819,26 @@ def test_the_guard_refuses_what_the_scanner_refuses() -> None:
     view.apply(config(3, "cpu@v1"), 40)
     with pytest.raises(AssertionError, match="split over two writes"):
         view.apply(removed(3, check="probe"), 41)
+
+
+def test_a_removal_with_no_config_at_its_lsn_is_refused_and_changes_nothing() -> None:
+    # Ingest audits a check's removal right after the config that removed
+    # it, at one LSN: a removal without it is a damaged audit, refused
+    # before the view closes anything for it.
+    view = ShardView()  # not CheckedView: its own check of the audit refuses first
+    for offset, entry in writes([config(3, "cpu@v1"), firing(7)]):
+        view.apply(entry, offset)
+
+    def seen() -> tuple[object, ...]:
+        return (
+            view.position,
+            view.open_alerts(),
+            view.episodes("cpu"),
+            view.check_facts("cpu"),
+            view.timeline(None, 10),
+        )
+
+    before = copy.deepcopy(seen())
+    with pytest.raises(ValueError, match="a check removed by no config at its LSN"):
+        view.apply(removed(9), 42)
+    assert seen() == before

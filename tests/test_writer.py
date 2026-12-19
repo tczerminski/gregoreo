@@ -57,6 +57,7 @@ from gregoreo.ingest.infrastructure.writer import (
     Writer,
 )
 from tests.stores import disk_events, fd_path, open_disk_store
+from tests.test_snapshots import _files as snapshots_files
 
 
 def published(writer: Writer) -> StatusView | None:
@@ -795,6 +796,32 @@ def test_closing_the_server_waits_for_handlers_only_until_the_deadline() -> None
     assert answer[0][0] == 204
     writer.stop()
     serving.join(WAIT)
+
+
+def test_status_before_the_writer_starts_is_503_and_touches_nothing() -> None:
+    # serve starts the writer before it serves, so only a handler given a
+    # writer never started meets this: no view to answer from yet. It says
+    # so, as every request to a writer not running hears 503, and reads
+    # nothing of the store.
+    m = MemoryMedium()
+    store = open_memory_store(m)
+    before = snapshots_files(m)
+    server = _Server(("127.0.0.1", 0), handler(Writer(store), 1), 1)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/status"
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(url, timeout=WAIT).close()
+        with refused.value as answer:
+            assert answer.code == 503
+            assert answer.read() == b"the writer has not started\n"
+    finally:
+        server.shutdown()
+        serving.join(WAIT)
+        server.server_close()
+        store.close()
+    assert snapshots_files(m) == before
 
 
 def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(

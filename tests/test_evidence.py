@@ -17,6 +17,7 @@ import os
 import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_args, override
 
@@ -65,7 +66,9 @@ from gregoreo.query.application.evidence import (
     Definitions,
     EpisodeFact,
     EvidenceAnswer,
+    blocked_by,
     check,
+    episode_summary,
     evidence,
     shard,
     timeline,
@@ -1441,3 +1444,35 @@ def test_errors_read_as_a_traceback_line() -> None:
     assert row["error"] == "ZeroDivisionError: float division by zero"
     quiet = ErrorValue("KeyError", "")
     assert error_text(quiet) == "KeyError"
+
+
+# --- refusals of a damaged view ------------------------------------------------------
+
+
+def test_an_episode_that_does_not_open_with_its_transition_is_refused() -> None:
+    # ShardView opens each episode with the FIRING that made it; one whose
+    # first fact is anything else comes from a damaged audit, and is refused
+    # rather than summarised from a fact that did not open it.
+    [episode] = fold(config(7, "cpu@v1"), firing(8)).episodes("cpu")
+    damaged = replace(episode, facts=(config(7, "cpu@v1"), *episode.facts))
+    with pytest.raises(ValueError, match="an episode opens with its transition"):
+        episode_summary(damaged)
+
+
+def test_a_failing_problem_without_its_fact_on_the_timeline_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ShardView puts a DeliveryFailing on the timeline at its problem's LSN;
+    # a view whose timeline has something else there is damaged, and what
+    # an alert is blocked by is refused rather than read off another fact.
+    view = fold(
+        config(7, "cpu@v1"),
+        firing(8),
+        DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90)),
+    )
+    [episode] = view.episodes("cpu")
+    position = view.position
+    monkeypatch.setattr(view, "timeline", lambda before, limit: [episode.facts[0]])
+    with pytest.raises(ValueError, match="no delivery failing fact where its problem says"):
+        blocked_by(view, episode)
+    assert view.position == position

@@ -5,6 +5,7 @@ and its byte count, and reads between polls (from another thread, or a poll
 inside a read). The same answers on real stores: tests/test_series_cache.py.
 """
 
+import copy
 import threading
 import time
 from array import array
@@ -739,3 +740,14 @@ def test_a_waiter_still_fails_when_the_leaders_error_cannot_be_copied() -> None:
     [error] = waited
     assert str(error) == "segment 0 (7)"
     assert isinstance(error.__cause__, _Odd)
+
+
+def test_an_event_before_any_segment_is_refused_and_changes_nothing() -> None:
+    # A log feed rolls into a segment before any of its events (the port's
+    # contract); an event with no segment to fold into is refused, not
+    # guessed at, and the state is as it was.
+    state = series_state.State(DEFAULT_CACHE_BYTES)
+    before = copy.deepcopy(vars(state))
+    with pytest.raises(ValueError, match="an event before any segment"):
+        state.apply(Recorded(1, SampleAppended(SeriesId(0), Sample(1, 1.0))))
+    assert vars(state) == before
