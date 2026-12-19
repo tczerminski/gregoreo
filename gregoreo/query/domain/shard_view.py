@@ -108,12 +108,6 @@ class CheckSummary:
     periods: tuple[tuple[int, int | None], ...]
 
 
-def _name(identity: str) -> str:
-    # The store's own split (CheckRemoved from an identity): a version is a
-    # hash and holds no "@", a name may.
-    return identity.rpartition("@")[0]
-
-
 type _Notice = tuple[str, str, Labels | None, int]
 """A notification, as ingest sends it and a Delivery names it: (check,
 version, group, LSN); a removal's closing has no group (None)."""
@@ -219,6 +213,17 @@ class ShardView:
     def apply(self, entry: AuditEntry, offset: int) -> None:
         """Fold one entry, read from the write at `offset` of audit.log."""
 
+        def _name(identity: str) -> str:
+            # The store's own split (CheckRemoved from an identity): a version is a
+            # hash and holds no "@", a name may.
+            return identity.rpartition("@")[0]
+
+        def _held[E: AuditEntry](entry: E) -> Held[E]:
+            return Held(entry, self._offset, self._index)
+
+        def _place(entry: AuditEntry) -> None:
+            self._timeline.append(ShardView.Placed(entry.lsn, self._offset, self._index, entry))
+
         def _owe(notice: _Notice, episodes: list[EpisodeRecord]) -> None:
             # Mirrors ingest's own rule (TimeSeriesStore.__init__, where it rebuilds `_pending`):
             # a removal's closing supersedes every earlier decision of its
@@ -275,14 +280,53 @@ class ShardView:
                 if (check, version, group, lsn) not in told:
                     _owe((check, version, group, lsn), episodes)
 
-        # Entries of one write share its offset; their index tells them apart.
-        self._index = self._index + 1 if offset == self._offset else 0
-        self._lsn, self._offset = entry.lsn, offset
-        if (problem := _problem_fact()) is not None:
-            self._problems.apply(problem)
+        def _advance() -> None:
+            """The view's position at `entry`, and the problem it opens or closes."""
+            # Entries of one write share its offset; their index tells them apart.
+            self._index = self._index + 1 if offset == self._offset else 0
+            self._lsn, self._offset = entry.lsn, offset
+            if (problem := _problem_fact()) is not None:
+                self._problems.apply(problem)
+
+        # A removal is checked first and advances only once it passes, so its
+        # refusal changes nothing; every other entry advances here.
+        if not isinstance(entry, CheckRemovedEntry):
+            _advance()
         match entry:
             case ConfigEntry():
-                self._config(entry)
+                # Defined here, as `_transition` is: only a config entry pays for it.
+                def _config() -> None:
+                    # One identity per name in a config: names are unique within a store
+                    # (TimeSeriesStore refuses a duplicate), so the last one wins without
+                    # a choice to make.
+                    held = self._last_config = _held(entry)
+                    live = {_name(identity): identity for identity in entry.config.identities}
+                    before, self._live = self._live, live
+                    # Sorted: checks are made in the same order however the sets were built.
+                    changed = sorted(
+                        name
+                        for name in before.keys() | live.keys()
+                        if before.get(name) != live.get(name)
+                    )
+                    for name in changed:
+                        identity = live.get(name)
+                        if identity is None:
+                            check = self._checks[name]
+                            start, _ = check.periods[-1]
+                            check.periods[-1] = (start, entry.lsn)
+                        else:
+                            check = self._check(name, identity)
+                            if name not in before:
+                                check.periods.append((entry.lsn, None))
+                        check.live = identity
+                        check.facts.append(held)
+                    if not changed:
+                        # Written again with the same set to close an identity no config
+                        # lists (docs/adr/0028): it changes no check, its CheckRemovedEntry
+                        # does, so the config itself is the shard's.
+                        _place(entry)
+
+                _config()
             case TransitionEntry():
                 # Defined here: only a transition entry pays for the closures.
                 def _unhold(episode: EpisodeRecord) -> None:
@@ -330,7 +374,7 @@ class ShardView:
                         # already applied, which announces nothing. So a CONFIG OK never
                         # meets an open episode, and if one did it would be kept here,
                         # beside it, rather than close it with a cause it doesn't name.
-                        check.facts.append(self._held(entry))
+                        check.facts.append(_held(entry))
                         return
                     else:
                         _unhold(episode)
@@ -340,17 +384,12 @@ class ShardView:
                             entry.lsn,
                             "drop" if dropped else "sample",
                         )
-                    episode.facts.append(self._held(entry))
+                    episode.facts.append(_held(entry))
                     self._decisions[(name, entry.version, group, entry.lsn)] = episode
                     _decision(entry.lsn, (name, entry.version, group, entry.lsn), [episode])
 
                 _transition()
             case CheckRemovedEntry():
-                identity = f"{entry.check}@{entry.version}"
-                # Typed as every case's hold, not as this case's first.
-                held: Held[AuditEntry] = self._held(entry)
-                self._check(entry.check, identity).facts.append(held)
-                closed = list(self._open_by_identity.pop(identity, {}).values())
                 # The config that made the removal explains it, in the episode before
                 # the removal, where the audit has it: whether it closed the alert or
                 # changed its version (a FIRING of the new one then continues it). The
@@ -362,6 +401,12 @@ class ShardView:
                 # Ingest audits it so; an audit that doesn't is damaged.
                 if config is None or config.entry.lsn != entry.lsn:
                     raise ValueError("a check removed by no config at its LSN")
+                _advance()
+                identity = f"{entry.check}@{entry.version}"
+                # Typed as every case's hold, not as this case's first.
+                held: Held[AuditEntry] = _held(entry)
+                self._check(entry.check, identity).facts.append(held)
+                closed = list(self._open_by_identity.pop(identity, {}).values())
                 for episode in closed:
                     del self._open[(episode.check, episode.group)]
                     episode.closing_lsn, episode.closed_by = entry.lsn, "removed"
@@ -386,7 +431,7 @@ class ShardView:
                     episodes = self._decided(
                         delivery.check, delivery.version, delivery.group, delivery.lsn
                     )
-                    held = [self._held(own) for _ in episodes]
+                    held = [_held(own) for _ in episodes]
                     for episode, one in zip(episodes, held, strict=True):
                         episode.deliveries.append(one)
                     self._owed.pop(
@@ -396,7 +441,7 @@ class ShardView:
                         # No decision of it in the audit (a subscribed check's), or a
                         # removal that closed nothing: the check's, labelled by being here.
                         check = self._check(delivery.check, f"{delivery.check}@{delivery.version}")
-                        held = [self._held(own)]
+                        held = [_held(own)]
                         check.facts.append(held[0])
                     return held
 
@@ -422,19 +467,19 @@ class ShardView:
                             held.also_at.append((self._offset, self._index))
             case CheckQuarantinedEntry():
                 identity = entry.fact.identity
-                held = self._held(entry)
+                held = _held(entry)
                 self._check(_name(identity), identity).facts.append(held)
                 # Its open alerts are quarantined here: the check no longer decides.
                 for episode in self._open_by_identity.get(identity, {}).values():
                     episode.facts.append(held)
             case HALeaderEntry():
-                held = self._held(entry)
+                held = _held(entry)
                 for episode in self._open.values():
                     episode.facts.append(held)
-                self._place(entry)
+                _place(entry)
             case DeliveryFailingEntry():
                 failing = entry.fact
-                held = self._held(entry)
+                held = _held(entry)
                 for episode in self._decided(
                     failing.check, failing.version, failing.group, failing.lsn
                 ):
@@ -444,14 +489,14 @@ class ShardView:
                 # one written inside it, starting again adds nothing new (a
                 # set, and every decision since the first is in it already).
                 _start_owing(failing.lsn)
-                self._place(entry)
+                _place(entry)
             case DeliveryRestoredEntry():
-                held = self._held(entry)
+                held = _held(entry)
                 for episode in self._failing:
                     episode.facts.append(held)
                 self._failing = []
                 self._owed, self._owed_from = {}, None
-                self._place(entry)
+                _place(entry)
             case PhaseEntry():
                 # Not folded yet: a series' lifecycle is read from these once
                 # the view keeps it bounded per series (docs/adr/0049). Not
@@ -463,7 +508,7 @@ class ShardView:
                 # Drops, retention, compaction, HA config, and a Delivered of
                 # no deliveries (a round whose notifications nobody was to be
                 # told of: a position, but a fact, and no fact is hidden).
-                self._place(entry)
+                _place(entry)
 
     # Folding.
 
@@ -473,41 +518,6 @@ class ShardView:
             check = self._checks[name] = ShardView.CheckRecord()
         check.identities.setdefault(identity)
         return check
-
-    def _held[E: AuditEntry](self, entry: E) -> Held[E]:
-        return Held(entry, self._offset, self._index)
-
-    def _place(self, entry: AuditEntry) -> None:
-        self._timeline.append(ShardView.Placed(entry.lsn, self._offset, self._index, entry))
-
-    def _config(self, entry: ConfigEntry) -> None:
-        # One identity per name in a config: names are unique within a store
-        # (TimeSeriesStore refuses a duplicate), so the last one wins without
-        # a choice to make.
-        held = self._last_config = self._held(entry)
-        live = {_name(identity): identity for identity in entry.config.identities}
-        before, self._live = self._live, live
-        # Sorted: checks are made in the same order however the sets were built.
-        changed = sorted(
-            name for name in before.keys() | live.keys() if before.get(name) != live.get(name)
-        )
-        for name in changed:
-            identity = live.get(name)
-            if identity is None:
-                check = self._checks[name]
-                start, _ = check.periods[-1]
-                check.periods[-1] = (start, entry.lsn)
-            else:
-                check = self._check(name, identity)
-                if name not in before:
-                    check.periods.append((entry.lsn, None))
-            check.live = identity
-            check.facts.append(held)
-        if not changed:
-            # Written again with the same set to close an identity no config
-            # lists (docs/adr/0028): it changes no check, its CheckRemovedEntry
-            # does, so the config itself is the shard's.
-            self._place(entry)
 
     def _decided(
         self, check: str, version: str, group: Labels | None, lsn: int
