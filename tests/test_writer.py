@@ -427,6 +427,9 @@ def test_a_first_view_that_fails_fails_start() -> None:
     closed = threading.Event()
 
     class Store:
+        def append_batch(self, samples):
+            raise AssertionError("no batch before the writer started")
+
         def on_durable(self, callback) -> None:
             pass
 
@@ -912,6 +915,17 @@ def test_stop_twice_is_once() -> None:
     store = open_memory_store(MemoryMedium())
 
     class Closing:
+        """A store only stopped: the writer never started, so it is only closed."""
+
+        def append_batch(self, samples):
+            raise AssertionError("a writer never started writes no batch")
+
+        def on_durable(self, callback) -> None:
+            raise AssertionError("a writer never started registers nothing")
+
+        def status_view(self):
+            raise AssertionError("a writer never started reads no view")
+
         def close(self) -> None:
             closed.append(True)
             store.close()
