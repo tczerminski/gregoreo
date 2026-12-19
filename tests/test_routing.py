@@ -7,10 +7,13 @@ from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
     DeliveryRestored,
+    DomainEvent,
     ErrorValue,
     Labels,
+    Recorded,
     SampleAppended,
     SeriesDefined,
+    SeriesId,
 )
 from gregoreo.facts.domain.checks import (
     Alert,
@@ -20,7 +23,8 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.checks.phases import Window
-from tests.stores import disk_events, open_disk_store
+from gregoreo.ingest.application import TimeSeriesStore
+from tests.stores import disk_events, holds, open_disk_store
 
 FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -42,12 +46,14 @@ class Counting:
         self.definitions = 0
         self.samples: list[int] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         match entry.event:
             case SeriesDefined():
                 self.definitions += 1
             case SampleAppended(series_id, _):
                 self.samples.append(series_id)
+            case _:
+                pass  # what else a projection is given: not counted here
 
 
 class CountingCheck(Check):
@@ -119,7 +125,8 @@ def test_routes_are_rebuilt_on_restart(path: Path) -> None:
         store.append(CPU_A, timestamp=1, value=1.0)
         store.append(MEM, timestamp=1, value=1.0)
     assert check.samples == 2  # one replayed, one live; never mem
-    assert check.state(1).firing
+    state = check.state(SeriesId(1))
+    assert state is not None and state.firing
 
 
 def test_a_subscribed_check_is_routed_for_old_and_new_series(path: Path) -> None:
@@ -154,6 +161,7 @@ def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path:
         mem_lsn = store.append(MEM, timestamp=0, value=1.0)
         store.append(CPU_A, timestamp=1, value=1.0)
         [quarantine] = store.quarantined
+    assert cpu_lsn is not None and mem_lsn is not None
     assert cpu_lsn < quarantine.lsn < mem_lsn  # at mem's definition, before its sample
     assert len(healthy.samples) == 3
 
@@ -215,11 +223,17 @@ class FactsCheck(CountingCheck):
 
 # The quarantine after another record: a fact is refused unless its failed
 # LSN (0) is below its own.
-PROBLEMS = [
-    DeliveryFailing("cpu", "1", Labels(()), 0, ErrorValue("OSError", "down"), 2),
-    CheckQuarantined("cpu@1", 0, None, ErrorValue("KeyError", "'x'"), 1),
-    DeliveryRestored(3),
-]
+FAILING = DeliveryFailing("cpu", "1", Labels(()), 0, ErrorValue("OSError", "down"), 2)
+QUARANTINED = CheckQuarantined("cpu@1", 0, None, ErrorValue("KeyError", "'x'"), 1)
+RESTORED = DeliveryRestored(3)
+PROBLEMS: list[DomainEvent] = [FAILING, QUARANTINED, RESTORED]
+
+
+def _append_problems(store: TimeSeriesStore) -> None:
+    """PROBLEMS written to the store's log, each as the fact of its kind."""
+    store._log.append(FAILING)
+    store._log.append(QUARANTINED)
+    store._log.append(RESTORED)
 
 
 def test_problem_facts_reach_plain_projections_only(path: Path) -> None:
@@ -227,8 +241,7 @@ def test_problem_facts_reach_plain_projections_only(path: Path) -> None:
     # Observer, and so never to a check (checks are Observers).
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=0, value=1.0)
-        for fact in PROBLEMS:
-            store._log.append(fact)
+        _append_problems(store)
     plain, observer, check = Facts(), Facts("cpu"), FactsCheck("cpu", {"__name__": "cpu"})
     with open_disk_store(path, projections=[plain, observer, check]) as store:  # replay
         assert plain.facts == PROBLEMS
@@ -260,8 +273,7 @@ class UnobservingCheck(FactsCheck):
 
 def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path: Path) -> None:
     with open_disk_store(path) as store:
-        for fact in PROBLEMS:
-            store._log.append(fact)
+        _append_problems(store)
     configured = UnobservingCheck("configured", {})
     with open_disk_store(path, projections=[configured]) as store:  # replay
         subscribed = UnobservingCheck("subscribed", {})
@@ -290,7 +302,7 @@ class IdentityCounting(Check):
         self.definitions = self.versions = self.identities = 0
 
     @override
-    def definition(self) -> dict[str, object]:
+    def definition(self) -> Check.Definition:
         self.definitions += 1
         return super().definition()
 
@@ -373,17 +385,17 @@ def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(
 ) -> None:
     _run(tmp_path / "data", configured)
     events = disk_events(tmp_path / "data")
-    at = {e.lsn: e.event.sample.timestamp for e in events if isinstance(e.event, SampleAppended)}
+    at = {e.lsn: e.event.sample.timestamp for e in events if holds(e, SampleAppended)}
     recorded = [
         (at[e.cause], e.event)
         for e in events
-        if isinstance(e.event, SeriesPhaseChanged | AlertChanged)
+        if isinstance(e.event, SeriesPhaseChanged | AlertChanged) and e.cause is not None
     ]
     # By hand, from the transition table: no debounce, so each crossing of
     # 0.9 is one edge with a window of its sample alone, and the alert
     # (one group: no independent_by) follows the series' only FIRING.
     version = Check("cpu_a", CPU_A, threshold=0.9).version
-    a, group = 1, Labels(())
+    a, group = SeriesId(1), Labels(())
     ok, firing = SeriesPhase.OK, SeriesPhase.FIRING
     assert recorded == [
         (0, SeriesPhaseChanged("cpu_a", version, a, ok, firing, Window(0, 1))),
