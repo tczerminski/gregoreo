@@ -57,6 +57,7 @@ import pytest
 
 from gregoreo.facts.domain import DeliveryFailing
 from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.page_parts import time_html
 from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH
@@ -101,7 +102,8 @@ def run(tz: str, *scenarios: dict[str, Any], scripts=(ZONE,)) -> list[list[Any]]
         env={**os.environ, "TZ": tz},
     )
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    ran: list[list[Any]] = json.loads(done.stdout)
+    return ran
 
 
 def body_of(page: Node) -> list[dict[str, Any]]:
@@ -111,8 +113,12 @@ def body_of(page: Node) -> list[dict[str, Any]]:
 
 def scenario(
     body: list[dict[str, Any]], steps: list[Any], storage=None, width: float = 800
-) -> dict:
-    out = {"body": body, "rect": {"width": width * SCALE, "height": 440}, "steps": steps}
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "body": body,
+        "rect": {"width": width * SCALE, "height": 440},
+        "steps": steps,
+    }
     out["storage"] = {} if storage is None else storage
     return out
 
@@ -123,6 +129,7 @@ def offset_in(tz: str):
 
     def offset(ms: int) -> int:
         delta = datetime.fromtimestamp(ms // 1000, UTC).astimezone(zone).utcoffset()
+        assert delta is not None  # an aware time
         return int(delta.total_seconds() // 60)
 
     return offset
@@ -356,7 +363,9 @@ def _stream():
     return page, sections, prepended
 
 
-def _swapped(steps_before: list[Any], page: Node, sections: list[Node], rows: list[Node]) -> list:
+def _swapped(
+    steps_before: list[Any], page: Node, sections: list[Node], rows: list[Node]
+) -> list[Any]:
     steps = list(steps_before)
     steps += [["oob", as_json(s)] for s in sections]
     steps += [["prepend", ["#timeline-rows", 0], as_json(r)] for r in reversed(rows)]
@@ -369,7 +378,7 @@ def _after(page: Node, sections: list[Node], rows: list[Node]) -> list[Node]:
     out = copy.deepcopy(page)
     for section in sections:
         old = out.by_id(section.attrs["id"])
-        siblings = old.parent.children
+        siblings = old.up().children
         siblings[siblings.index(old)] = section
     out.by_id("timeline-rows").children[:0] = rows
     return out.tagged("time")
@@ -461,10 +470,12 @@ def _axis_pages(board, over_midnight) -> list[tuple[str, Node]]:  # noqa: F811
     pages = [(f"alert {i}", tree(a["html"])) for i, a in enumerate(board.alerts[:4])]
     pages.append(("midnight", tree(over_midnight["html"])))
     start = MIDNIGHT - 3_600_000 - 200_000
-    window = {
+    window: ChartAnswer = {
+        "series": None,
         "start": start,
         "end": start + 1_000_000,
-        "points": [[start + i * 10_000, 0.5 + 0.5 * (i % 2)] for i in range(100)],
+        "points": [(start + i * 10_000, 0.5 + 0.5 * (i % 2)) for i in range(100)],
+        "beyond_retention": False,
         "note": None,
     }
     markers = [
