@@ -45,10 +45,12 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
    `gregoreo.X.domain…`. Any standard module, `socket` and `time` too:
    weaker than "no I/O, no clock"; tests/test_check_purity.py keeps that
    stricter rule for the checks.
-5. `X/application/` imports no gregoreo `…infrastructure…`, no
-   `…adapters…`, and no facade (`gregoreo` or `gregoreo.<package>`, the
-   package roots, which wire the infrastructure: `gregoreo.ingest` imports
-   `tenant_log`), so the infrastructure cannot come in through one.
+5. `X/application/` imports from gregoreo only `gregoreo.facts.domain…`,
+   `gregoreo.X.domain…` and `gregoreo.X.application…`: an allow-list, so
+   no infrastructure, no adapter, and no module beside the layers either,
+   neither a facade (`gregoreo` or `gregoreo.<package>`, the package
+   roots, which wire the infrastructure: `gregoreo.ingest` imports
+   `tenant_log`) nor a module directly under `P/` (`deliver/compose.py`).
 6. Outside `P/adapters/`, only the composition roots (`COMPOSITION_ROOTS`)
    import `gregoreo.P.adapters…`: the core never imports its adapters.
 7. An adapter, `P/adapters/<name>/`, imports no other adapter
@@ -61,7 +63,9 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
    `ast.Call` whose callee's name is one of them, so a docstring is not one)
    passes `read_only=True`. `ALLOWED_WRITERS` names the modules that
    implement the writable mode; an entry whose module defines no
-   `read_only` parameter is stale, and refused.
+   `read_only` parameter is stale, and refused. Known limits, by name
+   only: an alias (`from … import DiskMedium as DM; DM(path)`) and a
+   dynamic import (`importlib.import_module`) are not seen.
 10. Each package present (`facts`, `verify`, each process that exists) has
     a `README.md` and a `docs/` holding a `.md`. Besides `docs/`, the
     query's `static/` and `__pycache__` (and what they hold), every
@@ -77,9 +81,9 @@ the tree (so `from gregoreo.ingest import infrastructure` is an import of
     reaches `column_codec` or `compacted`, directly or through other
     gregoreo modules (the transitive graph of imports). A path through a
     `COL_ALLOWED` module is not reported; an entry whose module no longer
-    imports either is stale, and refused. Package `__init__` files are
-    followed when imported by name, not as ancestors (they hold no `.col`
-    import today).
+    imports either is stale, and refused. The walk also enters the
+    `__init__` of every ancestor package of each module it visits, since
+    Python runs them on import.
 
 A directory is reported once, for the first of rules 1 and 10 it breaks
 (a ghost is no package either); an import, once for each rule it breaks.
@@ -111,7 +115,7 @@ RULES = {
     2: "the root imports nothing, nothing imports the launcher, only it imports verify",
     3: "a package imports only facts and itself (verify also ingest and compact)",
     4: "a domain imports only the standard library, facts' domain and its own",
-    5: "an application imports no infrastructure, no adapter and no facade",
+    5: "an application imports only the domains and its own application",
     6: "only a composition root imports a process's adapters",
     7: "an adapter imports no other adapter",
     8: "only the standard library, or another module lazily in an adapter",
@@ -150,10 +154,19 @@ def violations(root: Path = ROOT) -> list[str]:
     """One line per broken rule, naming the module (or file), what breaks it and the rule."""
     modules = _modules(root)
     sources = {name: path.read_text(encoding="utf-8") for name, path in modules.items()}
-    targets = {
-        name: _targets(sources[name], name, path.name == "__init__.py", modules)
-        for name, path in modules.items()
-    }
+
+    def targets_of(name: str, is_package: bool) -> list[str]:
+        """What a module imports: every module named, and X.Y of `from X import Y` if a module.
+
+        `imports` also names the builtins that load code (`eval`, `open`): no
+        import here; tests/test_check_purity.py holds them for the checks.
+        """
+        source = sources[name]
+        named = [target for target in imports(source, name, is_package) if target not in ESCAPES]
+        submodules = [target for target in followed(source, name, is_package) if target in modules]
+        return list(dict.fromkeys([*named, *submodules]))
+
+    targets = {name: targets_of(name, path.name == "__init__.py") for name, path in modules.items()}
     return [
         *_files(root),
         *(line for name in modules for line in _imports(name, targets[name], sources[name])),
@@ -186,36 +199,6 @@ def _modules(root: Path) -> dict[str, Path]:
     return {_name(path.relative_to(root)): path for path in found}
 
 
-def _targets(source: str, name: str, is_package: bool, modules: dict[str, Path]) -> list[str]:
-    """What `source` imports: every module named, and X.Y of `from X import Y` if a module.
-
-    `imports` also names the builtins that load code (`eval`, `open`): no
-    import here; tests/test_check_purity.py holds them for the checks.
-    """
-    named = [target for target in imports(source, name, is_package) if target not in ESCAPES]
-    submodules = [target for target in followed(source, name, is_package) if target in modules]
-    return list(dict.fromkeys([*named, *submodules]))
-
-
-def _eager(source: str) -> set[str]:
-    """The absolute imports of `source` outside every function body."""
-    tree = ast.parse(source)
-    lazy = {
-        id(node)
-        for function in ast.walk(tree)
-        if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
-        for node in ast.walk(function)
-    }
-    found = set()
-    for node in ast.walk(tree):
-        match node:
-            case ast.Import(names=names) if id(node) not in lazy:
-                found |= {alias.name for alias in names}
-            case ast.ImportFrom(module=module, level=0) if id(node) not in lazy:
-                found.add(module)
-    return found
-
-
 def _files(root: Path) -> list[str]:
     """Rules 1 and 10 on the files and directories."""
     top = root / "gregoreo"
@@ -227,7 +210,12 @@ def _files(root: Path) -> list[str]:
     for directory in sorted(path for path in top.rglob("*") if path.is_dir()):
         relative = directory.relative_to(root)
         where = relative.as_posix()
-        if {"__pycache__", "docs"} & set(relative.parts) or relative.is_relative_to(STATIC):
+        # docs/ is exempt only inside a package: gregoreo/docs/ is held by rule 1.
+        if (
+            "__pycache__" in relative.parts
+            or "docs" in relative.parts[2:]
+            or relative.is_relative_to(STATIC)
+        ):
             continue
         if [child.name for child in directory.iterdir()] == ["__pycache__"]:
             wrong.append(_line(where, "holds only __pycache__", 1))
@@ -249,7 +237,21 @@ def _imports(name: str, targets: list[str], source: str) -> list[str]:
     parts = name.split(".")
     package = parts[1] if len(parts) > 1 else ""
     layer = parts[2] if len(parts) > 2 and package in ("facts", *PROCESSES) else ""
-    eager = _eager(source)
+    # The absolute imports outside every function body (rule 8's eager ones).
+    tree = ast.parse(source)
+    lazy = {
+        id(node)
+        for function in ast.walk(tree)
+        if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
+        for node in ast.walk(function)
+    }
+    eager = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Import(names=names) if id(node) not in lazy:
+                eager |= {alias.name for alias in names}
+            case ast.ImportFrom(module=module, level=0) if id(node) not in lazy:
+                eager.add(module)
     wrong = []
     for target in targets:
         aimed = target.split(".")
@@ -271,10 +273,13 @@ def _imports(name: str, targets: list[str], source: str) -> list[str]:
                 or _under(target, "gregoreo.facts.domain")
                 or _under(target, f"gregoreo.{package}.domain")
             ),
-            # A facade: `gregoreo` or a package's root, which wires its infrastructure.
             5: layer == "application"
             and ours
-            and ({"infrastructure", "adapters"} & set(aimed) or len(aimed) <= 2),
+            and not (
+                _under(target, "gregoreo.facts.domain")
+                or _under(target, f"gregoreo.{package}.domain")
+                or _under(target, f"gregoreo.{package}.application")
+            ),
             6: ours
             and len(aimed) > 2
             and aimed[1] in PROCESSES
@@ -331,20 +336,20 @@ def _writers(root: Path, sources: dict[str, str]) -> list[str]:
 
 def _glossary(root: Path) -> list[str]:
     """Rule 11: no paragraph of a package's Markdown opens with a glossary headword."""
-    headwords = set(_opening_bold_runs((root / "docs" / "glossary.md").read_text(encoding="utf-8")))
+
+    def opening_bold_runs(text: str) -> list[str]:
+        """The bold run that opens each paragraph, its whitespace collapsed."""
+        found = re.findall(r"(?:\A|\n[ \t]*\n)(\*\*.+?\*\*)", text, re.DOTALL)
+        return [" ".join(run.split()) for run in found]
+
+    headwords = set(opening_bold_runs((root / "docs" / "glossary.md").read_text(encoding="utf-8")))
     wrong = []
     for path in sorted((root / "gregoreo").rglob("*.md")):
-        for run in _opening_bold_runs(path.read_text(encoding="utf-8")):
+        for run in opening_bold_runs(path.read_text(encoding="utf-8")):
             if run in headwords:
                 what = f"opens a paragraph with the glossary's headword {run!r}"
                 wrong.append(_line(path.relative_to(root).as_posix(), what, 11))
     return wrong
-
-
-def _opening_bold_runs(text: str) -> list[str]:
-    """The bold run that opens each paragraph, its whitespace collapsed."""
-    found = re.findall(r"(?:\A|\n[ \t]*\n)(\*\*.+?\*\*)", text, re.DOTALL)
-    return [" ".join(run.split()) for run in found]
 
 
 def _col(modules: dict[str, Path], targets: dict[str, list[str]]) -> list[str]:
@@ -358,7 +363,9 @@ def _col(modules: dict[str, Path], targets: dict[str, list[str]]) -> list[str]:
         todo = [start]
         while todo:
             here = todo.pop(0)
-            for there in targets[here]:
+            parts = here.split(".")
+            ancestors = [".".join(parts[:i]) for i in range(1, len(parts))]
+            for there in [*targets[here], *ancestors]:
                 if there not in modules or there in chains or there in allowed:
                     continue
                 chains[there] = (*chains[here], there)
@@ -476,6 +483,13 @@ def test_a_directory_outside_the_layout_is_refused(tmp_path):
     ]
 
 
+def test_a_docs_directory_outside_a_package_is_refused(tmp_path):
+    # docs/ is exempt from rule 10 only inside a package.
+    assert _lines(tmp_path, {"gregoreo/docs/x.py": ""}) == [
+        f"gregoreo/docs: no package of the layout (rule 1: {RULES[1]})"
+    ]
+
+
 @pytest.mark.parametrize("ghost", ["gregoreo/domain", "gregoreo/query/old"])
 def test_a_directory_holding_only_pycache_is_refused(tmp_path, ghost):
     lines = _lines(tmp_path, {f"{ghost}/__pycache__/labels.cpython-314.pyc": ""})
@@ -522,12 +536,13 @@ def test_only_the_launcher_imports_verify(tmp_path):
 
 
 def test_a_process_imports_only_facts_and_itself(tmp_path):
+    # In infrastructure, which rule 5 does not hold, so only rule 3 speaks.
     source = "from gregoreo.query.domain import x\n"
-    assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == [
-        _import("gregoreo.ingest.application.a", "gregoreo.query.domain", 3)
+    assert _lines(tmp_path, {"gregoreo/ingest/infrastructure/a.py": source}) == [
+        _import("gregoreo.ingest.infrastructure.a", "gregoreo.query.domain", 3)
     ]
     source = "from gregoreo.facts.domain import x\nfrom gregoreo.ingest.domain import y\n"
-    assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == []
+    assert _lines(tmp_path, {"gregoreo/ingest/infrastructure/a.py": source}) == []
 
 
 def test_facts_imports_no_process(tmp_path):
@@ -547,11 +562,11 @@ def test_verify_imports_facts_ingest_and_compact_only(tmp_path):
 
 def test_a_relative_import_is_held_to_the_same_rules(tmp_path):
     source = "from ...query.domain import x\n"
-    assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == [
-        _import("gregoreo.ingest.application.a", "gregoreo.query.domain", 3)
+    assert _lines(tmp_path, {"gregoreo/ingest/infrastructure/a.py": source}) == [
+        _import("gregoreo.ingest.infrastructure.a", "gregoreo.query.domain", 3)
     ]
     source = "from ..domain import x\nfrom . import b\n"
-    assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == []
+    assert _lines(tmp_path, {"gregoreo/ingest/infrastructure/a.py": source}) == []
 
 
 # Rule 4.
@@ -617,6 +632,41 @@ def test_an_application_imports_no_infrastructure_and_no_facade(tmp_path, source
     ]
 
 
+@pytest.mark.parametrize(
+    ("module", "source", "target"),
+    [
+        (
+            "gregoreo/ingest/application/a.py",
+            "from gregoreo.ingest.helper import h\n",
+            "gregoreo.ingest.helper",
+        ),
+        (
+            "gregoreo/deliver/application/a.py",
+            "from gregoreo.deliver.compose import c\n",
+            "gregoreo.deliver.compose",
+        ),
+    ],
+)
+def test_an_application_imports_no_module_beside_its_layers(tmp_path, module, source, target):
+    # A helper directly under P/ (a composition root among them) is no layer.
+    files = {
+        module: source,
+        "gregoreo/deliver/__init__.py": "",
+        "gregoreo/deliver/README.md": "# deliver\n",
+        "gregoreo/deliver/docs/notes.md": "Notes.\n",
+    }
+    name = module.removesuffix(".py").replace("/", ".")
+    assert _lines(tmp_path, files) == [_import(name, target, 5)]
+
+
+def test_an_application_imports_no_adapter_of_its_own(tmp_path):
+    source = "from gregoreo.ingest.adapters.remote_write import x\n"
+    assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == [
+        _import("gregoreo.ingest.application.a", "gregoreo.ingest.adapters.remote_write", 5),
+        _import("gregoreo.ingest.application.a", "gregoreo.ingest.adapters.remote_write", 6),
+    ]
+
+
 def test_an_application_reaches_infrastructure_through_a_named_submodule(tmp_path):
     # `from X import Y` imports X.Y when it is a module.
     files = {
@@ -649,6 +699,13 @@ def test_the_core_never_imports_its_adapters(tmp_path):
         assert _lines(tmp_path, {module: source}) == [
             _import(name, "gregoreo.query.adapters.http", 6)
         ]
+
+
+def test_only_the_named_composition_roots_import_adapters(tmp_path):
+    source = "from gregoreo.query.adapters.http import serve\n"
+    assert _lines(tmp_path, {"gregoreo/query/compose.py": source}) == [
+        _import("gregoreo.query.compose", "gregoreo.query.adapters.http", 6)
+    ]
 
 
 def test_the_composition_roots_import_adapters(tmp_path):
@@ -705,6 +762,12 @@ def test_a_writable_medium_outside_ingest_is_refused(tmp_path, source):
     ]
 
 
+def test_a_writable_medium_in_a_module_beside_the_allowed_writers_is_refused(tmp_path):
+    assert _lines(tmp_path, {"gregoreo/facts/infrastructure/x.py": "m = DiskMedium(p)\n"}) == [
+        _call("gregoreo.facts.infrastructure.x", "DiskMedium", 1)
+    ]
+
+
 def test_a_writable_log_outside_ingest_is_refused(tmp_path):
     source = "import os\n\nlog = TenantLog(medium, full_read=True)\n"
     assert _lines(tmp_path, {"gregoreo/verify/x.py": source}) == [
@@ -725,9 +788,11 @@ def test_a_reader_ingest_and_the_launcher_are_accepted(tmp_path, module, source)
     assert _lines(tmp_path, {module: source}) == []
 
 
-def test_an_allowed_writer_without_a_read_only_parameter_is_stale(tmp_path):
-    path = "gregoreo/facts/infrastructure/wal.py"
-    assert _lines(tmp_path, {path: "def open_it(path):\n    return path\n"}) == [
+@pytest.mark.parametrize("path", list(ALLOWED_WRITERS))
+def test_an_allowed_writer_without_a_read_only_parameter_is_stale(tmp_path, path):
+    # tenant_log.py keeps its .col import, so only rule 9's entry is stale.
+    source = CLEAN[path].replace(WRITABLE, "def open_it(path):\n    return path\n")
+    assert _lines(tmp_path, {path: source}) == [
         f"{path}: a stale exception, it defines no read_only parameter"
         f" ({ALLOWED_WRITERS[path]}) (rule 9: {RULES[9]})"
     ]
@@ -807,14 +872,31 @@ def test_ingest_reaches_no_col_module_through_another_module(tmp_path):
     ]
 
 
+def test_ingest_reaches_a_col_module_through_a_package_init(tmp_path):
+    # Python runs gregoreo/facts/infrastructure/__init__.py to import wal.
+    files = {
+        "gregoreo/facts/infrastructure/__init__.py": "from . import compacted\n",
+        "gregoreo/ingest/x.py": "from gregoreo.facts.infrastructure.wal import open_it\n",
+    }
+    assert _lines(tmp_path, files) == [
+        _reach(
+            "gregoreo.ingest.x",
+            "gregoreo.ingest.x -> gregoreo.facts.infrastructure.wal"
+            " -> gregoreo.facts.infrastructure -> gregoreo.facts.infrastructure.compacted",
+        )
+    ]
+
+
 def test_a_path_through_an_allowed_module_is_not_reported(tmp_path):
     source = "from gregoreo.facts.infrastructure.tenant_log import TenantLog\n"
     assert _lines(tmp_path, {"gregoreo/ingest/x.py": source}) == []
 
 
-def test_an_allowed_module_that_imports_no_col_module_is_stale(tmp_path):
-    path = "gregoreo/ingest/infrastructure/compactor.py"
-    assert _lines(tmp_path, {path: ""}) == [
+@pytest.mark.parametrize("path", list(COL_ALLOWED))
+def test_an_allowed_module_that_imports_no_col_module_is_stale(tmp_path, path):
+    # tenant_log.py keeps its read_only parameter, so only rule 12's entry is stale.
+    source = WRITABLE if path in ALLOWED_WRITERS else ""
+    assert _lines(tmp_path, {path: source}) == [
         f"{path}: a stale exception, it imports no .col module ({COL_ALLOWED[path]})"
         f" (rule 12: {RULES[12]})"
     ]
