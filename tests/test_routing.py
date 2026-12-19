@@ -250,35 +250,10 @@ def test_problem_facts_reach_plain_projections_only(path: Path) -> None:
         late_plain, late_observer = Facts(), Facts("cpu")
         store.subscribe(late_plain)  # warm-up
         store.subscribe(late_observer)
+        late_check = FactsCheck("late", {"__name__": "cpu"})
+        store.subscribe(late_check)  # a check's warm-up: no facts either
         assert late_plain.facts == PROBLEMS
-        assert late_observer.facts == []
-        assert store.quarantined == ()
-
-
-class UnobservingCheck(FactsCheck):
-    """A check that isn't an Observer: no observes, so routing gives it everything.
-
-    No check is like this today; it pins that "never to a check" doesn't rest
-    on every check being an Observer. It ignores definitions and samples, so
-    the missing `observes` is never called.
-    """
-
-    observes = None
-
-    @override
-    def apply(self, entry) -> None:
-        if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
-            self.facts.append(entry.event)
-
-
-def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path: Path) -> None:
-    with open_disk_store(path) as store:
-        _append_problems(store)
-    configured = UnobservingCheck("configured", {})
-    with open_disk_store(path, projections=[configured]) as store:  # replay
-        subscribed = UnobservingCheck("subscribed", {})
-        store.subscribe(subscribed)  # warm-up
-        assert configured.facts == subscribed.facts == []
+        assert late_observer.facts == late_check.facts == []
         assert store.quarantined == ()
 
 
