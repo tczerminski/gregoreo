@@ -337,11 +337,24 @@ def test_a_fold_reads_no_compacted_segment_as_hot(data):
         assert cache.layout().active == starts[-2]
 
 
-def test_the_names_read_are_only_the_logs():
-    from gregoreo.query.infrastructure.series_follower import _starts
-
-    names = ["audit.log", "wal/5.seg", segment_name(7), compacted_name(3), catalog_name(9)]
-    assert _starts(names) == ({7}, {3}, [9])
+def test_the_names_read_are_only_the_logs(data):
+    # A medium may list more than the log's names (a disk lists only those):
+    # one without digits, and starts and a generation in another padding
+    # than the log writes. None is read: the cache follows the log as if
+    # they were not there.
+    clock = Clock()
+    with _ingest(data, clock, retention=False) as store:
+        _fill(store, clock, range(0, 100, 10))
+    medium, follower = _follower(data)
+    listed = medium.names
+    medium.names = lambda: sorted(
+        [*listed(), "notes", "wal/5.seg", "wal/3.col", "series.9.catalog"]
+    )
+    with medium:
+        cache = SeriesCache(follower)
+        cache.poll()
+        _same(cache, data, [(A, 0, 100)])
+        assert cache.problem is None
 
 
 def test_a_catalog_generation_being_written_is_not_read(data):

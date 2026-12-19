@@ -63,9 +63,15 @@ class _Reference:
     # In a decorator, a default value or an annotation: evaluated where the
     # function is defined, so never inside one caller.
     loose: bool
-    # A bare name (`ast.Name`), not an attribute or an import's name: from
-    # another module it reaches a function only through an import.
-    bare: bool = False
+    # What the name can reach, by how it is written:
+    # - "name": a bare name, a module's own: from another module it reaches
+    #   a function only through an import, whose name exempts already;
+    # - "self": `self._x` or `cls._x`, a method of some class;
+    # - a module's path: `m._x` with `m` an imported module of the scan,
+    #   that module's function;
+    # - "any": an import's name or any other attribute (`x._h`, `super()._h`),
+    #   conservatively a method of any class or any module's function.
+    via: str = "any"
 
 
 def _is_candidate(name: str) -> bool:
@@ -75,6 +81,19 @@ def _is_candidate(name: str) -> bool:
 def _scan(path: str, tree: ast.Module, found: dict) -> None:
     """Add one module's candidates, references, methods and function names to `found`."""
     functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    # The names this module binds to a module of the scan, by import.
+    modules = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            for alias in node.names:
+                if isinstance(node, ast.ImportFrom):
+                    dotted = f"{node.module}.{alias.name}"
+                else:
+                    dotted = alias.name if alias.asname else alias.name.split(".")[0]
+                stem = dotted.replace(".", "/")
+                for module in (f"{stem}.py", f"{stem}/__init__.py"):
+                    if module in found["paths"]:
+                        modules[alias.asname or dotted.split(".")[-1]] = module
 
     def visit(node, prefix, inside, loose, defining):
         """`defining`: the node is a direct child of a module or class body."""
@@ -111,16 +130,18 @@ def _scan(path: str, tree: ast.Module, found: dict) -> None:
                 if child is not None:
                     visit(child, prefix, inside, loose, False)
             return
-        name = None
+        name, via = None, "any"
         if isinstance(node, ast.Name):
-            name = node.id
+            name, via = node.id, "name"
         elif isinstance(node, ast.Attribute):
             name = node.attr
+            if isinstance(node.value, ast.Name):
+                receiver = node.value.id
+                via = "self" if receiver in ("self", "cls") else modules.get(receiver, "any")
         elif isinstance(node, ast.alias):
             name = node.asname or node.name
         if name is not None:
-            bare = isinstance(node, ast.Name)
-            found["references"].setdefault(name, []).append(_Reference(path, inside, loose, bare))
+            found["references"].setdefault(name, []).append(_Reference(path, inside, loose, via))
         for child in ast.iter_child_nodes(node):
             visit(child, prefix, inside, loose, False)
 
@@ -222,13 +243,25 @@ def unresolved_bases(sources: dict[str, str], hooks: dict[str, str]) -> list[str
     return sorted(wrong)
 
 
+def _reaches(reference: _Reference, path: str, owner: str | None) -> bool:
+    """Whether a reference can name the candidate at `path`, a method of
+    `owner` or, with no owner, a module function."""
+    if reference.via == "name":
+        return reference.path == path
+    if reference.via == "self":
+        return owner is not None
+    if reference.via != "any":
+        return owner is None and reference.via == path
+    return True
+
+
 def violations(
     sources: dict[str, str], hooks: dict[str, str] | None = None
 ) -> tuple[list[str], list[str]]:
     """(used by one function, used by nothing) over `sources`, path to text, each
     sorted; `hooks`, path to text (tests/), are read only for the methods their
     classes override."""
-    found = {"candidates": [], "references": {}, "methods": {}, "names": {}}
+    found = {"candidates": [], "references": {}, "methods": {}, "names": {}, "paths": set(sources)}
     for path, source in sources.items():
         _scan(path, ast.parse(source, path), found)
     overridden = _overridden(hooks or {})
@@ -241,15 +274,8 @@ def violations(
         owner = candidate.qualname.split(".")[-2] if "." in candidate.qualname else None
         if (owner, node.name) in overridden:
             continue
-        # A bare name in another module is that module's own (a local, a
-        # parameter, its own function): it reaches this one only through an
-        # import, and the import's name is a reference from that module
-        # already, which exempts. An attribute stays conservative: any `x._h`
-        # anywhere may be this one.
         references = [
-            r
-            for r in found["references"].get(node.name, [])
-            if not r.bare or r.path == candidate.path
+            r for r in found["references"].get(node.name, []) if _reaches(r, candidate.path, owner)
         ]
         # Recursion: a reference inside the candidate itself is no caller.
         callers = [r for r in references if all(f is not node for f in r.inside)]
@@ -751,3 +777,38 @@ def test_a_test_class_with_a_private_method_names_its_bases():
         refused("def f(base):\n    class A(base):\n        def __init__(self):\n            pass\n")
         == []
     )
+
+
+def test_an_attribute_reaches_by_its_receiver():
+    helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
+    method = "class C:\n    def run(self):\n        return self._h()\n\n    def _h(self):\n        return 1\n"
+    found_helper = "a.py:1 _h (only caller: f)"
+    found_method = "a.py:5 C._h (only caller: C.run)"
+    # `self._h`, `cls._h`: a method, never a module function.
+    for receiver in ("self", "cls"):
+        other = f"class D:\n    def g(self):\n        return {receiver}._h()\n"
+        assert _check(a=helper, b=other) == ([found_helper], []), receiver
+        assert _check(a=method, b=other) == ([], []), receiver
+    # An imported module of the scan: its own function only.
+    for imported in ("import a as m", "from pkg import a as m", "import a"):
+        name = "a" if imported == "import a" else "m"
+        other = f"{imported}\n\n\ndef g():\n    return {name}._h()\n"
+        sources = {"a.py": helper, "pkg/a.py": helper, "b.py": other}
+        mine = "pkg/a.py" if "pkg" in imported else "a.py"
+        theirs = "a.py" if mine == "pkg/a.py" else "pkg/a.py"
+        assert violations(sources) == ([f"{theirs}:1 _h (only caller: f)"], []), imported
+        sources = {"a.py": method, "pkg/a.py": "", "b.py": other}
+        assert violations(sources) == ([found_method], []), imported
+    # A package's `__init__`, imported by its name.
+    other = "from pkg import a as m\n\n\ndef g():\n    return m._h()\n"
+    sources = {"pkg/a/__init__.py": helper, "c.py": method, "b.py": other}
+    assert violations(sources) == (["c.py:5 C._h (only caller: C.run)"], [])
+    # `import pkg.a` binds `pkg`, not `a`: a parameter named `a` is no module.
+    other = "import pkg.a\n\n\ndef g(a):\n    return a._h()\n"
+    assert violations({"a.py": helper, "pkg/a.py": "", "b.py": other}) == ([], [])
+    # Any other receiver (a variable, a call, a name bound to no scanned
+    # module) may be either.
+    for expression in ("x._h()", "super()._h()", "os._h()"):
+        other = f"import os\n\n\ndef g(x):\n    return {expression}\n"
+        assert _check(a=helper, b=other) == ([], []), expression
+        assert _check(a=method, b=other) == ([], []), expression

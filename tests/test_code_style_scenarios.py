@@ -102,6 +102,40 @@ def classify(
                     todo += bases.get(name, ())
         return False
 
+    def module_names(tree: ast.Module) -> dict[str, str]:
+        """Each name the module binds to a scanned module, to its path."""
+        bound = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                pairs = [(a.asname or a.name, f"{node.module}.{a.name}") for a in node.names]
+            elif isinstance(node, ast.Import):
+                pairs = [
+                    (a.asname or a.name.split(".")[0], a.name if a.asname else a.name.split(".")[0])
+                    for a in node.names
+                ]
+            else:
+                continue
+            for name, dotted in pairs:
+                for candidate in (
+                    dotted.replace(".", "/") + ".py",
+                    dotted.replace(".", "/") + "/__init__.py",
+                ):
+                    if candidate in trees:
+                        bound[name] = candidate
+        return bound
+
+    receivers = {path: module_names(tree) for path, tree in trees.items()}
+
+    def reaches(ref_path: str, ref: ast.AST, path: str, method: bool) -> bool:
+        if isinstance(ref, ast.Name):
+            return ref_path == path  # elsewhere: that module's own name
+        if isinstance(ref, ast.Attribute) and isinstance(ref.value, ast.Name):
+            if ref.value.id in ("self", "cls"):
+                return method
+            if ref.value.id in receivers[ref_path]:
+                return not method and receivers[ref_path][ref.value.id] == path
+        return True
+
     references: dict[str, list[tuple[str, ast.AST]]] = {}
     for path, tree in trees.items():
         for node in ast.walk(tree):
@@ -137,8 +171,8 @@ def classify(
             depth = len(chain(node)[0])
             outers = set()
             for ref_path, ref in references.get(node.name, []):
-                if isinstance(ref, ast.Name) and ref_path != path:
-                    continue  # another module's own name
+                if not reaches(ref_path, ref, path, method):
+                    continue
                 functions, loose = chain(ref)
                 if any(f is node for f in functions):
                     continue  # recursion
@@ -172,18 +206,22 @@ def test_the_guard_agrees_with_a_second_checker_on_the_package():
 
 def test_the_exemptions_are_counted():
     # How many private module and class functions each rule keeps out of
-    # the guard; none is used by one function or by nothing. A count that
-    # moves is a rule that now reaches more or less than it did: read the
-    # diff before re-pinning. Where several exempting references hold, the
-    # first of "another module", "loose", "module or class level" counts.
+    # the guard once every single-use helper is folded (the fixpoint: a fold
+    # can leave a helper whose callers were both folded into one outer, so
+    # folding repeats until none is left); none is then used by one function
+    # or by nothing. Pinned at that end state, so the folds on the way move
+    # no pin but the one they fix. A count that moves later is a rule that
+    # now reaches more or less than it did: read the diff before re-pinning.
+    # Where several exempting references hold, the first of "another
+    # module", "loose", "module or class level" counts.
     why, _, _ = classify(_package(), _package("tests"))
     assert why == {
         "decorated": 4,
         "defined in two classes": 27,
         "overridden by a test class": 7,
-        "another module": 60,
+        "another module": 16,
         "loose": 2,
-        "module or class level": 15,
+        "module or class level": 25,
         "two callers": 123,
     }, dict(why)
 
@@ -245,6 +283,30 @@ _SHAPES = {
         "def gN():\n    _hN = 1\n    return _hN\n",
         "",
         "fN",
+    ),
+    "self._hN in another class elsewhere": (
+        "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n",
+        "class DN:\n    def gN(self):\n        return self._hN()\n",
+        "",
+        "fN",
+    ),
+    "a._hN through an import of the module": (
+        "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n",
+        "import a\n\n\ndef gN():\n    return a._hN()\n",
+        "",
+        None,
+    ),
+    "a method by self elsewhere": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "class DN:\n    def gN(self):\n        return self._hN()\n",
+        "",
+        None,
+    ),
+    "a method by an imported module elsewhere": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "import a\n\n\ndef gN():\n    return a._hN()\n",
+        "",
+        "CN.run",
     ),
     "a method": (
         "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
