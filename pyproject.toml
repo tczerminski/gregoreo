@@ -71,6 +71,11 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.17.6",
     "testcontainers>=4.15.0",
+    # Stubs of the libraries the tests and the benchmark call that ship no
+    # types: without them mypy sees Any at every call into them.
+    "types-docker>=7.2.0.20261219",
+    "types-protobuf>=7.37.0.20261218",
+    "types-psutil>=7.2.2.20261217",
     "zstandard>=0.26.0",
 ]
 
