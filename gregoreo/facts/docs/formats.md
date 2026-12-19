@@ -7,9 +7,11 @@ kept while nothing is deployed (ADR
 [0042](../../../docs/adr/0042-local-recovery.md)). The byte layouts are
 written out in each module's docstring and comments, next to the code that
 reads and writes them; this page says where each one is. The segment and
-the catalog carry no version in their headers: an older layout is refused
-at start by the snapshot's `_VERSION` (every segment begins with a
-snapshot) and by the audit's `AUDIT_FORMAT_VERSION`.
+the catalog carry no version in their headers. At start, an older data
+directory is refused by the audit's `AUDIT_FORMAT_VERSION`, read before any
+snapshot, and the hot tail's snapshots by their `_VERSION`. An older
+segment's snapshot, which comes right after its header, is refused by
+`_VERSION` when it is first read, or by `gregoreo verify`.
 
 | File | What it holds | Module | Version | Decided in |
 |---|---|---|---|---|
