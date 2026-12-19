@@ -874,7 +874,7 @@ def test_an_error_outside_the_store_call_is_fail_stop_too() -> None:
 
 
 @pytest.mark.parametrize("max_queue", [0, -1])
-def test_a_queue_must_hold_at_least_one_request(max_queue) -> None:
+def test_a_queue_must_hold_at_least_one_request(max_queue: int) -> None:
     # queue.Queue(0) is unbounded: the bound on memory would silently be gone.
     with pytest.raises(ValueError, match="max_queue"):
         Writer(open_memory_store(MemoryMedium()), max_queue=max_queue)

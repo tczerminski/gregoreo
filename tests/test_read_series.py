@@ -325,7 +325,7 @@ def test_select_reads_a_record_once_for_the_blocks_it_holds_in_a_row() -> None:
     "where",
     ["not a record start", "another type", "nothing there"],
 )
-def test_a_block_record_that_is_not_where_the_index_says_is_corruption(where) -> None:
+def test_a_block_record_that_is_not_where_the_index_says_is_corruption(where: str) -> None:
     block = encode_block([10], [1.0])
     payload = struct.pack("<QI", 0, len(block)) + block
     entry = compacted.BlockEntry(0, 64, 0, len(payload), 1, 10, 10, 1.0, 1.0)
@@ -550,7 +550,9 @@ _MATCHERS = st.sampled_from([{}, CPU, {"host": "a"}, {"host": "c"}, {"host": "no
     reads=st.lists(st.tuples(_MATCHERS, _RANGES), min_size=1, max_size=4),
 )
 @settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl, reads) -> None:
+def test_read_series_is_the_same_in_every_form_and_as_written(
+    script, ttl: int | None, reads: list[tuple[dict[str, str], tuple[int, int]]]
+) -> None:
     _differential(script, ttl, reads)
 
 
@@ -561,7 +563,9 @@ def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl, reads
     block=st.integers(2, 4),
 )
 @settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_read_series_is_the_same_with_many_blocks_per_series(script, ttl, reads, block) -> None:
+def test_read_series_is_the_same_with_many_blocks_per_series(
+    script, ttl: int | None, reads: list[tuple[dict[str, str], tuple[int, int]]], block: int
+) -> None:
     # The same differential with blocks of two to four samples (the bound
     # lowered, the format the same): a series holds several blocks in one
     # `.col`, next to other series' blocks, so the exact order of the `.col`

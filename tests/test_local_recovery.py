@@ -314,7 +314,7 @@ def test_refuses_a_col_replaced_by_its_seg() -> None:
 
 
 @pytest.mark.parametrize("form", ["seg", "col"])
-def test_refuses_an_older_segment_of_another_size(form) -> None:
+def test_refuses_an_older_segment_of_another_size(form: str) -> None:
     # Cut short by its last record, every record left valid: a local start
     # reads nothing of it, its size alone differs from the manifest's. (The
     # full read would say where it ends, or that the `.col` is unfinished.)

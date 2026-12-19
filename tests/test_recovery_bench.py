@@ -77,7 +77,7 @@ def test_the_scrapes_are_deterministic_and_one_time_per_batch() -> None:
 
 
 @pytest.mark.parametrize("argv", [["--closed", "0", "--series", "1"], ["--repeat", "0"]])
-def test_arguments_below_one_are_refused(argv) -> None:
+def test_arguments_below_one_are_refused(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         recovery.parse(argv)
 

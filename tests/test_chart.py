@@ -14,6 +14,7 @@ The reads on real stores are in tests/test_chart_reads.py.
 """
 
 import math
+from typing import Any
 
 import pytest
 
@@ -94,7 +95,9 @@ def test_a_duration_debounce_opens_the_window_that_long_before_the_opening() -> 
         None,  # not recorded: the evidence has the identity, with no definition
     ],
 )
-def test_without_a_recorded_span_the_window_opens_five_minutes_before(definition) -> None:
+def test_without_a_recorded_span_the_window_opens_five_minutes_before(
+    definition: dict[str, str] | Any | None,
+) -> None:
     found = _evidence(definition=definition, closed={"at": 20_000, "clock": "data", "lsn": 9})
     assert DEFAULT_SPAN_MS == 5 * 60 * 1000
     assert chart_window(found, newest_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
@@ -215,7 +218,7 @@ def test_without_inputs_the_matcher_selects_within_the_group() -> None:
 
 
 @pytest.mark.parametrize("definition", [None, {"type": "threshold"}])
-def test_without_inputs_or_a_matcher_no_series_is_named(definition) -> None:
+def test_without_inputs_or_a_matcher_no_series_is_named(definition: dict[str, str] | None) -> None:
     assert chart_series(_evidence(definition=definition, group={"host": "a"})) is None
 
 

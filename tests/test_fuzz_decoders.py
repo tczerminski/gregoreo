@@ -1533,7 +1533,7 @@ def _problems(draw: st.DrawFn, below: int):
 @pytest.mark.parametrize("below", [2, 3, 4])
 @settings(derandomize=True, max_examples=300, deadline=None)
 @given(st.data())
-def test_problems_never_ask_for_more_lsns_than_the_range_holds(below, data) -> None:
+def test_problems_never_ask_for_more_lsns_than_the_range_holds(below: int, data) -> None:
     """A small snapshot LSN leaves few distinct LSNs below it: the strategy
     must draw as many problems as fit, never fail with InvalidArgument.
     Derandomized, so the narrow ranges are always exercised."""

@@ -159,7 +159,7 @@ def test_health_and_unknown_paths(server) -> None:
         'm{a="1",b} 1',  # a label without a value
     ],
 )
-def test_an_unparsable_line_is_reported_and_the_rest_kept(line) -> None:
+def test_an_unparsable_line_is_reported_and_the_rest_kept(line: str) -> None:
     samples, errors = TextParser().parse(f"ok 1 5\n{line}\n", now_ms=0)
     assert [s[2] for s in samples] == [1.0]
     assert len(errors) == 1 and errors[0].startswith("line 2:")
@@ -233,7 +233,7 @@ def _stored(store, matcher):
         f'{PROTOBUF};proto="prometheus.WriteRequest"',
     ],
 )
-def test_remote_write_is_written_and_answered_204(server, content_type) -> None:
+def test_remote_write_is_written_and_answered_204(server, content_type: str) -> None:
     url, store, recorder = server
     body = encode_write_request(
         [
@@ -335,7 +335,7 @@ def test_body_over_limit_is_413(server, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("length", ["many", "-1"])
-def test_a_content_length_that_is_not_a_size_is_400(server, length) -> None:
+def test_a_content_length_that_is_not_a_size_is_400(server, length: str) -> None:
     url, _, _ = server
     host, port = url.removeprefix("http://").split(":")
     conn = http.client.HTTPConnection(host, int(port), timeout=5)
@@ -364,7 +364,7 @@ def _raw_post(url, path, headers, body: bytes = b""):
 
 
 @pytest.mark.parametrize("path", [PATH, WRITE_PATH])
-def test_a_missing_content_length_is_400(server, tmp_path: Path, path) -> None:
+def test_a_missing_content_length_is_400(server, tmp_path: Path, path: str) -> None:
     # Without it the body's end is unknown (a chunked body, or one that runs
     # to the close): reading none and answering 204 would be a 2xx for data
     # that was never written.
@@ -377,7 +377,7 @@ def test_a_missing_content_length_is_400(server, tmp_path: Path, path) -> None:
 
 
 @pytest.mark.parametrize("length", ["many", "-1"])
-def test_a_text_content_length_that_is_not_a_size_is_400(server, length) -> None:
+def test_a_text_content_length_that_is_not_a_size_is_400(server, length: str) -> None:
     url, _, _ = server
     status, text = _raw_post(url, PATH, {"Content-Length": length})
     assert status == 400
@@ -535,7 +535,9 @@ def test_duplicate_label_name_rejects_only_that_series(server) -> None:
 @pytest.mark.parametrize(
     "labels", [(("job", "api"),), (("__name__", ""), ("job", "api"))], ids=["absent", "empty"]
 )
-def test_a_series_without_a_name_rejects_only_that_series(server, labels) -> None:
+def test_a_series_without_a_name_rejects_only_that_series(
+    server, labels: tuple[tuple[str, str]] | tuple[tuple[str, str], tuple[str, str]]
+) -> None:
     url, store, _ = server
     nameless = TimeSeries(labels, ((1000, 1.0),), 0)
     body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0)), nameless])
@@ -569,7 +571,7 @@ def test_vmagent_protocol_probe_gets_version_1(server, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("query", ["?get_vm_proto_version=1", "?get_vm_proto_version=1&x=2"])
-def test_a_write_that_carries_the_probe_parameter_is_a_write(server, query) -> None:
+def test_a_write_that_carries_the_probe_parameter_is_a_write(server, query: str) -> None:
     """Only an empty body is the probe: a body is decoded and written (or
     refused) as any write, never answered 200 "1" with its samples dropped."""
     url, store, _ = server
@@ -921,7 +923,7 @@ def test_the_metric_name_may_be_given_in_braces_alone() -> None:
 
 
 @pytest.mark.parametrize("line", ['{a="1"} 1', '{__name__=""} 1', " {} 1"])
-def test_a_text_line_without_a_name_is_refused(line) -> None:
+def test_a_text_line_without_a_name_is_refused(line: str) -> None:
     _, errors = TextParser().parse(line, now_ms=0)
     head = line.strip()[:-2]
     assert errors == [f"line 1: no __name__ label: {head!r}"]

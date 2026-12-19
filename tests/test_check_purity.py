@@ -217,7 +217,7 @@ def test_the_scan_follows_the_domain_modules_a_check_imports() -> None:
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import socket\n",
     ],
 )
-def test_an_impure_import_is_refused_naming_module_and_import(source) -> None:
+def test_an_impure_import_is_refused_naming_module_and_import(source: str) -> None:
     [line] = refusals(source, "gregoreo.facts.domain.checks.fake")
     assert line.startswith("gregoreo.facts.domain.checks.fake: imports ")
 
@@ -232,7 +232,7 @@ def test_an_impure_import_is_refused_naming_module_and_import(source) -> None:
         "m = builtins.__import__('time')",
     ],
 )
-def test_a_dynamic_import_is_refused(source) -> None:
+def test_a_dynamic_import_is_refused(source: str) -> None:
     lines = refusals(source, "gregoreo.facts.domain.checks.fake")
     assert lines and all("past the allowlist" in line for line in lines)
 
@@ -258,7 +258,7 @@ def test_a_dynamic_import_is_refused(source) -> None:
         "open",
     ],
 )
-def test_a_builtin_escape_is_refused(source) -> None:
+def test_a_builtin_escape_is_refused(source: str) -> None:
     lines = refusals(source, "gregoreo.facts.domain.checks.fake")
     assert lines and all("past the allowlist" in line for line in lines)
 
@@ -274,7 +274,7 @@ def test_a_builtin_escape_is_refused(source) -> None:
         "from ..series import Sample",  # gregoreo.facts.domain.series
     ],
 )
-def test_a_pure_import_is_accepted(source) -> None:
+def test_a_pure_import_is_accepted(source: str) -> None:
     assert refusals(source, "gregoreo.facts.domain.checks.fake") == []
 
 
@@ -317,7 +317,7 @@ def _failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files) -> str:
     "line", ["from gregoreo.facts.domain import clocky", "from .. import clocky"]
 )
 def test_a_submodule_imported_by_name_from_its_package_is_followed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
 ) -> None:
     message = _failure(
         tmp_path,

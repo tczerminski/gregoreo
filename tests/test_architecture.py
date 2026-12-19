@@ -491,7 +491,7 @@ def test_a_docs_directory_outside_a_package_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("ghost", ["gregoreo/domain", "gregoreo/query/old"])
-def test_a_directory_holding_only_pycache_is_refused(tmp_path: Path, ghost) -> None:
+def test_a_directory_holding_only_pycache_is_refused(tmp_path: Path, ghost: str) -> None:
     lines = _lines(tmp_path, {f"{ghost}/__pycache__/labels.cpython-314.pyc": ""})
     assert lines == [f"{ghost}: holds only __pycache__ (rule 1: {RULES[1]})"]
 
@@ -805,7 +805,7 @@ def _call(module: str, callee: str, line: int) -> str:
         "m = d.DiskMedium(path)\n",
     ],
 )
-def test_a_writable_medium_outside_ingest_is_refused(tmp_path: Path, source) -> None:
+def test_a_writable_medium_outside_ingest_is_refused(tmp_path: Path, source: str) -> None:
     assert _lines(tmp_path, {"gregoreo/query/x.py": source}) == [
         _call("gregoreo.query.x", "DiskMedium", 1)
     ]
@@ -840,7 +840,9 @@ def test_a_reader_ingest_and_the_launcher_are_accepted(tmp_path: Path, module, s
 
 
 @pytest.mark.parametrize("path", list(ALLOWED_WRITERS))
-def test_an_allowed_writer_without_a_read_only_parameter_is_stale(tmp_path: Path, path) -> None:
+def test_an_allowed_writer_without_a_read_only_parameter_is_stale(
+    tmp_path: Path, path: str
+) -> None:
     # tenant_log.py keeps its .col import, so only rule 9's entry is stale.
     source = CLEAN[path].replace(WRITABLE, "def open_it(path):\n    return path\n")
     assert _lines(tmp_path, {path: source}) == [
@@ -944,7 +946,7 @@ def test_a_path_through_an_allowed_module_is_not_reported(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize("path", list(COL_ALLOWED))
-def test_an_allowed_module_that_imports_no_col_module_is_stale(tmp_path: Path, path) -> None:
+def test_an_allowed_module_that_imports_no_col_module_is_stale(tmp_path: Path, path: str) -> None:
     # tenant_log.py keeps its read_only parameter, so only rule 12's entry is stale.
     source = WRITABLE if path in ALLOWED_WRITERS else ""
     assert _lines(tmp_path, {path: source}) == [

@@ -52,7 +52,7 @@ def test_special_values_round_trip_bit_for_bit() -> None:
     [[0.1 * i for i in range(1000)], [float(i) for i in range(1000)]],
     ids=["tenths", "integers"],
 )
-def test_decimal_values_are_smaller(values) -> None:
+def test_decimal_values_are_smaller(values: list[float]) -> None:
     # Raw, a value is 8 bytes: under 3 proves the decimal path was taken.
     assert len(encode_values(values)) < 3 * len(values)
 

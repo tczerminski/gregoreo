@@ -825,7 +825,7 @@ def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[tuple[int, f
 
 @pytest.mark.parametrize("earlier_life", [False, True])
 def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(
-    data: Path, earlier_life
+    data: Path, earlier_life: bool
 ) -> None:
     expected = _joined_then_dropped(data, earlier_life=earlier_life)
     found = _explained(data, None, "warm")

@@ -17,6 +17,7 @@ The window an event carries, by edge:
 """
 
 import pytest
+from gregoreo.facts.domain.checks.base.Alert import State
 
 from gregoreo.facts.domain import (
     DropReason,
@@ -138,7 +139,12 @@ WINDOWS = [
 @pytest.mark.parametrize(
     "params, samples, change, alert", [w[1:] for w in WINDOWS], ids=[w[0] for w in WINDOWS]
 )
-def test_window_by_edge(params, samples, change, alert) -> None:
+def test_window_by_edge(
+    params,
+    samples: list[tuple[int, float]],
+    change: tuple[SeriesPhase, SeriesPhase, tuple[int, int]],
+    alert: tuple[State, State] | None,
+) -> None:
     check = _check(**params)
     expected = [_phase(check, 1, *change)]
     if alert is not None:
@@ -278,7 +284,9 @@ def test_a_drop_of_series_all_ok_decides_nothing() -> None:
         (P.PENDING, P.OK, Cause.CONFIG),
     ],
 )
-def test_events_refuse_what_the_table_refuses(before, after, cause) -> None:
+def test_events_refuse_what_the_table_refuses(
+    before: SeriesPhase, after: SeriesPhase, cause: Cause
+) -> None:
     _, phases = _d()
     with pytest.raises(phases.IllegalTransition):
         _phase(_check(), 1, before, after, (1, 1), cause)
@@ -308,7 +316,9 @@ def test_events_refuse_what_the_table_refuses(before, after, cause) -> None:
         (P.FIRING, P.OK, (1, 1), Cause.SERIES_DROPPED),
     ],
 )
-def test_events_refuse_a_window_the_edge_cannot_have(before, after, window, cause) -> None:
+def test_events_refuse_a_window_the_edge_cannot_have(
+    before: SeriesPhase, after: SeriesPhase, window: tuple[int, int] | None, cause: Cause
+) -> None:
     with pytest.raises(ValueError):
         _phase(_check(), 1, before, after, window, cause)
 

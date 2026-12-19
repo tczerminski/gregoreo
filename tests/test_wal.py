@@ -339,7 +339,7 @@ def test_after_a_short_write_the_log_refuses_until_recovered(path: Path) -> None
 
 
 @pytest.mark.parametrize("where", ["append", "truncate"])
-def test_after_a_failed_sync_the_handle_refuses_everything(path: Path, where) -> None:
+def test_after_a_failed_sync_the_handle_refuses_everything(path: Path, where: str) -> None:
     # fsyncgate: after a failed fsync, Linux may mark the pages clean
     # without writing them, so this handle's page cache can hold what the
     # disk doesn't. Recovering in place would read it back as durable;
@@ -406,7 +406,7 @@ def test_records_carry_their_lsn_from_the_base(path: Path) -> None:
 
 
 @pytest.mark.parametrize("wrong", ["length past the end", "checksum"])
-def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path: Path, wal, wrong) -> None:
+def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path: Path, wal, wrong: str) -> None:
     # Recovery tells a torn tail from corruption by searching the rest of the
     # file for a valid record. A header that names its own position is not
     # enough to count as one: its length must fit and its checksum match.
@@ -477,7 +477,7 @@ def test_a_sync_that_fails_in_recovery_poisons_the_handle(path: Path) -> None:
 
 @pytest.mark.parametrize("where", ["append", "truncate"])
 def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(
-    path: Path, monkeypatch: pytest.MonkeyPatch, where
+    path: Path, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
     # The poison tests above fail `FileOps.fsync`, the seam. This one fails
     # the system call underneath it, `os.fdatasync`, the only sync a file

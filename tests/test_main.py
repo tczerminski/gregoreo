@@ -285,7 +285,7 @@ def test_a_read_only_data_directory_exits_2(
     monkeypatch: pytest.MonkeyPatch,
     config: Path,
     data: Path,
-    where,
+    where: str,
 ) -> None:
     # EROFS is not a PermissionError in Python, yet it is as much the
     # operator's to fix (a read-only mount for --data), and a supervisor
@@ -313,7 +313,7 @@ def test_a_file_named_wal_in_the_data_directory_exits_2_and_creates_nothing(
 
 @pytest.mark.parametrize("inside", ["same", "below", "via-symlink"])
 def test_data_in_the_config_directory_exits_2_and_creates_nothing(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, inside
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, inside: str
 ) -> None:
     # The config is the tenant's reviewed repo (ADR 0026): data must never
     # land in it, so --data equal to --config or inside it is refused,
@@ -525,7 +525,7 @@ def test_verify_missing_data_exits_2_and_creates_nothing(
 
 @pytest.mark.parametrize("what", ["file", "empty"])
 def test_verify_of_data_with_no_log_exits_2(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, what
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, what: str
 ) -> None:
     data = tmp_path / "data"
     data.write_text("x") if what == "file" else data.mkdir()
@@ -722,7 +722,7 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_sigterm_closes_store_and_medium_and_returns_0(
-    capsys: pytest.CaptureFixture[str], config: Path, data: Path, number
+    capsys: pytest.CaptureFixture[str], config: Path, data: Path, number: Signals
 ) -> None:
     signals = Signals()
     result: list[int] = []

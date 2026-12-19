@@ -73,7 +73,9 @@ def rows(doc) -> list[tuple[int, int]]:
 
 
 @pytest.mark.parametrize("where", ["past the newest", "inside", "at a drop", "near the oldest"])
-def test_the_rows_are_strictly_below_before_newest_first_a_page_at_most(dropped, where) -> None:
+def test_the_rows_are_strictly_below_before_newest_first_a_page_at_most(
+    dropped, where: str
+) -> None:
     data, lsns = dropped
     before = {
         "past the newest": lsns[-1] + 1,
@@ -125,7 +127,7 @@ def test_the_page_leads_back_to_the_status_page_and_says_its_lsn(dropped) -> Non
 
 
 @pytest.mark.parametrize("value", ["abc", "", "-1", "01", "1.5", "+2", "9" * 30])
-def test_a_malformed_before_is_the_bad_address_page(dropped, value) -> None:
+def test_a_malformed_before_is_the_bad_address_page(dropped, value: str) -> None:
     data, _ = dropped
     reply = get(data, f"/timeline?before={urllib.parse.quote(value)}")
     assert reply.status == 400, (value, reply.status)
@@ -143,7 +145,7 @@ def test_the_page_carries_the_logs_newest_sample_as_its_day(dropped) -> None:
 
 
 @pytest.mark.parametrize("where", ["1", "the oldest drop"])
-def test_an_empty_page_says_there_are_no_facts_below_its_lsn(dropped, where) -> None:
+def test_an_empty_page_says_there_are_no_facts_below_its_lsn(dropped, where: str) -> None:
     """No timeline fact lies below the first drop (the board's only other
     facts are hot's config and samples, which are not on it): the page
     says so, in words."""

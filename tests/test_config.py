@@ -178,7 +178,7 @@ def test_a_bad_ha_section_is_rejected(tmp_path: Path, ha, match) -> None:
 
 
 @pytest.mark.parametrize("text", ["{not json", "[]", '"x"'])
-def test_a_file_that_is_not_a_json_object_is_rejected(tmp_path: Path, text) -> None:
+def test_a_file_that_is_not_a_json_object_is_rejected(tmp_path: Path, text: str) -> None:
     write(tmp_path, "tenant.json", text)
     with pytest.raises(ValueError, match="tenant.json"):
         load_config(tmp_path)
@@ -213,7 +213,7 @@ def test_wrongly_typed_parameter_is_rejected(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity"])
-def test_non_finite_threshold_is_rejected(tmp_path: Path, bad) -> None:
+def test_non_finite_threshold_is_rejected(tmp_path: Path, bad: str) -> None:
     text = f'{{"type": "threshold", "name": "cpu", "matcher": {{}}, "threshold": {bad}}}'
     rejected(tmp_path, text)
 
@@ -294,12 +294,12 @@ def test_max_gap_is_a_duration_string(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "bad", [True, 3.0, "3", "30 s", "-5s", "5x", 0, "0s", "1m30s", None, 2**32, f"{2**63}ms"]
 )
-def test_near_miss_debounce_values_are_refused(tmp_path: Path, key, bad) -> None:
+def test_near_miss_debounce_values_are_refused(tmp_path: Path, key: str, bad) -> None:
     rejected(tmp_path, GOOD | {key: bad}, match=rf"cpu\.json.*{key}")
 
 
 @pytest.mark.parametrize("bad", [0, None, "0s", "0ms", "0m", "0h"])
-def test_zero_debounce_says_to_omit_it(tmp_path: Path, bad) -> None:
+def test_zero_debounce_says_to_omit_it(tmp_path: Path, bad: int | str | None) -> None:
     rejected(tmp_path, GOOD | {"debounce": bad}, match="omit it for no debounce")
 
 
@@ -328,7 +328,9 @@ def test_a_count_with_more_digits_than_int_converts_names_the_file(tmp_path: Pat
 
 
 @pytest.mark.parametrize("bad", [False, 0.0])
-def test_false_and_zero_point_zero_are_wrong_types_not_zero(tmp_path: Path, bad) -> None:
+def test_false_and_zero_point_zero_are_wrong_types_not_zero(
+    tmp_path: Path, bad: bool | float
+) -> None:
     # Not "omit it": the fix for `false` or `0.0` is not to leave the key out.
     rejected(tmp_path, GOOD | {"debounce": bad}, match="whole number of samples")
 

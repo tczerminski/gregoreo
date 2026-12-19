@@ -220,7 +220,7 @@ GROWTH = 512
 
 
 @pytest.mark.parametrize("flaps", [6, 60, 240])
-def test_the_checks_section_and_a_decisions_delta_stay_bounded(flaps) -> None:
+def test_the_checks_section_and_a_decisions_delta_stay_bounded(flaps: int) -> None:
     """Measured before bucketing: 21 KB at 6 flaps, 96 KB at 60, 342 KB at 240,
     re-sent with every decision. Bytes and segments are what a client
     receives and draws, the same on any machine."""
@@ -422,7 +422,7 @@ def test_a_closed_episodes_chart_has_no_no_samples_band(board: Board) -> None:  
 @settings(deadline=None, max_examples=examples(40))
 @given(steps=st.lists(st.booleans(), min_size=5, max_size=150))
 @example(steps=[False] * 4 + [True])  # one decision on the LSN just past a column
-def test_each_column_counts_its_own_transitions_in_any_history(steps) -> None:
+def test_each_column_counts_its_own_transitions_in_any_history(steps: list[bool]) -> None:
     """Random histories of many columns: each step is cpu's next decision
     (True: it fires or resolves, alternating) or one flap of mem, which
     stretches the axis. Each column claims exactly cpu's decisions in its

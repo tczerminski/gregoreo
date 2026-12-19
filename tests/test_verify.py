@@ -344,7 +344,7 @@ def _verified(m: MemoryMedium) -> type[BaseException] | None:
 @given(kind=st.sampled_from([None, *DAMAGE]))
 @example(kind=None)
 @example(kind="section")
-def test_verify_accepts_what_a_full_read_accepts(kind) -> None:
+def test_verify_accepts_what_a_full_read_accepts(kind: str | None) -> None:
     m = copied(_built().quiet) if kind is None else _damaged(kind)[0]
     before = _files(m)
     expected = _full_read(m)
@@ -355,7 +355,7 @@ def test_verify_accepts_what_a_full_read_accepts(kind) -> None:
 
 @settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(data=st.data())
-def test_a_flip_anywhere_is_refused_as_a_full_read_refuses_it(data) -> None:
+def test_a_flip_anywhere_is_refused_as_a_full_read_refuses_it(data: st.DataObject) -> None:
     # Any record of any file a full read reads, made one no reader takes:
     # verify and the full read agree on every one, by type.
     m = copied(_built().quiet)
@@ -689,7 +689,7 @@ def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
 @pytest.mark.parametrize("moment", ["opened", "read"])
 @pytest.mark.parametrize("work", ["retention", "compaction"])
 def test_verify_on_disk_accepts_a_segment_ingest_deletes_after_it_was_opened(
-    tmp_path: Path, beside_ingest, moment, work
+    tmp_path: Path, beside_ingest, moment: str, work: str
 ) -> None:
     # A full read opens every file before it reads any, and holds them open:
     # a segment `ingest` deletes (retention) or retires (a compaction commit)
@@ -748,7 +748,7 @@ def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path: Path, besid
 
 @pytest.mark.parametrize("rolled", [False, True], ids=["busy", "just rolled"])
 def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(
-    tmp_path: Path, beside_ingest, rolled
+    tmp_path: Path, beside_ingest, rolled: bool
 ) -> None:
     # The active segment, removed after the pass read it: no fact deletes an
     # active segment (retention deletes the oldest closed one), and the log

@@ -230,7 +230,7 @@ def test_a_request_of_another_target_adds_nothing() -> None:
 
 
 @pytest.mark.parametrize("outcome", ["error", "abort", "timeout"])
-def test_a_request_that_fails_leaves_no_listener_behind(outcome) -> None:
+def test_a_request_that_fails_leaves_no_listener_behind(outcome: str) -> None:
     """htmx fires no beforeSwap for a request that errs, is aborted or times out:
     the one-shot listener added for it must go on htmx:afterRequest."""
     [result] = run(

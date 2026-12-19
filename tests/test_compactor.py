@@ -796,7 +796,7 @@ def test_slices_interleave_with_batches(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("slice_bytes", [1, 2 * (HEADER_SIZE + 64), SLICE_BYTES])
 def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
-    tmp_path: Path, slice_bytes
+    tmp_path: Path, slice_bytes: int
 ) -> None:
     store = _disk(tmp_path)
     slices = []
@@ -856,7 +856,9 @@ class _Held(InlineExecutor):
 
 
 @pytest.mark.parametrize("step", ["begin", "write", "commit"])
-def test_retention_cancels_a_job_with_a_warning(caplog: pytest.LogCaptureFixture, step) -> None:
+def test_retention_cancels_a_job_with_a_warning(
+    caplog: pytest.LogCaptureFixture, step: str
+) -> None:
     # Retention wins (the store answers False at whichever step comes next);
     # the Compactor logs it, drops the job, and the next segment is
     # compacted all the same. One record per slice, so a batch can be

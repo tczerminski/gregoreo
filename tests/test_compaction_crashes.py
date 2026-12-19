@@ -413,7 +413,7 @@ def _memory_check(state: State):
 
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
-def test_compaction_sweep_memory(name) -> None:
+def test_compaction_sweep_memory(name: str) -> None:
     state = State(_plan(name))
     writes = for_each_failure(lambda m: _run(m, state), _memory_check(state), deletes=True)
     assert writes == _ROLLS_WRITES + _expected(name, _STEP_WRITES, _DELETE_WRITES)
@@ -462,7 +462,7 @@ _CALLS = {"open", "create", "write", "pread", "fsync", "sync_directory"} | {
 
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
-def test_compaction_sweep_syscalls(tmp_path: Path, name) -> None:
+def test_compaction_sweep_syscalls(tmp_path: Path, name: str) -> None:
     state = State(_plan(name))
     calls = for_each_syscall_failure(_on_disk(state), _disk_check(state), calls=_CALLS)
     assert calls == _rolls_calls(tmp_path) + _expected(name, _STEP_CALLS, _DELETE_CALLS)
@@ -554,7 +554,7 @@ class ForgetsColCreateSync(CachingOps):
 
 
 @pytest.mark.parametrize("mutant", [ForgetsColFsync, ForgetsColCreateSync])
-def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant) -> None:
+def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant: type) -> None:
     # A fact durable before its `.col` is: a cut between them leaves a fact
     # whose `.col` is empty, torn or gone, a log recovery refuses.
     state = State(_plan("compact"))
@@ -564,7 +564,7 @@ def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant) 
 
 @pytest.mark.parametrize("mutant", [ForgetsUnlinkSync])
 @pytest.mark.parametrize("name", ["delete-open", "delete-committed", "delete-retired"])
-def test_the_delete_sweep_catches_a_forgotten_unlink_sync(name, mutant) -> None:
+def test_the_delete_sweep_catches_a_forgotten_unlink_sync(name: str, mutant) -> None:
     # A delete that returned is durable: without its directory sync a cut
     # brings the segment back, and the log alone (before any store's
     # _delete_up_to repairs it by the fact) reads samples a durable
@@ -671,7 +671,7 @@ def _protocol_probe(tmp_path: Path) -> _Traced:
 
 @pytest.mark.parametrize("point", list(_POINTS))
 @pytest.mark.parametrize("torn", [False, True], ids=["clean", "torn"])
-def test_compaction_sweep_two_phase(tmp_path: Path, point, torn) -> None:
+def test_compaction_sweep_two_phase(tmp_path: Path, point: str, torn: bool) -> None:
     where, repairs = _POINTS[point]
     state, root = _first_cut(tmp_path, where(_protocol_probe(tmp_path)), torn)
     # The restart, unfaulted, makes the repair this point needs; and where

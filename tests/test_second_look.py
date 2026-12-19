@@ -86,7 +86,7 @@ def test_the_same_verdict_at_another_place_is_a_new_doubt() -> None:
 
 
 @pytest.mark.parametrize("outcome", list(Outcome))
-def test_a_stopped_follower_is_never_judged_again(outcome) -> None:
+def test_a_stopped_follower_is_never_judged_again(outcome: Outcome) -> None:
     stopped = SecondLook(S, None, "damage")
     with pytest.raises(IllegalLook):
         judge(stopped, outcome, "here", "damage")

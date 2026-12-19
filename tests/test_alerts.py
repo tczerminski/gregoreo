@@ -8,6 +8,7 @@ resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.
 
 import contextlib
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, override
 
@@ -447,7 +448,9 @@ def _check_file(tmp_path: Path, **extra):
     ],
     ids=["not a list", "not strings", "nested", "duplicates"],
 )
-def test_config_rejects_bad_independent_by(tmp_path: Path, value, match) -> None:
+def test_config_rejects_bad_independent_by(
+    tmp_path: Path, value: Sequence[object], match: str
+) -> None:
     path = _check_file(tmp_path, independent_by=value)
     with pytest.raises(ValueError, match=match) as error:
         load_config(tmp_path)

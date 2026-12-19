@@ -45,6 +45,6 @@ def test_main_prints_the_table_and_the_shares(
 
 
 @pytest.mark.parametrize("argv", [["--series", "0"], ["--per-request", "-1"]])
-def test_arguments_below_one_are_refused(argv) -> None:
+def test_arguments_below_one_are_refused(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         ingest_profile.parse(argv)

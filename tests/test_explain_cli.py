@@ -284,7 +284,9 @@ def test_an_unknown_opening_lsn_exits_1(capsys: pytest.CaptureFixture[str], data
 @pytest.mark.parametrize(
     "key", ["", "abc", "0" * 15, "0" * 17, "A" * 16, "g" * 16, " " + "0" * 15, "0" * 15 + "\n"]
 )
-def test_a_malformed_group_key_exits_2(capsys: pytest.CaptureFixture[str], data: Path, key) -> None:
+def test_a_malformed_group_key_exits_2(
+    capsys: pytest.CaptureFixture[str], data: Path, key: str
+) -> None:
     code, out, err = run(capsys, "hot", "--group", key, "--data", str(data))
     assert (code, out) == (2, "")
     assert err == (

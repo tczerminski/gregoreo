@@ -162,7 +162,7 @@ _SAMPLE = _field(1, 1, _double(2.5)) + _field(2, 0, _varint(7))
         ),
     ],
 )
-def test_matches_the_official_parser_on_hand_built_bytes(data) -> None:
+def test_matches_the_official_parser_on_hand_built_bytes(data: bytes) -> None:
     # The generated test above only feeds what the official encoder writes:
     # canonical order, no unknown fields, no repeats. These are bytes it
     # never writes but any parser must read, given to both.
@@ -228,7 +228,7 @@ def test_refuses_a_huge_length_without_allocating() -> None:
 
 
 @pytest.mark.parametrize("wire_type", [1, 5])
-def test_refuses_a_truncated_fixed_width_unknown_field(wire_type) -> None:
+def test_refuses_a_truncated_fixed_width_unknown_field(wire_type: int) -> None:
     with pytest.raises(ProtobufError, match="runs past the end of its message"):
         decode(_field(15, wire_type, b"123"))
 
@@ -246,13 +246,13 @@ def test_refuses_a_non_utf8_label() -> None:
 
 
 @pytest.mark.parametrize("wire_type", [3, 4])
-def test_refuses_the_group_wire_types(wire_type) -> None:
+def test_refuses_the_group_wire_types(wire_type: int) -> None:
     with pytest.raises(ProtobufError, match="group wire types are not supported"):
         decode(_field(15, wire_type, b""))
 
 
 @pytest.mark.parametrize("wire_type", [6, 7])
-def test_refuses_wire_types_that_do_not_exist(wire_type) -> None:
+def test_refuses_wire_types_that_do_not_exist(wire_type: int) -> None:
     with pytest.raises(ProtobufError, match=f"wire type {wire_type} does not exist"):
         decode(_field(15, wire_type, b""))
 
@@ -266,7 +266,7 @@ def test_refuses_wire_types_that_do_not_exist(wire_type) -> None:
         _ld(1, _ld(2, _field(0, 0, b"\x00"))),  # in a sample
     ],
 )
-def test_refuses_field_number_0_at_every_level(data) -> None:
+def test_refuses_field_number_0_at_every_level(data: bytes) -> None:
     with pytest.raises(ProtobufError, match="field number 0 is invalid"):
         decode(data)
 

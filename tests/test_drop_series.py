@@ -134,7 +134,7 @@ def test_an_empty_matcher_is_refused_and_nothing_is_written() -> None:
 
 
 @pytest.mark.parametrize("matcher", [{"host": "z"}, {"host": "a", "dc": "x"}, {"__name__": "mem"}])
-def test_no_match_writes_nothing(matcher) -> None:
+def test_no_match_writes_nothing(matcher: dict[str, str]) -> None:
     m = MemoryMedium()
     with _store(m, Clock(), [Check("hot", CPU, 50.0)], snap.Notifier()) as s:
         s.append(host("a"), 1, 99.0)
@@ -669,7 +669,9 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
 @pytest.mark.parametrize(
     "stale, match", [("check", "names series 1 with no labels"), ("times", "undefined series 1")]
 )
-def test_a_snapshot_after_a_drop_that_still_holds_the_series_is_refused(stale, match) -> None:
+def test_a_snapshot_after_a_drop_that_still_holds_the_series_is_refused(
+    stale: str, match: str
+) -> None:
     def opener(m, checks):
         return open_memory_store(m, checks, segment_size=1 << 20)
 

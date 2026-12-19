@@ -122,9 +122,9 @@ def test_every_command_refuses_another_platform_and_changes_nothing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     config: Path,
-    platform,
+    platform: str,
     layout,
-    command,
+    command: str,
 ) -> None:
     data = tmp_path / "data"
     layout(data)
@@ -195,7 +195,7 @@ def _pytest_as_if_on(platform: str | None, plugins: Path) -> subprocess.Complete
 
 
 @pytest.mark.parametrize("platform", OTHER_PLATFORMS)
-def test_a_run_on_another_host_stops_with_one_sentence(tmp_path: Path, platform) -> None:
+def test_a_run_on_another_host_stops_with_one_sentence(tmp_path: Path, platform: str) -> None:
     run = _pytest_as_if_on(platform, tmp_path)
     output = run.stdout + run.stderr
     assert run.returncode == 2, output
@@ -328,7 +328,7 @@ def test_the_composition_root_reads_the_platform_exactly_once_in_main() -> None:
         "import sys\nsys.getwindowsversion()",
     ],
 )
-def test_the_scan_finds_each_kind_of_platform_read(source) -> None:
+def test_the_scan_finds_each_kind_of_platform_read(source: str) -> None:
     # The scan itself, on one example of each kind it must refuse: a scan
     # that finds nothing would pass the test above vacuously.
     assert len(_platform_reads(ast.parse(source))) == 1

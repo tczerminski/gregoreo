@@ -365,7 +365,7 @@ def test_a_forgotten_fsync_is_caught() -> None:
 
 
 @pytest.mark.parametrize("partly", [False, True], ids=["refused", "partly-done"])
-def test_enospc_fails_the_store_and_recovers(tmp_path: Path, partly) -> None:
+def test_enospc_fails_the_store_and_recovers(tmp_path: Path, partly: bool) -> None:
     # The disk fills up during an append or a roll. ENOSPC
     # is not a power cut: the process lives on, and so does the page cache.
     # The store must raise (ingest's fail-stop, docs/adr/0039), and a new process
@@ -668,7 +668,7 @@ def _restart(base: list[Op], journal: Journal):
 @pytest.mark.parametrize("point", list(_POINTS))
 @pytest.mark.parametrize("torn", [False, True], ids=["clean", "torn"])
 def test_a_power_cut_inside_the_restart_after_a_power_cut_recovers(
-    tmp_path: Path, point, torn
+    tmp_path: Path, point: str, torn: bool
 ) -> None:
     probe = _Traced(tmp_path / "probe")
     _scenario(Journal())(probe)

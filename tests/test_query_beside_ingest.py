@@ -158,7 +158,7 @@ def _values(step: int) -> dict[str, float]:
 
 @pytest.mark.parametrize("writes_per_poll", [1, 1000])
 def test_query_follows_appends_rolls_compactions_and_retention(
-    tmp_path: Path, writes_per_poll
+    tmp_path: Path, writes_per_poll: int
 ) -> None:
     data = tmp_path / "data"
     with beside(data, writes_per_poll) as (ingest, live):

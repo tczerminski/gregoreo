@@ -461,7 +461,9 @@ def _failing(kind: str) -> _CountingOps:
 
 @pytest.mark.parametrize("polls", [1, 2, 3, 4, 5])
 @pytest.mark.parametrize("kind", ["pread EIO", "open EMFILE", "open EACCES"])
-def test_an_io_error_is_a_doubt_however_long_it_lasts(tmp_path: Path, kind, polls) -> None:
+def test_an_io_error_is_a_doubt_however_long_it_lasts(
+    tmp_path: Path, kind: str, polls: int
+) -> None:
     """An OSError is the environment (too many open files under a burst of
     streams, a permission during a deploy, a network file system's EIO),
     not the file: the same error at the same place twice says nothing about

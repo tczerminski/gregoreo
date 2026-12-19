@@ -46,7 +46,7 @@ def test_round_trips_repetitive_input() -> None:
 
 
 @pytest.mark.parametrize("tag_bytes", [1, 2, 3, 4])
-def test_reads_long_literals(tag_bytes) -> None:
+def test_reads_long_literals(tag_bytes: int) -> None:
     # tags 60..63: the length - 1 follows in 1..4 bytes, little-endian
     body = b"z" * 200
     tag = bytes([(59 + tag_bytes) << 2]) + (len(body) - 1).to_bytes(tag_bytes, "little")
@@ -146,7 +146,7 @@ def test_refuses_a_literal_length_cut_short() -> None:
     "tag",
     [bytes([0b01]), bytes([0b10 | (3 << 2), 1]), bytes([0b11 | (3 << 2), 1, 0, 0])],
 )
-def test_refuses_a_copy_offset_cut_short(tag) -> None:
+def test_refuses_a_copy_offset_cut_short(tag: bytes) -> None:
     with pytest.raises(SnappyError, match="copy offset runs past the input"):
         decompress(_varint(8) + _literal(b"abcd") + tag, limit=8)
 

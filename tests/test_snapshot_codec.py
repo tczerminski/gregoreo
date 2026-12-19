@@ -89,7 +89,7 @@ def test_state_codec_round_trips_count(count: int) -> None:
     [(1, 0), (0, 1), (0, 2**32 - 1)],
     ids=["since without a count", "count without since", "big count without since"],
 )
-def test_state_decoder_refuses_inconsistent_count(has_since, count: int) -> None:
+def test_state_decoder_refuses_inconsistent_count(has_since: int, count: int) -> None:
     # PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN: a window has a
     # start and at least one sample, and no window has neither. Both other
     # mixes would decode to a state evaluate never makes.
@@ -114,7 +114,7 @@ def test_state_decoder_refuses_inconsistent_count(has_since, count: int) -> None
     ],
 )
 def test_state_decoder_refuses_a_window_its_phase_does_not_have(
-    phase, has_since, count: int
+    phase: SeriesPhase, has_since: int, count: int
 ) -> None:
     # PENDING and RESOLVING wait out a debounce, so they always carry a
     # window; OK and FIRING never do. A PENDING state without a window would
@@ -149,7 +149,9 @@ def test_none_and_zero_are_different_states() -> None:
     ],
     ids=["PENDING", "FIRING", "RESOLVING"],
 )
-def test_state_decoder_refuses_a_phase_entered_by_no_sample(phase, has_since, count: int) -> None:
+def test_state_decoder_refuses_a_phase_entered_by_no_sample(
+    phase: SeriesPhase, has_since: int, count: int
+) -> None:
     # Only OK is a state before any sample; every other phase is entered by
     # one, so it has a last sample. Without it the gap rule would measure from
     # nothing: a state evaluate never makes, refused, not repaired.
@@ -170,7 +172,7 @@ def test_state_decoder_refuses_a_phase_entered_by_no_sample(phase, has_since, co
         (SeriesState.decode, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value
     ],
 )
-def test_malformed_check_state_is_refused(decode, data) -> None:
+def test_malformed_check_state_is_refused(decode, data: bytes) -> None:
     with pytest.raises(MalformedState):
         decode(data)
 
@@ -252,7 +254,7 @@ def test_restore_refuses_a_series_without_labels_and_changes_nothing() -> None:
 
 
 @pytest.mark.parametrize("cut", [0, 3, 5, 14])
-def test_truncated_check_snapshot_is_refused(cut) -> None:
+def test_truncated_check_snapshot_is_refused(cut: int) -> None:
     check = Check("hot", {"__name__": "cpu"}, 5.0)
     check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[SeriesId(1)])))
     with pytest.raises(MalformedState):
@@ -414,7 +416,7 @@ def _empty() -> Snapshot:
         ),
     ],
 )
-def test_snapshot_round_trips(snapshot) -> None:
+def test_snapshot_round_trips(snapshot: Snapshot) -> None:
     payloads = snapshot_codec.encode(snapshot)
     assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
     assert snapshot_codec.decode(payloads) == snapshot
@@ -661,7 +663,7 @@ def test_a_crafted_pending_alert_is_valid() -> None:
         ),  # a drop to FIRING
     ],
 )
-def test_bytes_the_encoder_never_writes_are_corruption(payloads) -> None:
+def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) -> None:
     with pytest.raises(WALCorrupted):
         snapshot_codec.decode(payloads)
 
@@ -710,7 +712,7 @@ def _fixed_size() -> int:
 
 
 @pytest.mark.parametrize("k", [1, 2, 3])
-def test_a_stream_of_exactly_whole_payloads_round_trips(k) -> None:
+def test_a_stream_of_exactly_whole_payloads_round_trips(k: int) -> None:
     snapshot = _snapshot(checks={"hot@v1": bytes(k * MAX_PAYLOAD_SIZE - _fixed_size())})
     payloads = snapshot_codec.encode(snapshot)
     assert [len(p) for p in payloads] == [MAX_PAYLOAD_SIZE] * k
@@ -891,7 +893,7 @@ def _same(decoded: Snapshot, snapshot: Snapshot) -> bool:
     "value",
     [float("nan"), _nan(0x7FF0000000000002), -0.0, 0.0, float("inf"), float("-inf"), 1.5],
 )
-def test_newest_samples_round_trip(value) -> None:
+def test_newest_samples_round_trip(value: float) -> None:
     # A value is kept as its bits, whatever they are: a NaN (a staleness
     # marker's payload too), -0.0 and the infinities each come back as written.
     snapshot = _snapshot(

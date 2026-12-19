@@ -293,7 +293,15 @@ EDGES = [
     ids=[f"{e[0].name}->{e[5].name}: {e[9]}" for e in EDGES],
 )
 def test_threshold_automaton_edge(
-    from_phase, since, count: int, ts, value, to_phase, to_since, to_count, overrides
+    from_phase: SeriesPhase,
+    since: int | None,
+    count: int,
+    ts: int,
+    value: float,
+    to_phase: SeriesPhase,
+    to_since: int | None,
+    to_count: int,
+    overrides,
 ) -> None:
     params = {
         "threshold": 0.9,

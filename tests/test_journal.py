@@ -253,7 +253,7 @@ def test_lines_are_appended_never_rewritten(tmp_path: Path) -> None:
     [1, 30, -2, "mid-character"],
     ids=["first byte", "inside", "all but the closing brace", "inside a character"],
 )
-def test_a_torn_last_line_is_not_the_last_position(tmp_path: Path, cut) -> None:
+def test_a_torn_last_line_is_not_the_last_position(tmp_path: Path, cut: int | str) -> None:
     path = tmp_path / "journal"
     whole = line_of(transition(1), (10, 0)).encode()
     full = line_of(transition(2, series=UNICODE), (20, 3)).encode()
@@ -405,7 +405,7 @@ HOSTILE = [
 @pytest.mark.parametrize("hostile", HOSTILE, ids=range(len(HOSTILE)))
 @pytest.mark.parametrize("before", [b"", VALID], ids=["alone", "after a valid line"])
 def test_a_journal_line_not_written_by_this_writer_is_refused_or_skipped(
-    tmp_path: Path, before, hostile
+    tmp_path: Path, before: bytes, hostile: bytes
 ) -> None:
     """The open gives the reference's position, or refuses with its exact
     reason, and a refused open changes no byte (it seals no torn tail

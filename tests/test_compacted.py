@@ -488,7 +488,7 @@ def test_build_refuses_a_segment_of_another_log_or_start() -> None:
     "damage",
     ["no end", "physical hash", "block byte", "resealed block byte", "chain hash"],
 )
-def test_expand_refuses(damage) -> None:
+def test_expand_refuses(damage: str) -> None:
     records = _closed_segment([[_defined(0), _defined(1), _sample(0, 2, 2.5)]])
     col = _compacted(records)
     match damage:
@@ -780,14 +780,14 @@ def _forged(how: str) -> tuple[list[Any], str]:
         "span over MAX_COL_SPAN",
     ],
 )
-def test_expand_refuses_a_forged_col(how) -> None:
+def test_expand_refuses_a_forged_col(how: str) -> None:
     col, says = _forged(how)
     with pytest.raises(WALCorrupted, match=says):
         list(expand(col))
 
 
 @pytest.mark.parametrize("rtype", _STREAMS)
-def test_expand_refuses_a_stream_record_of_an_empty_stream(rtype) -> None:
+def test_expand_refuses_a_stream_record_of_an_empty_stream(rtype: RecordType) -> None:
     # A segment of only its head has no RECORDS, FRAME or INDEX: `build`
     # writes no record for them. One holding a valid frame of nothing is a
     # second encoding of that segment.
@@ -929,7 +929,9 @@ def _with_block_times(times: list[int]) -> list[tuple[int, int, bytes]]:
         [1, 9, 3, 4, 5, 6, 7, 8, 2, 10, 11],  # disordered, same first and last
     ],
 )
-def test_every_reader_refuses_a_block_whose_times_do_not_strictly_increase(times) -> None:
+def test_every_reader_refuses_a_block_whose_times_do_not_strictly_increase(
+    times: list[int],
+) -> None:
     col = _with_block_times(times)
     [entry] = read_index(col).blocks
     assert (entry.count, entry.min_ts, entry.max_ts) == (11, 1, 11)  # the entry agrees
@@ -1350,7 +1352,7 @@ def test_the_forged_chain_hash_is_the_one_build_writes() -> None:
 
 
 @pytest.mark.parametrize("which", [0, -1], ids=["after-its-definition", "after-a-fact-record"])
-def test_a_decision_caused_exactly_at_lsn_0_expands_and_skims(which) -> None:
+def test_a_decision_caused_exactly_at_lsn_0_expands_and_skims(which: int) -> None:
     records = _decided_segment()
     lsn = _decided_in(records)[which][0].lsn
     assert lsn <= 0xFFFF  # a BACK can reach LSN 0
@@ -1361,7 +1363,9 @@ def test_a_decision_caused_exactly_at_lsn_0_expands_and_skims(which) -> None:
 
 
 @pytest.mark.parametrize("which", [0, -1], ids=["after-its-definition", "after-a-fact-record"])
-def test_a_decision_caused_one_byte_before_lsn_0_is_refused_by_expand_as_by_skim(which) -> None:
+def test_a_decision_caused_one_byte_before_lsn_0_is_refused_by_expand_as_by_skim(
+    which: int,
+) -> None:
     records = _decided_segment()
     lsn = _decided_in(records)[which][0].lsn
     assert lsn + 1 <= 0xFFFF

@@ -126,7 +126,7 @@ def test_creating_a_segment_syncs_its_directory_and_the_file(
 
 @pytest.mark.parametrize("appends", [1, 2, 7])
 def test_each_append_is_one_fdatasync_of_its_file_and_nothing_else(
-    ledger: list[tuple[str, str]], data: Path, appends
+    ledger: list[tuple[str, str]], data: Path, appends: int
 ) -> None:
     with DiskMedium(data, base_of) as medium:
         wal = _recovered(medium.open(FIRST, 0))

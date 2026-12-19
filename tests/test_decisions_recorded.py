@@ -569,7 +569,9 @@ def _decisions_by_sample(m: MemoryMedium) -> list[tuple[Labels, float, list[Any]
     ],
     ids=["unencodable", "too-big"],
 )
-def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(refused, checks) -> None:
+def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(
+    refused: dict[str, str], checks
+) -> None:
     # The raise came deciding a sample that never happened: the log refused
     # its unit. So the check is not silent for the rest of the batch: the
     # next sample is decided and recorded, the write succeeds, a restart
@@ -1489,7 +1491,9 @@ def _without_series(decision) -> tuple[Any, ...]:
     permutation=st.permutations(range(3)),
     order=st.lists(st.sampled_from("abc"), max_size=24),
 )
-def test_shuffled_partitions_decide_the_same_records(runs, permutation, order) -> None:
+def test_shuffled_partitions_decide_the_same_records(
+    runs, permutation: list[int], order: list[str]
+) -> None:
     # Each (check, series) partition decides on its own (one alert per host
     # here, so no two series share a firing count): the order the checks are
     # configured in leaves the record's bytes as they are, and the order the

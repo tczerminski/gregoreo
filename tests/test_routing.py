@@ -332,7 +332,7 @@ def _run(directory, configured: int):
 
 @pytest.mark.parametrize("configured", [2, 50])
 def test_a_sample_computes_no_identity_of_a_check_it_is_not_routed_to(
-    tmp_path: Path, configured
+    tmp_path: Path, configured: int
 ) -> None:
     # Series `a` is defined at the first sample, and a definition goes to
     # every projection (wants): that is setup. Every later sample of `a`
@@ -369,7 +369,7 @@ def test_a_routed_check_computes_its_definition_once(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("configured", [1, 50])
 def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(
-    tmp_path: Path, configured
+    tmp_path: Path, configured: int
 ) -> None:
     _run(tmp_path / "data", configured)
     events = disk_events(tmp_path / "data")

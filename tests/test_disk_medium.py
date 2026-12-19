@@ -292,7 +292,7 @@ def test_the_wal_entry_as_a_file_is_refused_and_kept(tmp_path: Path) -> None:
     "name",
     ["f", "../outside", "wal/../audit.log", "wal/5.seg", "series.1.catalog", "audit.log/x"],
 )
-def test_a_name_the_log_would_not_write_is_refused(tmp_path: Path, name) -> None:
+def test_a_name_the_log_would_not_write_is_refused(tmp_path: Path, name: str) -> None:
     # Refused rather than created: names() would never list it, so the file
     # would be invisible to the log that wrote it, unlike on the model.
     with DiskMedium(tmp_path, base_of) as m:

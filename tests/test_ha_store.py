@@ -505,7 +505,7 @@ def _with_change(change: HALeaderChanged) -> MemoryMedium:
         HALeaderChanged("us", "a", "b", 2),  # us has no leader at all
     ],
 )
-def test_previous_is_not_the_leader(change) -> None:
+def test_previous_is_not_the_leader(change: HALeaderChanged) -> None:
     snap._refuses(_with_change(change), "replaces .*, but the leader is", opener=_open)
 
 
@@ -626,7 +626,7 @@ def test_snapshot_ha_config_disagrees_with_replay() -> None:
 
 
 @pytest.mark.parametrize("full_read", [True, False])
-def test_the_first_snapshot_is_the_first_replayed_segment_s(full_read) -> None:
+def test_the_first_snapshot_is_the_first_replayed_segment_s(full_read: bool) -> None:
     # The oldest retained segment's with the full read; the newest closed
     # one's (the hot tail's first) in a local start.
     m = _rolled()
@@ -669,7 +669,7 @@ def test_the_bench_log_takes_an_ha_config() -> None:
 
 @pytest.mark.parametrize("full_read", [True, False])
 def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_seeding(
-    full_read,
+    full_read: bool,
 ) -> None:
     # The leaders are seeded from it, so it is read before any event: the
     # oldest with the full read, the newest closed one in a local start.

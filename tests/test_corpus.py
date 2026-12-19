@@ -234,7 +234,7 @@ _DAMAGED = {
 
 
 @pytest.mark.parametrize("damage", _DAMAGED)
-def test_a_damaged_corpus_is_refused(tmp_path: Path, damage) -> None:
+def test_a_damaged_corpus_is_refused(tmp_path: Path, damage: str) -> None:
     data, message = _DAMAGED[damage]
     (tmp_path / "c").write_bytes(data)
     with pytest.raises(CorpusError, match=message):

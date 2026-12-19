@@ -14,7 +14,7 @@ def decisions(result):
 
 
 @pytest.mark.parametrize("scenario", ["steady", "spike", "storm", "mixed"])
-def test_poll_every_scrape_makes_exactly_the_decisions_push_makes(scenario) -> None:
+def test_poll_every_scrape_makes_exactly_the_decisions_push_makes(scenario: str) -> None:
     workload = Workload.generate(scenario, n=30, duration=120, seed=7)
     assert workload.anomalies, "the workload must have something to detect"
 

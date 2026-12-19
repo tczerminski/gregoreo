@@ -304,7 +304,7 @@ _D = SeriesDefined(SeriesId(8), Labels.of({"__name__": "cpu"}))
         ),
     ],
 )
-def test_encode_events_refuses_a_unit_out_of_canonical_order(unit) -> None:
+def test_encode_events_refuses_a_unit_out_of_canonical_order(unit: list[Any]) -> None:
     # The encoder never writes what the decoder refuses: one encoding per
     # fact, and a bug in the writer fails the write, not the next restart.
     with pytest.raises(ValueError):
@@ -628,7 +628,7 @@ def _head_of(entry: bytes) -> bytes:
 
 
 @pytest.mark.parametrize("entry", [phase_entry(), alert_entry()], ids=["phase", "alert"])
-def test_an_entry_truncated_at_any_byte_is_refused(entry) -> None:
+def test_an_entry_truncated_at_any_byte_is_refused(entry: bytes) -> None:
     from gregoreo.facts.infrastructure.event_log import decode_entry
 
     decode_entry(BASE + 100, entry)
@@ -673,7 +673,7 @@ def test_decode_entry_reads_one_alone() -> None:
 
 
 @pytest.mark.parametrize("entry", [phase_entry(), alert_entry()], ids=["phase", "alert"])
-def test_decode_entry_refuses_a_cause_before_the_log_s_start(entry) -> None:
+def test_decode_entry_refuses_a_cause_before_the_log_s_start(entry: bytes) -> None:
     # Read alone, a decision's cause is its LSN less BACK. A cause at LSN 0
     # is the log's first byte; one below it names a sample no log holds,
     # and no writer puts an entry there.

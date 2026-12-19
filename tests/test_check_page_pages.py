@@ -341,7 +341,7 @@ def test_a_page_past_the_end_is_an_html_404_with_a_way_back(sized: Board) -> Non
     ["9" * 19, "9" * 20, "1" + "0" * 19, "9" * 30, "9" * 4301],
     ids=lambda d: f"{len(d)} digits from {d[0]}",
 )
-def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered: Board, digits) -> None:
+def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered: Board, digits: str) -> None:
     """A page number is a page or one past the end, however many digits it
     has: one rule, the same answer as the first page past the end. Not a
     400 saying "a page is a number from 1", which the number given is, and
@@ -356,7 +356,7 @@ def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered: Board, di
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "01", "x", "", "1.5"])
-def test_a_malformed_page_is_an_html_400_with_a_way_back(ordered: Board, value) -> None:
+def test_a_malformed_page_is_an_html_400_with_a_way_back(ordered: Board, value: str) -> None:
     for _, parameter in LISTS:
         reply = get(ordered, f"/checks/hot?{parameter}={urllib.parse.quote(value)}")
         assert reply.status == 400, (parameter, value, reply.status)
@@ -414,7 +414,11 @@ def test_a_pagers_links_reproduce_their_page_and_keep_the_other_lists(crowded: B
 
 @pytest.mark.parametrize("opened, closed", [(PAGE_ROWS + 10, 10), (0, PAGE_ROWS + 1)])
 def test_a_page_draws_at_most_page_rows_rows_and_strips(
-    opened, closed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    opened: int,
+    closed: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     board = (
         request.getfixturevalue("crowded") if opened else many(tmp_path / "data", opened, closed)

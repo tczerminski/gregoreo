@@ -820,7 +820,7 @@ def _catalog_lagging(m: MemoryMedium) -> None:
 @pytest.mark.parametrize("pending", ["torn tail", "catalog repair"])
 @pytest.mark.parametrize("events_after", [False, True])
 def test_a_snapshot_the_store_refuses_leaves_pending_repairs_unmade(
-    refused, pending, events_after
+    refused: str, pending: str, events_after: bool
 ) -> None:
     # The store refuses a snapshot only while replaying (it restores the
     # snapshot once the registry is replayed up to it), after the log's own
@@ -1115,13 +1115,13 @@ _END = (RecordType.SNAPSHOT_END, b"")
         [_HEADER, _END],  # an end without a snapshot
     ],
 )
-def test_a_head_out_of_frame_is_corruption(records) -> None:
+def test_a_head_out_of_frame_is_corruption(records: list[tuple[RecordType, bytes]]) -> None:
     with pytest.raises(WALCorrupted):
         _reader(*records).read_head()
 
 
 @pytest.mark.parametrize("framing", [_HEADER, _SNAP, _END])
-def test_framing_among_events_is_corruption(framing) -> None:
+def test_framing_among_events_is_corruption(framing: tuple[RecordType, bytes]) -> None:
     reader = _reader(_HEADER, _SNAP, _END, (RecordType.EVENTS, b"x"), framing)
     assert reader.read_head()
     with pytest.raises(WALCorrupted, match="framing"):

@@ -535,7 +535,9 @@ class _NoOpen(_FailingFrom):
 
 @pytest.mark.parametrize("polls", [2, 3, 4, 5])
 @pytest.mark.parametrize("kind", ["pread EIO", "open EMFILE"])
-def test_an_io_doubt_is_never_believed_and_reads_on_once_it_goes(data: Path, kind, polls) -> None:
+def test_an_io_doubt_is_never_believed_and_reads_on_once_it_goes(
+    data: Path, kind: str, polls: int
+) -> None:
     """An OSError for 2 to 5 polls, then a disk that reads: every poll a doubt
     (held series answer with the note, an unheld one says it is read again),
     never a problem; then the cache reads what it missed."""

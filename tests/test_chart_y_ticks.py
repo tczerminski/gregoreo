@@ -186,7 +186,7 @@ WIDE = {
 
 
 @pytest.mark.parametrize("name", list(WIDE))
-def test_the_widest_numbers_a_round_step_makes_stay_in_the_gutter(name) -> None:
+def test_the_widest_numbers_a_round_step_makes_stay_in_the_gutter(name: str) -> None:
     values, threshold = WIDE[name]
     for width, height in LAYOUTS:
         svg = _chart(values, width, height, threshold)
@@ -195,7 +195,9 @@ def test_the_widest_numbers_a_round_step_makes_stay_in_the_gutter(name) -> None:
 
 
 @pytest.mark.parametrize("values", [[1e300, 1.1e300], [-1e300, -1.1e300], [5e-324, 1e-323]])
-def test_values_beyond_the_contracts_range_still_keep_every_tick_in_the_gutter(values) -> None:
+def test_values_beyond_the_contracts_range_still_keep_every_tick_in_the_gutter(
+    values: list[float],
+) -> None:
     for width, height in LAYOUTS:
         svg = _chart(values, width, height)
         assert_y_ticks_in_the_gutter(svg, (values, width))
@@ -284,7 +286,7 @@ ticks all fit four characters in one form, whole tried first."""
 
 
 @pytest.mark.parametrize("name", list(ONE_FORM))
-def test_one_axis_writes_its_ticks_in_one_form(name) -> None:
+def test_one_axis_writes_its_ticks_in_one_form(name: str) -> None:
     values, threshold, texts = ONE_FORM[name]
     for width, height in LAYOUTS:
         svg = _chart(values, width, height, threshold)

@@ -90,7 +90,9 @@ def test_every_other_pair_is_refused() -> None:
         (P.FIRING, P.FIRING),
     ],
 )
-def test_the_named_illegal_moves_are_refused_for_a_sample(before, after) -> None:
+def test_the_named_illegal_moves_are_refused_for_a_sample(
+    before: SeriesPhase, after: SeriesPhase
+) -> None:
     with pytest.raises(phases.IllegalTransition):
         phases.edge_of(before, after)
 
@@ -197,7 +199,7 @@ STATES_WRITTEN_BEFORE = [
 
 
 @pytest.mark.parametrize("hex_bytes, state", STATES_WRITTEN_BEFORE)
-def test_a_state_written_before_the_move_still_decodes(hex_bytes, state) -> None:
+def test_a_state_written_before_the_move_still_decodes(hex_bytes: str, state) -> None:
     data = bytes.fromhex(hex_bytes)
     assert SeriesState.decode(data) == state
     assert SeriesState.encode(state) == data

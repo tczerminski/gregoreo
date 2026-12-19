@@ -278,7 +278,7 @@ def _half_compacted(m: MemoryMedium, clock: Clock, retention: Retention | None):
 
 
 @pytest.mark.parametrize("how", ["ttl", "forced"])
-def test_retention_cancels_compaction(how) -> None:
+def test_retention_cancels_compaction(how: str) -> None:
     # Retention wins over compaction. A segment deleted while it is being
     # compacted cancels its job: the partial `.col` goes with it, the
     # store's next calls answer False, and recovery finds nothing to repair.
@@ -1299,7 +1299,7 @@ _LONG = pytest.mark.timelapse
     "days, series",
     [pytest.param(2, 12, id="2d-12-series"), pytest.param(7, 36, id="7d-36-series", marks=_LONG)],
 )
-def test_time_lapse(days, series) -> None:
+def test_time_lapse(days: int, series: int) -> None:
     time_lapse(days, series)
 
 
@@ -1450,7 +1450,9 @@ DEBOUNCES = st.tuples(_DEBOUNCE, _DEBOUNCE)
 
 @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_time_lapse_drawn(hours, limit, debounces) -> None:
+def test_time_lapse_drawn(
+    hours: list[Hour], limit: None | int, debounces: tuple[Samples | Duration, Samples | Duration]
+) -> None:
     # The time-lapse under drawn scripts: a TTL of two hours and 16 KiB
     # segments, so eight hours hold four TTLs and some thirty rolls; and a
     # disk limit, when drawn, small enough to force deletions within the
@@ -1463,7 +1465,9 @@ def test_time_lapse_drawn(hours, limit, debounces) -> None:
 @_LONG
 @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_time_lapse_drawn_long(hours, limit, debounces) -> None:
+def test_time_lapse_drawn_long(
+    hours: list[Hour], limit: None | int, debounces: tuple[Samples | Duration, Samples | Duration]
+) -> None:
     # The same scripts, some 200 of them, for the nightly run (its time: _LONG).
     _drawn(hours, limit, debounces=debounces)
 

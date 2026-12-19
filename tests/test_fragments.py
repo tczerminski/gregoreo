@@ -666,7 +666,7 @@ STEPS = st.lists(
 @example(steps=["nan", "config_drops"])
 @example(steps=["pager_down", "b_hot", "pager_up", "b_cold", "pager_down", "b_hot", "pager_up"])
 def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(
-    tmp_path_factory: pytest.TempPathFactory, rows, steps
+    tmp_path_factory: pytest.TempPathFactory, rows: int, steps: list[str]
 ) -> None:
     """The equivalence machine: a real store driven by random steps; after each,
     the page rendered before, patched by the delta of what the step wrote,
@@ -682,7 +682,7 @@ def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(
 @example(steps=["pager_down", "b_hot", "pager_up", "b_cold"])
 @example(steps=["a_cold", "config_moves"])  # a random run's: the board ignoring deliveries fails it
 def test_a_page_patched_write_by_write_reads_as_a_fresh_render(
-    tmp_path_factory: pytest.TempPathFactory, steps
+    tmp_path_factory: pytest.TempPathFactory, steps: list[str]
 ) -> None:
     """The same machine, a delta per write (`refresh(1)`), as a live page gets
     them when its polls fall between writes: a delivery then comes alone,
@@ -808,7 +808,7 @@ in a later write than its decision, a problem opened and closed."""
 
 @pytest.mark.parametrize("kept_deltas", [1, 3, 100])
 def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(
-    tmp_path: Path, kept_deltas
+    tmp_path: Path, kept_deltas: int
 ) -> None:
     """Delta per write, and a resume from anywhere: `query` polls one write a
     tick; a page rendered at each position it passed, patched by what

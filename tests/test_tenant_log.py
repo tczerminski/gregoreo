@@ -818,7 +818,7 @@ def test_recovery_with_both_forms_without_a_fact_keeps_the_seg() -> None:
 
 
 @pytest.mark.parametrize("written", [0, 1, 4])
-def test_an_unfinished_col_without_a_fact_is_deleted(written) -> None:
+def test_an_unfinished_col_without_a_fact_is_deleted(written: int) -> None:
     # A crash while it was written: none of it durable, or only a part, and
     # the next record torn on its way. Ours to delete once its header (if
     # any) says so, as a catalog generation's would.
@@ -998,7 +998,7 @@ def test_a_fact_of_a_deleted_segment_is_history() -> None:
 
 
 @pytest.mark.parametrize("complete", [True, False])
-def test_another_logs_col_refused(complete) -> None:
+def test_another_logs_col_refused(complete: bool) -> None:
     # A `.col` of another log beside our `.seg` is never deleted as ours,
     # whole or partial, as a catalog generation isn't: what isn't ours is
     # refused and left alone (docs/adr/0039, 0040).
@@ -1409,7 +1409,7 @@ def _ended(records: list[tuple[int, bytes]], end: bytes) -> list[tuple[int, byte
 
 
 @pytest.mark.parametrize("header", ["not a header", "another chain"])
-def test_seal_refuses_a_col_whose_header_is_not_the_manifest_s_segment(header) -> None:
+def test_seal_refuses_a_col_whose_header_is_not_the_manifest_s_segment(header: str) -> None:
     # The end hashes what was written, so only the header can tell: the
     # chain hash it carries must be the one the manifest lists for the
     # segment (the builder read another segment), and it must be a header.
@@ -1571,7 +1571,9 @@ def test_close_closes_an_open_compaction() -> None:
 
 
 @pytest.mark.parametrize("crash", [None, "clean", "torn"])
-def test_delete_of_a_committed_compaction_survives_a_crash_between_its_deletes(crash) -> None:
+def test_delete_of_a_committed_compaction_survives_a_crash_between_its_deletes(
+    crash: str | None,
+) -> None:
     # Its fact durable, its `.seg` not yet retired: the `.col` holds, so the
     # `.seg` must go first. The `.col` first would leave, after a crash, a
     # fact whose `.col` is missing, a log recovery refuses.

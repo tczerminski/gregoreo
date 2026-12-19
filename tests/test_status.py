@@ -236,7 +236,7 @@ def test_since_at_is_second_precision_cut_not_rounded() -> None:
 
 
 @pytest.mark.parametrize("at", [2**62, -(2**62), 253_402_300_800_000, 2**80])
-def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at) -> None:
+def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at: int) -> None:
     # From a broken clock, kept by the log as given: /status still answers,
     # with the value the fact holds, which no ISO parser takes for a date.
     # 253402300800000 is 10000-01-01T00:00:00Z, the first second past year

@@ -530,7 +530,7 @@ def test_the_other_checks_keep_deciding() -> None:
 
 
 @pytest.mark.parametrize("then", ["sample", "end"])
-def test_a_mismatch_at_a_dropped_series_last_sample_quarantines_at_it(then) -> None:
+def test_a_mismatch_at_a_dropped_series_last_sample_quarantines_at_it(then: str) -> None:
     # Written with hot: a at 33 decides nothing; an operator drops a; then
     # b's sample, or nothing. Replayed with Eager33, a at 33 fires: recomputed,
     # not recorded. Not with a TTL drop: that comes at a roll, whose snapshot
@@ -678,7 +678,7 @@ def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("found", [[], [None]], ids=["none", "equal"])
-def test_nothing_found_asks_no_check_for_its_identity(found) -> None:
+def test_nothing_found_asks_no_check_for_its_identity(found: list[None]) -> None:
     checks = [IdentityCounting(f"check{i}", CPU) for i in range(3)]
     before = [c.counts() for c in checks]
     quarantined = []

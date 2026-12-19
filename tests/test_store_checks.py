@@ -537,7 +537,7 @@ def _sampled(notifier: RecordingNotifier) -> list[tuple[Any, ...]]:
 
 
 @pytest.mark.parametrize("compacting", [False, True], ids=["plain", "compacting"])
-def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting) -> None:
+def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> None:
     # The hot tail by position, through rolls, compaction, a series that
     # starts mid-run, one dropped, and an HA pair whose leader fails over
     # long before the hot tail. At every checkpoint the same checks warm up

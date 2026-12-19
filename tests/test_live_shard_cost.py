@@ -76,7 +76,7 @@ def history(data: Path, episodes: int) -> int:
 
 
 @pytest.mark.parametrize("episodes", [2, 40])
-def test_a_request_reads_no_file_however_long_the_history(tmp_path: Path, episodes) -> None:
+def test_a_request_reads_no_file_however_long_the_history(tmp_path: Path, episodes: int) -> None:
     """Every answer, the chart of an open episode included, is built from memory:
     zero opens and zero reads per request, at 2 episodes as at 40."""
     data = tmp_path / "data"

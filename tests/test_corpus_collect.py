@@ -141,7 +141,7 @@ def test_a_series_with_a_repeated_label_name_is_refused() -> None:
         {k: v for k, v in HEADERS.items() if k != "Content-Encoding"},
     ],
 )
-def test_what_is_not_remote_write_1_snappy_is_refused(headers) -> None:
+def test_what_is_not_remote_write_1_snappy_is_refused(headers: dict[str, str]) -> None:
     with pytest.raises(CorpusError, match="remote write 1.0"):
         Recording(interval_s=1).add(body((UP, [(1000, 1.0)])), headers)
 
@@ -225,7 +225,7 @@ def test_durations_take_s_m_and_h(text, seconds) -> None:
 
 
 @pytest.mark.parametrize("text", ["", "17", "h", "5d", "-3m", "0s", "1e3s", "nan s", "infh"])
-def test_durations_without_a_known_suffix_or_not_positive_are_refused(text) -> None:
+def test_durations_without_a_known_suffix_or_not_positive_are_refused(text: str) -> None:
     with pytest.raises(ValueError, match="duration"):
         parse_duration(text)
 
@@ -455,7 +455,7 @@ def test_collect_fails_naming_prometheus_when_it_dies_mid_run(tmp_path: Path) ->
 
 @pytest.mark.parametrize("code", [137, 1, 2])
 def test_collect_fails_and_writes_nothing_when_prometheus_does_not_stop_cleanly(
-    tmp_path: Path, code
+    tmp_path: Path, code: int
 ) -> None:
     log: list[str] = []
     exporter = FakeContainer(log=log, name="exporter")

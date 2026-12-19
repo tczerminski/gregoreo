@@ -123,7 +123,7 @@ WHOLE = ["{", '  "a": 1,', '  "b": {', '    "c": 2', "  },", '  "d": 3', "}"]
         ["{", ELISION, "}"],
     ],
 )
-def test_an_excerpt_is_slices_of_the_whole_in_order(lines) -> None:
+def test_an_excerpt_is_slices_of_the_whole_in_order(lines: list[str]) -> None:
     assert _is_excerpt(lines, WHOLE)
 
 
@@ -136,7 +136,7 @@ def test_an_excerpt_is_slices_of_the_whole_in_order(lines) -> None:
         ["{", '"a": 1,'],  # indented otherwise
     ],
 )
-def test_what_is_not_an_excerpt(lines) -> None:
+def test_what_is_not_an_excerpt(lines: list[str]) -> None:
     assert not _is_excerpt(lines, WHOLE)
 
 

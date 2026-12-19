@@ -202,7 +202,7 @@ def test_a_wall_clock_shift_keeps_a_short_decimal_short() -> None:
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, 0.0, -0.0])
-def test_a_wall_clock_shift_leaves_nan_infinities_and_zero_alone(value) -> None:
+def test_a_wall_clock_shift_leaves_nan_infinities_and_zero_alone(value: float) -> None:
     assert _shift_value(bits_of(value), 123_456) == bits_of(value)
     assert _shift_value(STALE, 123_456) == STALE
 
@@ -391,7 +391,7 @@ def test_round_series_measures_ulps_below_zero_and_across_it() -> None:
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, 0.0, -0.0])
-def test_round_series_leaves_nan_infinities_and_zeros_alone(value) -> None:
+def test_round_series_leaves_nan_infinities_and_zeros_alone(value: float) -> None:
     (s,) = by_name(
         round_series(start_corpus([value]), "process_start_time_seconds", 3),
         "process_start_time_seconds",
@@ -415,7 +415,7 @@ def test_round_series_refuses_a_metric_the_corpus_does_not_hold() -> None:
 
 
 @pytest.mark.parametrize("decimals", [-1, 16])
-def test_round_series_refuses_decimals_outside_what_a_double_can_hold(decimals) -> None:
+def test_round_series_refuses_decimals_outside_what_a_double_can_hold(decimals: int) -> None:
     with pytest.raises(ValueError, match="decimals"):
         round_series(start_corpus([1.5]), "process_start_time_seconds", decimals)
 

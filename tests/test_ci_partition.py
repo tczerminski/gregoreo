@@ -404,13 +404,15 @@ def test_every_deselected_id_names_a_collected_test() -> None:
 
 @pytest.mark.parametrize("changed", OTHER_PATHS)
 def test_a_pull_request_elsewhere_runs_every_container_test_once_but_not_the_replay(
-    changed,
+    changed: str,
 ) -> None:
     assert _runs("pull_request", changed) == _expected(replay=0)
 
 
 @pytest.mark.parametrize("changed", REPLAY_PATHS)
-def test_a_pull_request_on_the_codec_the_wal_or_compaction_runs_the_replay_too(changed) -> None:
+def test_a_pull_request_on_the_codec_the_wal_or_compaction_runs_the_replay_too(
+    changed: str,
+) -> None:
     assert _runs("pull_request", changed) == _expected(replay=1)
 
 

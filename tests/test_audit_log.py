@@ -1214,7 +1214,7 @@ _STALENESS = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
 
 
 @pytest.mark.parametrize("value", [0.5, _STALENESS], ids=["a value", "a staleness marker"])
-def test_ha_leader_entry_round_trips_its_sample(value) -> None:
+def test_ha_leader_entry_round_trips_its_sample(value: float | Any) -> None:
     # Dataclass == is False for NaN, so the value is compared by its bits. A
     # staleness marker that reaches the log can elect a leader (unlike a
     # transition's sample, which a NaN never decides), so the entry keeps NaN
@@ -1668,7 +1668,7 @@ def test_a_drop_s_phase_change_is_audited_with_its_drop_and_the_series_labels() 
 
 @pytest.mark.parametrize("group", [Labels(()), Labels.of({"host": "a"})])
 @pytest.mark.parametrize(("frm", "to"), [(OK, FIRING), (FIRING, OK)])
-def test_an_alert_change_makes_the_same_entry_as_its_transition(group, frm, to) -> None:
+def test_an_alert_change_makes_the_same_entry_as_its_transition(group: Labels, frm, to) -> None:
     # The audit says what was recorded (AlertChanged), in the entry it has
     # always had for the decision as delivered (AlertTransition): kind 0,
     # byte for byte, so a reader of the audit sees no difference.

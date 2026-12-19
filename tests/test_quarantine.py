@@ -622,7 +622,7 @@ KINDS = ["unrolled", "tenant"]
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_an_environmental_error_stays_quarantined_at_the_same_lsn_after_restart(kind) -> None:
+def test_an_environmental_error_stays_quarantined_at_the_same_lsn_after_restart(kind: str) -> None:
     # The reason quarantines are written down: replay does not hit the error
     # again, yet the check stays out from L on, as it was live.
     medium = MemoryMedium()
@@ -742,7 +742,7 @@ def test_an_environmental_error_and_a_crash_before_f_quarantine_as_a_mismatch() 
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_restart_while_delivery_fails_keeps_the_problem_open(kind) -> None:
+def test_a_restart_while_delivery_fails_keeps_the_problem_open(kind: str) -> None:
     medium = MemoryMedium()
     store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], Down())
     store.append(CPU, 1, 1.0)  # fires, can't go out: DeliveryFailing
@@ -964,7 +964,7 @@ class _Watching(TimeSeriesStore):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_replay_opens_no_problem_for_an_unconfigured_identity(kind) -> None:
+def test_replay_opens_no_problem_for_an_unconfigured_identity(kind: str) -> None:
     # Defence in depth: the ConfigApplied closes it anyway, so only white-box shows the filter.
     # The rule holds in the projection itself, on replay and on a restore
     # from a snapshot, not only once the ConfigApplied has closed it.
@@ -1012,7 +1012,7 @@ def test_a_check_raising_in_warm_up_on_recovery_gets_its_fact() -> None:
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(kind) -> None:
+def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(kind: str) -> None:
     # Run 1, live: the check decides at L' and after, then raises at L (fact
     # F1). Delivery is down, so its decisions in [L', L) are owed.
     #
@@ -1130,7 +1130,7 @@ def test_a_quarantine_no_retained_record_reaches_is_obeyed_still() -> None:
 
 
 @pytest.mark.parametrize("past", [0, 1])
-def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past) -> None:
+def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past: int) -> None:
     medium = MemoryMedium()
     _open("tenant", medium, [Check("cpu_high", CPU, 0.9)]).close()
     medium = medium.crash()
@@ -1151,7 +1151,7 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past) ->
 
 
 @pytest.mark.parametrize("old", [2, 3, 4, 5])
-def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old) -> None:
+def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int) -> None:
     # No legacy formats: a snapshot written before problems were in it (2),
     # before each series' newest sample and the manifest (3), before a
     # threshold state counted its window's samples (4), or before decisions

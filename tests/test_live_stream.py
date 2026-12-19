@@ -175,7 +175,9 @@ def test_the_deltas_kept_are_bounded(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("position", [(10**12, 0), UNKNOWN])
-def test_an_id_from_the_future_or_unreadable_gets_a_reset(tmp_path: Path, position) -> None:
+def test_an_id_from_the_future_or_unreadable_gets_a_reset(
+    tmp_path: Path, position: tuple[int, int]
+) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         audit.append(restored(1))

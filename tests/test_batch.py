@@ -74,7 +74,9 @@ def test_a_batch_is_one_record_and_one_sync(path: Path, syncs) -> None:
 
 
 @pytest.mark.parametrize("checks", [0, 2], ids=["no decisions", "decisions"])
-def test_a_batch_with_decisions_is_one_record_and_one_sync(tmp_path: Path, syncs, checks) -> None:
+def test_a_batch_with_decisions_is_one_record_and_one_sync(
+    tmp_path: Path, syncs, checks: int
+) -> None:
     # Decisions share their samples' record (docs/adr/0049): a batch whose
     # every sample decides costs the sync a batch that decides nothing costs.
     hot = [

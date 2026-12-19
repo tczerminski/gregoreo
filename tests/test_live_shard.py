@@ -441,7 +441,7 @@ class _NoFiles(FileOps):
     ],
     ids=["EMFILE", "EIO", "EACCES"],
 )
-def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks, error) -> None:
+def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks: int, error: OSError) -> None:
     """Every file `query` opens fails for 1 to 5 ticks, then opens again (the
     review's EMFILE: 60 idle streams under `ulimit -n 48`, which stopped both
     followers until a restart). While it lasts the reader names it, as a

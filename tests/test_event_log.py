@@ -384,7 +384,9 @@ def test_ha_codes_are_the_ones_the_spec_fixes() -> None:
         HALeaderChanged("", "", "b", 0),
     ],
 )
-def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(change) -> None:
+def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(
+    change: HALeaderChanged,
+) -> None:
     # The change goes into the same EVENTS record as its sample (one CRC,
     # one sync): durable together or not at all.
     events = [
@@ -462,7 +464,7 @@ def test_a_damaged_leader_change_is_corruption(payload, match) -> None:
         HAConfigApplied(None, 0),
     ],
 )
-def test_ha_config_applied_round_trips(event) -> None:
+def test_ha_config_applied_round_trips(event: HAConfigApplied) -> None:
     payload = encode_ha_config_applied(event)
     assert decode_ha_config_applied(payload) == event
     assert [r.event for r in decode_record(4096, RecordType.HA_CONFIG_APPLIED, payload)] == [event]
@@ -729,7 +731,7 @@ def test_a_problem_fact_round_trips(rtype, event) -> None:
 
 
 @pytest.mark.parametrize("failed_lsn", [4096, 4097, 2**64 - 1])
-def test_a_quarantine_not_after_its_failed_lsn_is_corruption(failed_lsn) -> None:
+def test_a_quarantine_not_after_its_failed_lsn_is_corruption(failed_lsn: int) -> None:
     # The fact is appended once L is durable, so it always comes after L: a
     # record saying otherwise is an inconsistent log, refused where it is
     # read (problems as facts, "Recovery").

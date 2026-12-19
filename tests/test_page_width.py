@@ -204,7 +204,7 @@ PATH = '<ol class="crumbs"><li><a href="/">status</a></li><li><h1>cpu</h1></li><
 
 @pytest.mark.parametrize("selector", [".crumbs > li h1", ".crumbs li ~ li h1", "li>h1"])
 def test_a_rule_the_cascade_cannot_read_is_refused_not_skipped(
-    monkeypatch: pytest.MonkeyPatch, selector
+    monkeypatch: pytest.MonkeyPatch, selector: str
 ) -> None:
     """Skipped, a rule through `>` or `~` would leave the geometry blind to
     what the browser applies, and the tests would pass while the page runs

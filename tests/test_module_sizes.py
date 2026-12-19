@@ -78,10 +78,10 @@ def _lines(module: str) -> int:
 
 
 @pytest.mark.parametrize("module", sorted(SPLIT_DUE))
-def test_a_module_due_to_be_split_does_not_grow(module) -> None:
+def test_a_module_due_to_be_split_does_not_grow(module: str) -> None:
     assert _lines(module) <= SPLIT_DUE[module]
 
 
 @pytest.mark.parametrize("module", NEW_MODULES)
-def test_a_new_module_stays_under_the_limit(module) -> None:
+def test_a_new_module_stays_under_the_limit(module: str) -> None:
     assert _lines(module) <= NEW_MODULE_LIMIT

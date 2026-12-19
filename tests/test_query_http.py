@@ -258,7 +258,7 @@ def test_a_refused_request_says_why_and_changes_nothing(served, target, status) 
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
-def test_anything_but_get_is_405_and_changes_nothing(served, method) -> None:
+def test_anything_but_get_is_405_and_changes_nothing(served, method: str) -> None:
     url, live, data, _ = served
     before = (live.position, live.kept, tree(data))
     status, headers, body = get(url, "/api/shard", method)

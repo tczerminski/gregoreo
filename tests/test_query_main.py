@@ -55,7 +55,7 @@ class Signals:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 def test_query_serves_until_a_signal_and_returns_0(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, number
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path, number: Signals
 ) -> None:
     data = tmp_path / "data"
     fired(data)
@@ -119,7 +119,7 @@ def test_query_on_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], tmp_
 
 @pytest.mark.parametrize("value", ["-1", "lots"])
 def test_query_with_bad_cache_bytes_is_a_usage_error(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, value
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, value: str
 ) -> None:
     with pytest.raises(SystemExit) as exited:
         main(["query", "--data", str(tmp_path), "--cache-bytes", value])

@@ -259,7 +259,9 @@ def test_append_batch_rejects_an_empty_label_value(path: Path) -> None:
 
 
 @pytest.mark.parametrize("labels", [{"__name__": ""}, {"__name__": "m", "b": ""}])
-def test_append_rejects_an_empty_label_value_and_writes_nothing(path: Path, labels) -> None:
+def test_append_rejects_an_empty_label_value_and_writes_nothing(
+    path: Path, labels: dict[str, str]
+) -> None:
     with open_disk_store(path) as store:
         empty = next(name for name, value in labels.items() if not value)
         with pytest.raises(ValueError, match=f"^label '{empty}' has an empty value$"):

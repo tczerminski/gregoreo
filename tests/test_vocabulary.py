@@ -533,7 +533,7 @@ def closed_badge(node: Node) -> Node:
 
 
 @pytest.mark.parametrize("closed_by", sorted(CAUSE_WORDS))
-def test_a_closed_episode_shows_closed_and_its_cause(closings: Closings, closed_by) -> None:
+def test_a_closed_episode_shows_closed_and_its_cause(closings: Closings, closed_by: str) -> None:
     """Its alert page's h1 and its item on its check's page: one `closed`
     badge whose words, on screen and in its title, are `closed · <cause>`;
     no state badge beside it."""
@@ -648,7 +648,7 @@ def glossary_terms() -> list[set[str]]:
 
 
 @pytest.mark.parametrize("value", sorted(ALLOWED))
-def test_every_state_value_has_its_glossary_entry(value) -> None:
+def test_every_state_value_has_its_glossary_entry(value: str | Any) -> None:
     """A word shown is a term: some entry's bold term names it with its
     exact code spelling, as a code span (`` `quarantined` ``). A term that
     merely contains the word does not count: `all_firing` is an operator,

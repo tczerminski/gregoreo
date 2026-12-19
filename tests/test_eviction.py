@@ -227,7 +227,9 @@ def _decide(registry: SeriesRegistry, labels: Labels, sample: Sample) -> str:
 
 @given(ops=_OPS, pick=st.integers(0, 2**16))
 @settings(max_examples=300)
-def test_restore_newest_then_replay_equals_live(ops, pick) -> None:
+def test_restore_newest_then_replay_equals_live(
+    ops: list[tuple[str, int, float] | tuple[str]], pick: int
+) -> None:
     # The history: events at increasing LSNs, rolls at fresh starts (a
     # segment's snapshot takes room, so a start is always past the last
     # LSN), and deletions of the oldest closed segment, the newest closed
@@ -394,7 +396,7 @@ def test_forced_delete_of_the_newest_closed_live_equals_restart() -> None:
 
 
 @pytest.mark.parametrize("deleted", [1, 2])
-def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted) -> None:
+def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int) -> None:
     # cpu's newest lies in the first segment, older than the hot tail; cpu
     # gets a new sample; before the next roll, deletion facts remove the
     # first segment (1), or it and the newest closed one (2). Retention
@@ -466,7 +468,7 @@ class _Counting(MemoryMedium):
 
 
 @pytest.mark.parametrize("retention", [None, Retention(ttl_ms=10**9)])
-def test_a_roll_reads_no_segment(retention) -> None:
+def test_a_roll_reads_no_segment(retention: Retention | None) -> None:
     # With retention too, as in production: a pass with nothing to delete
     # reads nothing either.
     m = _Counting()
@@ -568,7 +570,7 @@ def test_a_newest_sample_of_an_undefined_series_is_corruption() -> None:
 
 
 @pytest.mark.parametrize("full_read", [True, False])
-def test_replay_starts_are_the_replayed_segments_once_recovered(full_read) -> None:
+def test_replay_starts_are_the_replayed_segments_once_recovered(full_read: bool) -> None:
     # Every retained segment with a full read; the hot tail, H and A, in a
     # local start (docs/adr/0042, "The local start, step by step").
     m = MemoryMedium()
