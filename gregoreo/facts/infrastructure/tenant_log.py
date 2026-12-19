@@ -237,11 +237,24 @@ class SegmentReader:
     """One segment's records in the order a segment must have them, hashed as read.
 
     `read_head` reads SEGMENT_HEADER, the SNAPSHOT records and SNAPSHOT_END,
-    and says whether they were all there; `rest` then yields the records
+    and gives them as a `Head` if they were all there; `rest` then yields the records
     after them, refusing any framing record among them. Every record read
     goes into `hash`, so the chain is checked in the same pass that replays
     the segment, never a pass of its own.
     """
+
+    @dataclass(frozen=True)
+    class Head:
+        """A segment's header and its whole snapshot's payloads.
+
+        Returned by `read_head`, so a caller holds both as known, where the
+        reader's own attributes stay None until they are read: options were
+        `read_head` saying only whether they were there (each caller then
+        rechecking attributes the type checker can't tie to that answer)
+        or this."""
+
+        header: SegmentHeader
+        snapshot: list[bytes]
 
     def __init__(self, records: Iterable[tuple[int, int, bytes]]) -> None:
         self._records = iter(records)
@@ -258,12 +271,12 @@ class SegmentReader:
             self.end = record[0] + HEADER_SIZE + len(record[2])
         return record
 
-    def read_head(self) -> bool:
-        """True if the header and a whole snapshot are there; False if the records
+    def read_head(self) -> SegmentReader.Head | None:
+        """The header and a whole snapshot, if they are there; None if the records
         end first (an empty segment too); WALCorrupted for anything out of order."""
         if (record := self._next()) is None:
-            return False
-        self.header = decode_segment_header(record[1], record[2])
+            return None
+        self.header = header = decode_segment_header(record[1], record[2])
         payloads: list[bytes] = []
         while (record := self._next()) is not None:
             lsn, rtype, payload = record
@@ -281,8 +294,8 @@ class SegmentReader:
                 raise WALCorrupted("snapshot end without a snapshot")
             self.snapshot = payloads
             self.events_start = lsn + HEADER_SIZE
-            return True
-        return False
+            return SegmentReader.Head(header, payloads)
+        return None
 
     def rest(self) -> Iterator[tuple[int, int, bytes]]:
         """The records after the snapshot: events, deliveries, applied configs."""
@@ -609,9 +622,20 @@ class TenantLog:
     def _active(self) -> RecordFile:
         return self._files[next(reversed(self._files))]
 
-    def _ready(self) -> None:
+    def _opened(self) -> tuple[RecordFile, AuditLog]:
+        """The catalog and the audit, which `recover` opens; RuntimeError before it.
+
+        Options were an assert at each use (a check `python -O` drops, and an
+        AssertionError for a caller's out-of-order call) or this: one refusal,
+        and the type checker then knows both are there."""
+        if self._catalog is None or self._audit is None:
+            raise RuntimeError("recover first")
+        return self._catalog, self._audit
+
+    def _ready(self) -> tuple[RecordFile, AuditLog]:
         if not self._recovered:
             raise RuntimeError("read every recovered event before writing to the log")
+        return self._opened()
 
     def _write(self, rtype: int, payload: bytes) -> int:
         self._ready()
@@ -650,9 +674,9 @@ class TenantLog:
                 # The record's definitions to the current generation, each
                 # catalog record synced before the next, as with every
                 # multi-record write.
-                assert self._catalog is not None
+                catalog, _ = self._ready()
                 for definitions in _definition_payloads(entries):
-                    self._catalog.append(RecordType.DEFINITIONS, definitions)
+                    catalog.append(RecordType.DEFINITIONS, definitions)
                 self._cataloged.update(event_lsn for event_lsn, _ in entries)
             yield from event_lsns(batch, indexes, lsn)
 
@@ -719,8 +743,8 @@ class TenantLog:
                 )
 
         def _append_drop(lsn: int, series_ids: Sequence[SeriesId]) -> None:
-            assert self._catalog is not None
-            self._catalog.append(RecordType.CATALOG_DROPS, encode_catalog_drops(lsn, series_ids))
+            catalog, _ = self._ready()
+            catalog.append(RecordType.CATALOG_DROPS, encode_catalog_drops(lsn, series_ids))
             self._cataloged.add(lsn)
             self._drops[lsn] = tuple(series_ids)
 
@@ -773,20 +797,17 @@ class TenantLog:
         nothing in the write is auditable. Entries the audit already holds
         are skipped (AuditLog.append), so recovery's catch-up is this call too.
         """
-        self._ready()
-        assert self._audit is not None
-        self._audit.append(entries)
+        _, audit = self._ready()
+        audit.append(entries)
         self._audited = self._active.end
 
     def audited_to(self) -> int:
         """The audit's last SOURCE_LSN (-1: none): recovery re-derives from there."""
-        assert self._audit is not None
-        return self._audit.last
+        return self._opened()[1].last
 
     def read_audit(self) -> Iterator[AuditEntry]:
         """Every audit entry, in file order."""
-        assert self._audit is not None
-        return self._audit.read()
+        return self._opened()[1].read()
 
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         """Start a new segment at LSN L, beginning with `snapshot(L)`, if the active
@@ -1014,7 +1035,8 @@ class TenantLog:
         then says, and what a start checks the file against.
         """
         c = self._open_compaction()
-        if c.end is None:
+        # No first record means nothing appended, so no end either: one refusal.
+        if c.end is None or c.first is None:
             raise CompactionFailed(f"the .col of segment {c.start} has no end")
         try:
             stored = compacted.end_hash(c.end)
@@ -1035,7 +1057,6 @@ class TenantLog:
         # were checking at the fact's append (_check_compacted: a caller's
         # bug there, a ValueError, where this is the data's), leaving it to
         # `verify` (what this did) or this, with both hashes at hand.
-        assert c.first is not None  # c.end was appended, so something was
         try:
             chain = compacted.read_header(c.first).chain_hash
         except WALCorrupted as error:
@@ -1262,14 +1283,13 @@ class TenantLog:
         snapshots (rejected in docs/adr/0025). This needs only what Medium
         has, the pattern of SNAPSHOT_END.
         """
-        self._ready()
+        catalog, _ = self._ready()
         first = next(iter(self._files))
         leaving = {lsn for lsn in self._drops if lsn < first}
         if not leaving:
             return False
-        assert self._catalog is not None
         gone = {series_id for lsn in leaving for series_id in self._drops[lsn]}
-        entries = _generation_entries(self._catalog.read())
+        entries = _generation_entries(catalog.read())
         held = [e.series_id for _, e in entries if isinstance(e, SeriesDefined)]
         if next_series_id <= max(held, default=-1):
             raise ValueError(f"next series ID {next_series_id}, yet series {max(held)} exist")
@@ -1296,7 +1316,7 @@ class TenantLog:
         # catalog from the moment its end is durable, so a delete that
         # fails (an I/O error, not a crash) leaves a stale file for the next
         # recovery, never a log still appending to the file it was deleting.
-        self._catalog.close()
+        catalog.close()
         self._catalog, self._generation = file, (lsn, next_series_id)
         self._cataloged = {lsn for lsn, _ in kept}
         for drop in leaving:
@@ -1390,14 +1410,13 @@ class TenantLog:
                 else:
                     # Not cut: the newest segment is read again by _replay, or deleted.
                     reader = SegmentReader(self._files[start].recover(strict=strict, cut=False))
-                complete = reader.read_head()
+                head = reader.read_head()
                 if reader.header is not None:
                     # A partial segment too: one of another log is never deleted as ours.
                     self._check_header(reader.header, start)
-                if not complete:
+                if head is None:
                     return None
-                assert reader.snapshot is not None
-                snapshot = snapshot_codec.decode(reader.snapshot)
+                snapshot = snapshot_codec.decode(head.snapshot)
                 if snapshot.lsn != start:
                     raise WALCorrupted(f"segment {start} holds a snapshot of LSN {snapshot.lsn}")
                 return snapshot
@@ -1448,9 +1467,10 @@ class TenantLog:
             if self._audit is not None and not self._audit.empty:
                 raise WALCorrupted("an audit log with entries but no segments")
 
-        def _open_audit() -> None:
-            self._audit = AuditLog(self._medium.open(AUDIT))
-            self._audit.recover(self._log_id)
+        def _open_audit() -> AuditLog:
+            self._audit = audit = AuditLog(self._medium.open(AUDIT))
+            audit.recover(self._log_id)
+            return audit
 
         def _open_catalog() -> dict[int, SeriesDefined | CatalogDrop]:
             """Open the newest complete generation and return its entries, checked;
@@ -1519,9 +1539,8 @@ class TenantLog:
 
         catalog = _open_catalog()
         if audited:
-            _open_audit()
-            assert self._audit is not None
-            if starts and not self._audit.headed:
+            audit = _open_audit()
+            if starts and not audit.headed:
                 raise WALCorrupted("audit log without its header")
         self._cataloged = set(catalog)
         self._drops = {
@@ -1582,10 +1601,8 @@ class TenantLog:
                 self._log_id = self._new_log_id()
                 self._catalog = self._write_generation(0, 0, [])
             # Then the audit's header, if a crash came before it was durable.
-            if self._audit is None:
-                _open_audit()
-            assert self._audit is not None
-            self._audit.finish(self._log_id)
+            audit = _open_audit() if self._audit is None else self._audit
+            audit.finish(self._log_id)
             snapshot = empty_snapshot(0)
             self._start_segment(0, _NO_HASH, snapshot)
         # docs/adr/0042, "The local start, step by step": what the replay reads. A
@@ -1695,10 +1712,9 @@ class TenantLog:
                 itertools.islice(file.read(), 1, None) if start in self._cols else file.read(start)
             )
             reader = SegmentReader(records)
-            if not reader.read_head():
+            if (head := reader.read_head()) is None:
                 raise WALCorrupted(f"segment {start} has no complete snapshot")
-            assert reader.snapshot is not None
-            return snapshot_codec.decode(reader.snapshot)
+            return snapshot_codec.decode(head.snapshot)
 
     def replay_starts(self) -> list[int]:
         """Once recover was called: the starts of the segments the store's replay
@@ -1860,7 +1876,7 @@ class TenantLog:
     ) -> Iterator[Recorded[DomainEvent]]:
         starts = self._replayed
         lineage = _Lineage(*self._generation)
-        assert self._first is not None
+        first_snapshot = self.first_snapshot()
 
         # The phases: the catalog below the first replayed segment; each segment's
         # records (`for number, start in enumerate(starts)`); the catalog and the
@@ -1917,8 +1933,7 @@ class TenantLog:
             """
             if starts[0] == 0:
                 return _NO_HASH
-            assert self._first is not None  # as in _replay: a closure doesn't inherit it
-            last = self._first.manifest[-1] if self._first.manifest else None
+            last = first_snapshot.manifest[-1] if first_snapshot.manifest else None
             if last is None or last.end != starts[0]:
                 raise WALCorrupted(
                     f"segment {starts[0]}'s snapshot does not list the segment before it "
@@ -1937,7 +1952,7 @@ class TenantLog:
                 return isinstance(catalog, CatalogDrop) and catalog.series_ids == logged.series_ids
             return catalog == logged
 
-        leaders = TenantLog.Leaders(self._first, lineage)
+        leaders = TenantLog.Leaders(first_snapshot, lineage)
         # Leading segments may be gone (retention deleted them), or not read
         # (a local start's older ones); their series are known from the
         # catalog alone. Every entry there is held to the same rules as the
@@ -1969,7 +1984,7 @@ class TenantLog:
         # in it: the log's manifest from here on (`manifest`). `removed`: the
         # starts a RetentionForced in the segment being read removed; those
         # of the active segment may still have their file (_check_files).
-        manifest = {e.start: e for e in self._first.manifest}
+        manifest = {e.start: e for e in first_snapshot.manifest}
         removed: list[int] = []
         reader: SegmentReader | None = None  # the last segment's, once read
         for number, start in enumerate(starts):
@@ -1986,16 +2001,15 @@ class TenantLog:
                 # A `.col`'s records are its segment's, expanded: through every
                 # check below exactly as a `.seg`'s.
                 reader = SegmentReader(_segment_records(start, closed=closed))
-                if not reader.read_head():
+                if (segment_head := reader.read_head()) is None:
                     raise WALCorrupted(f"segment {start} has no complete snapshot")
-                assert reader.header is not None
-                self._check_header(reader.header, start)
+                self._check_header(segment_head.header, start)
                 # Like git's parent hashes: a segment glued in from a fork of
                 # this log, or replaced, doesn't hash to what its successor
                 # recorded. Detects; preventing two writers is a lease's job.
                 # The first one read too, against its own snapshot's manifest
                 # (_predecessor): its predecessor may be gone, or not read.
-                if reader.header.prev_hash != previous:
+                if segment_head.header.prev_hash != previous:
                     raise WALCorrupted(f"segment {start} does not follow the one before it")
                 if number:
                     # docs/adr/0034. Every later snapshot's HA section against
@@ -2012,8 +2026,7 @@ class TenantLog:
                     # retention later makes the seed) or every one (this). The
                     # cost: every snapshot is decoded at every start, not only
                     # the newest.
-                    assert reader.snapshot is not None
-                    head = snapshot_codec.decode(reader.snapshot)
+                    head = snapshot_codec.decode(segment_head.snapshot)
                     leaders.agree(start, head)
                     # Like the HA section, against the replay up to it: a
                     # snapshot whose manifest is not its log's would become, once
@@ -2086,12 +2099,13 @@ class TenantLog:
         # The audit is written after the WAL, so it can't name an LSN the
         # log doesn't hold (docs/adr/0031). If it does, the WAL lost
         # acknowledged records, or the audit is another log's history.
-        assert self._audit is not None
-        assert reader is not None  # `starts` holds the active segment at least
-        if self._audit.last >= reader.end:
+        audit = self._opened()[1]
+        if reader is None:  # pragma: no cover (`starts` holds the active segment at least)
+            raise RuntimeError("no segment was replayed")
+        if audit.last >= reader.end:
             raise WALCorrupted(
                 f"segment {starts[-1]}: audit leads the log: an entry of LSN "
-                f"{self._audit.last}, the log ends at {reader.end}"
+                f"{audit.last}, the log ends at {reader.end}"
             )
 
         # The last phase, once every segment was read: which form holds each
@@ -2116,8 +2130,8 @@ class TenantLog:
             # Those of the hot tail's facts come after, and say the same or
             # more (a compaction committed since).
             for entry in self._listed.values():
-                if entry.compacted:
-                    assert entry.physical_hash is not None  # ManifestEntry's rule
+                # Compacted: its hash is there (ManifestEntry's rule), said so to the types.
+                if entry.physical_hash is not None:
                     named[entry.start] = SegmentCompacted(
                         entry.start, entry.end, entry.physical_hash, entry.size
                     )
@@ -2260,13 +2274,12 @@ class TenantLog:
         def _repair() -> None:
             """Append what the catalog lacks, in LSN order: runs of definitions as
             DEFINITIONS records, each drop as its own CATALOG_DROPS record."""
-            assert self._catalog is not None
             entries = [
                 (lsn, CatalogDrop(e.series_ids) if isinstance(e, SeriesDropped) else e)
                 for lsn, e in missing
             ]
             for rtype, payload in _catalog_records(entries):
-                self._catalog.append(rtype, payload)
+                catalog.append(rtype, payload)
             self._cataloged.update(lsn for lsn, _ in entries)
             self._drops.update(
                 (lsn, e.series_ids) for lsn, e in entries if isinstance(e, CatalogDrop)
@@ -2278,10 +2291,10 @@ class TenantLog:
         self._unrepaired = None
         # Now the torn tails go, before anything is appended after them (the
         # catalog repair below, the next batch).
-        assert self._catalog is not None and self._audit is not None
-        self._catalog.cut_tail()
+        catalog, audit = self._opened()
+        catalog.cut_tail()
         self._active.cut_tail()
-        self._audit.finish(self._log_id)
+        audit.finish(self._log_id)
         if self._dropped is not None:
             self._medium.delete(segment_name(self._dropped))
             self._dropped = None
@@ -2324,8 +2337,7 @@ class TenantLog:
         begin = max(start, next(iter(self._files)))
         if begin not in self._files:
             raise ValueError(f"no segment starts at {start}")
-        assert self._catalog is not None
-        entries = [(lsn, e) for lsn, e in _generation_entries(self._catalog.read()) if lsn < begin]
+        entries = [(lsn, e) for lsn, e in self.catalog_entries() if lsn < begin]
         yield from _below(entries)
         for segment in [s for s in self._files if s >= begin]:
             yield from _decode_all(self._logical(segment))
@@ -2362,8 +2374,9 @@ class TenantLog:
             # the chain, is still served until `verify` reads it.
             # Not empty: its size is the manifest's (_check_files), never 0
             # for a closed segment, and a strict read refuses bytes that hold
-            # no whole record.
-            assert first is not None
+            # no whole record. Unless the file changed since: damage, refused.
+            if first is None:
+                raise WALCorrupted("no record where the manifest has a segment")
             if start in self._cols:
                 self._check_col_header(first, start)
             else:

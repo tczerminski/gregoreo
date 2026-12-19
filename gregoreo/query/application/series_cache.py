@@ -103,7 +103,7 @@ from gregoreo.query.application.chart import (
     SeriesPass,
     series_selected,
 )
-from gregoreo.query.application.series_feed import Block, Change, Columns, LogFeed, Reset
+from gregoreo.query.application.series_feed import Block, Columns, LogFeed, Reset
 from gregoreo.query.application.series_state import Cold, State, block_bytes, columns_bytes
 from gregoreo.query.application.single_flight import Flights
 
@@ -195,7 +195,7 @@ class SeriesCache:
         """
         with self._poll_lock:
             aside = self._state.with_catalog() if self._state.active is None else None
-            pending: list[Change] = []
+            pending: list[State.Applied] = []
             for change in self._feed.poll():
                 if isinstance(change, Reset):
                     aside, pending = State(self._state.budget), []
@@ -334,16 +334,17 @@ class SeriesCache:
             `.seg` decoded before its compaction holds the same samples as the
             `.col` after it. Not decoded yet, by the manifest's form."""
             entry = _entry(segment, compacted)
-            if entry.series is not None:
+            if (series := entry.series) is not None:
                 with self._lock:
-                    columns = entry.series.get(series_id)
+                    columns = series.get(series_id)
                 if columns is None and not entry.whole:
                     columns = self._column_flights.once(
                         (state, segment, series_id),
-                        lambda: self._series(state, segment, entry, series_id),
+                        lambda: self._series(state, segment, entry, series, series_id),
                     )
                 return _window(columns)
-            assert entry.blocks is not None
+            if entry.blocks is None:  # pragma: no cover (a Cold holds series or blocks)
+                raise ValueError("a cold entry with neither series nor blocks")
             blocks = entry.blocks.get(series_id, ())
             window_points: list[tuple[int, float]] = []
             for block in blocks:
@@ -424,20 +425,26 @@ class SeriesCache:
 
         self._keep(state, segment, keep)
 
-    def _series(self, state: State, segment: int, entry: Cold, series_id: int) -> Columns:
-        """One more series of a `.seg` read in part (its absence kept too)."""
-        assert entry.series is not None
+    def _series(
+        self,
+        state: State,
+        segment: int,
+        entry: Cold,
+        series: dict[int, Columns],
+        series_id: int,
+    ) -> Columns:
+        """One more series of a `.seg` read in part (its absence kept too): `series`
+        is `entry.series`, passed as known to be there."""
         # Looked up again as the leader: a load for it may have ended and kept
         # it since this reader looked (read once, counted once).
         with self._lock:
-            found = entry.series.get(series_id)
+            found = series.get(series_id)
         if found is not None:
             return found
         columns = self._feed.columns(segment, {series_id}).get(series_id, _NO_SAMPLES)
 
         def add() -> int:
-            assert entry.series is not None
-            entry.series[series_id] = columns
+            series[series_id] = columns
             return columns_bytes(columns)
 
         self._grow(state, segment, entry, add)

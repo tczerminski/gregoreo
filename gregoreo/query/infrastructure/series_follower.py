@@ -176,7 +176,7 @@ class LogFollower:
                 yield from _fold()
                 return
             try:
-                yield from _follow_active()
+                yield from _follow_active(self._active)
             except FileNotFoundError:
                 segs, cols, _ = _starts(self._medium.names())
                 if not any(start > self._active for start in segs | cols):
@@ -239,7 +239,7 @@ class LogFollower:
         def _head_is_whole(start: int) -> bool:
             file = self._medium.open(segment_name(start), start)
             try:
-                return SegmentReader(file.follow(start)).read_head()
+                return SegmentReader(file.follow(start)).read_head() is not None
             finally:
                 file.close()
 
@@ -249,11 +249,10 @@ class LogFollower:
             file = self._medium.open(segment_name(start), start)
             try:
                 reader = SegmentReader(file.follow(start))
-                if not reader.read_head():
+                if (head := reader.read_head()) is None:
                     return False
-                assert reader.header is not None and reader.snapshot is not None
-                self._check_header(reader.header, start)
-                yield Rolled(start, snapshot_codec.decode(reader.snapshot).manifest)
+                self._check_header(head.header, start)
+                yield Rolled(start, snapshot_codec.decode(head.snapshot).manifest)
                 self._active = start
                 self._anchor = (reader.events_start - HEADER_SIZE, RecordType.SNAPSHOT_END, b"")
                 yield from _events(reader.rest())
@@ -261,10 +260,10 @@ class LogFollower:
             finally:
                 file.close()
 
-        def _follow_active() -> Iterator[Change]:
-            assert self._active is not None
-            name, what = segment_name(self._active), f"segment {self._active}"
-            records = self._after(name, self._active, self._anchor, what)
+        # `active` passed: the narrowing of `self._active` in _poll doesn't reach a closure.
+        def _follow_active(active: int) -> Iterator[Change]:
+            name, what = segment_name(active), f"segment {active}"
+            records = self._after(name, active, self._anchor, what)
             for record in records:
                 if record[1] in FRAMING:
                     raise WALCorrupted(f"framing record of type {record[1]} among events")
@@ -340,7 +339,7 @@ class LogFollower:
             size = self._medium.size(name)
             file = self._medium.open(name, start)
             try:
-                reader = self._head_of(file.follow(start), start)
+                reader, _ = self._head_of(file.follow(start), start)
                 for record in reader.rest():
                     for recorded in decode_record(*record):
                         event = recorded.event
@@ -358,13 +357,14 @@ class LogFollower:
                 file.close()
         return found
 
-    def _head_of(self, records: Iterable[Record], start: int) -> SegmentReader:
+    def _head_of(
+        self, records: Iterable[Record], start: int
+    ) -> tuple[SegmentReader, SegmentReader.Head]:
         reader = SegmentReader(records)
-        if not reader.read_head():
+        if (head := reader.read_head()) is None:
             raise WALCorrupted(f"segment {start} has no complete snapshot")
-        assert reader.header is not None
-        self._check_header(reader.header, start, WALCorrupted)
-        return reader
+        self._check_header(head.header, start, WALCorrupted)
+        return reader, head
 
     def _col_header(self, record: Record | None, start: int) -> None:
         if record is None:
@@ -443,11 +443,10 @@ class LogFollower:
                 records = file.follow(0 if compacted_ else start)
                 if compacted_:
                     self._col_header(next(records, None), start)
-                reader = self._head_of(records, start)
-                assert reader.snapshot is not None
+                _, head = self._head_of(records, start)
                 # Keyed by plain ints, as query's series ids are (series_feed.py):
                 # a copy, once per oldest segment (the cache keeps it).
-                found = snapshot_codec.decode(reader.snapshot).last_timestamps
+                found = snapshot_codec.decode(head.snapshot).last_timestamps
                 return {int(series_id): t for series_id, t in found.items()}
             finally:
                 file.close()

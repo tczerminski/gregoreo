@@ -521,7 +521,8 @@ def handler(
                 # the other order, so durable_lsn read here is at least the
                 # view's (writer.py says why, and why no read is torn).
                 view = writer.status
-                assert view is not None, "serve starts the writer before it serves"
+                if view is None:  # pragma: no cover (serve starts the writer before it serves)
+                    raise RuntimeError("the writer has published no view yet")
                 view = replace(view, durable_lsn=writer.durable_lsn)
                 # no-store: the answer is about now; a cache between a monitor
                 # and gregoreo would show it a degraded or healthy store that
@@ -759,7 +760,8 @@ def serve(
         # If serve_forever hasn't started yet, shutdown() waits for it to
         # start and see the request, which it does at once.
         failed.set()
-        assert server is not None  # bound before the writer started
+        if server is None:  # pragma: no cover (bound before the writer started)
+            raise RuntimeError("the writer failed before the server was bound")
         server.shutdown()
 
     # The Compactor needs the writer's post, and the writer the Compactor's

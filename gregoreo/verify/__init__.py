@@ -2,6 +2,7 @@ import copy
 from dataclasses import dataclass
 
 from gregoreo.facts.domain.checks import MalformedState
+from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.infrastructure.layout_read import read_layout
 from gregoreo.facts.infrastructure.medium import Medium
@@ -163,10 +164,13 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         try:
             store = TimeSeriesStore(log, checks, read_only=True)
             starts = log.replay_starts()
+            # Every projection here is a check (the store is given the config's
+            # checks and nothing subscribes): the filter only says so to the types.
             quarantined = tuple(
-                f"{q.projection.identity} quarantined at LSN {q.lsn}: "  # type: ignore[attr-defined]
+                f"{q.projection.identity} quarantined at LSN {q.lsn}: "
                 f"{q.error.type}: {q.error.message}"
                 for q in store.quarantined
+                if isinstance(q.projection, DecidingProjection)
             )
             report = VerifyReport(
                 len(starts),

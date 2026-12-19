@@ -358,11 +358,15 @@ class ShardView:
                 # Options were the config only on a version change (an alert closed
                 # by a config would show a removal and not the change that made it)
                 # or every closing (this).
-                assert self._last_config is not None and self._last_config.entry.lsn == entry.lsn
+                config = self._last_config
+                if (
+                    config is None or config.entry.lsn != entry.lsn
+                ):  # pragma: no cover (ingest audits it so)
+                    raise ValueError("a check removed by no config at its LSN")
                 for episode in closed:
                     del self._open[(episode.check, episode.group)]
                     episode.closing_lsn, episode.closed_by = entry.lsn, "removed"
-                    episode.facts.append(self._last_config)
+                    episode.facts.append(config)
                     episode.facts.append(held)
                 self._removals[(entry.check, entry.version, entry.lsn)] = closed
                 # One closing notice per identity, whatever it closed (none at all

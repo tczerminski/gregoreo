@@ -45,7 +45,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import BrokenExecutor, Executor, Future, ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from gregoreo.facts.infrastructure.compacted import Built, build_from_path
 from gregoreo.facts.infrastructure.tenant_log import segment_name
@@ -114,7 +114,8 @@ def exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child o
 
     def watch() -> None:
         parent = multiprocessing.parent_process()
-        assert parent is not None
+        if parent is None:
+            raise RuntimeError("runs in a spawned child only")
         parent.join()
         os._exit(0)
 
@@ -173,8 +174,11 @@ class Compactor:
 
         start: int
         future: Future[Built]
-        timer: threading.Timer | None = None
-        built: Built | None = None
+        # Set once each is known, never read before (a step runs only after
+        # maybe_start set the timer, a slice only after the build set `built`):
+        # fields with no default rather than optional ones every step rechecks.
+        timer: threading.Timer = field(init=False)
+        built: Built = field(init=False)
         at: int = 0  # the first record of `built` not written yet
 
     def __init__(
@@ -249,7 +253,6 @@ class Compactor:
 
         def _built(job: Compactor.Job) -> None:
             """The build's answer: open the job and queue its first slice, or give up."""
-            assert job.timer is not None
             job.timer.cancel()
             try:
                 built = job.future.result()
@@ -278,7 +281,6 @@ class Compactor:
             At least one, so a record larger than the slice (up to 64 KiB plus
             its header) is still written, alone. Then the next slice or the
             commit, posted: a batch that waits is written first."""
-            assert job.built is not None
             records = job.built.records
             end, size = job.at, 0
             while end < len(records):
@@ -293,7 +295,6 @@ class Compactor:
             self._post(self._step(job, _slice if end < len(records) else _commit))
 
         def _commit(job: Compactor.Job) -> None:
-            assert job.built is not None
             if not self._store.compaction_commit(job.start, job.built.physical_hash):
                 # Retention deleted the segment, or the `.col` did not seal: not
                 # to the builder's hash, or its header's chain hash is not the
@@ -390,7 +391,6 @@ class Compactor:
         its process: `ingest` must not wait minutes for it to exit."""
         self._closed = True
         if self._job is not None:
-            assert self._job.timer is not None
             self._job.timer.cancel()
             self._job = None
         self._discard_executor()

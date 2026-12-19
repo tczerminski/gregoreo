@@ -145,7 +145,8 @@ class Deciding:
         """Take back the last unit, which the log refused: each batch that decided
         it, its definition, and a raise in it (nothing durable, nothing to
         quarantine), with the silence that raise began."""
-        assert self._last is not None, "undo follows a decide"
+        if self._last is None:
+            raise RuntimeError("undo follows a decide")
         defined, sample, batches = self._last
         for batch in batches:
             batch.undo()
@@ -162,7 +163,8 @@ class Deciding:
         # (wants), and a check that does defines it afresh. The batch,
         # stale entry included, dies with the batch. Options were reverting
         # it too (code no test can tell from this) or this.
-        for check, _ in self._raised.pop(sample, []):  # type: ignore[arg-type]
+        raised = [] if sample is None else self._raised.pop(sample, [])  # no sample: no raise
+        for check, _ in raised:
             self._silent.discard(id(check))
         if defined is not None:
             del self._defined[defined]
@@ -232,12 +234,12 @@ class DecisionLedger:
         identity decided again; None when they are equal or it is not compared."""
         identity = f"{entry.event.check}@{entry.event.version}"
         expected = self._expected.get(identity)
-        if expected is None:
+        # No sample open: nothing is expected (`applied` sets both), said so to the types.
+        if expected is None or self._sample is None:
             return None
         recomputed = expected.pop(0) if expected else None
         if recomputed == entry.event:
             return None
-        assert self._sample is not None  # an identity is expected only once opened
         return Mismatch(identity, self._sample, entry.event, recomputed)
 
     def ended(self, entry: Recorded[DomainEvent]) -> list[Mismatch]:
@@ -254,11 +256,12 @@ class DecisionLedger:
 
     def close(self) -> list[Mismatch]:
         """What the open sample decided and its record does not hold, by identity."""
-        assert self._sample is not None or not self._expected
+        sample = self._sample
         left = [
-            Mismatch(identity, self._sample, None, decision)  # type: ignore[arg-type]
+            Mismatch(identity, sample, None, decision)
             for identity in sorted(self._expected)
             for decision in self._expected[identity]
+            if sample is not None  # always, when anything is expected: `applied` sets both
         ]
         self._expected = {}
         return left
@@ -267,7 +270,8 @@ class DecisionLedger:
         """The audit's entry for a recorded decision of the open sample: at the
         sample's LSN (its SOURCE_LSN, `entry.cause`), with the sample, as the
         audit names a decision's cause; `labels` the sample's series'."""
-        assert self._sample is not None and entry.cause == self._sample.lsn
+        if self._sample is None or entry.cause != self._sample.lsn:
+            raise ValueError("a decision of another sample than the open one")
         sample = self._sample.event.sample
         return Audited(
             self._sample.lsn,
@@ -323,7 +327,8 @@ def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
     # entries than the live write) or this. Cost: the audit shows decisions
     # a fixed check would not make; the quarantine beside them says why.
     identity = f"{entry.event.check}@{entry.event.version}"
-    assert entry.cause is not None  # a recorded decision always has its sample
+    if entry.cause is None:
+        raise ValueError("a recorded decision without its sample")
     return any(
         getattr(q.projection, "identity", None) == identity
         and (

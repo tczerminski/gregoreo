@@ -508,7 +508,8 @@ class Writer:
     def _unavailable(self, cause: Exception | None = None) -> Unavailable:
         # One per request: an exception raised in several threads at once
         # would have its traceback rewritten by each.
-        assert self._refusal is not None
+        if self._refusal is None:  # pragma: no cover (each caller refuses first: _refuse)
+            raise RuntimeError("no refusal in force")
         error = self._refusal(self._reason)
         error.__cause__ = cause
         return error

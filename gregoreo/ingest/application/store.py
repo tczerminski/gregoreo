@@ -667,7 +667,8 @@ class TimeSeriesStore:
                     self._registry.roll(at)
                 else:
                     first = self._log.first_snapshot()
-                    assert first is not None  # a log with segments keeps snapshots
+                    if first is None:  # pragma: no cover (a log with segments keeps snapshots)
+                        raise ValueError("segments to replay but no snapshot")
                     try:
                         self._registry.restore_newest(first.newest_samples, at)
                     except UnknownSeries as error:
@@ -2265,10 +2266,14 @@ class TimeSeriesStore:
                                 decided[identity] = made
                     except Exception as error:
                         self._quarantine(projection, entry, error)
-                assert holds(entry, SampleAppended)  # the case matched its event
+                if not holds(
+                    entry, SampleAppended
+                ):  # pragma: no cover (the case matched its event)
+                    raise TypeError("not a sample")
                 self._ledger.applied(entry, decided)
             case SeriesPhaseChanged() | AlertChanged():
-                assert is_decision(entry)  # the case matched its event
+                if not is_decision(entry):  # pragma: no cover (the case matched its event)
+                    raise TypeError("not a decision")
                 # docs/adr/0049. A recorded decision not inert (deciding.inert):
                 # held to what apply just decided again, audited at its sample,
                 # and, as the problem facts below, to every projection that is
@@ -2319,7 +2324,8 @@ class TimeSeriesStore:
                 _apply_to(list(self._projections))
                 # Each dropped series' lifecycle ends here (docs/adr/0049):
                 # derived, as the drop's alert closings, never recorded.
-                assert holds(entry, SeriesDropped)  # the case matched its event
+                if not holds(entry, SeriesDropped):  # pragma: no cover (the case matched its event)
+                    raise TypeError("not a drop")
                 self._made += closings(entry, self._checks, self._applied, gone)
             case HALeaderChanged() | HAConfigApplied():
                 # docs/adr/0034. Then, as a Delivered, to every projection

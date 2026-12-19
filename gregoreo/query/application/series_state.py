@@ -40,7 +40,7 @@ from gregoreo.facts.domain.events import (
     HALeaderChanged,
 )
 from gregoreo.facts.domain.snapshot import ManifestEntry
-from gregoreo.query.application.series_feed import Block, Cataloged, Change, Columns, Rolled
+from gregoreo.query.application.series_feed import Block, Cataloged, Columns, Rolled
 
 # What a series' entry costs beside its two arrays' own (sys.getsizeof counts
 # their buffers): the tuple that pairs them, and its slot and key in the
@@ -126,7 +126,11 @@ class State:
         state.catalog_drops = list(self.catalog_drops)
         return state
 
-    def apply(self, change: Change) -> None:
+    # What `apply` takes: every change but a Reset, which the cache answers
+    # with a new state instead (SeriesCache.poll).
+    type Applied = Rolled | Cataloged | Recorded[DomainEvent]
+
+    def apply(self, change: State.Applied) -> None:
         def _roll() -> None:
             """A new active segment: the newest closed one before it leaves the hot
             tail, its samples into the LRU as they are (a read of its file would
@@ -148,12 +152,12 @@ class State:
                     self.catalog_definitions, self.catalog_drops = [], []
                 self.catalog_definitions += definitions
                 self.catalog_drops += drops
-            case _:
-                assert isinstance(change, Recorded)
+            case Recorded():
                 self._record(change.lsn, change.event)
 
     def _record(self, lsn: int, event: DomainEvent) -> None:
-        assert self.active is not None
+        if self.active is None:  # pragma: no cover (the feed rolls before any event)
+            raise ValueError("an event before any segment")
         hot = self.hot[self.active]
         match event:
             case SampleAppended(series_id, sample):

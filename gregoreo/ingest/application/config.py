@@ -101,16 +101,22 @@ def load_config(directory: str | Path) -> Config:
         unknown = sorted(set(value) - {"cluster_label", "replica_label", "failover_timeout"})
         if unknown:
             raise ValueError(f"{tenant}: unknown key {', '.join(map(repr, unknown))} in 'ha'")
-        fields: dict[str, object] = {}
-        for key in ("cluster_label", "replica_label"):
+        default = HAConfig()
+        labels = {"cluster_label": default.cluster_label, "replica_label": default.replica_label}
+        for key in labels:
             if key in value:
                 if not isinstance(value[key], str):
                     raise ValueError(f"{tenant}: 'ha.{key}' must be a string")
-                fields[key] = value[key]
+                labels[key] = value[key]
+        failover_timeout_ms = default.failover_timeout_ms
         if "failover_timeout" in value:
-            fields["failover_timeout_ms"] = _duration(value["failover_timeout"])
+            failover_timeout_ms = _duration(value["failover_timeout"])
         try:
-            return HAConfig(**fields)  # type: ignore[arg-type]
+            return HAConfig(
+                cluster_label=labels["cluster_label"],
+                replica_label=labels["replica_label"],
+                failover_timeout_ms=failover_timeout_ms,
+            )
         except ValueError as e:  # HAConfig's own rules: names that differ, not __name__
             raise ValueError(f"{tenant}: 'ha': {e}") from None
 
