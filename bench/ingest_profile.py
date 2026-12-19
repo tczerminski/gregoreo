@@ -40,6 +40,8 @@ from email.message import Message
 from pathlib import Path
 
 from bench.remote_write_client import HEADERS, encode_write_request
+from gregoreo.facts.domain.checks.base import Notification
+from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
@@ -108,7 +110,7 @@ def headers() -> Message:
 class _Nobody:
     """The notifier: no checks run, so nothing is ever delivered."""
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> Sequence[Receipt]:
         raise RuntimeError("the ingest profile runs no checks")
 
 
@@ -151,12 +153,15 @@ def shares(stats: pstats.Stats) -> dict[str, float]:
     other, summed to 103% in the run ADR 0014 records, so read a share to
     within a few percent.
     """
-    total = stats.total_tt
+    # total_tt and stats are pstats.Stats' own attributes, left out of its stubs.
+    total: float = vars(stats)["total_tt"]
+    entries: dict[tuple[str, int, str], tuple[int, int, float, float, object]]
+    entries = vars(stats)["stats"]
     out = {}
     for label, filename, function in SHARES:
         cumulative = sum(
             ct
-            for (path, _, name), (_, _, _, ct, _) in stats.stats.items()
+            for (path, _, name), (_, _, _, ct, _) in entries.items()
             if name == function and Path(path).name == filename
         )
         out[label] = cumulative / total if total else 0.0

@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from bench.workload import JOBS, METRICS, THRESHOLD, Workload
-from gregoreo.facts.domain.checks import Check, Duration, Samples, SeriesCheck
+from gregoreo.facts.domain.checks import Check, Duration, Samples
 
 MATCHER = {"job": "bench"}
 REFERENCE_CHECK = "c000"
@@ -34,7 +34,7 @@ PER_SERIES = ("series",)
 
 @dataclass(frozen=True)
 class Rule:
-    check: SeriesCheck
+    check: Check
     matcher: Mapping[str, str]
 
 

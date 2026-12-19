@@ -55,6 +55,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from heapq import merge
+from http.server import HTTPServer
 from itertools import repeat
 from pathlib import Path
 from typing import Any
@@ -326,9 +327,9 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
     config = Config(Retention(ttl_ms=2 * (last - first) + _DAY_MS), segment_size, ())
     failed = threading.Event()
     started = threading.Event()
-    servers: list[Any] = []
+    servers: list[HTTPServer] = []
 
-    def ready(server) -> None:
+    def ready(server: HTTPServer) -> None:
         servers.append(server)
         started.set()
 
@@ -807,7 +808,8 @@ def _vm_post(base: str, path: str) -> None:
 
 def _vm_metrics(base: str) -> str:
     with urllib.request.urlopen(base + "/metrics", timeout=60) as answer:
-        return answer.read().decode()
+        body: bytes = answer.read()
+    return body.decode()
 
 
 def _wall_clock_hour_ms() -> int:

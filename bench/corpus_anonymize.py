@@ -177,10 +177,15 @@ def _meta(meta: dict[str, object], offset: int, keys: dict[str, str]) -> dict[st
     out = dict(meta)
     if "collected_at" in out:
         out["collected_at"] = EPOCH
+    # meta is JSON (object): the recorder writes these two as lists of triples.
     if "gaps" in out:
-        out["gaps"] = [[keys[key], a + offset, b + offset] for key, a, b in out["gaps"]]
+        gaps = out["gaps"]
+        assert isinstance(gaps, list)
+        out["gaps"] = [[keys[key], a + offset, b + offset] for key, a, b in gaps]
     if "ragged_edges" in out:
-        out["ragged_edges"] = [[keys[key], kind, ms] for key, kind, ms in out["ragged_edges"]]
+        edges = out["ragged_edges"]
+        assert isinstance(edges, list)
+        out["ragged_edges"] = [[keys[key], kind, ms] for key, kind, ms in edges]
     return out
 
 
@@ -303,7 +308,9 @@ def round_series(corpus: Corpus, metric: str, decimals: int) -> Corpus:
         series.append(CorpusSeries(s.labels, s.timestamps, tuple(bits)))
     entry = {"metric": metric, "decimals": decimals}
     meta = dict(corpus.meta)
-    rounded = list(meta.get("rounded", []))
+    earlier = meta.get("rounded", [])
+    assert isinstance(earlier, list)  # meta is JSON (object); this one is a list
+    rounded = list(earlier)
     if entry not in rounded:
         rounded.append(entry)
     meta["rounded"] = rounded

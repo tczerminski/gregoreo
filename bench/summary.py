@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 
-def _f(value, digits: int = 3) -> str:
+def _f(value: object, digits: int = 3) -> str:
     if value is None:
         return "–"
     if isinstance(value, float):
@@ -12,7 +12,7 @@ def _f(value, digits: int = 3) -> str:
     return str(value)
 
 
-def _ms(value) -> str:
+def _ms(value: float | None) -> str:
     if value is None:
         return "–"
     if value >= 1000:
@@ -22,7 +22,7 @@ def _ms(value) -> str:
     return f"{value * 1000:.3g} µs"
 
 
-def _main(rows: list[dict[str, Any]]) -> list[dict]:
+def _main(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in rows if r["repeat"] == 0]
 
 
@@ -92,7 +92,9 @@ def _noise(rows: list[dict[str, Any]]) -> list[str]:
     return out
 
 
-def _caveats(rows: list[dict[str, Any]], meta: dict, validation: dict | None) -> list[str]:
+def _caveats(
+    rows: list[dict[str, Any]], meta: dict[str, Any], validation: dict[str, Any] | None
+) -> list[str]:
     main = _main(rows)
     out = []
 

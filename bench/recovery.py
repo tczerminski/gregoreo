@@ -55,6 +55,8 @@ from pathlib import Path
 from typing import Any, override
 
 import gregoreo
+from gregoreo.facts.domain.checks.base import Notification
+from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
@@ -109,7 +111,7 @@ class CountingOps(FileOps):
 class _Nobody:
     """The notifier: no checks run, so nothing is ever delivered."""
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> Sequence[Receipt]:
         raise RuntimeError("the recovery bench runs no checks")
 
 
@@ -132,7 +134,7 @@ def scrape(i: int, series: int) -> list[tuple[dict[str, str], int, float]]:
     ]
 
 
-def summary(runs: Sequence[dict[str, Any]], measures: Sequence[str]) -> dict:
+def summary(runs: Sequence[dict[str, Any]], measures: Sequence[str]) -> dict[str, Any]:
     """Each measure's median over `runs`, and its spread as [min, max].
 
     The median, not the mean: one run slowed by the machine's other work

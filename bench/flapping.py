@@ -43,7 +43,7 @@ import os
 import random
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +74,9 @@ def _labels(index: int) -> dict[str, str]:
     return {"__name__": "cpu", "host": f"web-{index}", "dc": "eu-1"}
 
 
-def _scrapes(series: int, samples: int, shape: str):
+def _scrapes(
+    series: int, samples: int, shape: str
+) -> Iterator[list[tuple[dict[str, str], int, float]]]:
     """Each scrape's batch: one sample of every series at one time."""
     rnd = random.Random(SEED)
     t = 0

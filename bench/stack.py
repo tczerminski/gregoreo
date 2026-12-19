@@ -66,6 +66,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
@@ -181,7 +182,7 @@ STACK_PRESETS = {
 # --- rules as vmalert sees them ---------------------------------------------
 
 
-def _selector(matcher) -> str:
+def _selector(matcher: Mapping[str, str]) -> str:
     pairs = ",".join(f'{k}="{v}"' for k, v in sorted(matcher.items()))
     return f"{METRIC}{{{pairs}}}"
 
@@ -301,7 +302,7 @@ class _ReceiverHandler(BaseHTTPRequestHandler):
                 server.first.setdefault(key, got)
 
     @override
-    def log_message(self, *args) -> None:
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
 
@@ -311,7 +312,8 @@ class _ReceiverHandler(BaseHTTPRequestHandler):
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        port: int = s.getsockname()[1]
+        return port
 
 
 def _wait_healthy(url: str, timeout: float = 30) -> None:
@@ -327,7 +329,7 @@ def _wait_healthy(url: str, timeout: float = 30) -> None:
     raise RuntimeError(f"{url} did not become healthy")
 
 
-def _tree_cpu(process) -> float:
+def _tree_cpu(process: psutil.Process) -> float:
     """CPU seconds, user and system, of a process and its descendants.
 
     The whole tree, not the process alone: gregoreo's compaction builds in
@@ -342,7 +344,7 @@ def _tree_cpu(process) -> float:
     and reading is skipped the same way.
     """
     times = process.cpu_times()
-    total = times.user + times.system + times.children_user + times.children_system
+    total: float = times.user + times.system + times.children_user + times.children_system
     for child in process.children(recursive=True):
         with contextlib.suppress(psutil.NoSuchProcess):
             child_times = child.cpu_times()
@@ -350,12 +352,12 @@ def _tree_cpu(process) -> float:
     return total
 
 
-def _tree_rss(process) -> int:
+def _tree_rss(process: psutil.Process) -> int:
     """RSS of a process and its live descendants, summed (see _tree_cpu for why
     the tree). Pages they share (a spawned child shares few: spawn starts a
     fresh interpreter) count once per process: an overcount, kept for being
     what `ps` shows."""
-    total = process.memory_info().rss
+    total: int = process.memory_info().rss
     for child in process.children(recursive=True):
         with contextlib.suppress(psutil.NoSuchProcess):
             total += child.memory_info().rss

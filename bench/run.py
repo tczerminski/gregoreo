@@ -7,13 +7,14 @@ import platform
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from bench.presets import Job, Preset, plan
 from bench.rules import checks_per_series, make_rules
-from bench.runner import RunResult, run_poll, run_push
+from bench.runner import Detection, RunResult, run_poll, run_push
 from bench.workload import Workload
 from gregoreo.facts.infrastructure.wal import SYNC_METHOD
 
@@ -35,7 +36,7 @@ TIMELINE_COLUMNS = [
 ]  # fmt: skip
 
 
-def percentile(values: list[float], q: float) -> float | None:
+def percentile(values: Sequence[float], q: float) -> float | None:
     """Linear interpolation between closest ranks; None for no values."""
     if not values:
         return None
@@ -53,10 +54,13 @@ def _ms(ns: float | None) -> float | None:
 def row(result: RunResult, repeat: int) -> dict[str, Any]:
     w = result.workload
     detections = result.detections()
-    hits = [d for d in detections if d.fired is not None]
-    latencies = [d.latency_ns for d in hits]
-    processing = [d.fired.processing_ns for d in hits]
-    queues = [d.fired.queue_ns for d in hits if d.fired.queue_ns is not None]
+    fired = [(d, d.fired) for d in detections if d.fired is not None]
+    hits = [d for d, _ in fired]
+    # A hit has its latency and data delay: both are None only when not fired.
+    latencies = [ns for d in hits if (ns := d.latency_ns) is not None]
+    delays = [s for d in hits if (s := d.data_delay_s) is not None]
+    processing = [f.processing_ns for _, f in fired]
+    queues = [f.queue_ns for _, f in fired if f.queue_ns is not None]
     peak = max(((wr + ev) / 1e9 for _, wr, ev in result.timeline), default=0.0)
     return {
         "scenario": w.scenario, "mode": result.mode, "n": w.n, "k": result.k,
@@ -70,7 +74,7 @@ def row(result: RunResult, repeat: int) -> dict[str, Any]:
         "latency_p50_ms": _ms(percentile(latencies, 0.5)),
         "latency_p99_ms": _ms(percentile(latencies, 0.99)),
         "latency_max_ms": _ms(max(latencies, default=None)),
-        "data_delay_p50_s": percentile([d.data_delay_s for d in hits], 0.5),
+        "data_delay_p50_s": percentile(delays, 0.5),
         "processing_p50_ms": _ms(percentile(processing, 0.5)),
         "processing_p99_ms": _ms(percentile(processing, 0.99)),
         "queue_p50_ms": _ms(percentile(queues, 0.5)),
@@ -87,7 +91,7 @@ def row(result: RunResult, repeat: int) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def _by_duration(detections) -> dict[str, list[int]]:
+def _by_duration(detections: list[Detection]) -> dict[str, list[int]]:
     """Steady anomalies by length: {"seconds": [unseen, merged, total]}."""
     out: dict[str, list[int]] = {}
     for d in detections:
