@@ -119,6 +119,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     """
     if retries < 1:
         raise ValueError(f"retries must be at least 1, not {retries}")
+
     # Nothing of the log at all: no log, and nothing acknowledged to lose. Any
     # file of the log there (its catalog, its audit log) and read-only
     # recovery decides, as a start would: a directory that lost every
@@ -127,12 +128,43 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     # exit 2, where `ingest` refused the same directory as corrupted, so a
     # wrapper tolerating 2 for tenants not created yet passed over the
     # worst loss there is) or this.
+    def _verify_pass() -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
+        """One full read under a read-only store: the report and the segments it read
+        whose file went since (TenantLog.gone), or what refused it."""
+        # Fresh checks for each pass: a check is stateful (see open_tenant_store),
+        # and a pass that failed half way has fed them. Options were asking for a
+        # config per pass (a factory in the signature, for what a copy does) or
+        # copying the given one's checks, unused until here (this).
+        checks = copy.deepcopy(config.checks) if config is not None else ()
+        log = TenantLog(medium, full_read=True, read_only=True)
+        try:
+            store = TimeSeriesStore(log, checks, read_only=True)
+            starts = log.replay_starts()
+            quarantined = tuple(
+                f"{q.projection.identity} quarantined at LSN {q.lsn}: "  # type: ignore[attr-defined]
+                f"{q.error.type}: {q.error.message}"
+                for q in store.quarantined
+            )
+            report = VerifyReport(
+                len(starts),
+                starts[0],
+                log.replayed_to(),
+                sections_restored=config is not None,
+                quarantined=quarantined,
+            )
+            return report, log.gone()
+        except MalformedState as error:
+            # As the composition root reports it (_open): damage in a snapshot.
+            raise WALCorrupted(f"snapshot: {error}") from error
+        finally:
+            log.close()
+
     if not medium.names():
         raise LogNotCreated("no log: the medium holds none of the log's files")
     before = _layout(medium)
     for _ in range(retries):
         try:
-            report, gone = _verify_pass(medium, config)
+            report, gone = _verify_pass()
         except (WALCorrupted, FileNotFoundError) as error:
             failure = error
         else:
@@ -217,40 +249,6 @@ def _layout(medium: Medium) -> Layout | object | None:
         return _MOVING
     except WALCorrupted:
         return None
-
-
-def _verify_pass(
-    medium: Medium, config: Config | None
-) -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
-    """One full read under a read-only store: the report and the segments it read
-    whose file went since (TenantLog.gone), or what refused it."""
-    # Fresh checks for each pass: a check is stateful (see open_tenant_store),
-    # and a pass that failed half way has fed them. Options were asking for a
-    # config per pass (a factory in the signature, for what a copy does) or
-    # copying the given one's checks, unused until here (this).
-    checks = copy.deepcopy(config.checks) if config is not None else ()
-    log = TenantLog(medium, full_read=True, read_only=True)
-    try:
-        store = TimeSeriesStore(log, checks, read_only=True)
-        starts = log.replay_starts()
-        quarantined = tuple(
-            f"{q.projection.identity} quarantined at LSN {q.lsn}: "  # type: ignore[attr-defined]
-            f"{q.error.type}: {q.error.message}"
-            for q in store.quarantined
-        )
-        report = VerifyReport(
-            len(starts),
-            starts[0],
-            log.replayed_to(),
-            sections_restored=config is not None,
-            quarantined=quarantined,
-        )
-        return report, log.gone()
-    except MalformedState as error:
-        # As the composition root reports it (_open): damage in a snapshot.
-        raise WALCorrupted(f"snapshot: {error}") from error
-    finally:
-        log.close()
 
 
 __all__ = [

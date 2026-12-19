@@ -186,6 +186,206 @@ def main(
             file=sys.stderr,
         )
         return 2
+
+    def _byte_count(text: str) -> int:
+        """`--cache-bytes`: a count of bytes, 0 or more (argparse's error otherwise)."""
+        count = int(text)  # a ValueError is argparse's "invalid _byte_count value"
+        if count < 0:
+            raise argparse.ArgumentTypeError(f"{text} is negative")
+        return count
+
+    # `config_dir` is passed: this closure's own `config` shadows main's.
+    def _verify(data: Path, config_dir: Path | None) -> str:
+        """What `verify` prints: its line, then one per quarantine its replay found;
+        or a refusal (65 for a mismatch of the log's bytes)."""
+        config = None if config_dir is None else _config(config_dir)
+        try:
+            medium = DiskMedium(data, base_of, read_only=True)
+        except OSError as error:
+            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+        with medium:
+            try:
+                report = verify_log(medium, config)
+            except LogNotCreated as error:
+                # No log, or one caught mid-creation (a crash before its first
+                # snapshot, or `ingest` creating it now): nothing was acknowledged,
+                # so nothing can be damaged. Options were 65 (corruption: a
+                # supervisor would page for a state the next start repairs), 70
+                # (a disk failure: a retry loop for a state that isn't one) or 2,
+                # as for any --data that holds no log to verify (this).
+                raise _Refused(f"data directory {data}: {error}") from None
+            except LogKeptMoving as error:
+                # Every pass saw `ingest` move the log, none found damage on a log
+                # that stood still: not a verdict on the data. sysexits'
+                # EX_TEMPFAIL (75), "try again later", so a timer or supervisor
+                # can run it again and page only for 65. Options were 65 (what
+                # this was: a busy `ingest` paged as corruption), retrying until a
+                # pass finishes (a `verify` that may never return beside an
+                # `ingest` that never rests, holding its descriptors meanwhile),
+                # or 75 (this), the retry left to whoever runs it.
+                raise _Refused(f"data directory {data}: {error}", EXIT_TEMPFAIL) from None
+            except OSError as error:
+                raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+            except WALCorrupted as error:
+                # As ingest reports a log it can't start on (65), with the segment
+                # and the check verify_log names.
+                raise _Refused(
+                    f"data directory {data}: corrupted log: {error}", EXIT_CORRUPTED
+                ) from None
+        line = f"verified {report.segments} segments, LSN [{report.start}, {report.end})"
+        if report.sections_restored:
+            return "\n".join([line, *report.quarantined])
+        # Said, not left out: an operator reads "verified" as "everything was
+        # checked". On the same line, so the output stays one line a script can
+        # read, and on stdout with it: it qualifies the success, it reports no
+        # failure. Options were requiring --config (verify then can't run without
+        # the tenant's repo, on a host that has only the data), saying nothing
+        # (a silent gap), or saying so (this).
+        return f"{line}; check sections checked at the codec level only (no --config)"
+
+    def _explain() -> str:
+        """What `explain` prints, or a refusal: 1 for an unknown check or episode,
+        2 for unusable arguments, 65 for an audit that can't be followed, 70 for
+        any other OSError opening the data."""
+        if args.opened is not None and args.group is None:
+            raise _Refused("--opened needs --group: it picks one of a group's episodes")
+        group: tuple[str, Labels | None] | None = None
+        if args.group is not None:
+            try:
+                group = explain_text.parse_group(args.group)
+            except ValueError as error:
+                raise _Refused(str(error)) from None
+        config = None if args.config is None else _config(Path(args.config))
+        data = Path(args.data)
+        try:
+            with open_explorer(data, config) as explorer:
+                # Twice: the follower calls damage only when two reads agree (a
+                # writer's restart can show a passing one; audit_follower.py), so
+                # one read could print a prefix as if it were the whole audit. The
+                # second also takes what `ingest` appended meanwhile. Options were
+                # one read (fast, and damage read as "no more facts"), reading
+                # until nothing is new (it may never end beside a busy `ingest`),
+                # or two.
+                explorer.refresh()
+                explorer.refresh()
+                if explorer.problem is not None:
+                    raise _Refused(
+                        f"data directory {data}: audit.log can't be followed: {explorer.problem}",
+                        EXIT_CORRUPTED,
+                    )
+                if explorer.view.lsn == -1:
+                    # Nothing to explain anywhere, which "no check named ..." would
+                    # hide: a data directory `ingest` hasn't started in yet, or one
+                    # whose audit holds its header and nothing after it.
+                    held = "holds none" if (data / AUDIT).exists() else None
+                    where = f"audit.log in {data} {held}" if held else f"no audit.log in {data}"
+                    raise _Refused(f"the audit holds no facts yet ({where})", 1)
+                return _answer(explorer, data, args.check, group, args.opened, args.json)
+        except OSError as error:
+            # Opening the medium (missing, not a directory, EACCES: 2), or a
+            # read failing under it (EIO: 70). The follower turns its own read
+            # errors into `problem`, so this is mostly the open.
+            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+
+    def _query() -> None:
+        """Serve the shard in `--data` until a signal; or a refusal before binding."""
+        config = None if args.config is None else _config(Path(args.config))
+        data = Path(args.data)
+        with ExitStack() as opened:
+            try:
+                # The page's cards read the config's thresholds, as its API does;
+                # its open alerts' FIRING ends at the live shard's newest sample,
+                # asked at each render (after `live` is bound: no render runs
+                # before a stream follows it).
+                renderers = page_renderers(config_definitions(config).get, lambda: live.newest())
+                live = opened.enter_context(
+                    open_live_shard(data, config, args.cache_bytes, **renderers)
+                )
+            except OSError as error:
+                # Opening the media (missing, not a directory, EACCES: 2) or the
+                # series cache's first fold failing under them (EIO: 70); the
+                # followers turn their own read errors into a problem, not this.
+                raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+            bound = False
+
+            def ready(server: HTTPServer) -> None:
+                nonlocal bound
+                bound = True
+                _ready(server, on_signal)
+
+            try:
+                serve_query(live, args.host, args.port, ready)
+            except OSError as error:
+                if bound:
+                    raise
+                raise _Refused(
+                    f"cannot listen on {args.host}:{args.port}: {_reason(error)}"
+                ) from None
+
+    def _ingest(config_dir: Path, data: Path, host: str, port: int) -> None:
+        # Data never lands in the config (ADR 0026: the config is a reviewed
+        # repo). Resolved, so a symlink or a "config/../config/data" can't hide
+        # it; checked before anything is opened. Options were refusing only an
+        # equal path (data in a subdirectory of the config would still be
+        # committed by a careless `git add`) or this.
+        config_root, data_root = config_dir.resolve(), data.resolve()
+        if data_root == config_root or config_root in data_root.parents:
+            raise _Refused(f"data directory {data} is inside the config directory {config_dir}")
+        # The config first: nothing in the data directory is touched (the
+        # medium syncs it, the store may create files) until the config is
+        # known to load.
+        config = _config(config_dir)
+        try:
+            medium = DiskMedium(data, base_of)
+        except DirectoryLocked:
+            raise _Refused(f"data directory in use: {data}") from None
+        except OSError as error:
+            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+        with medium:
+            try:
+                store = open_tenant_store(medium, config, Refusing())
+            except OSError as error:
+                # Writability is found by trying, here: the first file the
+                # store creates (or a file it must open for writing). Options
+                # were os.access before opening, which answers for the real
+                # uid only, ignores ACLs and read-only mounts, and can change
+                # between the check and the use, or this: the operation itself
+                # is the test. Nothing was created, since the create is what
+                # failed; recovery creates no file before its first one.
+                raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+            except WALCorrupted as error:
+                # Recovery found a log it can't trust (a bad CRC, a gap between
+                # segments). Options were 1 with the traceback (what this was:
+                # a supervisor that restarts on any failure restarts into the
+                # same corruption forever), 70 (the same loop, by design: 70
+                # means "restart me"), or a code of its own, 65 (EX_DATAERR),
+                # which a supervisor can list as "don't restart". The one line
+                # carries what the traceback said that matters: which file and
+                # where.
+                line = f"data directory {data}: corrupted log: {error}"
+                raise _Refused(line, EXIT_CORRUPTED) from None
+            # `serve` owns the store from here and closes it when it returns; the
+            # medium (this `with`) closes after it, releasing the directory.
+            bound = False
+
+            def ready(server: HTTPServer) -> None:
+                nonlocal bound
+                bound = True
+                _ready(server, on_signal)
+
+            # Segment compaction in the background (compactor.py): a spawned
+            # child builds each closed segment's `.col` from its file in
+            # `data`, the writer appends it between batches.
+            try:
+                serve(store, host, port, ready=ready, compactor=disk_compactor(store, data_root))
+            except OSError as error:
+                if bound:
+                    raise
+                # The port is taken, or the host isn't this machine's: a usage
+                # error like a bad path (2). After binding, an OSError is a bug
+                # and keeps its traceback.
+                raise _Refused(f"cannot listen on {host}:{port}: {_reason(error)}") from None
+
     parser = argparse.ArgumentParser(prog="python -m gregoreo")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("ingest", help="ingest remote write and run the checks")
@@ -227,109 +427,15 @@ def main(
             config = None if args.config is None else Path(args.config)
             print(_verify(Path(args.data), config))
         elif args.command == "explain":
-            print(_explain(args))
+            print(_explain())
         elif args.command == "query":
-            _query(args, on_signal)
+            _query()
         else:
-            _ingest(Path(args.config), Path(args.data), args.host, args.port, on_signal)
+            _ingest(Path(args.config), Path(args.data), args.host, args.port)
     except _Refused as refusal:
         print(refusal, file=sys.stderr)
         return refusal.code
     return 0
-
-
-def _verify(data: Path, config_dir: Path | None) -> str:
-    """What `verify` prints: its line, then one per quarantine its replay found;
-    or a refusal (65 for a mismatch of the log's bytes)."""
-    config = None if config_dir is None else _config(config_dir)
-    try:
-        medium = DiskMedium(data, base_of, read_only=True)
-    except OSError as error:
-        raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-    with medium:
-        try:
-            report = verify_log(medium, config)
-        except LogNotCreated as error:
-            # No log, or one caught mid-creation (a crash before its first
-            # snapshot, or `ingest` creating it now): nothing was acknowledged,
-            # so nothing can be damaged. Options were 65 (corruption: a
-            # supervisor would page for a state the next start repairs), 70
-            # (a disk failure: a retry loop for a state that isn't one) or 2,
-            # as for any --data that holds no log to verify (this).
-            raise _Refused(f"data directory {data}: {error}") from None
-        except LogKeptMoving as error:
-            # Every pass saw `ingest` move the log, none found damage on a log
-            # that stood still: not a verdict on the data. sysexits'
-            # EX_TEMPFAIL (75), "try again later", so a timer or supervisor
-            # can run it again and page only for 65. Options were 65 (what
-            # this was: a busy `ingest` paged as corruption), retrying until a
-            # pass finishes (a `verify` that may never return beside an
-            # `ingest` that never rests, holding its descriptors meanwhile),
-            # or 75 (this), the retry left to whoever runs it.
-            raise _Refused(f"data directory {data}: {error}", EXIT_TEMPFAIL) from None
-        except OSError as error:
-            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-        except WALCorrupted as error:
-            # As ingest reports a log it can't start on (65), with the segment
-            # and the check verify_log names.
-            raise _Refused(
-                f"data directory {data}: corrupted log: {error}", EXIT_CORRUPTED
-            ) from None
-    line = f"verified {report.segments} segments, LSN [{report.start}, {report.end})"
-    if report.sections_restored:
-        return "\n".join([line, *report.quarantined])
-    # Said, not left out: an operator reads "verified" as "everything was
-    # checked". On the same line, so the output stays one line a script can
-    # read, and on stdout with it: it qualifies the success, it reports no
-    # failure. Options were requiring --config (verify then can't run without
-    # the tenant's repo, on a host that has only the data), saying nothing
-    # (a silent gap), or saying so (this).
-    return f"{line}; check sections checked at the codec level only (no --config)"
-
-
-def _explain(args: argparse.Namespace) -> str:
-    """What `explain` prints, or a refusal: 1 for an unknown check or episode,
-    2 for unusable arguments, 65 for an audit that can't be followed, 70 for
-    any other OSError opening the data."""
-    if args.opened is not None and args.group is None:
-        raise _Refused("--opened needs --group: it picks one of a group's episodes")
-    group: tuple[str, Labels | None] | None = None
-    if args.group is not None:
-        try:
-            group = explain_text.parse_group(args.group)
-        except ValueError as error:
-            raise _Refused(str(error)) from None
-    config = None if args.config is None else _config(Path(args.config))
-    data = Path(args.data)
-    try:
-        with open_explorer(data, config) as explorer:
-            # Twice: the follower calls damage only when two reads agree (a
-            # writer's restart can show a passing one; audit_follower.py), so
-            # one read could print a prefix as if it were the whole audit. The
-            # second also takes what `ingest` appended meanwhile. Options were
-            # one read (fast, and damage read as "no more facts"), reading
-            # until nothing is new (it may never end beside a busy `ingest`),
-            # or two.
-            explorer.refresh()
-            explorer.refresh()
-            if explorer.problem is not None:
-                raise _Refused(
-                    f"data directory {data}: audit.log can't be followed: {explorer.problem}",
-                    EXIT_CORRUPTED,
-                )
-            if explorer.view.lsn == -1:
-                # Nothing to explain anywhere, which "no check named ..." would
-                # hide: a data directory `ingest` hasn't started in yet, or one
-                # whose audit holds its header and nothing after it.
-                held = "holds none" if (data / AUDIT).exists() else None
-                where = f"audit.log in {data} {held}" if held else f"no audit.log in {data}"
-                raise _Refused(f"the audit holds no facts yet ({where})", 1)
-            return _answer(explorer, data, args.check, group, args.opened, args.json)
-    except OSError as error:
-        # Opening the medium (missing, not a directory, EACCES: 2), or a
-        # read failing under it (EIO: 70). The follower turns its own read
-        # errors into `problem`, so this is mostly the open.
-        raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
 
 
 def _answer(
@@ -369,48 +475,6 @@ def _answer(
     return explain_text.as_json(answer) if as_json else explain_text.episode(answer)
 
 
-def _byte_count(text: str) -> int:
-    """`--cache-bytes`: a count of bytes, 0 or more (argparse's error otherwise)."""
-    count = int(text)  # a ValueError is argparse's "invalid _byte_count value"
-    if count < 0:
-        raise argparse.ArgumentTypeError(f"{text} is negative")
-    return count
-
-
-def _query(args: argparse.Namespace, on_signal: Callable[[int, Any], object]) -> None:
-    """Serve the shard in `--data` until a signal; or a refusal before binding."""
-    config = None if args.config is None else _config(Path(args.config))
-    data = Path(args.data)
-    with ExitStack() as opened:
-        try:
-            # The page's cards read the config's thresholds, as its API does;
-            # its open alerts' FIRING ends at the live shard's newest sample,
-            # asked at each render (after `live` is bound: no render runs
-            # before a stream follows it).
-            renderers = page_renderers(config_definitions(config).get, lambda: live.newest())
-            live = opened.enter_context(
-                open_live_shard(data, config, args.cache_bytes, **renderers)
-            )
-        except OSError as error:
-            # Opening the media (missing, not a directory, EACCES: 2) or the
-            # series cache's first fold failing under them (EIO: 70); the
-            # followers turn their own read errors into a problem, not this.
-            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-        bound = False
-
-        def ready(server: HTTPServer) -> None:
-            nonlocal bound
-            bound = True
-            _ready(server, on_signal)
-
-        try:
-            serve_query(live, args.host, args.port, ready)
-        except OSError as error:
-            if bound:
-                raise
-            raise _Refused(f"cannot listen on {args.host}:{args.port}: {_reason(error)}") from None
-
-
 def _grouping(episodes: Sequence[Episode]) -> str:
     """What a label set must give to name one of the check's groups: every label
     it groups by (its `independent_by`), `name=` for one a series lacks.
@@ -429,77 +493,6 @@ def _grouping(episodes: Sequence[Episode]) -> str:
     return (
         f"; a group gives every label the check groups by ({named}), name= for one a series lacks"
     )
-
-
-def _ingest(
-    config_dir: Path,
-    data: Path,
-    host: str,
-    port: int,
-    on_signal: Callable[[int, Any], object],
-) -> None:
-    # Data never lands in the config (ADR 0026: the config is a reviewed
-    # repo). Resolved, so a symlink or a "config/../config/data" can't hide
-    # it; checked before anything is opened. Options were refusing only an
-    # equal path (data in a subdirectory of the config would still be
-    # committed by a careless `git add`) or this.
-    config_root, data_root = config_dir.resolve(), data.resolve()
-    if data_root == config_root or config_root in data_root.parents:
-        raise _Refused(f"data directory {data} is inside the config directory {config_dir}")
-    # The config first: nothing in the data directory is touched (the
-    # medium syncs it, the store may create files) until the config is
-    # known to load.
-    config = _config(config_dir)
-    try:
-        medium = DiskMedium(data, base_of)
-    except DirectoryLocked:
-        raise _Refused(f"data directory in use: {data}") from None
-    except OSError as error:
-        raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-    with medium:
-        try:
-            store = open_tenant_store(medium, config, Refusing())
-        except OSError as error:
-            # Writability is found by trying, here: the first file the
-            # store creates (or a file it must open for writing). Options
-            # were os.access before opening, which answers for the real
-            # uid only, ignores ACLs and read-only mounts, and can change
-            # between the check and the use, or this: the operation itself
-            # is the test. Nothing was created, since the create is what
-            # failed; recovery creates no file before its first one.
-            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-        except WALCorrupted as error:
-            # Recovery found a log it can't trust (a bad CRC, a gap between
-            # segments). Options were 1 with the traceback (what this was:
-            # a supervisor that restarts on any failure restarts into the
-            # same corruption forever), 70 (the same loop, by design: 70
-            # means "restart me"), or a code of its own, 65 (EX_DATAERR),
-            # which a supervisor can list as "don't restart". The one line
-            # carries what the traceback said that matters: which file and
-            # where.
-            line = f"data directory {data}: corrupted log: {error}"
-            raise _Refused(line, EXIT_CORRUPTED) from None
-        # `serve` owns the store from here and closes it when it returns; the
-        # medium (this `with`) closes after it, releasing the directory.
-        bound = False
-
-        def ready(server: HTTPServer) -> None:
-            nonlocal bound
-            bound = True
-            _ready(server, on_signal)
-
-        # Segment compaction in the background (compactor.py): a spawned
-        # child builds each closed segment's `.col` from its file in
-        # `data`, the writer appends it between batches.
-        try:
-            serve(store, host, port, ready=ready, compactor=disk_compactor(store, data_root))
-        except OSError as error:
-            if bound:
-                raise
-            # The port is taken, or the host isn't this machine's: a usage
-            # error like a bad path (2). After binding, an OSError is a bug
-            # and keeps its traceback.
-            raise _Refused(f"cannot listen on {host}:{port}: {_reason(error)}") from None
 
 
 # What an OSError opening the medium or the store says about --data. These
