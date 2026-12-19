@@ -14,10 +14,11 @@ import math
 import os
 import threading
 import time
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from os import PathLike
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -30,7 +31,7 @@ from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.query import open_explorer, open_live_shard, open_series_log
 from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import check, evidence, shard, timeline
-from gregoreo.query.application.explorer import Explorer
+from gregoreo.query.application.explorer import ConfiguredChecks, Explorer
 from gregoreo.query.application.live_shard import (
     LiveShard,
 )
@@ -46,12 +47,14 @@ KEY_B = group_key(Labels.of({"host": "b"}))
 
 
 @contextmanager
-def live_of(data: Path, config=None, **options):
+def live_of(
+    data: Path, config: ConfiguredChecks | None = None, **options: Any
+) -> Iterator[LiveShard]:
     with open_live_shard(data, config, **options) as live:
         yield live
 
 
-def fresh(data: Path, config=None):
+def fresh(data: Path, config: ConfiguredChecks | None = None) -> Explorer:
     """The view a fresh fold of the whole audit gives, and its explorer."""
     stack = ExitStack()
     explorer = stack.enter_context(open_explorer(data, config))
@@ -89,7 +92,7 @@ class NoSync(FileOps):
         pass
 
     @override
-    def sync_directory(self, path) -> None:
+    def sync_directory(self, path: str | os.PathLike[str]) -> None:
         pass
 
 
@@ -97,7 +100,7 @@ LOG = bytes(range(16))
 
 
 @contextmanager
-def audit_writer(data: Path):
+def audit_writer(data: Path) -> Iterator[AuditLog]:
     """An AuditLog on `data`, as `ingest` holds it, without syncs."""
     data.mkdir(exist_ok=True)
     medium = DiskMedium(data, ops=NoSync())
@@ -114,11 +117,11 @@ def restored(*lsns: int) -> list[Audited]:
     return [Audited(lsn, DeliveryRestored(lsn)) for lsn in lsns]
 
 
-def lsns_of(rows) -> list[int]:
+def lsns_of(rows: Iterable[str]) -> list[int]:
     return [json.loads(line)["lsn"] for line in rows]
 
 
-def wait_until(predicate, timeout: float = 10.0) -> None:
+def wait_until(predicate: Callable[[], object], timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while not predicate():
         assert time.monotonic() < deadline, "timed out"
@@ -197,8 +200,11 @@ def test_a_query_starts_with_no_audit_and_follows_the_first_ingest(tmp_path: Pat
         assert live.shard()["lsn"] == fresh(data).view.lsn
         assert [a["check"] for a in live.shard()["open_alerts"]] == ["hot", "hot"]
         # A series appended after the cache's first fold is followed too.
-        newest = live.check("hot")["episodes"][0]
+        answer = live.check("hot")
+        assert answer is not None
+        newest = answer["episodes"][0]
         found = live.series("hot", newest["group_key"], newest["opened"]["lsn"])
+        assert found is not None
         assert found["points"] == [(3_000, 0.99)]
 
 
@@ -213,7 +219,10 @@ def test_a_query_runs_beside_an_ingest_holding_the_lock(tmp_path: Path) -> None:
             opened = store.append(A, 1_000, 0.95)
             live.tick()
             assert [a["opened"]["lsn"] for a in live.shard()["open_alerts"]] == [opened]
-            assert live.series("hot", KEY_A, opened)["points"] == [(1_000, 0.95)]
+            assert opened is not None
+            chart = live.series("hot", KEY_A, opened)
+            assert chart is not None
+            assert chart["points"] == [(1_000, 0.95)]
         assert sorted(os.listdir(data)) == tree
         store.append(A, 2_000, 0.1)  # the store still writes: its lock was never touched
 
@@ -229,8 +238,10 @@ def test_a_subscribed_check_reads_as_dead_and_answers(tmp_path: Path) -> None:
     with live_of(data) as live:
         live.tick()
         assert live.shard()["checks"] == {"live": [], "quarantined": [], "dead": ["hot"]}
-        assert live.check("hot")["section"] == "dead"
-        assert live.check("hot")["episodes"] == []
+        dead = live.check("hot")
+        assert dead is not None
+        assert dead["section"] == "dead"
+        assert dead["episodes"] == []
 
 
 def test_the_reader_says_when_the_audit_cannot_be_followed(tmp_path: Path) -> None:
@@ -356,7 +367,7 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
         class Hooked:
             problem = None
 
-            def __getattr__(self, name):
+            def __getattr__(self, name: str) -> Any:
                 return getattr(cache, name)
 
             def poll(self) -> None:
@@ -391,7 +402,7 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
         class Racing:
             problem = None
 
-            def __getattr__(self, name):
+            def __getattr__(self, name: str) -> Any:
                 return getattr(cache, name)
 
             def poll(self) -> None:

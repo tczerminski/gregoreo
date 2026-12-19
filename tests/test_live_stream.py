@@ -6,9 +6,10 @@ by hand.
 
 import json
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from threading import Thread
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -18,6 +19,7 @@ from gregoreo.query.application.facts import fact
 from gregoreo.query.application.live_shard import (
     UNKNOWN,
     Event,
+    LiveShard,
     delta_text,
     event_id,
     parse_event_id,
@@ -51,7 +53,7 @@ def test_a_new_write_is_one_delta_named_by_its_last_entrys_position(tmp_path: Pa
         assert live.changes_after(start) is None  # nothing new
         audit.append(restored(2, 3))
         live.tick()
-        event = live.changes_after(start)
+        event = _changed(live, start)
         assert event == Event("delta", live.position, event.data)
         assert event.id == event_id(live.position)
         assert lsns_of(event.data.split("\n")) == [2, 3]
@@ -63,7 +65,7 @@ def test_a_delta_is_the_folded_entries_as_fact_rows_one_per_line(tmp_path: Path)
         live.tick()  # caught up on the empty audit: what follows is live
         audit.append(restored(1, 2))
         live.tick()
-        event = live.changes_after((-1, -1))
+        event = _changed(live, (-1, -1))
         offset = live.position[0]
     rows = [
         fact(entry, Position(offset, index))
@@ -114,8 +116,8 @@ def test_a_resume_gets_exactly_the_missed_changes(tmp_path: Path) -> None:
             audit.append(restored(lsn))
             live.tick()
             positions.append(live.position)
-        assert lsns_of(live.changes_after(positions[0]).data.split("\n")) == [2, 3, 4]
-        assert lsns_of(live.changes_after(positions[2]).data.split("\n")) == [4]
+        assert lsns_of(_changed(live, positions[0]).data.split("\n")) == [2, 3, 4]
+        assert lsns_of(_changed(live, positions[2]).data.split("\n")) == [4]
         assert live.changes_after(positions[3]) is None
 
 
@@ -130,7 +132,7 @@ def test_a_resume_inside_a_chunk_gets_the_rest_of_it(tmp_path: Path) -> None:
         live.tick()  # one delta of both writes
         rows = fresh(data).view.timeline(None, 10)[::-1]
         first_write = fresh(data).view.timeline_positions(None, 10)[::-1][0]
-        assert lsns_of(live.changes_after(first_write).data.split("\n")) == [2, 3]
+        assert lsns_of(_changed(live, first_write).data.split("\n")) == [2, 3]
         assert len(rows) == 3
 
 
@@ -142,12 +144,12 @@ def test_an_id_older_than_the_deltas_kept_gets_a_reset(tmp_path: Path) -> None:
             audit.append(restored(lsn))
             live.tick()
             positions.append(live.position)
-        old = live.changes_after(positions[0])
+        old = _changed(live, positions[0])
         assert old == Event("reset", positions[3], reset_text(fresh(data).view))
         assert json.loads(old.data)["lsn"] == 4
         # The newest delta dropped ends where the kept ones begin: still exact.
-        assert lsns_of(live.changes_after(positions[1]).data.split("\n")) == [3, 4]
-        assert live.changes_after((-1, -1)).kind == "reset"
+        assert lsns_of(_changed(live, positions[1]).data.split("\n")) == [3, 4]
+        assert _changed(live, (-1, -1)).kind == "reset"
 
 
 def test_a_resume_from_inside_a_dropped_delta_is_a_reset(tmp_path: Path) -> None:
@@ -162,8 +164,8 @@ def test_a_resume_from_inside_a_dropped_delta_is_a_reset(tmp_path: Path) -> None
         audit.append(restored(3))
         live.tick()  # the first delta is dropped
         first, second, _ = fresh(data).view.timeline_positions(None, 10)[::-1]
-        assert live.changes_after(first).kind == "reset"
-        assert lsns_of(live.changes_after(second).data.split("\n")) == [3]
+        assert _changed(live, first).kind == "reset"
+        assert lsns_of(_changed(live, second).data.split("\n")) == [3]
 
 
 def test_the_deltas_kept_are_bounded(tmp_path: Path) -> None:
@@ -183,7 +185,7 @@ def test_an_id_from_the_future_or_unreadable_gets_a_reset(
     with audit_writer(data) as audit, live_of(data) as live:
         audit.append(restored(1))
         live.tick()
-        event = live.changes_after(position)
+        event = _changed(live, position)
     assert event.kind == "reset" and event.position == live.position
 
 
@@ -192,7 +194,7 @@ def test_a_reset_of_an_empty_view_has_no_id(tmp_path: Path) -> None:
     data.mkdir()
     with live_of(data) as live:
         live.tick()
-        event = live.changes_after(UNKNOWN)
+        event = _changed(live, UNKNOWN)
     assert event.kind == "reset" and event.id == ""
     assert json.loads(event.data)["lsn"] == -1
 
@@ -211,15 +213,24 @@ def test_the_renderers_are_the_live_shards_to_choose(tmp_path: Path) -> None:
         live.tick()
         audit.append(restored(7, 8))
         live.tick()
-        assert live.changes_after((-1, -1)).data == "8:2"
-        assert live.changes_after(UNKNOWN).data == "all of 8"
+        assert _changed(live, (-1, -1)).data == "8:2"
+        assert _changed(live, UNKNOWN).data == "all of 8"
     assert delta_text(fresh(data).view, []) == ""
 
 
 # Following: one event per burst, never more often than the coalescing window.
 
 
-def follow_in_thread(live, after=None, **options) -> tuple[list[Event], Thread]:
+def _changed(live: LiveShard, after: tuple[int, int]) -> Event:
+    """What a client at `after` lacks, where the test knows it lacks something."""
+    event = live.changes_after(after)
+    assert event is not None
+    return event
+
+
+def follow_in_thread(
+    live: LiveShard, after: tuple[int, int] | None = None, **options: Any
+) -> tuple[list[Event], Thread]:
     """The follower's events as they come, in a thread; keepalives (None) left
     out, which every caller's 60 s keepalive keeps from coming anyway."""
     events: list[Event] = []
@@ -282,12 +293,12 @@ class Parked(threading.Condition):
     own check before parking, and send them at once (a catch-up is not
     coalesced): two events, decided by the scheduler."""
 
-    def __init__(self, lock) -> None:
+    def __init__(self, lock: threading.Lock) -> None:
         super().__init__(lock)
         self.parked = threading.Event()
 
     @override
-    def wait_for(self, predicate, timeout=None):
+    def wait_for[T](self, predicate: Callable[[], T], timeout: float | None = None) -> T:
         self.parked.set()
         return super().wait_for(predicate, timeout)
 
@@ -325,7 +336,7 @@ def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path
     data.mkdir()
     sent: list[Event | None] = []
 
-    def send(event):
+    def send(event: Event | None) -> None:
         sent.append(event)
         if len(sent) == 4:
             raise BrokenPipeError("the client went away")
@@ -353,7 +364,8 @@ def test_stop_ends_the_poller_and_every_follower(tmp_path: Path) -> None:
         follower.join(5)
         assert not poller.is_alive() and not follower.is_alive()
         assert [e.kind for e in events] == ["reader"]
-        live.follow(None, events.append)  # after stop: returns at once
+        after_stop: list[Event | None] = []
+        live.follow(None, after_stop.append)  # after stop: returns at once
         live.run(0.01)
 
 
@@ -365,7 +377,7 @@ class Watched(threading.Event):
         self.entered = threading.Event()
 
     @override
-    def wait(self, timeout=None) -> bool:
+    def wait(self, timeout: float | None = None) -> bool:
         self.entered.set()
         return super().wait(timeout)
 
@@ -379,7 +391,7 @@ class Gated(Watched):
         self.release = threading.Event()
 
     @override
-    def wait(self, timeout=None) -> bool:
+    def wait(self, timeout: float | None = None) -> bool:
         self.entered.set()
         self.release.wait()
         return self.is_set()
@@ -422,12 +434,12 @@ def test_the_first_catch_up_is_not_kept_as_deltas(tmp_path: Path) -> None:
                 pass
             assert live.kept == 0
             caught = live.position
-            assert live.changes_after((-1, -1)).kind == "reset"
+            assert _changed(live, (-1, -1)).kind == "reset"
             assert live.changes_after(caught) is None
             audit.append(restored(6))
             live.tick()
             assert live.kept == 1
-            assert lsns_of(live.changes_after(caught).data.split("\n")) == [6]
+            assert lsns_of(_changed(live, caught).data.split("\n")) == [6]
 
 
 def test_a_burst_past_one_polls_bound_moves_the_base_too(tmp_path: Path) -> None:
@@ -444,7 +456,7 @@ def test_a_burst_past_one_polls_bound_moves_the_base_too(tmp_path: Path) -> None
         while live.tick():
             pass
         live.tick()
-        assert live.changes_after(before).kind == "reset"
+        assert _changed(live, before).kind == "reset"
         audit.append(restored(7))
         live.tick()
         assert live.kept == 1
@@ -460,15 +472,15 @@ def test_the_rows_kept_are_bounded_and_an_older_resume_is_a_reset(tmp_path: Path
             live.tick()
             positions.append(live.position)
         assert live.kept == 1  # 2 + 2 rows would pass 3
-        assert live.changes_after(positions[0]).kind == "reset"
-        assert lsns_of(live.changes_after(positions[1]).data.split("\n")) == [5, 6]
+        assert _changed(live, positions[0]).kind == "reset"
+        assert lsns_of(_changed(live, positions[1]).data.split("\n")) == [5, 6]
         audit.append(restored(*range(10, 14)))  # 4 rows: more than the cap alone
         live.tick()
         assert live.kept == 0
-        assert live.changes_after(positions[2]).kind == "reset"
+        assert _changed(live, positions[2]).kind == "reset"
 
 
-def _rows_rendered_for_an_old_resume(data, writes: int) -> list[int]:
+def _rows_rendered_for_an_old_resume(data: Path, writes: int) -> list[int]:
     rendered: list[int] = []
 
     def render_delta(view: object, rows: list[object]) -> str:
@@ -512,16 +524,16 @@ def test_a_fold_that_raises_resets_its_followers(tmp_path: Path) -> None:
         view = live._explorer.view
         applied: list[AuditEntry] = []
 
-        def apply(entry, offset):
+        def apply(entry: AuditEntry, offset: int) -> None:
             if applied:
                 raise RuntimeError("a bug in the fold")
             applied.append(entry)
             type(view).apply(view, entry, offset)
 
-        view.apply = apply
+        vars(view)["apply"] = apply
         with pytest.raises(RuntimeError):
             live.tick()
-        event = live.changes_after(start)
+        event = _changed(live, start)
     assert event.kind == "reset" and json.loads(event.data)["lsn"] == 1
 
 
@@ -536,11 +548,11 @@ def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path: Path) -> 
         audit.append(restored(1, 2))
         view = live._explorer.view
 
-        def apply(entry, offset):
+        def apply(entry: AuditEntry, offset: int) -> None:
             type(view).apply(view, entry, offset)
             raise RuntimeError("a bug in the fold")
 
-        view.apply = apply
+        vars(view)["apply"] = apply
         with pytest.raises(RuntimeError):
             live.tick()
         wait_until(lambda: len(events) >= 2, timeout=10)
