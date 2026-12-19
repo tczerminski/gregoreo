@@ -6,7 +6,7 @@ as a fresh render of the same view."""
 import math
 import re
 from pathlib import Path
-from typing import override
+from typing import Any, Literal, override
 
 import pytest
 from hypothesis import example, given, settings
@@ -18,9 +18,10 @@ from gregoreo.facts.domain.checks import Check
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.application import fragments
-from gregoreo.query.application.evidence import check, evidence, shard, timeline
-from gregoreo.query.application.fact_text import GLYPHS, glyph, words
-from gregoreo.query.application.facts import fact
+from gregoreo.query.application.chart import ChartAnswer
+from gregoreo.query.application.evidence import Definitions, check, evidence, shard, timeline
+from gregoreo.query.application.fact_text import GLYPHS, Row, glyph, words
+from gregoreo.query.application.facts import DeliveryFailingRow, fact
 from gregoreo.query.application.fragments import (
     PAGE_ROWS,
     delta_fragments,
@@ -30,6 +31,7 @@ from gregoreo.query.application.fragments import (
     reset_fragments,
     status_page,
 )
+from gregoreo.query.application.live_shard import Reader
 from gregoreo.query.application.page_parts import fact_row
 from gregoreo.query.application.pages import check_page, episode_page
 from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
@@ -40,11 +42,11 @@ from tests.board_tools import one, segment_states, strips, tree
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, every_kind, real_store, shown, structure
-from tests.stores import open_disk_store
+from tests.stores import open_disk_store, spy
 from tests.test_evidence import explored
 from tests.test_strips import fixture_evidence
 
-READER = {
+READER: Reader = {
     "caught_up": True,
     "audit_problem": None,
     "series_problem": None,
@@ -52,7 +54,7 @@ READER = {
     "audit_doubt": None,
     "series_doubt": None,
 }
-CHART = {
+CHART: ChartAnswer = {
     "series": None,
     "start": 0,
     "end": 1000,
@@ -62,13 +64,15 @@ CHART = {
 }
 
 
-def page_of(view: ShardView, reader=READER, definition=fragments.unknown) -> str:
+def page_of(
+    view: ShardView, reader: Reader = READER, definition: Definitions = fragments.unknown
+) -> str:
     return status_page(page_model(view, definition), reader, "1-0")
 
 
 def assert_html_whole(text: str) -> None:
     """Every element that opens closes, in order: nothing broke out of it."""
-    stack = []
+    stack: list[str] = []
     for tag, _ in structure(text).tags:
         if tag.startswith("/"):
             assert stack and stack[-1] == tag[1:], (tag, stack[-3:])
@@ -151,11 +155,14 @@ def test_the_reader_says_caught_up_catching_up_or_why_it_stopped() -> None:
 @pytest.mark.parametrize(
     ("key", "file"), [("audit_doubt", "audit.log"), ("series_doubt", "the series log")]
 )
-def test_a_doubt_says_retrying_and_why_never_stopped(key, file) -> None:
+def test_a_doubt_says_retrying_and_why_never_stopped(
+    key: Literal["audit_doubt", "series_doubt"], file: str
+) -> None:
     """A read that failed and is retried every poll (an OSError is never
     believed) is no stop: the header says "retrying", and the reader's banner
     names the file and the error while it lasts; nothing once it clears."""
-    doubting = {**READER, key: "[Errno 24] Too many open files"}
+    doubting = READER.copy()
+    doubting[key] = "[Errno 24] Too many open files"
     found = tree(reader_event(doubting))
     text = found.text()
     assert "retrying" in text and "stopped" not in text, text
@@ -191,11 +198,18 @@ def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
             for n in ("hot", "nanny")
             for e in view.episodes(n)
         ]
-        pages = [
-            episode_page(evidence(view, *address, explorer.definition), CHART)
-            for address in episodes
-        ]
-        checks = [check_page(check(view, name, explorer.definition)) for name in ("hot", "nanny")]
+        pages: list[str] = []
+        for address in episodes:
+            found = evidence(view, *address, explorer.definition)
+            assert found is not None
+            pages.append(episode_page(found, CHART))
+        checks: list[str] = []
+        for name in ("hot", "nanny"):
+            answer = check(view, name, explorer.definition)
+            assert answer is not None
+            html = check_page(answer)
+            assert html is not None
+            checks.append(html)
     banners = tree(page).by_id("problems").having("data-problem")
     assert sorted(b.attrs["data-problem"] for b in banners) == [
         "check_quarantined",
@@ -224,12 +238,19 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: 
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
+    assert opened is not None
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.5)
     with explored(data, tenant(hot(), hot(0.8))) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
-    chart = {**CHART, "points": [[1_000, 0.95], [2_000, 0.5]], "end": 400_000, "note": None}
+    assert found is not None
+    chart: ChartAnswer = {
+        **CHART,
+        "points": [(1_000, 0.95), (2_000, 0.5)],
+        "end": 400_000,
+        "note": None,
+    }
     html = episode_page(found, chart)
     for svg in [n for n in tree(html).tagged("svg") if "chart" in n.classes()]:
         groups = [g.classes() for g in svg.tagged("g")]
@@ -253,11 +274,13 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
+    assert opened is not None
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
     with explored(data) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
+    assert found is not None and found["closed"] is not None
     html = episode_page(found, CHART)
     page = tree(html)
     [h1] = page.tagged("h1")
@@ -378,10 +401,15 @@ def all_pages(data: Path) -> list[str]:
         view = explorer.view
         out = [page_of(view, definition=explorer.definition)]
         for name in view.checks():
-            out.append(check_page(check(view, name, explorer.definition)))
+            answer = check(view, name, explorer.definition)
+            assert answer is not None
+            html = check_page(answer)
+            assert html is not None
+            out.append(html)
             for e in view.episodes(name):
                 found = evidence(view, name, e.group_key, e.opening_lsn, explorer.definition)
-                chart = {**CHART, "series": found["group"], "note": HOSTILE}
+                assert found is not None
+                chart: ChartAnswer = {**CHART, "series": found["group"], "note": HOSTILE}
                 out.append(episode_page(found, chart))
     return out
 
@@ -506,13 +534,14 @@ def test_any_text_in_a_fragment_stays_in_its_place(text) -> None:
         "quarantine": problem,
         "ended": None,
     }
-    reader = {**READER, "audit_problem": text}
-    failing = {
+    reader: Reader = {**READER, "audit_problem": text}
+    failing: DeliveryFailingRow = {
         "kind": "delivery_failing",
         "lsn": 3,
         "at": 4,
         "clock": "wall",
-        "notification": {"identity": text, "lsn": 2},
+        "position": {"offset": 3, "index": 0},
+        "notification": {"identity": text, "group": None, "lsn": 2},
         "error": text,
     }
     # The alerts, the problems and the checks are rendered from a view, not a
@@ -527,7 +556,7 @@ def test_any_text_in_a_fragment_stays_in_its_place(text) -> None:
         assert any(text in t for t in structure(html).texts + structure(html).values)
 
 
-def _plain(value, text):
+def _plain(value: Any, text: str) -> Any:
     """`value` with `text` replaced by "x" wherever it is a whole string."""
     if isinstance(value, dict):
         return {_plain(k, text): _plain(v, text) for k, v in value.items()}
@@ -703,10 +732,9 @@ def _drive(tmp_path_factory: pytest.TempPathFactory, steps, per_write: bool = Fa
 
 
 def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch: pytest.MonkeyPatch) -> None:
-    rendered = []
-    real = fragments.fact_row
+    rendered: list[Row] = []
     monkeypatch.setattr(
-        fragments, "fact_row", lambda row, ident=None: rendered.append(row) or real(row, ident)
+        fragments, "fact_row", spy(fact_row, lambda row, ident=None: rendered.append(row))
     )
     sizes = []
     for history in (PAGE_ROWS + 10, 2_000):  # both past a page: each delta trims one row
@@ -745,6 +773,7 @@ def test_the_page_modules_import_nothing_from_infrastructure() -> None:
     from gregoreo.query.application import fact_text, strips, svg
 
     for module in (fragments, svg, strips, fact_text):
+        assert module.__file__ is not None
         tree = ast.parse(Path(module.__file__).read_text())
         names = [
             node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
