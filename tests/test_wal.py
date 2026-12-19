@@ -116,6 +116,7 @@ def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch: pytest.MonkeyPatch):
     for name in ("wal", "disk_medium"):  # disk_medium imports wal: wal first
         qualified = f"gregoreo.facts.infrastructure.{name}"
         spec = importlib.util.spec_from_file_location(qualified, sys.modules[qualified].__file__)
+        assert spec is not None and spec.loader is not None, qualified
         module = importlib.util.module_from_spec(spec)
         monkeypatch.setitem(sys.modules, qualified, module)
         monkeypatch.setattr(infrastructure, name, module)
@@ -133,7 +134,7 @@ def _recording_syncs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
     from tests.stores import fd_path
 
-    calls = []
+    calls: list[tuple[object, ...]] = []
     real_open, real_fsync, real_fdatasync = os.open, os.fsync, os.fdatasync
 
     def opening(path, flags, *rest):
@@ -250,7 +251,7 @@ class _Ops(FileOps):
     """The real calls, with directory syncs noted and chosen calls failing."""
 
     def __init__(self, *, fail_sync_directory: bool = False, write=None, fsync=None) -> None:
-        self.synced = []
+        self.synced: list[str] = []
         self._fail_sync_directory = fail_sync_directory
         self._write = write
         self._fsync = fsync

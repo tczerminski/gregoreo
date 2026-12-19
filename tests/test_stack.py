@@ -1,6 +1,9 @@
+import subprocess
+from email.message import Message
 from pathlib import Path
 from typing import Any, override
 
+import psutil
 import pytest
 
 from bench.rules import Rule, make_rules
@@ -15,6 +18,7 @@ from bench.stack import (
 )
 from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Check, Duration, Samples
+from gregoreo.ingest.adapters.remote_write import http_ingest
 
 
 def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds() -> None:
@@ -193,19 +197,23 @@ def test_the_meter_counts_a_process_and_its_children() -> None:
     class Gone(_TreeProc):
         @override
         def cpu_times(self):
-            raise stack.psutil.NoSuchProcess(1)
+            raise psutil.NoSuchProcess(1)
 
         @override
         def memory_info(self):
-            raise stack.psutil.NoSuchProcess(1)
+            raise psutil.NoSuchProcess(1)
 
     tree = _TreeProc(
         _TreeTimes(1.0, 0.5, children_user=0.25, children_system=0.25),
         100,
         [_TreeProc(_TreeTimes(2.0, 1.0), 40), Gone(gone.times, 0)],
     )
-    assert stack._tree_cpu(tree) == 1.0 + 0.5 + 0.25 + 0.25 + 2.0 + 1.0
-    assert stack._tree_rss(tree) == 140
+    # The stand-in in a process' place: psutil's own times and memory
+    # records are its platform's named tuples, which a test can't build
+    # portably, and the sums read only these three methods of it.
+    process: psutil.Process = tree  # type: ignore[assignment]
+    assert stack._tree_cpu(process) == 1.0 + 0.5 + 0.25 + 0.25 + 2.0 + 1.0
+    assert stack._tree_rss(process) == 140
 
 
 # --- the input path: remote write into both stacks (ADR 0014, ADR 0033) ------
@@ -239,7 +247,7 @@ class _Recorder:
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-        self.requests = []
+        self.requests: list[tuple[str, Message, bytes]] = []
         lock = threading.Lock()
         recorder = self
 
@@ -311,7 +319,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(stack, "_free_port", lambda: rec.port)
     monkeypatch.setattr(stack, "_wait_healthy", lambda url: None)
     monkeypatch.setattr(stack, "binary", lambda name: tmp_path / name)
-    monkeypatch.setattr(stack.subprocess, "Popen", _Proc)
+    monkeypatch.setattr(subprocess, "Popen", _Proc)
     monkeypatch.setattr(stack, "_Meter", _Meter)
     monkeypatch.setattr(stack, "SCRAPE_S", 0.01)
     monkeypatch.setattr(stack, "WARMUP_S", 0)
@@ -333,7 +341,7 @@ def _run_both(tmp_path: Path, workload, ticks, **cfg) -> None:
             stack._run_gregoreo(config, workload, d, ticks)
 
 
-def _decoded(request: pytest.FixtureRequest):
+def _decoded(request: tuple[str, Message, bytes]) -> http_ingest.Samples:
     from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request
 
     _, headers, body = request
