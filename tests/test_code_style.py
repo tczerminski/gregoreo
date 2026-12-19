@@ -128,7 +128,7 @@ def _refs(sources: tuple[tuple[str, str], ...]) -> dict[str, list[dict[str, Any]
         return found
 
 
-def _scan(path: str, tree: ast.Module, refs: list[dict[str, Any]], found: dict) -> None:
+def _scan(path: str, tree: ast.Module, refs: list[dict[str, Any]], found: dict[str, Any]) -> None:
     """Add one module's candidates, references, unresolved attributes,
     methods and function names to `found`."""
     functions = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -153,7 +153,9 @@ def _scan(path: str, tree: ast.Module, refs: list[dict[str, Any]], found: dict) 
             last = names[place]
         at.setdefault((*place, last), set()).add(target)
 
-    def visit(node, prefix: str, inside, loose, defining) -> None:
+    def visit(
+        node: ast.AST, prefix: str, inside: tuple[ast.AST, ...], loose: bool, defining: bool
+    ) -> None:
         """`defining`: the node is a direct child of a module or class body."""
         if isinstance(node, functions):
             found["names"][node] = prefix + node.name
@@ -161,7 +163,7 @@ def _scan(path: str, tree: ast.Module, refs: list[dict[str, Any]], found: dict) 
                 found["candidates"].append(_Candidate(path, node, prefix + node.name, inside))
             args = node.args
             arguments = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
-            outside = [
+            outside: list[ast.AST] = [
                 *node.decorator_list,
                 *args.defaults,
                 *(default for default in args.kw_defaults if default is not None),
@@ -184,12 +186,12 @@ def _scan(path: str, tree: ast.Module, refs: list[dict[str, Any]], found: dict) 
             return
         if isinstance(node, ast.AnnAssign):
             visit(node.annotation, prefix, inside, True, False)
-            for child in (node.target, node.value):
-                if child is not None:
-                    visit(child, prefix, inside, loose, False)
+            for part in (node.target, node.value):
+                if part is not None:
+                    visit(part, prefix, inside, loose, False)
             return
-        name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
-        if name is not None:
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name = node.id if isinstance(node, ast.Name) else node.attr
             targets = frozenset(
                 t
                 for t in at.get((node.lineno, node.col_offset, name), ())
@@ -254,7 +256,7 @@ def _resolves(base: ast.expr, classes: set[str], imported: set[str]) -> bool:
     if isinstance(base, ast.Subscript):  # Generic[T], Protocol[T]
         return _resolves(base.value, classes, imported)
     if isinstance(base, ast.Attribute):  # `snap.Reference`: through an imported module
-        root = base
+        root: ast.expr = base
         while isinstance(root, ast.Attribute):
             root = root.value
         return base.attr in classes or (isinstance(root, ast.Name) and root.id in imported)
@@ -303,7 +305,13 @@ def unresolved_bases(sources: dict[str, str], hooks: dict[str, str]) -> list[str
 def _found(sources: dict[str, str]) -> dict[str, Any]:
     items = tuple(sorted(sources.items()))
     refs = _refs(items)
-    found = {"candidates": [], "references": [], "unresolved": [], "methods": {}, "names": {}}
+    found: dict[str, Any] = {
+        "candidates": [],
+        "references": [],
+        "unresolved": [],
+        "methods": {},
+        "names": {},
+    }
     for path, source in items:
         _scan(path, ast.parse(source, path), refs[path], found)
     return found
