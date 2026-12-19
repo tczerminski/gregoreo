@@ -70,15 +70,15 @@ from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
 # (docs/adr/0038), 4 since the newest samples and the manifest
-# (docs/adr/0042), 5 since a threshold state holds COUNT, the samples in its
-# running window (checks/threshold.py), 6 since a check's decisions are
+# (docs/adr/0042), 5 since a series state holds COUNT, the samples in its
+# running window (checks/check.py), 6 since a check's decisions are
 # entries of their sample's EVENTS record (decision_codec.py). Those two
 # change no section of this codec: a check's state is bytes its own codec
 # writes inside the check section. Why bump on every format change, these two
 # included: an older snapshot is then refused by its number, plainly.
 # Options were appending a section (an older body would be refused as one
 # that stops short of it) or, for these changes, no bump (a version 4
-# threshold state would be refused as the wrong size, as damage to one
+# series state would be refused as the wrong size, as damage to one
 # check's section; a version 5 log would replay with every decision decided
 # but not recorded, as if every check were nondeterministic: format changes
 # misnamed as damage). The snapshot carries the log's number because the log
@@ -118,7 +118,7 @@ _DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
 # LABELS; for a removal just LSN. CAUSE is CAUSE_CODE's (checks/base.py).
 # Decisions of CONFIG (an announcement) and SERIES_DROPPED (a closing by a
 # drop, docs/adr/0030) carry no value: HAS_VALUE 0 and VALUE 0.0, one
-# encoding, as ThresholdState's optional fields are.
+# encoding, as SeriesState's optional fields are.
 _ALERT = struct.Struct("<BBBqQQBd")
 # PROBLEMS: COUNT, then per open problem, ascending by LSN: LSN u64 (of the
 # fact that opened it) | RTYPE u8 | LENGTH u32, then the fact's payload as

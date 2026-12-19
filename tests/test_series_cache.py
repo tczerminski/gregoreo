@@ -232,8 +232,8 @@ def test_series_cache_ignores_decisions(data):
     from gregoreo.facts.domain.checks import (
         AlertChanged,
         CheckState,
+        SeriesPhase,
         SeriesPhaseChanged,
-        ThresholdPhase,
     )
     from gregoreo.facts.domain.checks.phases import Window
     from gregoreo.facts.infrastructure.tenant_log import TenantLog
@@ -243,7 +243,7 @@ def test_series_cache_ignores_decisions(data):
     def decided(t: int) -> list:
         """C's sample at `t`, and the decisions it caused, in its record:
         past the store's admission, which does not record decisions yet."""
-        edge = (ThresholdPhase.PENDING, ThresholdPhase.FIRING, Window(t, 3))
+        edge = (SeriesPhase.PENDING, SeriesPhase.FIRING, Window(t, 3))
         return [
             *([SeriesDefined(series, Labels.of(C))] if t == 0 else []),
             SampleAppended(series, Sample(t, t / 10)),

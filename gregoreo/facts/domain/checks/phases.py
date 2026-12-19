@@ -1,4 +1,4 @@
-"""The series lifecycle of a threshold check: its phases, and the one table
+"""The series lifecycle of a check: its phases, and the one table
 of the moves between them.
 
               above         held >= debounce           below       held >= resolve_debounce
@@ -25,7 +25,7 @@ from enum import Enum
 from gregoreo.facts.domain.checks.kinds import Cause
 
 
-class ThresholdPhase(Enum):
+class SeriesPhase(Enum):
     """Where a series is in the threshold automaton.
 
     Two phases run a clock: PENDING waits to fire, RESOLVING waits to
@@ -68,10 +68,10 @@ class IllegalTransition(ValueError):
 
 # Bound by name, never unpacked from the enum by position: reordering the
 # members must not relabel the table or the codes below.
-_OK = ThresholdPhase.OK
-_PENDING = ThresholdPhase.PENDING
-_FIRING = ThresholdPhase.FIRING
-_RESOLVING = ThresholdPhase.RESOLVING
+_OK = SeriesPhase.OK
+_PENDING = SeriesPhase.PENDING
+_FIRING = SeriesPhase.FIRING
+_RESOLVING = SeriesPhase.RESOLVING
 _E = PhaseEdge
 
 # Keyed by (before, after, cause) rather than (before, after): DROPPED and
@@ -82,7 +82,7 @@ _E = PhaseEdge
 # a read-only proxy (types.MappingProxyType) would also stop a caller at run
 # time, but `types` is not on the check purity allowlist and a plain dict
 # that nothing writes is enough.
-TRANSITIONS: Mapping[tuple[ThresholdPhase, ThresholdPhase, Cause], PhaseEdge] = {
+TRANSITIONS: Mapping[tuple[SeriesPhase, SeriesPhase, Cause], PhaseEdge] = {
     (_OK, _PENDING, Cause.SAMPLE): _E.PENDING_ENTERED,
     (_PENDING, _OK, Cause.SAMPLE): _E.PENDING_CANCELLED,
     (_PENDING, _FIRING, Cause.SAMPLE): _E.FIRED,
@@ -99,9 +99,7 @@ TRANSITIONS: Mapping[tuple[ThresholdPhase, ThresholdPhase, Cause], PhaseEdge] = 
 }
 
 
-def edge_of(
-    before: ThresholdPhase, after: ThresholdPhase, cause: Cause = Cause.SAMPLE
-) -> PhaseEdge:
+def edge_of(before: SeriesPhase, after: SeriesPhase, cause: Cause = Cause.SAMPLE) -> PhaseEdge:
     """The edge `cause` takes from `before` to `after`, or IllegalTransition."""
     try:
         return TRANSITIONS[before, after, cause]
@@ -130,7 +128,7 @@ class Window:
 _OPENED = frozenset({_E.PENDING_ENTERED, _E.RESOLVING_ENTERED, _E.WINDOW_RESTARTED})
 
 
-def check_window(edge: PhaseEdge, before: ThresholdPhase, window: Window | None) -> None:
+def check_window(edge: PhaseEdge, before: SeriesPhase, window: Window | None) -> None:
     """The window rule: which window an edge out of `before` records.
     ValueError for any other.
 
@@ -145,7 +143,7 @@ def check_window(edge: PhaseEdge, before: ThresholdPhase, window: Window | None)
     checks (a value that means nothing, made only to be thrown away) or a
     copy of the rule in each (two to keep in step).
     """
-    out_of_firing = edge is PhaseEdge.DROPPED and before is ThresholdPhase.FIRING
+    out_of_firing = edge is PhaseEdge.DROPPED and before is SeriesPhase.FIRING
     if (window is None) is not out_of_firing:
         raise ValueError(f"{edge.name} out of {before.name} has the wrong window")
     if edge in _OPENED and window.count != 1:
@@ -156,5 +154,5 @@ def check_window(edge: PhaseEdge, before: ThresholdPhase, window: Window | None)
 # so renaming or reordering a member keeps the meaning of stored bytes. One
 # table for every format that writes a phase (the state codec today), so two
 # formats can never disagree on what a byte means.
-PHASE_CODE: Mapping[ThresholdPhase, int] = {_OK: 0, _PENDING: 1, _FIRING: 2, _RESOLVING: 3}
-CODE_PHASE: Mapping[int, ThresholdPhase] = {code: phase for phase, code in PHASE_CODE.items()}
+PHASE_CODE: Mapping[SeriesPhase, int] = {_OK: 0, _PENDING: 1, _FIRING: 2, _RESOLVING: 3}
+CODE_PHASE: Mapping[int, SeriesPhase] = {code: phase for phase, code in PHASE_CODE.items()}

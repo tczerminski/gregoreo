@@ -5,7 +5,7 @@ revision before decisions were recorded (15b95dd, snapshot version 5, an
 audit header holding the log id alone), run from an export of that
 revision:
 
-    check = ThresholdCheck("hot", {"__name__": "cpu"}, 50.0,
+    check = Check("hot", {"__name__": "cpu"}, 50.0,
                            debounce=Samples(2), independent_by=["host"])
     with open_disk_store(d, [check], None, lambda: 1000) as s:
         for t, v in [(1, 10.0), (2, 99.0), (3, 99.0), (4, 10.0)]:
@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.facts.domain.checks import Samples, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, Samples
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -60,8 +60,8 @@ def _copy(tmp_path: Path) -> Path:
     return data
 
 
-def _hot() -> ThresholdCheck:
-    return ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
+def _hot() -> Check:
+    return Check("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
 
 
 def test_a_directory_from_before_decisions_is_refused_by_its_number(tmp_path):

@@ -50,12 +50,12 @@ from gregoreo.facts.domain.checks import (
     AlertChanged,
     AlertTransition,
     Cause,
+    Check,
     CheckRemoved,
     CheckState,
     Samples,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
 )
 from gregoreo.facts.domain.checks.base import STATE_CODE
 from gregoreo.facts.domain.checks.phases import Window
@@ -96,8 +96,8 @@ CPU = {"__name__": "cpu"}
 OK, FIRING = CheckState.OK, CheckState.FIRING
 
 
-def _hot() -> ThresholdCheck:
-    return ThresholdCheck("hot", CPU, 50.0)
+def _hot() -> Check:
+    return Check("hot", CPU, 50.0)
 
 
 def _of[T](store: TimeSeriesStore, kind: type[T]) -> list[T]:
@@ -212,7 +212,7 @@ def test_a_ttl_drop_closing_names_its_series():
     # their own all the same: each names the series whose drop closed it,
     # which no catalog may know any more once it has been compacted.
     clock = Clock(1)
-    checks = [ThresholdCheck("hot", CPU, 50.0, independent_by=["host"])]
+    checks = [Check("hot", CPU, 50.0, independent_by=["host"])]
     with _store(
         MemoryMedium(), clock, checks, segment_size=32, retention=Retention(ttl_ms=10)
     ) as s:
@@ -326,7 +326,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries():
 # --- crashes ------------------------------------------------------------------------
 
 _CONFIGS = {
-    "both": lambda: [_hot(), ThresholdCheck("flap", CPU, 50.0, debounce=Samples(2))],
+    "both": lambda: [_hot(), Check("flap", CPU, 50.0, debounce=Samples(2))],
     "hot": lambda: [_hot()],
 }
 
@@ -627,7 +627,7 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record():
     # Group commit (docs/adr/0013): one store write, one audit record,
     # one sync, however many decisions it made; the same for the delivery
     # round, a drop and a retention pass.
-    per_host = ThresholdCheck("hot", CPU, 50.0, independent_by=["host"])
+    per_host = Check("hot", CPU, 50.0, independent_by=["host"])
     clock = Clock(1_000)
     m = MemoryMedium()
     retention = Retention(ttl_ms=100)
@@ -658,7 +658,7 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record():
 def test_a_retention_pass_is_one_audit_write():
     clock = Clock(1)
     m = MemoryMedium()
-    checks = [ThresholdCheck("hot", CPU, 50.0, independent_by=["host"])]
+    checks = [Check("hot", CPU, 50.0, independent_by=["host"])]
     with _store(
         m, clock, checks, snap._down(), segment_size=32, retention=Retention(ttl_ms=10)
     ) as s:
@@ -1417,8 +1417,8 @@ def test_no_name_lives_in_the_code_only_for_the_tests():
 
 _V = "0123456789abcdef"  # a 16-digit version, as SeriesCheck.version makes them
 _SERIES = Labels.of({"__name__": "cpu", "host": "a"})
-_PENDING, _RESOLVING = ThresholdPhase.PENDING, ThresholdPhase.RESOLVING
-_P_OK, _P_FIRING = ThresholdPhase.OK, ThresholdPhase.FIRING
+_PENDING, _RESOLVING = SeriesPhase.PENDING, SeriesPhase.RESOLVING
+_P_OK, _P_FIRING = SeriesPhase.OK, SeriesPhase.FIRING
 
 # A sample's PENDING -> FIRING of {__name__="cpu", host="a"} at 70 000 ms, value
 # 97.5, after a window of 3 samples since 40 000 ms; check "cpu", version _V.
@@ -1692,9 +1692,9 @@ def _operator_drop(lsn: int, *series: Labels) -> OperatorDropEntry:
 _TTL_DROP = TtlDropEntry(500, 1_500, 1, SeriesId(7), SeriesId(7))
 
 OK_PHASE, PENDING_PHASE, FIRING_PHASE = (
-    ThresholdPhase.OK,
-    ThresholdPhase.PENDING,
-    ThresholdPhase.FIRING,
+    SeriesPhase.OK,
+    SeriesPhase.PENDING,
+    SeriesPhase.FIRING,
 )
 
 

@@ -47,7 +47,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from gregoreo.facts.domain import SampleAppended
-from gregoreo.facts.domain.checks import AlertChanged, Samples, SeriesPhaseChanged, ThresholdCheck
+from gregoreo.facts.domain.checks import AlertChanged, Check, Samples, SeriesPhaseChanged
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -63,10 +63,10 @@ SEED = 7  # fixed: the same run prints the same bytes on any machine
 SEGMENT_SIZE = 512 << 10  # the default segment size: every published figure uses it
 
 
-def _check() -> ThresholdCheck:
+def _check() -> Check:
     # A debounce of 3 samples: a sample above enters PENDING and the next one
     # below cancels it, so no alert ever opens and only phase edges are made.
-    return ThresholdCheck("flapping", {"__name__": "cpu"}, 50.0, debounce=Samples(3))
+    return Check("flapping", {"__name__": "cpu"}, 50.0, debounce=Samples(3))
 
 
 def _labels(index: int) -> dict[str, str]:

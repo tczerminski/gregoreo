@@ -247,10 +247,10 @@ def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path):
     data = tmp_path / "data"
     name = "a/b ?%&+ż<x>"
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
-        from gregoreo.facts.domain.checks import ThresholdCheck
+        from gregoreo.facts.domain.checks import Check
         from tests.explain_store import TEMP
 
-        store.subscribe(ThresholdCheck(name, TEMP, 0.9))
+        store.subscribe(Check(name, TEMP, 0.9))
         store.append(A, 1_000, 0.95)
     with open_live_shard(data, None) as live:
         live.tick()
@@ -457,10 +457,10 @@ def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path):
 def test_a_check_named_dot_dot_has_reachable_pages(tmp_path):
     """A browser resolves `/checks/..` to `/`: such a name is linked by query."""
     data = tmp_path / "data"
-    from gregoreo.facts.domain.checks import ThresholdCheck
+    from gregoreo.facts.domain.checks import Check
     from tests.explain_store import TEMP
 
-    dots = ThresholdCheck("..", TEMP, 0.9, independent_by=["host"])
+    dots = Check("..", TEMP, 0.9, independent_by=["host"])
     with open_disk_store(data, [dots], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
     with open_live_shard(data, None) as live:

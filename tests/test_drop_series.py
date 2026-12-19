@@ -20,7 +20,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Cause, CheckState, Duration, ThresholdCheck
+from gregoreo.facts.domain.checks import Cause, Check, CheckState, Duration
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
@@ -104,7 +104,7 @@ def _log_only(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
 
 def test_drop_series_closes_the_alert_and_says_so():
     clock, notifier = Clock(1_000), snap.Notifier()
-    with _store(MemoryMedium(), clock, [ThresholdCheck("hot", CPU, 50.0)], notifier) as s:
+    with _store(MemoryMedium(), clock, [Check("hot", CPU, 50.0)], notifier) as s:
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
         clock.now = 2_000
@@ -135,7 +135,7 @@ def test_an_empty_matcher_is_refused_and_nothing_is_written():
 @pytest.mark.parametrize("matcher", [{"host": "z"}, {"host": "a", "dc": "x"}, {"__name__": "mem"}])
 def test_no_match_writes_nothing(matcher):
     m = MemoryMedium()
-    with _store(m, Clock(), [ThresholdCheck("hot", CPU, 50.0)], snap.Notifier()) as s:
+    with _store(m, Clock(), [Check("hot", CPU, 50.0)], snap.Notifier()) as s:
         s.append(host("a"), 1, 99.0)
         before = snap._files(m)
         assert s.drop_series(matcher, "nothing there") == []
@@ -173,7 +173,7 @@ def test_the_same_labels_after_a_drop_are_a_new_series():
     # The same labels after a drop are a new series: a new ID, the check
     # starts it from initial(), and its alert opens again after
     # debounce, as for any new series.
-    hot = ThresholdCheck("hot", CPU, 50.0, debounce=Duration(2))
+    hot = Check("hot", CPU, 50.0, debounce=Duration(2))
     notifier = snap.Notifier()
     with _store(MemoryMedium(), Clock(), [hot], notifier) as s:
         s.append(host("a"), 1, 99.0)
@@ -196,7 +196,7 @@ def test_an_undelivered_firing_then_a_drop_delivers_both_in_order():
     # The drop doesn't supersede the FIRING it closes, live or after a
     # restart on either path.
     def hot():
-        return [ThresholdCheck("hot", CPU, 50.0)]
+        return [Check("hot", CPU, 50.0)]
 
     m = MemoryMedium()
     with _store(m, Clock(), hot(), snap._down()) as s:
@@ -216,7 +216,7 @@ def test_one_drop_closing_two_groups_goes_out_by_group_not_by_id():
     # first, then a); the store delivers by (LSN, closings first, identity,
     # group), so a's group goes first, as it would on every recovery path.
     notifier = snap.Notifier()
-    hot = ThresholdCheck("hot", CPU, 50.0, independent_by=["host"])
+    hot = Check("hot", CPU, 50.0, independent_by=["host"])
     with _store(MemoryMedium(), Clock(), [hot], notifier) as s:
         s.append(host("b"), 1, 99.0)
         s.append(host("a"), 1, 99.0)
@@ -237,13 +237,13 @@ def test_a_drop_for_a_warming_up_check_sends_nothing():
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
         s.drop_series({"host": "a"}, "")
-        hot = ThresholdCheck("hot", CPU, 50.0)
+        hot = Check("hot", CPU, 50.0)
         s.subscribe(hot)
         assert list(hot.states()) == [SeriesId(2)]
         assert s.pending == ()
         s.append(host("b"), 2, 10.0)  # its route is there, a's is gone
     assert notifier.sent == []
-    with _store(m.crash(), Clock(), [ThresholdCheck("hot", CPU, 50.0)], notifier):
+    with _store(m.crash(), Clock(), [Check("hot", CPU, 50.0)], notifier):
         pass
     assert notifier.sent == []
 
@@ -342,9 +342,9 @@ def test_an_aged_out_drop_reaches_nobody_as_an_event():
     for log in (TenantLog, snap.FullReplay):
         m, other = snap._fork(m)
         recorder = Recorder()
-        hot = ThresholdCheck("hot", CPU, 50.0)
+        hot = Check("hot", CPU, 50.0)
         with _store(other, clock, [hot, recorder], segment_size=32, retention=_TTL, log=log) as s:
-            sub = ThresholdCheck("sub", CPU, 50.0)
+            sub = Check("sub", CPU, 50.0)
             s.subscribe(sub)
             assert list(hot.states()) == list(sub.states()) == [SeriesId(2)]
             read = [r.event for r in s._log.replay(0)]
@@ -404,16 +404,14 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing():
     # which recovery would refuse.
     def scenario(m: MemoryMedium) -> None:
         notifier = snap.Notifier(fail_on=(2,))  # the closing waits a round
-        with _store(
-            m, Clock(5), [ThresholdCheck("hot", CPU, 50.0)], notifier, segment_size=64
-        ) as s:
+        with _store(m, Clock(5), [Check("hot", CPU, 50.0)], notifier, segment_size=64) as s:
             s.append(host("a"), 1, 99.0)
             s.append(host("b"), 1, 10.0)
             s.drop_series({"host": "a"}, "")
             s.append(host("b"), 2, 10.0)
 
     def check(m: MemoryMedium) -> None:
-        with _store(m, Clock(5), [ThresholdCheck("hot", CPU, 50.0)], snap._down()) as s:
+        with _store(m, Clock(5), [Check("hot", CPU, 50.0)], snap._down()) as s:
             records = list(s._log.replay(0))
             owed = {(n.to_state, n.cause, n.lsn) for n in s.pending}
             delivered, hosts = s._delivered, _hosts(s)
@@ -638,7 +636,7 @@ def test_the_registry_refuses_an_id_handed_out_before():
 def _stale_snapshot(stale: str) -> MemoryMedium:
     """A log whose snapshot after a's drop still holds a, in a check or in the newest times."""
     m = MemoryMedium()
-    hot = ThresholdCheck("hot", CPU, 50.0)
+    hot = Check("hot", CPU, 50.0)
     with _store(m, Clock(), [hot], snap.Notifier(), segment_size=1 << 20) as s:
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
@@ -669,7 +667,7 @@ def test_a_snapshot_after_a_drop_that_still_holds_the_series_is_refused(stale, m
         _stale_snapshot(stale),
         f"snapshot: .*{match}",
         opener=opener,
-        checks=[ThresholdCheck("hot", CPU, 50.0)],
+        checks=[Check("hot", CPU, 50.0)],
     )
 
 

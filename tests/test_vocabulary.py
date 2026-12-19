@@ -5,7 +5,7 @@ domain spells it, on one of three axes, with one colour per value.
 The axes and their values, read from the domain, never from the pages'
 tables:
 
-- series phase: `ThresholdPhase`'s values (ok, pending, firing, resolving);
+- series phase: `SeriesPhase`'s values (ok, pending, firing, resolving);
 - alert and episode: an alert is `CheckState` ok or firing (ADR 0028: never
   pending); an open episode shows its alert's state, a closed one `closed`
   and its cause;
@@ -46,7 +46,7 @@ from typing import get_args
 
 import pytest
 
-from gregoreo.facts.domain.checks import ThresholdPhase
+from gregoreo.facts.domain.checks import SeriesPhase
 from gregoreo.facts.domain.checks.base import Cause, CheckState
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import respond
@@ -65,7 +65,7 @@ GLOSSARY = ROOT / "docs" / "glossary.md"
 CSS = DIRECTORY / "shard.css"
 C = {"__name__": "temp", "host": "c"}
 
-PHASES = frozenset(p.value for p in ThresholdPhase)
+PHASES = frozenset(p.value for p in SeriesPhase)
 ALERT_STATES = frozenset(s.value for s in CheckState) - {"pending"}
 """ADR 0028: an alert is ok or firing, never pending."""
 EPISODE_CLOSED = "closed"
@@ -167,7 +167,7 @@ def every_page(board, closings) -> dict[str, str]:  # noqa: F811
 
 CODES = {code: phase.value for phase, code in MARBLE_PHASES.items()}
 """The marble notation's phase codes (tests/marble.py, the docs' engine), by
-code: each one's domain word, `ThresholdPhase`'s value."""
+code: each one's domain word, `SeriesPhase`'s value."""
 
 
 def legend_code(node: Node) -> str | None:
@@ -264,7 +264,7 @@ def marbles(board) -> list[tuple[str, Node]]:  # noqa: F811
 
 
 def test_a_marble_columns_title_says_its_phase_in_the_domains_word(board):  # noqa: F811
-    """A column's tooltip names its phase as `ThresholdPhase` spells it
+    """A column's tooltip names its phase as `SeriesPhase` spells it
     (`· ok ·`, `· pending ·`), not by its notation code (`OK`, `PEND`), which
     only its `data-phase` seam and the legend carry."""
     seen = set()

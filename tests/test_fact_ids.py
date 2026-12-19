@@ -24,7 +24,7 @@ import pytest
 
 from gregoreo.facts.domain import CheckQuarantined, DeliveryFailing, SampleAppended
 from gregoreo.facts.domain.audit import CheckQuarantinedEntry
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import respond
@@ -152,7 +152,7 @@ def test_every_banner_link_reaches_its_fact(board):  # noqa: F811
         assert fragment in ids, href
 
 
-class HalfBuggy(ThresholdCheck):
+class HalfBuggy(Check):
     """nanny with a bug: it raises on the value 0.5."""
 
     def __init__(self) -> None:

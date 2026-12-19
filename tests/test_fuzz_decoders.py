@@ -68,13 +68,13 @@ from gregoreo.facts.domain.checks import (
     AlertChanged,
     AlertTransition,
     Cause,
+    Check,
     CheckRemoved,
     CheckState,
     Duration,
     MalformedState,
     Samples,
     SeriesPhaseChanged,
-    ThresholdCheck,
 )
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.ha import HaConfig
@@ -1286,32 +1286,32 @@ def test_any_catalog_drops_record_decodes_exactly_or_is_corruption(payload, rtyp
 # exactly is not enough: a PENDING state without a window round-trips, and
 # only the next sample under a Duration debounce finds out it has no start.
 _ONE_OF_EACH_DEBOUNCE = [
-    ThresholdCheck("c", {}, 1.0, debounce=d, resolve_debounce=d, max_gap=60)
+    Check("c", {}, 1.0, debounce=d, resolve_debounce=d, max_gap=60)
     for d in (Samples(3), Duration(30))
 ]
 
 
-def _threshold_state_holds(data, timestamp, value):
+def _series_state_holds(data, timestamp, value):
     try:
-        state = ThresholdCheck.decode_state(data)
+        state = Check.decode_state(data)
     except MalformedState:
         return
-    assert ThresholdCheck.encode_state(state) == data
+    assert Check.encode_state(state) == data
     for check in _ONE_OF_EACH_DEBOUNCE:
         after = check.evaluate(state, Sample(timestamp, value))
-        assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(after)) == after
+        assert Check.decode_state(Check.encode_state(after)) == after
 
 
 _NEXT_VALUE = st.sampled_from([0.5, 1.0, 2.0])  # below, at and above the threshold
 
 
 @given(st.binary(max_size=40), _U64, _NEXT_VALUE)
-def test_any_threshold_state_decodes_exactly_or_is_refused(data, timestamp, value):
-    _threshold_state_holds(data, timestamp, value)
+def test_any_series_state_decodes_exactly_or_is_refused(data, timestamp, value):
+    _series_state_holds(data, timestamp, value)
 
 
 @st.composite
-def _threshold_state_bytes(draw):
+def _series_state_bytes(draw):
     """23 bytes (PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN) with every
     field drawn around its valid values: a count of 0, 1 or the most, so
     both mixes of count and since that are refused are drawn too."""
@@ -1329,9 +1329,9 @@ def _threshold_state_bytes(draw):
     )
 
 
-@given(_threshold_state_bytes(), st.sampled_from([0, 1, 100, 2**64 - 1]) | _U64, _NEXT_VALUE)
+@given(_series_state_bytes(), st.sampled_from([0, 1, 100, 2**64 - 1]) | _U64, _NEXT_VALUE)
 def test_threshold_shaped_state_decodes_exactly_or_is_refused(data, timestamp, value):
-    _threshold_state_holds(data, timestamp, value)
+    _series_state_holds(data, timestamp, value)
 
 
 class _AllLabels(dict):
@@ -1342,7 +1342,7 @@ class _AllLabels(dict):
 @st.composite
 def _check_snapshot_bytes(draw):
     """A check snapshot's shape: COUNT, then SERIES_ID|LENGTH|state per series."""
-    states = st.binary(max_size=8) | st.just(ThresholdCheck.encode_state(_THRESHOLD_STATE))
+    states = st.binary(max_size=8) | st.just(Check.encode_state(_THRESHOLD_STATE))
     entries = [
         struct.pack("<QI", draw(st.integers(0, 4)), n) + body
         for body in draw(st.lists(states, max_size=3))
@@ -1354,12 +1354,12 @@ def _check_snapshot_bytes(draw):
     return data[:cut] if draw(st.booleans()) else data
 
 
-_THRESHOLD_STATE = ThresholdCheck.decode_state(bytes(23))
+_THRESHOLD_STATE = Check.decode_state(bytes(23))
 
 
 @given(st.binary(max_size=64) | _check_snapshot_bytes())
 def test_any_check_snapshot_restores_exactly_or_is_refused(data):
-    check = ThresholdCheck("c", {}, 1.0)
+    check = Check("c", {}, 1.0)
     try:
         check.restore(data, _AllLabels())
     except MalformedState:
@@ -1983,7 +1983,7 @@ def _phase_entries(draw):
     """A valid PhaseEntry: any edge of the table, a sample's or a drop's, with
     the window its edge has."""
     from gregoreo.facts.domain.audit import PhaseEntry
-    from gregoreo.facts.domain.checks import ThresholdPhase
+    from gregoreo.facts.domain.checks import SeriesPhase
     from gregoreo.facts.domain.checks.phases import Window
 
     lsn, check, version, timestamp = draw(_U64), draw(_TEXT), draw(_TEXT), draw(_U64)
@@ -2006,8 +2006,8 @@ def _phase_entries(draw):
         check,
         version,
         series,
-        ThresholdPhase[_PHASES[frm]],
-        ThresholdPhase[_PHASES[to]],
+        SeriesPhase[_PHASES[frm]],
+        SeriesPhase[_PHASES[to]],
         timestamp,
         window,
         cause,

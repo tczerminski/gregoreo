@@ -22,7 +22,7 @@ before it, so a short history reaches RESOLVING only if firing needs no wait:
   and a `max_gap` of 5..40 or none.
 
 After every rule each check's phase and window equal its model's,
-`ThresholdCheck.edge(before, after)` names the edge the model took (None for
+`Check.edge(before, after)` names the edge the model took (None for
 a sample that changes no phase and restarts no window), and `decided()` hands
 over exactly the model's decisions: the edge's event with its window, and the
 alert's change when the series crossed FIRING, or nothing.
@@ -55,19 +55,19 @@ from gregoreo.facts.domain.checks import (
     MAX_SAMPLES,
     AlertChanged,
     Cause,
+    Check,
     CheckState,
     Debounce,
     Duration,
     Samples,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
-    ThresholdState,
+    SeriesState,
 )
 from gregoreo.facts.domain.checks.phases import Window
 from tests.hypothesis_profiles import examples
 
-P = ThresholdPhase
+P = SeriesPhase
 CPU = {"__name__": "cpu"}
 SERIES = SeriesId(1)
 THRESHOLD = 0.5
@@ -92,7 +92,7 @@ SILENCE = 40  # every gap rule steps past this, so past every max_gap
 class Model:
     """The diagram's state: a phase, its window, and the last real sample's time."""
 
-    phase: ThresholdPhase = P.OK
+    phase: SeriesPhase = P.OK
     since: int | None = None
     count: int = 0
     last_seen: int | None = None
@@ -116,7 +116,7 @@ class Lane:
     model: Model = field(default_factory=Model)
 
     def __post_init__(self) -> None:
-        self.check = ThresholdCheck(
+        self.check = Check(
             "cpu_high",
             CPU,
             threshold=THRESHOLD,
@@ -220,8 +220,8 @@ class PhaseMachine(RuleBasedStateMachine):
             was = m.phase
             taken = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
             expected = None if taken is None else taken[0]
-            assert after == ThresholdState(m.phase, m.since, m.count, m.last_seen)
-            edge = ThresholdCheck.edge(before, after)
+            assert after == SeriesState(m.phase, m.since, m.count, m.last_seen)
+            edge = Check.edge(before, after)
             assert (None if edge is None else edge.name) == expected
             assert decided == self._decisions(lane, was, taken, self.series)
             # By row, not by edge name: FIRED, RESOLVED and WINDOW_RESTARTED each
@@ -229,7 +229,7 @@ class PhaseMachine(RuleBasedStateMachine):
             event(f"row: {was.name} -> {m.phase.name} {expected or 'no fact'}")
 
     @staticmethod
-    def _decisions(lane: Lane, was: ThresholdPhase, taken, series: SeriesId) -> list:
+    def _decisions(lane: Lane, was: SeriesPhase, taken, series: SeriesId) -> list:
         """What the check must hand over for this sample, built by hand: the
         edge's event with its window, then the alert's change when the one
         series crossed FIRING (RESOLVING still counts as FIRING)."""
@@ -301,7 +301,7 @@ class PhaseMachine(RuleBasedStateMachine):
     def restart(self) -> None:
         for lane in self.lanes:
             data = lane.check.snapshot()
-            lane.check = ThresholdCheck(
+            lane.check = Check(
                 "cpu_high",
                 CPU,
                 threshold=THRESHOLD,
@@ -311,7 +311,7 @@ class PhaseMachine(RuleBasedStateMachine):
             )
             lane.check.restore(data, {self.series: self._labels()})
             m = lane.model
-            assert lane.check.state(self.series) == ThresholdState(
+            assert lane.check.state(self.series) == SeriesState(
                 m.phase, m.since, m.count, m.last_seen
             )
             assert lane.check.decided() == []

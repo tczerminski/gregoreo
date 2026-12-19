@@ -19,7 +19,7 @@ import math
 from dataclasses import dataclass, field
 
 from gregoreo.facts.domain.checks.base import AlertTransition, Cause, CheckRemoved, CheckState
-from gregoreo.facts.domain.checks.phases import ThresholdPhase, Window, check_window, edge_of
+from gregoreo.facts.domain.checks.phases import SeriesPhase, Window, check_window, edge_of
 from gregoreo.facts.domain.delivery import Delivered
 from gregoreo.facts.domain.events import (
     CheckQuarantined,
@@ -164,8 +164,8 @@ class PhaseEntry:
     check: str
     version: str
     series: Labels
-    from_phase: ThresholdPhase
-    to_phase: ThresholdPhase
+    from_phase: SeriesPhase
+    to_phase: SeriesPhase
     timestamp: int
     window: Window | None
     cause: Cause

@@ -71,7 +71,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import CheckState, ThresholdCheck, ThresholdPhase
+from gregoreo.facts.domain.checks import Check, CheckState, SeriesPhase
 from gregoreo.facts.domain.checks.debounce import Debounce
 from gregoreo.ingest.application.config import _parse_debounce, _parse_duration
 
@@ -79,10 +79,10 @@ from gregoreo.ingest.application.config import _parse_debounce, _parse_duration
 ROWS = ("check", "series", "t", "value", "count", "phase", "fact", "notify")
 _EXPECTED = ("count", "phase", "fact", "notify")
 _PHASES = {
-    ThresholdPhase.OK: "OK",
-    ThresholdPhase.PENDING: "PEND",
-    ThresholdPhase.FIRING: "FIRE",
-    ThresholdPhase.RESOLVING: "RESOLV",
+    SeriesPhase.OK: "OK",
+    SeriesPhase.PENDING: "PEND",
+    SeriesPhase.FIRING: "FIRE",
+    SeriesPhase.RESOLVING: "RESOLV",
 }
 _NOTIFY_FIRING, _NOTIFY_RESOLVED, _NOTHING = "●", "○", "."
 # Each edge by its name, so this table is written here and not taken from the
@@ -107,7 +107,7 @@ class MarbleError(ValueError):
 
 @dataclass(frozen=True)
 class CheckSpec:
-    """The check line, parsed: the arguments of a `ThresholdCheck`."""
+    """The check line, parsed: the arguments of a `Check`."""
 
     threshold: float
     debounce: Debounce | None = None
@@ -304,7 +304,7 @@ def run(m: Marble) -> Marble:
         else tuple(i * _DEFAULT_STEP_S for i in range(len(values)))
     )
     spec = m.spec
-    check = ThresholdCheck(
+    check = Check(
         "marble",
         {"__name__": "m"},
         spec.threshold,

@@ -19,7 +19,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import CheckState, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, CheckState
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -167,7 +167,7 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round():
         def notify(self, transition):
             return []
 
-    check = ThresholdCheck("hot", CPU, threshold=10)
+    check = Check("hot", CPU, threshold=10)
     store = TimeSeriesStore(Spy(MemoryMedium()), [check], Notifier())
     calls.clear()
     store.append(CPU, 1, 1.0)
@@ -447,7 +447,7 @@ def test_closing_before_recovery_is_harmless():
 
 def test_open_memory_store_passes_the_clock_and_closes_on_failure():
     m = MemoryMedium()
-    check = ThresholdCheck("hot", CPU, threshold=10)
+    check = Check("hot", CPU, threshold=10)
 
     class Notifier:
         def notify(self, transition):
@@ -459,7 +459,7 @@ def test_open_memory_store_passes_the_clock_and_closes_on_failure():
     (delivered,) = [r.event for r in log.replay(0) if isinstance(r.event, Delivered)]
     assert delivered.deliveries[0].at == 42
     with pytest.raises(ValueError, match="duplicate"):
-        open_memory_store(m, [check, ThresholdCheck("hot", CPU, threshold=1)])
+        open_memory_store(m, [check, Check("hot", CPU, threshold=1)])
 
 
 # --- a failure at every write ---------------------------------------------

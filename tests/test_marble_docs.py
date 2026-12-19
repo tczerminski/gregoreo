@@ -3,7 +3,7 @@
 A diagram in the docs is a claim about the code. Written by hand it drifts
 the first time the code changes; run by a test it can't. So this collects
 every fenced block with the language `marble` and verifies it (tests/marble.py):
-the rows it claims are what a real `ThresholdCheck` does, and its columns are
+the rows it claims are what a real `Check` does, and its columns are
 aligned. A failure names the file and the line of the row that is wrong.
 
 Why a collector over the whole docs tree, and not a list of files: a new
@@ -58,7 +58,7 @@ def test_the_diagram_is_what_the_check_does(path: Path, line: int, text: str) ->
     verify(text, origin=str(path.relative_to(ROOT)), first_line=line)
 
 
-def test_the_threshold_check_is_drawn_in_docs_checks_md() -> None:
+def test_the_check_is_drawn_in_docs_checks_md() -> None:
     # Seven diagrams, one per rule of the phase machine (gregoreo/facts/docs/checks.md).
     assert len(blocks(CHECKS_MD)) >= 7
 

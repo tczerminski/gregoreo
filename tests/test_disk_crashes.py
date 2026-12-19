@@ -721,14 +721,14 @@ _DECIDING_OPS: list[tuple[str, list]] = [
 
 
 def _deciding_checks() -> list:
-    from gregoreo.facts.domain.checks import Samples, ThresholdCheck
+    from gregoreo.facts.domain.checks import Check, Samples
     from tests.test_decision_mismatch import Liar
     from tests.test_decisions_recorded import Forgetful
 
     return [
         Forgetful("forgetful", CPU, 50.0),
         Liar("liar", CPU, 50.0),
-        ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"]),
+        Check("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"]),
     ]
 
 
@@ -820,13 +820,13 @@ def test_the_deciding_scenario_records_rolls_compacts_and_quarantines_a_mismatch
     # Both drops' closings are audited: out of FIRING (no window) and out of
     # PENDING (the window it held), at their drops.
     from gregoreo.facts.domain.audit import PhaseEntry
-    from gregoreo.facts.domain.checks import Cause, ThresholdPhase
+    from gregoreo.facts.domain.checks import Cause, SeriesPhase
 
     drops = [lsn for lsn, e, _ in events if isinstance(e, SeriesDropped)]
     closings = [e for e in audit if isinstance(e, PhaseEntry) and e.cause is Cause.SERIES_DROPPED]
     assert [(e.lsn, e.from_phase, e.to_phase) for e in closings] == [
-        (drops[0], ThresholdPhase.FIRING, ThresholdPhase.OK),
-        (drops[1], ThresholdPhase.PENDING, ThresholdPhase.OK),
+        (drops[0], SeriesPhase.FIRING, SeriesPhase.OK),
+        (drops[1], SeriesPhase.PENDING, SeriesPhase.OK),
     ]
     with DiskMedium(root, base_of) as m, _deciding_store(m) as s:
         assert len(s._log.segments()) > 2
@@ -961,11 +961,11 @@ class _FailsOneSync(FileOps):
 
 
 def _sweep_checks() -> list:
-    from gregoreo.facts.domain.checks import Samples, ThresholdCheck
+    from gregoreo.facts.domain.checks import Check, Samples
 
     return [
-        ThresholdCheck("hot", CPU, 0.9, independent_by=["host"]),
-        ThresholdCheck("slow", CPU, 0.5, Samples(2), Samples(2), independent_by=["host"]),
+        Check("hot", CPU, 0.9, independent_by=["host"]),
+        Check("slow", CPU, 0.5, Samples(2), Samples(2), independent_by=["host"]),
     ]
 
 

@@ -30,13 +30,13 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import (
     Cause,
+    Check,
     CheckState,
     Samples,
-    ThresholdCheck,
-    ThresholdPhase,
+    SeriesPhase,
 )
 
-P = ThresholdPhase
+P = SeriesPhase
 OK, FIRING = CheckState.OK, CheckState.FIRING
 CPU = {"__name__": "cpu"}
 NAN = float("nan")
@@ -66,8 +66,8 @@ class Log:
         return self.entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
 
 
-def _check(**params) -> ThresholdCheck:
-    return ThresholdCheck("cpu_high", CPU, threshold=0.9, **params)
+def _check(**params) -> Check:
+    return Check("cpu_high", CPU, threshold=0.9, **params)
 
 
 def _phase(check, series_id, before, after, window, cause=Cause.SAMPLE):
@@ -170,7 +170,7 @@ def test_each_event_names_its_edge():
 
 def test_an_alert_change_follows_its_phase_change():
     # Two series of one group (dc=x): the first in and the last out move the alert.
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, independent_by=("dc",))
+    check = Check("cpu_high", CPU, threshold=0.9, independent_by=("dc",))
     log = Log()
     check.apply(log.define(1, host="a", dc="x"))
     check.apply(log.define(2, host="b", dc="x"))

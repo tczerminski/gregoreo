@@ -14,7 +14,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import Labels, SeriesDefined
-from gregoreo.facts.domain.checks import CheckState, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, CheckState
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import segment_name
@@ -88,7 +88,7 @@ class _Recorder:
 @pytest.fixture
 def server(tmp_path):
     recorder = _Recorder()
-    check = ThresholdCheck("hot", {"job": "api"}, threshold=0.9)
+    check = Check("hot", {"job": "api"}, threshold=0.9)
     store = open_disk_store(tmp_path / "data", [check], recorder)
     started = threading.Event()
     box = {}

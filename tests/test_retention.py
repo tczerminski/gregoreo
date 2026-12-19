@@ -29,7 +29,7 @@ from gregoreo.facts.domain import (
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.facts.domain.checks import Cause, CheckState, ThresholdCheck
+from gregoreo.facts.domain.checks import Cause, Check, CheckState
 from gregoreo.facts.domain.series import Series
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import (
@@ -585,7 +585,7 @@ def test_a_series_past_the_ttl_is_dropped_at_the_next_roll():
 
 def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns():
     clock, notifier = Clock(1000), snap.Notifier()
-    hot = [ThresholdCheck("hot", CPU, 50.0)]
+    hot = [Check("hot", CPU, 50.0)]
     with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
         s.append(_host("a"), 1000, 99.0)
         s.append(_host("b"), 1000, 1.0)
@@ -600,7 +600,7 @@ def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns()
 
 def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause():
     clock, notifier, recorder = Clock(1000), snap.Notifier(), Recorder()
-    hot = [ThresholdCheck("hot", CPU, 50.0), recorder]
+    hot = [Check("hot", CPU, 50.0), recorder]
     with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
         s.append(_host("a"), 1000, 99.0)
         s.append(_host("b"), 1000, 1.0)
@@ -695,7 +695,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing():
     # After any crash the drop is whole or not there: either a is alive (its
     # FIRING owed or delivered) or gone, its closing owed or delivered.
     def hot() -> list:
-        return [ThresholdCheck("hot", CPU, 50.0)]
+        return [Check("hot", CPU, 50.0)]
 
     clock = Clock()
 
@@ -750,7 +750,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing():
 def test_an_alert_resolves_after_its_series_history_is_gone():
     m = MemoryMedium()
     clock = Clock(1000)
-    hot = lambda: [ThresholdCheck("hot", CPU, 50.0)]  # noqa: E731
+    hot = lambda: [Check("hot", CPU, 50.0)]  # noqa: E731
     notifier = snap.Notifier()
     with _store(m, clock, Retention(ttl_ms=100), hot(), notifier) as s:
         s.append(CPU, 1000, 99.0)  # FIRING, delivered
@@ -773,7 +773,7 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone():
     # from the snapshot (it has a section there), so the alert stays FIRING
     # and resolves with the next sample; a start that doesn't closes it.
     # Never left open either way.
-    sub = lambda: ThresholdCheck("sub", CPU, 50.0)  # noqa: E731
+    sub = lambda: Check("sub", CPU, 50.0)  # noqa: E731
     for configured, expected in (
         ([sub()], [("AlertTransition", CheckState.OK)]),
         ([], [("CheckRemoved", CheckState.OK)]),
@@ -1352,14 +1352,14 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():
     for retention in (None, Retention(ttl_ms=2)):
         m = MemoryMedium()
         clock = Clock()
-        ran = ThresholdCheck("hot", CPU, 50.0)
+        ran = Check("hot", CPU, 50.0)
         with _store(m, clock, retention, [ran]) as s:
             lsns = []
             for t, v in enumerate(values, 1):
                 clock.now = t
                 lsns.append(s.append(CPU, t, v))
             assert s._log.hot_tail_start() > lsns[0]  # the 99 is before the hot tail
-        restored, fresh = ThresholdCheck("hot", CPU, 50.0), ThresholdCheck("new", CPU, 50.0)
+        restored, fresh = Check("hot", CPU, 50.0), Check("new", CPU, 50.0)
         with _store(_copy(m), clock, retention, [restored], snap._down()):
             pass
         with _store(m.crash(), clock, retention, [fresh], snap._down()):

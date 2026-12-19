@@ -36,7 +36,7 @@ Every data time is a whole second, so the marble engine's `t:` row
 import math
 from pathlib import Path
 
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from tests.explain_store import TEMP, WALL, NanBuggy, Receipts, hot, nanny, tenant, warm
@@ -56,9 +56,9 @@ LONG = {"__name__": "temp", "host": "l" * 200}
 E = {"__name__": "temp", "host": "e"}
 
 
-def slow() -> ThresholdCheck:
+def slow() -> Check:
     """A check with both debounces: PENDING and RESOLVING exist as phases."""
-    return ThresholdCheck("slow", TEMP, 0.9, Samples(3), Samples(2), independent_by=["host"])
+    return Check("slow", TEMP, 0.9, Samples(3), Samples(2), independent_by=["host"])
 
 
 SLOW_SPEC = "threshold 0.9, debounce 3, resolve_debounce 2"
@@ -67,20 +67,18 @@ SLOW_SPEC = "threshold 0.9, debounce 3, resolve_debounce 2"
 MAX_GAP = 30_000
 
 
-def patient() -> ThresholdCheck:
+def patient() -> Check:
     """A wait longer than a marble diagram shows: ten samples above to fire,
     four at or below to resolve, and a gap past 30 s breaks its input."""
-    return ThresholdCheck(
-        "patient", TEMP, 0.9, Samples(10), Samples(4), MAX_GAP, independent_by=["host"]
-    )
+    return Check("patient", TEMP, 0.9, Samples(10), Samples(4), MAX_GAP, independent_by=["host"])
 
 
 PATIENT_SPEC = "threshold 0.9, debounce 10, resolve_debounce 4, max_gap 30000ms"
 
 
-def minute() -> ThresholdCheck:
+def minute() -> Check:
     """A Duration debounce: a minute of data time above, at 15 s steps."""
-    return ThresholdCheck("minute", TEMP, 0.9, Duration(60_000), independent_by=["host"])
+    return Check("minute", TEMP, 0.9, Duration(60_000), independent_by=["host"])
 
 
 MINUTE_SPEC = "threshold 0.9, debounce 60000ms"

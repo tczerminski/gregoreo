@@ -52,7 +52,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0045 | [The query process explains a shard: a fold over the audit, followed without locks, one evidence contract](0045-query-process-and-explain.md) | Accepted; refines 0031, 0032, 0038; amended 2026-12-17 by 0061: `quarantined_since`, the pages' state words; amended 2026-12-18 by 0067: `"role"` becomes `"relation"` (`"about"`, `"during"`), `cause` an object with `signature` and `roles` (planned) |
 | 0046 | [Measure what transfers: published numbers are ones the Rust version keeps](0046-measure-what-transfers.md) | Accepted; partly supersedes 0016 |
 | 0047 | [Tests by a separate author: the tests come first, and the implementer may not touch them](0047-tests-by-a-separate-author.md) | Accepted |
-| 0048 | [Domain-driven design: one language, a pure domain, facts as events](0048-domain-driven-design.md) | Accepted |
+| 0048 | [Domain-driven design: one language, a pure domain, facts as events](0048-domain-driven-design.md) | Accepted; amended by 0065, 0066 (a glossary header's code name is the identifier) |
 | 0049 | [Decisions are facts in the WAL: every edge of a series' lifecycle, in its sample's record](0049-decisions-are-facts-in-the-wal.md) | Accepted (read side planned); refines 0001, 0031, 0045 |
 | 0052 | [Linux only: gregoreo supports Linux, and the gates run in a Linux container](0052-linux-only.md) | Accepted |
 | 0055 | [Times in the reader's zone: the server says UTC, the page says it again](0055-times-in-the-readers-zone.md) | Accepted; refines 0045 |
@@ -64,6 +64,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0061 | [One word per state, one colour per word: the domain's words on three axes, a palette derived in OKLCH](0061-one-word-per-state-one-colour-per-word.md) | Accepted; amends 0045 |
 | 0062 | [UI work starts with a prototype on target data](0062-ui-work-starts-with-a-prototype-on-target-data.md) | Accepted; refines 0047 |
 | 0063 | [On-call lines: several people on call at once, one person per line](0063-on-call-lines-and-their-invariants.md) | Accepted (direction; not implemented yet); amends 0059 |
-| 0064 | [A check has no type, and a check no version of which runs is "removed"](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) | Accepted (with checks submitted as facts); amends 0043 |
+| 0064 | [A check has no type, and a check no version of which runs is "removed"](0064-a-check-has-no-type-and-a-removed-check-is-removed.md) | Accepted (with checks submitted as facts); amends 0043; its rename list amended by 0066 |
 | 0065 | [One repository, one directory per process, adapters beside their process; everything on one host for an end-to-end test](0065-one-directory-per-process.md) | Accepted; amends 0018, 0032, 0036, 0044, 0048, 0059 |
+| 0066 | [Names in the code are the glossary's terms](0066-names-in-the-code-are-the-glossarys-terms.md) | Accepted; amends 0048, 0064 |
 | 0067 | [Facts form a causal graph: each fact names the earlier facts that caused it](0067-facts-form-a-causal-dag.md) | Accepted (direction; each fact kind implements it when it is added or changed); amends 0031, 0045 |

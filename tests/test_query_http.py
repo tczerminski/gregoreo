@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain import Labels
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import (
     Reply,
@@ -142,7 +142,7 @@ def test_a_group_of_any_labels_is_reachable_by_its_key(tmp_path):
     back exactly."""
     data = tmp_path / "data"
     labels = {"__name__": "temp", "path": "/a?b=%2F&c#d", "who": "żółw ☃"}
-    odd = ThresholdCheck("hot", {"__name__": "temp"}, 0.9, independent_by=["path", "who", "gone"])
+    odd = Check("hot", {"__name__": "temp"}, 0.9, independent_by=["path", "who", "gone"])
     with open_disk_store(data, [odd], Receipts(), lambda: WALL) as store:
         opened = store.append(labels, 1_000, 0.95)
     group = {"gone": "", "path": "/a?b=%2F&c#d", "who": "żółw ☃"}
@@ -160,7 +160,7 @@ def test_a_group_of_any_labels_is_reachable_by_its_key(tmp_path):
 def test_a_check_of_any_name_is_reachable_percent_encoded(tmp_path):
     data = tmp_path / "data"
     name = "a/b ?%&+ż"
-    odd = ThresholdCheck(name, {"__name__": "temp"}, 0.9, independent_by=["host"])
+    odd = Check(name, {"__name__": "temp"}, 0.9, independent_by=["host"])
     with open_disk_store(data, [odd], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
     with serving(data) as (url, live):

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.evidence import check, evidence
 from gregoreo.query.application.strips import (
@@ -364,7 +364,7 @@ def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant():
 def test_a_version_change_is_one_live_period_and_a_marker(data):
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL):
         pass
-    moved = ThresholdCheck("hot", TEMP, 0.8, independent_by=["host"])
+    moved = Check("hot", TEMP, 0.8, independent_by=["host"])
     with open_disk_store(data, [moved], Receipts(), lambda: WALL):
         pass
     found = answer_of(data, "hot")

@@ -7,10 +7,10 @@ from gregoreo.facts.domain import HaLeaderChanged, Labels, SampleAppended, Serie
 from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
+    Check,
     CheckState,
     Duration,
     Samples,
-    ThresholdCheck,
 )
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -36,12 +36,8 @@ class RecordingNotifier:
 def make_checks():
     # One alert per host (docs/adr/0028), so each host's decisions are heard.
     return [
-        ThresholdCheck(
-            "cpu_high", CPU, threshold=0.9, debounce=Duration(30), independent_by=["host"]
-        ),
-        ThresholdCheck(
-            "cpu_flapping", CPU, threshold=0.9, debounce=Samples(3), independent_by=["host"]
-        ),
+        Check("cpu_high", CPU, threshold=0.9, debounce=Duration(30), independent_by=["host"]),
+        Check("cpu_flapping", CPU, threshold=0.9, debounce=Samples(3), independent_by=["host"]),
     ]
 
 
@@ -59,7 +55,7 @@ def path(tmp_path):
 
 def test_live_append_notifies_with_the_lsn_of_the_sample(path):
     notifier = RecordingNotifier()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check], notifier=notifier) as store:
         store.append(CPU, timestamp=1, value=0.5)
         assert notifier.sent == []
@@ -108,7 +104,7 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
     notifier = RecordingNotifier()
     with open_disk_store(path, notifier=notifier) as store:
         write_history(store)  # no checks yet
-        late = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
+        late = Check("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
         store.subscribe(late)
         assert notifier.sent == []
         # Warmed up: the last sample (0.95 at t=50) left both hosts pending.
@@ -126,7 +122,7 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
 
 
 def test_store_without_notifier_still_drains_checks(path):
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=1.0)
     assert check.drain() == []
@@ -135,7 +131,7 @@ def test_store_without_notifier_still_drains_checks(path):
 def test_restart_reproduces_debounce_resolve_and_gap_state(path):
     def checks():
         return [
-            ThresholdCheck(
+            Check(
                 "cpu_high",
                 CPU,
                 threshold=0.9,
@@ -190,7 +186,7 @@ def test_subscribed_check_and_plain_projection_both_work(path):
     notifier = RecordingNotifier()
     with open_disk_store(path, notifier=notifier) as store:
         store.append(CPU, timestamp=1, value=0.5)
-        counter, check = Counter(), ThresholdCheck("cpu_high", CPU, threshold=0.9)
+        counter, check = Counter(), Check("cpu_high", CPU, threshold=0.9)
         store.subscribe(counter)
         store.subscribe(check)
         lsn = store.append(CPU, timestamp=2, value=1.0)
@@ -200,7 +196,7 @@ def test_subscribed_check_and_plain_projection_both_work(path):
 
 
 def test_registry_still_stores_nan_samples(path):
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=math.nan)
         [sample] = store._registry.get(Labels.of(CPU)).samples
@@ -210,7 +206,7 @@ def test_registry_still_stores_nan_samples(path):
 
 def test_duplicate_check_names_are_rejected(path):
     def check():
-        return ThresholdCheck("cpu_high", CPU, threshold=0.9)
+        return Check("cpu_high", CPU, threshold=0.9)
 
     with pytest.raises(ValueError, match="cpu_high"):
         open_disk_store(path, projections=[check(), check()])
@@ -234,7 +230,7 @@ _SEGMENT = 160  # bytes of events per segment: four samples each
 _NO_ROLL = 64 << 20
 
 
-class SeenCheck(ThresholdCheck):
+class SeenCheck(Check):
     """A threshold check that also notes the LSN of every sample it applies."""
 
     def __init__(self, name: str = "cpu_long", **kwargs) -> None:
@@ -378,7 +374,7 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh():
     # Segments too large to roll from here on: the snapshot before the
     # removal stays the newest.
     newest = _segments(m)[-1].start
-    other = ThresholdCheck("other", CPU, threshold=0.9)
+    other = Check("other", CPU, threshold=0.9)
     with open_memory_store(m, [other], segment_size=_NO_ROLL):
         pass  # a ConfigApplied without X: X's CheckRemoved
     notifier, back = RecordingNotifier(), SeenCheck()
@@ -461,7 +457,7 @@ def _twins(checkpoint: int) -> list:
     in every snapshot after, so the same identity restarted later would be
     restored from it, not warmed up (see the test above)."""
     return [
-        ThresholdCheck(
+        Check(
             f"cpu_held_{checkpoint}",
             CPU,
             threshold=0.9,
@@ -469,7 +465,7 @@ def _twins(checkpoint: int) -> list:
             resolve_debounce=Duration(200),
             independent_by=["host"],
         ),
-        ThresholdCheck(
+        Check(
             f"cpu_counted_{checkpoint}",
             CPU,
             threshold=0.9,
@@ -477,7 +473,7 @@ def _twins(checkpoint: int) -> list:
             resolve_debounce=Samples(4 - checkpoint % 4),
             independent_by=["host"],
         ),
-        ThresholdCheck(
+        Check(
             f"cpu_often_{checkpoint}",
             CPU,
             threshold=0.9,

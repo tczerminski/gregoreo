@@ -24,10 +24,10 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
+    Check,
     CheckRemoved,
     CheckState,
     Duration,
-    ThresholdCheck,
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
@@ -42,10 +42,8 @@ API = {"job": "api"}
 ABOVE, BELOW = 95.0, 50.0
 
 
-def cpu_high(**changes) -> ThresholdCheck:
-    return ThresholdCheck(
-        "cpu_high", API, **({"threshold": 90, "debounce": Duration(10_000)} | changes)
-    )
+def cpu_high(**changes) -> Check:
+    return Check("cpu_high", API, **({"threshold": 90, "debounce": Duration(10_000)} | changes))
 
 
 class Recorder:
@@ -362,7 +360,7 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured():
     # out: at the next start without it, it is closed like a removed one, at
     # the LSN of a ConfigApplied written for that, though the set is the same.
     m = MemoryMedium()
-    hot = ThresholdCheck("hot", API, threshold=90)
+    hot = Check("hot", API, threshold=90)
     with open_memory_store(m, [cpu_high()], Recorder()) as store:
         store.append({"__name__": "cpu", **API, "host": "a"}, 1, BELOW)
         store.subscribe(hot)
@@ -456,9 +454,7 @@ def test_config_rejects_bad_independent_by(tmp_path, value, match):
 def test_config_reads_independent_by(tmp_path):
     _check_file(tmp_path, independent_by=["host", "cluster"])
     [check] = load_config(tmp_path).checks
-    assert (
-        check.version == ThresholdCheck("cpu", API, 90, independent_by=["cluster", "host"]).version
-    )
+    assert check.version == Check("cpu", API, 90, independent_by=["cluster", "host"]).version
 
 
 # --- a failure at every write --------------------------------------------------------

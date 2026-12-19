@@ -195,7 +195,7 @@ def test_every_check_module_imports_only_pure_modules():
 
 
 def test_the_scan_follows_the_domain_modules_a_check_imports():
-    # threshold.py -> gregoreo.facts.domain.series -> bisect: a helper is held too.
+    # check.py -> gregoreo.facts.domain.series -> bisect: a helper is held too.
     assert "gregoreo.facts.domain.series" in _scanned()
 
 
@@ -280,14 +280,14 @@ def test_a_pure_import_is_accepted(source):
 
 def test_a_relative_import_resolves_against_its_package():
     assert imports(
-        "from .base import DecidingProjection", "gregoreo.facts.domain.checks.threshold"
+        "from .base import DecidingProjection", "gregoreo.facts.domain.checks.check"
     ) == ["gregoreo.facts.domain.checks.base"]
     # In a package's __init__, one dot is the package itself.
     assert imports(
         "from .base import DecidingProjection", "gregoreo.facts.domain.checks", is_package=True
     ) == ["gregoreo.facts.domain.checks.base"]
     # The module named, and the name imported from it as a candidate module.
-    assert followed("from .. import series", "gregoreo.facts.domain.checks.threshold") == [
+    assert followed("from .. import series", "gregoreo.facts.domain.checks.check") == [
         "gregoreo.facts.domain",
         "gregoreo.facts.domain.series",
     ]

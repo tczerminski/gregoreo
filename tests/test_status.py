@@ -29,7 +29,7 @@ from gregoreo.facts.domain import (
     QuarantineCause,
     SampleAppended,
 )
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
@@ -261,7 +261,7 @@ def test_series_text_is_prometheus_s_form(labels, text):
 # ---------------------------------------------------------------- status_view
 
 
-class BuggyCheck(ThresholdCheck):
+class BuggyCheck(Check):
     """Fires above 0.9; raises on POISON."""
 
     def __init__(self, name="high_latency"):

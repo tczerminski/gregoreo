@@ -48,12 +48,12 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks import (
     AlertChanged,
     Cause,
+    Check,
     CheckState,
     Duration,
     Samples,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
 )
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.phases import Window
@@ -73,10 +73,10 @@ from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
 OK, PENDING, FIRING, RESOLVING = (
-    ThresholdPhase.OK,
-    ThresholdPhase.PENDING,
-    ThresholdPhase.FIRING,
-    ThresholdPhase.RESOLVING,
+    SeriesPhase.OK,
+    SeriesPhase.PENDING,
+    SeriesPhase.FIRING,
+    SeriesPhase.RESOLVING,
 )
 ALERT_OK, ALERT_FIRING = CheckState.OK, CheckState.FIRING
 NO_GROUP = Labels(())
@@ -131,8 +131,8 @@ def _alert(check, group: Labels, series, frm, to) -> AlertChanged:
     return AlertChanged(check.name, check.version, group, SeriesId(series), frm, to)
 
 
-def _per_host(name: str = "beta", **kwargs) -> ThresholdCheck:
-    return ThresholdCheck(name, CPU, 50.0, independent_by=["host"], **kwargs)
+def _per_host(name: str = "beta", **kwargs) -> Check:
+    return Check(name, CPU, 50.0, independent_by=["host"], **kwargs)
 
 
 # --- what a record holds -------------------------------------------------------------
@@ -142,7 +142,7 @@ def test_a_sample_is_followed_by_its_decisions():
     # Two checks over three series in ONE batch, through PENDING, FIRING and
     # RESOLVING. alpha waits two samples each way and has one alert for all
     # series; beta does not wait and has one alert per host.
-    alpha = ThresholdCheck("alpha", CPU, 50.0, debounce=Samples(2), resolve_debounce=Samples(2))
+    alpha = Check("alpha", CPU, 50.0, debounce=Samples(2), resolve_debounce=Samples(2))
     beta = _per_host()
     a, b, c = 1, 2, 3  # series IDs, in order of definition
     group = {s: Labels((("host", h),)) for s, h in [(a, "a"), (b, "b"), (c, "c")]}
@@ -214,8 +214,8 @@ def test_two_identities_one_sample_take_one_order_in_the_log_and_the_audit():
     # "a" < "a-b" as (check, version) tuples, but "a-b@..." < "a@..." as
     # identity strings ('-' sorts before '@'). The log and the audit both
     # order by the identity string: one rule for every reader.
-    short = ThresholdCheck("a", CPU, 50.0)
-    longer = ThresholdCheck("a-b", CPU, 50.0)
+    short = Check("a", CPU, 50.0)
+    longer = Check("a-b", CPU, 50.0)
     m = MemoryMedium()
     with _open(m, [longer, short]) as s:
         s.append(host("x"), 1, 99.0)
@@ -233,7 +233,7 @@ def test_two_identities_one_sample_take_one_order_in_the_log_and_the_audit():
         ("a", PhaseEntry),
         ("a", TransitionEntry),
     ]
-    again = [ThresholdCheck("a-b", CPU, 50.0), ThresholdCheck("a", CPU, 50.0)]
+    again = [Check("a-b", CPU, 50.0), Check("a", CPU, 50.0)]
     with _open(m.crash(), again) as s:  # the audit reads back whole
         assert len([e for e in s.audit() if isinstance(e, PhaseEntry)]) == 2
 
@@ -261,7 +261,7 @@ def test_a_cut_batch_keeps_each_sample_with_its_decisions():
         assert {_record_of(m, d.lsn) for d in decisions} == {_record_of(m, sample.lsn)}
 
 
-class CountingEvaluate(ThresholdCheck):
+class CountingEvaluate(Check):
     """Counts its `evaluate` calls: one per sample it is asked to decide."""
 
     def __init__(self) -> None:
@@ -314,7 +314,7 @@ def test_nothing_recorded_for_a_subscribed_check():
 
 def test_nothing_recorded_for_a_nan():
     m = MemoryMedium()
-    with _open(m, [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(3))]) as s:
+    with _open(m, [Check("hot", CPU, 50.0, debounce=Samples(3))]) as s:
         s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, float("nan"))])
     [(_, first), (_, nan)] = _units(_log(m))
     assert len(first) == 1 and nan == []
@@ -333,7 +333,7 @@ def test_nothing_recorded_for_a_duplicate():
 def test_nothing_recorded_for_a_non_leader_s_sample():
     pair = {**CPU, "gregoreo_cluster": "c1"}
     m = MemoryMedium()
-    with _open(m, [ThresholdCheck("hot", CPU, 50.0)], ha=HaConfig(failover_timeout_ms=250)) as s:
+    with _open(m, [Check("hot", CPU, 50.0)], ha=HaConfig(failover_timeout_ms=250)) as s:
         s.append({**pair, "__replica__": "a"}, 1, 10.0)  # a leads, nothing decided
         result = s.append_batch([({**pair, "__replica__": "b"}, 2, 99.0)])
         assert result.not_leader == (0,)
@@ -348,11 +348,11 @@ def test_nothing_recorded_for_an_identity_warming_up():
     # "new": "new" warms up over samples it would have decided on, with
     # nothing recorded for it there, and the start does not hold that
     # against it. From its ConfigApplied on, it records.
-    old = ThresholdCheck("old", CPU, 50.0)
+    old = Check("old", CPU, 50.0)
     m = MemoryMedium()
     with _open(m, [old]) as s:
         s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, 10.0)])
-    old, new = ThresholdCheck("old", CPU, 50.0), ThresholdCheck("new", CPU, 50.0)
+    old, new = Check("old", CPU, 50.0), Check("new", CPU, 50.0)
     m = m.crash()
     with _open(m, [old, new]) as s:
         assert s.quarantined == ()
@@ -381,13 +381,13 @@ def test_a_refused_sample_leaves_no_trace():
     # it, and a's resolve would decide no alert change.
     batch = [(host("a"), 1, 99.0), (_UNENCODABLE, 1, 99.0), (host("a"), 2, 10.0)]
     m, twin = MemoryMedium(), MemoryMedium()
-    with _open(m, [ThresholdCheck("hot", CPU, 50.0)]) as s:
+    with _open(m, [Check("hot", CPU, 50.0)]) as s:
         result = s.append_batch(batch)
-    with _open(twin, [ThresholdCheck("hot", CPU, 50.0)]) as t:
+    with _open(twin, [Check("hot", CPU, 50.0)]) as t:
         t.append_batch([batch[0], batch[2]])
     assert [(i, type(e)) for i, e in result.rejected] == [(1, ValueError)]
     assert _files(m) == _files(twin)
-    hot, twin_hot = ThresholdCheck("hot", CPU, 50.0), ThresholdCheck("hot", CPU, 50.0)
+    hot, twin_hot = Check("hot", CPU, 50.0), Check("hot", CPU, 50.0)
     with _open(m.crash(), [hot]), _open(twin.crash(), [twin_hot]):
         assert hot.snapshot() == twin_hot.snapshot()
 
@@ -402,7 +402,7 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample():
     big = {**CPU, **{name: "v" * 250 for name in names}}
 
     def check():
-        return ThresholdCheck("big", CPU, 50.0, independent_by=names)
+        return Check("big", CPU, 50.0, independent_by=names)
 
     batch = [(big, 1, 99.0), (big, 2, 10.0), (host("a"), 1, 99.0)]
     m, twin = MemoryMedium(), MemoryMedium()
@@ -426,7 +426,7 @@ class _RaisingBatch(CheckBatch):
         return super().decide(series_id, sample)
 
 
-class RaisesWhenDeciding(ThresholdCheck):
+class RaisesWhenDeciding(Check):
     """Decides through a batch that raises on 66.0; `apply` never raises."""
 
     def batch(self):
@@ -487,7 +487,7 @@ def test_a_check_raising_when_deciding_a_refused_sample_is_never_undone():
     assert not [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
 
 
-class BuggyOn66(ThresholdCheck):
+class BuggyOn66(Check):
     """A deterministic bug: deciding 66.0 raises, in decide and in apply alike."""
 
     def _decide(self, series_id, group, before, firing, sample):
@@ -549,7 +549,7 @@ def _decisions_by_sample(m: MemoryMedium) -> list[tuple[Labels, float, list]]:
             _WIDE,
             lambda: [
                 RaisesWhenDeciding("fragile", CPU, 50.0),
-                ThresholdCheck("wide", CPU, 50.0, independent_by=_WIDE_NAMES),
+                Check("wide", CPU, 50.0, independent_by=_WIDE_NAMES),
             ],
         ),
     ],
@@ -655,7 +655,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert():
     assert again.decisions == live.decisions
 
 
-class ApplyRaisesOn77(ThresholdCheck):
+class ApplyRaisesOn77(Check):
     """apply raises on 77.0; its tentative decide does not (it fires)."""
 
     def apply(self, entry):
@@ -683,7 +683,7 @@ class _Forgets(CheckBatch):
         return []  # the tentative side forgets what it decided
 
 
-class Forgetful(ThresholdCheck):
+class Forgetful(Check):
     """Decides nothing tentatively, and FIRING when it applies: a check whose
     record and replay disagree at every deciding sample."""
 
@@ -733,7 +733,7 @@ def test_a_live_mismatch_mid_batch_quarantines_once_at_its_sample():
     assert b is not None
 
 
-class _TwoState(ThresholdCheck):
+class _TwoState(Check):
     """A check type that keeps SeriesCheck's default phase_change: no phase
     machine, so its alert changes come with no phase change before them."""
 
@@ -779,7 +779,7 @@ class _Watching(_Plain):
         return True
 
 
-class _SpyCheck(ThresholdCheck):
+class _SpyCheck(Check):
     def __init__(self) -> None:
         super().__init__("spy", CPU, 50.0)
         self.seen: list[int] = []
@@ -790,7 +790,7 @@ class _SpyCheck(ThresholdCheck):
         super().apply(entry)
 
 
-class _RaisesOn77(ThresholdCheck):
+class _RaisesOn77(Check):
     def apply(self, entry) -> None:
         if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 77.0:
             raise ZeroDivisionError("77")
@@ -803,7 +803,7 @@ def test_subscribe_warms_up_with_what_dispatch_would_hand_over():
     # warms up from the log by the same rule.
     m = MemoryMedium()
     live_plain, live_watching = _Plain(), _Watching()
-    checks = [ThresholdCheck("hot", CPU, 50.0), _RaisesOn77("bad", CPU, 50.0)]
+    checks = [Check("hot", CPU, 50.0), _RaisesOn77("bad", CPU, 50.0)]
     with _open(m, [*checks, live_plain, live_watching]) as s:
         s.append_batch([(host("a"), 1, 99.0)])
         # bad is quarantined at the 77: its decisions there and after are inert.
@@ -846,11 +846,11 @@ def _audit_calls(monkeypatch) -> list[list]:
 def _flapping_hot_tail(m: MemoryMedium) -> list:
     """A hot tail of recorded decisions, every write audited; the entries of
     each live write, as handed to the audit."""
-    hot = ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
+    hot = Check("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
     with _open(m, [hot]) as s:
         for t in range(1, 9):
             s.append_batch([(host("a"), t, 99.0 if t % 2 else 10.0)])
-    return [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])]
+    return [Check("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])]
 
 
 def test_a_start_on_a_whole_audit_holds_none_of_its_decisions(monkeypatch):
@@ -908,7 +908,7 @@ def _entries(stream: bytes) -> list[tuple[int, int, bytes]]:
 
 
 def test_audit_holds_phase_entries_and_unchanged_transitions():
-    hot = ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2))
+    hot = Check("hot", CPU, 50.0, debounce=Samples(2))
     m = MemoryMedium()
     with _open(m, [hot]) as s:
         result = s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, 99.0), (host("a"), 3, 10.0)])
@@ -953,7 +953,7 @@ def test_a_transition_s_phase_entry_comes_right_before_it():
 
 
 def test_a_dropped_pending_series_ends_its_lifecycle_in_the_audit():
-    hot = ThresholdCheck("hot", CPU, 50.0, debounce=Samples(3))
+    hot = Check("hot", CPU, 50.0, debounce=Samples(3))
     m = MemoryMedium()
     with _open(m, [hot]) as s:
         s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, 99.0), (host("b"), 2, 10.0)])
@@ -999,9 +999,7 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     # closings are, never written to the WAL; audited in the drop's write,
     # and derived again by a start that lost that write.
     def check():
-        return ThresholdCheck(
-            "cooling", CPU, 50.0, resolve_debounce=Samples(3), independent_by=["host"]
-        )
+        return Check("cooling", CPU, 50.0, resolve_debounce=Samples(3), independent_by=["host"])
 
     live = check()
     m = MemoryMedium()
@@ -1117,7 +1115,7 @@ def _batches(seed: int, count: int) -> list[list[tuple[dict, int, float]]]:
 
 def _checks():
     return [
-        ThresholdCheck(
+        Check(
             "held",
             CPU,
             50.0,
@@ -1126,8 +1124,8 @@ def _checks():
             max_gap=20,
             independent_by=["host"],
         ),
-        ThresholdCheck("counted", CPU, 50.0, debounce=Samples(2), resolve_debounce=Samples(3)),
-        ThresholdCheck("eager", CPU, 50.0),
+        Check("counted", CPU, 50.0, debounce=Samples(2), resolve_debounce=Samples(3)),
+        Check("eager", CPU, 50.0),
     ]
 
 
@@ -1173,7 +1171,7 @@ def test_the_decisions_outbox_stays_empty_between_writes():
     # made it: on the live path, at a drop, in a subscribe's warm-up and on
     # replay. One left behind would pile up for as long as the store runs.
     flapping = [(host("a"), t, 99.0 if t % 2 else 10.0) for t in range(1, 401)]
-    check = ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2))
+    check = Check("hot", CPU, 50.0, debounce=Samples(2))
     m = MemoryMedium()
     with _open(m, [check]) as s:
         for t in range(0, 400, 4):
@@ -1188,7 +1186,7 @@ def test_the_decisions_outbox_stays_empty_between_writes():
         assert late.decided() == [] and check.decided() == []
         s.append(host("a"), 2_000, 99.0)
         assert late.decided() == [] and check.decided() == []
-    replayed = ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2))
+    replayed = Check("hot", CPU, 50.0, debounce=Samples(2))
     with _open(m.crash(), [replayed]):
         assert replayed.decided() == []
 
@@ -1242,7 +1240,7 @@ class SeenByObserver(Seen):
         return True
 
 
-class SeenByCheck(ThresholdCheck):
+class SeenByCheck(Check):
     def __init__(self) -> None:
         super().__init__("seen", CPU, 50.0)
         self.decisions: list[Recorded] = []
@@ -1274,7 +1272,7 @@ def _sample(lsn: int) -> Recorded:
     return Recorded(lsn, SampleAppended(SeriesId(1), Sample(lsn, 99.0)))
 
 
-_HOT = ThresholdCheck("hot", CPU, 50.0)
+_HOT = Check("hot", CPU, 50.0)
 _FIRED = _phase(_HOT, 1, OK, FIRING, 7, 1)
 _OPENED = _alert(_HOT, NO_GROUP, 1, ALERT_OK, ALERT_FIRING)
 
@@ -1371,7 +1369,7 @@ def test_a_forged_window_quarantines_the_check_at_replay():
     # the check at the sample, as a fact the start writes: the same for the
     # full read. A second start obeys the fact and writes nothing.
     def checks():
-        return [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2))]
+        return [Check("hot", CPU, 50.0, debounce=Samples(2))]
 
     m = MemoryMedium()
     with _open(m, checks()) as s:
@@ -1478,9 +1476,9 @@ def test_shuffled_partitions_decide_the_same_records(runs, permutation, order):
 
 def _checks_per_host():
     return [
-        ThresholdCheck("p", CPU, 50.0, debounce=Samples(2), independent_by=["host"]),
-        ThresholdCheck("q", CPU, 50.0, debounce=Duration(4), max_gap=20, independent_by=["host"]),
-        ThresholdCheck("r", CPU, 50.0, independent_by=["host"]),
+        Check("p", CPU, 50.0, debounce=Samples(2), independent_by=["host"]),
+        Check("q", CPU, 50.0, debounce=Duration(4), max_gap=20, independent_by=["host"]),
+        Check("r", CPU, 50.0, independent_by=["host"]),
     ]
 
 
@@ -1528,11 +1526,11 @@ def _ops(draw):
     return draw(st.sampled_from([0, 1, 2, 2, 3, 4, 4])), draw(st.booleans()), ops
 
 
-def _fleet(definition: int, grouped: bool) -> list[ThresholdCheck]:
+def _fleet(definition: int, grouped: bool) -> list[Check]:
     group = {"independent_by": ["host"]} if grouped else {}
     return [
-        ThresholdCheck("moving", CPU, 50.0, **_DEFINITIONS[definition], **group),
-        ThresholdCheck("steady", CPU, 50.0, debounce=Samples(2), **group),
+        Check("moving", CPU, 50.0, **_DEFINITIONS[definition], **group),
+        Check("steady", CPU, 50.0, debounce=Samples(2), **group),
     ]
 
 
@@ -1571,7 +1569,7 @@ def test_recorded_decisions_equal_a_fresh_fold(run):
     for check in {
         c.identity: c for d in range(len(_DEFINITIONS)) for c in _fleet(d, grouped)
     }.values():
-        fold = ThresholdCheck(
+        fold = Check(
             check.name, CPU, 50.0,
             **{k: getattr(check, k) for k in ("debounce", "resolve_debounce", "max_gap")},
             independent_by=check.independent_by,
@@ -1618,7 +1616,7 @@ def test_recorded_decisions_equal_a_fresh_fold(run):
         event(f"edge {edge.name}")
 
 
-def _fold_states(m: MemoryMedium, definition: int, grouped: bool) -> list[ThresholdPhase]:
+def _fold_states(m: MemoryMedium, definition: int, grouped: bool) -> list[SeriesPhase]:
     """The phase of every series of "moving" at the log's end, by a fresh fold."""
     [moving, _] = _fleet(definition, grouped)
     for entry in _log(m):
@@ -1629,8 +1627,8 @@ def _fold_states(m: MemoryMedium, definition: int, grouped: bool) -> list[Thresh
 # --- time-lapse: windows across batches, a version change, compaction ---------------------
 
 
-def _timed(threshold: float) -> ThresholdCheck:
-    return ThresholdCheck(
+def _timed(threshold: float) -> Check:
+    return Check(
         "timed",
         CPU,
         threshold,
@@ -1702,7 +1700,7 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction():
 
 
 def _disk_checks():
-    return [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2)), _per_host()]
+    return [Check("hot", CPU, 50.0, debounce=Samples(2)), _per_host()]
 
 
 def _disk_open(path):

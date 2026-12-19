@@ -33,7 +33,7 @@ from gregoreo.facts.domain.audit import (
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks.base import Cause, CheckState
-from gregoreo.facts.domain.checks.phases import ThresholdPhase, Window
+from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
 from gregoreo.facts.infrastructure.audit_log import AuditScanner
 from gregoreo.query.domain.shard_view import ShardView
 
@@ -86,7 +86,7 @@ def phase(
     # tests that use it.
     from gregoreo.facts.domain.audit import PhaseEntry
 
-    ok, fired = ThresholdPhase.OK, ThresholdPhase.FIRING
+    ok, fired = SeriesPhase.OK, SeriesPhase.FIRING
     if dropped is None:
         sample = DecidingSample(series, 0.97)
         return PhaseEntry(
@@ -193,8 +193,8 @@ def _unphased(entry: AuditEntry, last: AuditEntry | None) -> bool:
 def _phase_of(transition: TransitionEntry) -> PhaseEntry:
     assert transition.sample is not None
     edge = {
-        (CheckState.OK, CheckState.FIRING): (ThresholdPhase.OK, ThresholdPhase.FIRING),
-        (CheckState.FIRING, CheckState.OK): (ThresholdPhase.FIRING, ThresholdPhase.OK),
+        (CheckState.OK, CheckState.FIRING): (SeriesPhase.OK, SeriesPhase.FIRING),
+        (CheckState.FIRING, CheckState.OK): (SeriesPhase.FIRING, SeriesPhase.OK),
     }[(transition.from_state, transition.to_state)]
     return PhaseEntry(
         transition.lsn,

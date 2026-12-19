@@ -26,7 +26,7 @@ from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
 from gregoreo.facts.domain import Labels, Sample, SeriesDefined
-from gregoreo.facts.domain.checks import Duration, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, Duration
 from gregoreo.facts.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -742,7 +742,7 @@ HOSTS = ("a", "b", "c")
 VALUES = (0.0, 0.25, 1.0)
 
 
-class Poisoned(ThresholdCheck):
+class Poisoned(Check):
     """A check with a bug: it raises on one value, so it is quarantined there."""
 
     def __init__(self, poison: float) -> None:
@@ -755,15 +755,15 @@ class Poisoned(ThresholdCheck):
         return super().evaluate(current, sample)
 
 
-def _hot() -> ThresholdCheck:
-    return ThresholdCheck("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))
+def _hot() -> Check:
+    return Check("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))
 
 
 # The check sets a `config` step moves between: none, one, one more.
 CHECK_SETS = (
     lambda: [],
     lambda: [_hot()],
-    lambda: [_hot(), ThresholdCheck("warm", CPU, threshold=0.2)],
+    lambda: [_hot(), Check("warm", CPU, threshold=0.2)],
 )
 
 

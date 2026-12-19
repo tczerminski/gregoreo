@@ -166,7 +166,7 @@ def test_mixed_checks_select_parts_of_the_series():
 
     assert rules[0].check.name == REFERENCE_CHECK and rules[0].matcher == {}
     assert len({r.check.name for r in rules}) == 100
-    assert {type(r.check).__name__ for r in rules} == {"ThresholdCheck"}
+    assert {type(r.check).__name__ for r in rules} == {"Check"}
     assert Samples(3) in {r.check.debounce for r in rules}
     assert 1 < checks_per_series(workload, rules) < 20  # far fewer than K
     assert [r.matcher for r in make_rules(workload, 100)] == [r.matcher for r in rules]

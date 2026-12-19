@@ -35,13 +35,13 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import (
     AlertChanged,
+    Check,
     CheckState,
     Debounce,
     Duration,
     Samples,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
 )
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure import compacted
@@ -639,8 +639,8 @@ def _decided_unit(t: int) -> list:
         "cpu_high",
         "0123456789abcdef",
         series,
-        ThresholdPhase.PENDING,
-        ThresholdPhase.FIRING,
+        SeriesPhase.PENDING,
+        SeriesPhase.FIRING,
         Window(t, 3),
     )
     alert = AlertChanged(
@@ -730,7 +730,7 @@ _HOT_DEBOUNCES: tuple[Debounce, Debounce] = (Duration(_SCRAPE * 2), Duration(_SC
 
 def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES):
     debounce, resolve_debounce = debounces
-    return ThresholdCheck(
+    return Check(
         "hot",
         CPU,
         110.0,
@@ -743,7 +743,7 @@ def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES):
 def _flap():
     # The check added mid-run: it warms up from the hot tail, with every
     # older segment compacted.
-    return ThresholdCheck("flap", CPU, 115.0, debounce=Samples(2), independent_by=["host"])
+    return Check("flap", CPU, 115.0, debounce=Samples(2), independent_by=["host"])
 
 
 class Forced:

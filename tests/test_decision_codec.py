@@ -32,8 +32,8 @@ from gregoreo.facts.domain.checks import (
     AlertChanged,
     Cause,
     CheckState,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdPhase,
 )
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_record, encode_events
@@ -41,10 +41,10 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.hypothesis_profiles import examples
 
 OK, PENDING, FIRING, RESOLVING = (
-    ThresholdPhase.OK,
-    ThresholdPhase.PENDING,
-    ThresholdPhase.FIRING,
-    ThresholdPhase.RESOLVING,
+    SeriesPhase.OK,
+    SeriesPhase.PENDING,
+    SeriesPhase.FIRING,
+    SeriesPhase.RESOLVING,
 )
 # A version as SeriesCheck makes them: 16 hex digits, so the sizes are the
 # ones the layout promises, 45 + n and 33 + n + G.

@@ -48,7 +48,7 @@ root [gotchas](../../../docs/gotchas.md).
   NaN, the gap and `debounce 1`; a test runs each of them.
 - **Where:** `Samples` and `Duration` in
   [`checks/debounce.py`](../domain/checks/debounce.py),
-  [`checks/threshold.py`](../domain/checks/threshold.py) (`_held`),
+  [`checks/check.py`](../domain/checks/check.py) (`_held`),
   ADR [0043](../../../docs/adr/0043-one-check-type.md).
 
 ### Renaming `for_duration` to `debounce` by hand turns milliseconds into samples
@@ -279,7 +279,7 @@ root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** a release that changes no config to leave every
   check's identity as it was.
-- **What happens:** `"semantics"` is part of every threshold check's
+- **What happens:** `"semantics"` is part of every check's
   definition, so a bump gives every check a new identity. The start's
   `ConfigApplied` removes the old ones (their alerts closed by
   `CheckRemoved`) and adds the new: each warms up over the hot tail, and
@@ -288,7 +288,7 @@ root [gotchas](../../../docs/gotchas.md).
   decisions, decided by the old code, and be quarantined for a
   `DecisionMismatch`: the whole fleet at once, with no re-arm.
 - **Where:** `EVALUATION_SEMANTICS` in
-  `gregoreo/facts/domain/checks/threshold.py`, ADR
+  `gregoreo/facts/domain/checks/check.py`, ADR
   [0056](../../../docs/adr/0056-evaluation-semantics-number.md).
 
 ### A check built before `EVALUATION_SEMANTICS` changes keeps its identity
@@ -395,7 +395,7 @@ root [gotchas](../../../docs/gotchas.md).
   version 3 or older ("unknown snapshot version 3"), or whose
   `SegmentCompacted` has no size. No reader of an older format is kept.
   Since one check type (2026-12-13, ADR [0043](../../../docs/adr/0043-one-check-type.md):
-  the threshold state carries a sample count) the snapshot is version 5, so
+  the series state carries a sample count) the snapshot is version 5, so
   a version-4 log is refused the same way ("unknown snapshot version 4").
   Since decisions are entries of their sample's record the snapshot is
   version 6, and a version-5 log is refused ("unknown snapshot version 5"),

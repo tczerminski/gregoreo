@@ -15,7 +15,7 @@ from gregoreo.facts.domain.checks.phases import (
     CODE_PHASE,
     PHASE_CODE,
     PhaseEdge,
-    ThresholdPhase,
+    SeriesPhase,
     Window,
     edge_of,
 )
@@ -27,22 +27,22 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 # as it was. Each check would then meet its own recorded decisions on
 # replay, differ, and be quarantined for a DecisionMismatch: with one check
 # type, the whole fleet at once, with no way back but removing and re-adding
-# each check. Bumping this number instead changes every threshold check's
+# each check. Bumping this number instead changes every check's
 # identity: each warms up and is announced as a new check (docs/adr/0056).
 # Bump it with any change to what `evaluate` or the phase machine decides;
 # a change that decides the same (a refactor, a comment) keeps it.
 EVALUATION_SEMANTICS = 1
 
 _PUBLIC = {
-    ThresholdPhase.OK: CheckState.OK,
-    ThresholdPhase.PENDING: CheckState.PENDING,
-    ThresholdPhase.FIRING: CheckState.FIRING,
-    ThresholdPhase.RESOLVING: CheckState.FIRING,
+    SeriesPhase.OK: CheckState.OK,
+    SeriesPhase.PENDING: CheckState.PENDING,
+    SeriesPhase.FIRING: CheckState.FIRING,
+    SeriesPhase.RESOLVING: CheckState.FIRING,
 }
 
 
 @dataclass(frozen=True, slots=True)
-class ThresholdState:
+class SeriesState:
     """One series' place in the automaton, with its running window.
 
     The window of a PENDING or RESOLVING phase is `since` (the data time of
@@ -58,7 +58,7 @@ class ThresholdState:
     of a check changed. The price is 4 bytes per series in a snapshot.
     """
 
-    phase: ThresholdPhase = ThresholdPhase.OK
+    phase: SeriesPhase = SeriesPhase.OK
     since: int | None = None  # when the window of a PENDING/RESOLVING phase started
     count: int = 0  # samples in that window, this one included; 0 without a window
     last_seen: int | None = None  # previous sample of the series, for the gap rule
@@ -84,7 +84,7 @@ _STATE = struct.Struct("<BBQIBQ")
 # the config loader use too; the trade-off is written there.
 _COUNT_MAX = MAX_SAMPLES
 # The phases that wait out a debounce, and so the only ones with a window.
-_WINDOWED = frozenset({ThresholdPhase.PENDING, ThresholdPhase.RESOLVING})
+_WINDOWED = frozenset({SeriesPhase.PENDING, SeriesPhase.RESOLVING})
 
 
 def _held(debounce: Debounce | None, since: int, count: int, now: int) -> bool:
@@ -120,7 +120,7 @@ def _describe(debounce: Debounce | None) -> dict[str, int] | None:
             return {"samples": debounce.n}
 
 
-class ThresholdCheck(SeriesCheck[ThresholdState]):
+class Check(SeriesCheck[SeriesState]):
     """Fires once the value has stayed above `threshold` for `debounce`,
     and resolves once it has stayed at or below it for `resolve_debounce`.
 
@@ -179,11 +179,11 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             **self._grouping(),
         }
 
-    def initial(self) -> ThresholdState:
-        return ThresholdState()
+    def initial(self) -> SeriesState:
+        return SeriesState()
 
     @staticmethod
-    def encode_state(state: ThresholdState) -> bytes:
+    def encode_state(state: SeriesState) -> bytes:
         since, last_seen = state.since, state.last_seen
         return _STATE.pack(
             PHASE_CODE[state.phase],
@@ -195,7 +195,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         )
 
     @staticmethod
-    def decode_state(data: bytes) -> ThresholdState:
+    def decode_state(data: bytes) -> SeriesState:
         if len(data) != _STATE.size:
             raise MalformedState("threshold state has the wrong size")
         code, has_since, since, count, has_last, last_seen = _STATE.unpack(data)
@@ -224,7 +224,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         phase = CODE_PHASE[code]
         if bool(has_since) != (phase in _WINDOWED):
             raise MalformedState(f"threshold state's window does not fit phase {phase.name}")
-        return ThresholdState(
+        return SeriesState(
             phase,
             since if has_since else None,
             count,
@@ -232,7 +232,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         )
 
     @staticmethod
-    def edge(before: ThresholdState, after: ThresholdState) -> PhaseEdge | None:
+    def edge(before: SeriesState, after: SeriesState) -> PhaseEdge | None:
         """The edge of the series lifecycle one sample took, or None for no fact.
 
         A sample that keeps the phase is a fact only when it restarted the
@@ -244,7 +244,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             return None
         return edge_of(before.phase, after.phase)
 
-    def evaluate(self, current: ThresholdState, sample: Sample) -> ThresholdState:
+    def evaluate(self, current: SeriesState, sample: Sample) -> SeriesState:
         after = self._step(current, sample)
         # The table, not this match, says which moves exist. Options were
         # trusting the match (two places that could drift apart) or asking
@@ -257,14 +257,14 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
     def phase_change(
         self,
         series_id: SeriesId,
-        before: ThresholdState,
-        after: ThresholdState | None,
+        before: SeriesState,
+        after: SeriesState | None,
         sample: Sample | None,
     ) -> SeriesPhaseChanged | None:
         if after is None:
             # Dropped: every series not in OK ends its lifecycle, with the
             # window it had open (none out of FIRING).
-            if before.phase is ThresholdPhase.OK:
+            if before.phase is SeriesPhase.OK:
                 return None
             window = None if before.since is None else Window(before.since, before.count)
             return SeriesPhaseChanged(
@@ -272,7 +272,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
                 self.version,
                 series_id,
                 before.phase,
-                ThresholdPhase.OK,
+                SeriesPhase.OK,
                 window,
                 Cause.SERIES_DROPPED,
             )
@@ -286,7 +286,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         )
 
     def _window_of(
-        self, edge: PhaseEdge, before: ThresholdState, after: ThresholdState, now: int
+        self, edge: PhaseEdge, before: SeriesState, after: SeriesState, now: int
     ) -> Window:
         """The window a sample-caused edge records (decisions.SeriesPhaseChanged).
 
@@ -306,7 +306,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             case _:  # PENDING_ENTERED, RESOLVING_ENTERED, WINDOW_RESTARTED
                 return Window(after.since, after.count)
 
-    def _continued(self, current: ThresholdState, now: int) -> tuple[int, int]:
+    def _continued(self, current: SeriesState, now: int) -> tuple[int, int]:
         """The running window with the sample at `now` in it: (since, count).
 
         A gap restarts it here, start and count alike: the samples before the
@@ -321,7 +321,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             return now, 1
         return current.since, min(current.count + 1, _COUNT_MAX)
 
-    def _step(self, current: ThresholdState, sample: Sample) -> ThresholdState:
+    def _step(self, current: SeriesState, sample: Sample) -> SeriesState:
         """The match of the diagram: the state one sample moves `current` to."""
         now = sample.timestamp
         above = sample.value > self.threshold
@@ -330,41 +330,41 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         since, count = self._continued(current, now)
 
         match current.phase, above:
-            case ThresholdPhase.OK, True:
+            case SeriesPhase.OK, True:
                 return self._wait(
-                    ThresholdPhase.PENDING, now, 1, now, self.debounce, then=ThresholdPhase.FIRING
+                    SeriesPhase.PENDING, now, 1, now, self.debounce, then=SeriesPhase.FIRING
                 )
-            case ThresholdPhase.PENDING, True:
+            case SeriesPhase.PENDING, True:
                 return self._wait(
-                    ThresholdPhase.PENDING,
+                    SeriesPhase.PENDING,
                     since,
                     count,
                     now,
                     self.debounce,
-                    then=ThresholdPhase.FIRING,
+                    then=SeriesPhase.FIRING,
                 )
-            case ThresholdPhase.FIRING, False:
+            case SeriesPhase.FIRING, False:
                 return self._wait(
-                    ThresholdPhase.RESOLVING,
+                    SeriesPhase.RESOLVING,
                     now,
                     1,
                     now,
                     self.resolve_debounce,
-                    then=ThresholdPhase.OK,
+                    then=SeriesPhase.OK,
                 )
-            case ThresholdPhase.RESOLVING, False:
+            case SeriesPhase.RESOLVING, False:
                 return self._wait(
-                    ThresholdPhase.RESOLVING,
+                    SeriesPhase.RESOLVING,
                     since,
                     count,
                     now,
                     self.resolve_debounce,
-                    then=ThresholdPhase.OK,
+                    then=SeriesPhase.OK,
                 )
-            case ((ThresholdPhase.OK | ThresholdPhase.PENDING), False):
-                return ThresholdState(ThresholdPhase.OK, last_seen=now)
-            case ((ThresholdPhase.FIRING | ThresholdPhase.RESOLVING), True):
-                return ThresholdState(ThresholdPhase.FIRING, last_seen=now)
+            case ((SeriesPhase.OK | SeriesPhase.PENDING), False):
+                return SeriesState(SeriesPhase.OK, last_seen=now)
+            case ((SeriesPhase.FIRING | SeriesPhase.RESOLVING), True):
+                return SeriesState(SeriesPhase.FIRING, last_seen=now)
         # The cases above cover every phase with both values of `above`, so
         # this can't run; it is SQLite's assert(): a phase added later
         # without its cases fails loudly here instead of returning None.
@@ -374,14 +374,14 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
 
     @staticmethod
     def _wait(
-        phase: ThresholdPhase,
+        phase: SeriesPhase,
         since: int,
         count: int,
         now: int,
         debounce: Debounce | None,
-        then: ThresholdPhase,
-    ) -> ThresholdState:
+        then: SeriesPhase,
+    ) -> SeriesState:
         """Stay in a windowed phase until the window has waited out `debounce`, then move on."""
         if _held(debounce, since, count, now):
-            return ThresholdState(then, last_seen=now)
-        return ThresholdState(phase, since, count, now)
+            return SeriesState(then, last_seen=now)
+        return SeriesState(phase, since, count, now)

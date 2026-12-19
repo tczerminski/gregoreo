@@ -669,14 +669,14 @@ def one_group(tmp_path_factory) -> list[dict]:
     """The alert pages of `solo`, a check that groups nothing (no
     `independent_by`), as `query` serves them: an episode it resolved and
     one still open. The board's checks all group by host."""
-    from gregoreo.facts.domain.checks import ThresholdCheck
+    from gregoreo.facts.domain.checks import Check
     from gregoreo.query import open_live_shard
     from tests.explain_store import TEMP, WALL, Receipts, tenant
     from tests.stores import open_disk_store
     from tests.test_status_board import Board
 
-    def solo() -> ThresholdCheck:
-        return ThresholdCheck("solo", TEMP, 0.9)
+    def solo() -> Check:
+        return Check("solo", TEMP, 0.9)
 
     data = tmp_path_factory.mktemp("one-group") / "data"
     clock = iter(range(WALL, WALL + 1_000_000, 1_000))

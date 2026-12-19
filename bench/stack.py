@@ -43,7 +43,7 @@ vmalert runs with VictoriaMetrics' defaults unless `tuned`: then
 -search.latencyOffset and -rule.evalDelay are 1 s instead of 30 s. The
 defaults exist to avoid incomplete data and are what most installations run.
 
-PromQL for the rules: a threshold check is `bench_value{matcher} > t` with
+PromQL for the rules: a check is `bench_value{matcher} > t` with
 `for` and `keep_firing_for` set to its debounce / resolve_debounce. A
 duration (held in scrapes in the rules, see bench.rules) becomes as many
 scrapes; a count of n samples becomes n - 1 scrapes, because the sample that
@@ -79,7 +79,7 @@ from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.run import cpu_model
 from bench.tools import VERSION, binary
 from bench.workload import Workload
-from gregoreo.facts.domain.checks import Debounce, Duration, Samples, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, Debounce, Duration, Samples
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 
 METRIC = "bench_value"
@@ -205,7 +205,7 @@ def promql_rule(rule: Rule, scrape_s: int = SCRAPE_S) -> dict[str, str]:
     """One gregoreo check as a vmalert alerting rule."""
     check, sel = rule.check, _selector(rule.matcher)
     out = {"alert": check.name}
-    if isinstance(check, ThresholdCheck):
+    if isinstance(check, Check):
         out["expr"] = f"{sel} > {check.threshold}"
         if (wait := _wait_seconds(check.debounce, scrape_s)) is not None:
             out["for"] = f"{wait}s"

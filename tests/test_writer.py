@@ -30,7 +30,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 import gregoreo.facts.infrastructure.wal as wal_module
 from gregoreo.facts.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
-from gregoreo.facts.domain.checks import Samples, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, Samples
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
@@ -59,8 +59,8 @@ WAIT = 10  # seconds: only ever reached when a test is already failing
 
 def _checks():
     return [
-        ThresholdCheck("hot", CPU, 70.0, independent_by=["host"]),
-        ThresholdCheck("late", CPU, 50.0, debounce=Samples(2)),
+        Check("hot", CPU, 70.0, independent_by=["host"]),
+        Check("late", CPU, 50.0, debounce=Samples(2)),
     ]
 
 

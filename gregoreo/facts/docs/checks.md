@@ -70,10 +70,24 @@ in one of four phases: `OK`, `PENDING` (above the threshold, waiting to
 fire), `FIRING`, and `RESOLVING` (at or below it, waiting to resolve; to
 everything outside the check it is still firing). The diagrams in this
 section are marble diagrams that a test runs: it feeds the `value:` row to
-a real `ThresholdCheck`, through the same entry point the store uses
+a real `Check`, through the same entry point the store uses
 (`SeriesCheck.apply`), and compares what the diagram claims with what the
 check does. A diagram that no longer matches the code fails the build
 (`tests/test_marble_docs.py`, [ADR 0043](../../../docs/adr/0043-one-check-type.md)).
+
+### The check is an eFSM
+
+The check is an extended finite state machine (eFSM). Its finite state is
+the series phase (`SeriesPhase`: `OK`, `PENDING`, `FIRING`, `RESOLVING`).
+Its extended variables are the rest of the series state (`SeriesState`):
+the window of a `PENDING` or `RESOLVING` phase (`since`, the data time of
+its first sample, and `count`, the samples it holds) and the time of the
+series' last sample (`last_seen`). Its guards are the debounce, the
+resolve debounce and `max_gap`: they decide, from those variables and the
+new sample, which of the allowed moves a sample makes. The allowed moves
+are `TRANSITIONS` in
+[`phases.py`](../domain/checks/phases.py), each a `PhaseEdge`, the one
+place the transitions live; a move not in it is refused.
 
 ### Reading the marble diagrams
 

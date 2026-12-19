@@ -35,10 +35,10 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import (
     AlertChanged,
     Cause,
+    Check,
     CheckState,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
 )
 from gregoreo.facts.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
 from gregoreo.facts.infrastructure import compacted, decision_codec
@@ -429,7 +429,7 @@ def test_index_many_series():
 
 def test_snapshot_reads_through_segment_reader():
     m = MemoryMedium()
-    check = ThresholdCheck("hot", {"__name__": "cpu"}, threshold=3)
+    check = Check("hot", {"__name__": "cpu"}, threshold=3)
     with open_memory_store(m, [check], segment_size=64) as s:
         for t in range(1, 6):
             s.append({"__name__": "cpu"}, t, float(t))
@@ -1109,10 +1109,10 @@ def test_skim_refuses_a_record_too_big_to_be_one():
 
 _V1, _V2 = "0123456789abcdef", "fedcba9876543210"
 _P_OK, _P_PENDING, _P_FIRING, _P_RESOLVING = (
-    ThresholdPhase.OK,
-    ThresholdPhase.PENDING,
-    ThresholdPhase.FIRING,
-    ThresholdPhase.RESOLVING,
+    SeriesPhase.OK,
+    SeriesPhase.PENDING,
+    SeriesPhase.FIRING,
+    SeriesPhase.RESOLVING,
 )
 _DECISION = (SeriesPhaseChanged, AlertChanged)
 

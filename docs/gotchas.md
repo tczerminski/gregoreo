@@ -431,7 +431,7 @@ test here, and to the Rust port, which is tested against this version.
   waits 2 samples in a row, where the same reasoning holds: its state
   depends on its last few samples only.)
 - **Another:** `count == debounce.n` in place of `count >= debounce.n` in
-  `_held` ([`checks/threshold.py`](../gregoreo/facts/domain/checks/threshold.py))
+  `_held` ([`checks/check.py`](../gregoreo/facts/domain/checks/check.py))
   survives every test, and is equivalent: a `Samples(n)` window starts at
   1, grows by one a sample, and leaves its phase at the sample that
   reaches n, so its count never passes n. A gap restarts it at 1, and a

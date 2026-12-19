@@ -21,7 +21,7 @@ stable ids (Section 18).
 ## Status of This Memo
 
 **Draft.** Nothing here is implemented except the phase machine of Section
-10 without `direction` (the `threshold` check type, `ThresholdCheck`). The
+10 without `direction` (the `threshold` check type, `Check`). The
 registry of Section 17 says what is implemented and what is planned.
 
 The normative text binds two implementations: the Python reference and the
@@ -148,7 +148,7 @@ sense only.
 | sample | `Sample`, `SampleAppended` | A timestamp and a value of one series. |
 | series | `SeriesId`, `SeriesDefined` | A set of labels and its samples. |
 | labels | `Labels` | A series' name/value pairs, `__name__` included, sorted. |
-| check | `DecidingProjection`, `ThresholdCheck` | A definition that decides: this document's subject. |
+| check | `DecidingProjection`, `Check` | A definition that decides: this document's subject. |
 | check type | `"type"` | There is one: `threshold`. |
 | definition | `definition()` | The canonical expression tree of a check (Section 7). |
 | identity | `Check.identity` | `name@version`: the name and a hash of the definition. |
@@ -167,7 +167,7 @@ sense only.
 | watermark | planned | The fact that advances a tenant's data time. |
 | wall-clock tick | planned | The fact, reported by `deliver`, that advances a tenant's wall time. |
 | condition | (`threshold`), `direction` planned | The comparison of the tree's value with the threshold. |
-| phase machine | `ThresholdPhase`, `TRANSITIONS` | OK, PENDING, FIRING, RESOLVING per key (Section 10). |
+| phase machine | `SeriesPhase`, `TRANSITIONS` | OK, PENDING, FIRING, RESOLVING per key (Section 10). |
 | debounce | `Debounce`, `Samples`, `Duration` | How long the condition must hold: a count or a duration. |
 | decision | `SeriesPhaseChanged`, `AlertChanged` | What a check decides at an event; a fact in the log. |
 | alert | `Alert` | What a check tells the world: one per check, or one per `independent_by` group. |

@@ -24,13 +24,13 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
+    Check,
     CheckRemoved,
     CheckState,
     Duration,
     Samples,
-    ThresholdCheck,
-    ThresholdPhase,
-    ThresholdState,
+    SeriesPhase,
+    SeriesState,
 )
 from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.ha import HaConfig
@@ -60,23 +60,23 @@ class AnyLabels(dict):
 @pytest.mark.parametrize(
     "state",
     [
-        ThresholdState(),
-        ThresholdState(ThresholdPhase.PENDING, 5, 1, 9),
-        ThresholdState(ThresholdPhase.RESOLVING, 0, 3, 2**64 - 1),
-        ThresholdState(ThresholdPhase.FIRING, None, 0, 7),
+        SeriesState(),
+        SeriesState(SeriesPhase.PENDING, 5, 1, 9),
+        SeriesState(SeriesPhase.RESOLVING, 0, 3, 2**64 - 1),
+        SeriesState(SeriesPhase.FIRING, None, 0, 7),
     ],
 )
-def test_threshold_state_round_trips(state):
-    assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(state)) == state
+def test_series_state_round_trips(state):
+    assert Check.decode_state(Check.encode_state(state)) == state
 
 
 @pytest.mark.parametrize("count", [1, 2, 2**32 - 1])
 def test_state_codec_round_trips_count(count):
     # The count goes with its window's start: both of a PENDING or RESOLVING
     # window, so a restart in the middle of one carries on counting.
-    for phase in (ThresholdPhase.PENDING, ThresholdPhase.RESOLVING):
-        state = ThresholdState(phase, 40, count, 50)
-        assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(state)) == state
+    for phase in (SeriesPhase.PENDING, SeriesPhase.RESOLVING):
+        state = SeriesState(phase, 40, count, 50)
+        assert Check.decode_state(Check.encode_state(state)) == state
 
 
 @pytest.mark.parametrize(
@@ -90,16 +90,16 @@ def test_state_decoder_refuses_inconsistent_count(has_since, count):
     # mixes would decode to a state evaluate never makes.
     data = struct.pack("<BBQIBQ", 1, has_since, 0, count, 1, 5)
     with pytest.raises(MalformedState, match="count"):
-        ThresholdCheck.decode_state(data)
+        Check.decode_state(data)
 
 
 @pytest.mark.parametrize(
     "phase, has_since, count",
     [
-        (ThresholdPhase.PENDING, 0, 0),
-        (ThresholdPhase.RESOLVING, 0, 0),
-        (ThresholdPhase.OK, 1, 1),
-        (ThresholdPhase.FIRING, 1, 1),
+        (SeriesPhase.PENDING, 0, 0),
+        (SeriesPhase.RESOLVING, 0, 0),
+        (SeriesPhase.OK, 1, 1),
+        (SeriesPhase.FIRING, 1, 1),
     ],
     ids=[
         "PENDING without a window",
@@ -114,34 +114,34 @@ def test_state_decoder_refuses_a_window_its_phase_does_not_have(phase, has_since
     # crash the next Duration evaluate (now - None), and an OK state with one
     # would be a second encoding of OK.
     code = {
-        ThresholdPhase.OK: 0,
-        ThresholdPhase.PENDING: 1,
-        ThresholdPhase.FIRING: 2,
-        ThresholdPhase.RESOLVING: 3,
+        SeriesPhase.OK: 0,
+        SeriesPhase.PENDING: 1,
+        SeriesPhase.FIRING: 2,
+        SeriesPhase.RESOLVING: 3,
     }[phase]
     data = struct.pack("<BBQIBQ", code, has_since, 0, count, 1, 5)
     with pytest.raises(MalformedState, match="window"):
-        ThresholdCheck.decode_state(data)
+        Check.decode_state(data)
 
 
 def test_none_and_zero_are_different_states():
     # None is encoded explicitly: a sample last seen at 0 is not no sample seen.
-    none = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.OK, None, 0, None))
-    zero = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.OK, None, 0, 0))
+    none = Check.encode_state(SeriesState(SeriesPhase.OK, None, 0, None))
+    zero = Check.encode_state(SeriesState(SeriesPhase.OK, None, 0, 0))
     assert none != zero
     for data in (none, zero):  # both are states evaluate can make, so both decode
-        ThresholdCheck.decode_state(data)
+        Check.decode_state(data)
 
 
 @pytest.mark.parametrize(
     "decode, data",
     [
-        (ThresholdCheck.decode_state, b""),
-        (ThresholdCheck.decode_state, ThresholdCheck.encode_state(ThresholdState())[:-1]),
-        (ThresholdCheck.decode_state, ThresholdCheck.encode_state(ThresholdState()) + b"x"),
-        (ThresholdCheck.decode_state, b"\x09" + bytes(22)),  # unknown phase
-        (ThresholdCheck.decode_state, b"\x00\x02" + bytes(21)),  # a flag that is neither 0 nor 1
-        (ThresholdCheck.decode_state, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value
+        (Check.decode_state, b""),
+        (Check.decode_state, Check.encode_state(SeriesState())[:-1]),
+        (Check.decode_state, Check.encode_state(SeriesState()) + b"x"),
+        (Check.decode_state, b"\x09" + bytes(22)),  # unknown phase
+        (Check.decode_state, b"\x00\x02" + bytes(21)),  # a flag that is neither 0 nor 1
+        (Check.decode_state, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value
     ],
 )
 def test_malformed_check_state_is_refused(decode, data):
@@ -169,16 +169,12 @@ def _events(rng: random.Random, series=(1, 2, 3), count=120):
 @pytest.mark.parametrize(
     "make",
     [
-        lambda: ThresholdCheck(
+        lambda: Check(
             "hot", {"__name__": "cpu"}, 5.0, debounce=Duration(40), resolve_debounce=Duration(25)
         ),
-        lambda: ThresholdCheck(
-            "hot", {"__name__": "cpu"}, 5.0, Duration(40), Duration(25), max_gap=20
-        ),
-        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, Samples(3)),
-        lambda: ThresholdCheck(
-            "hot", {"__name__": "cpu"}, 5.0, Duration(40), independent_by=["id"]
-        ),
+        lambda: Check("hot", {"__name__": "cpu"}, 5.0, Duration(40), Duration(25), max_gap=20),
+        lambda: Check("hot", {"__name__": "cpu"}, 5.0, Samples(3)),
+        lambda: Check("hot", {"__name__": "cpu"}, 5.0, Duration(40), independent_by=["id"]),
     ],
 )
 @pytest.mark.parametrize("seed", range(5))
@@ -204,13 +200,13 @@ def test_check_restored_from_its_snapshot_decides_like_the_original(make, seed):
 
 
 def test_restore_replaces_series_and_leaves_the_outbox():
-    check = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    check = Check("hot", {"__name__": "cpu"}, 5.0)
     for e in _events(random.Random(1)):
         check.apply(e)
     pending = list(check._outbox)
     assert pending
 
-    other = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    other = Check("hot", {"__name__": "cpu"}, 5.0)
     other.apply(Recorded(0, SeriesDefined(SeriesId(9), AnyLabels()[9])))
     snapshot = other.snapshot()
     check.restore(snapshot, AnyLabels())
@@ -219,10 +215,10 @@ def test_restore_replaces_series_and_leaves_the_outbox():
 
 
 def test_restore_refuses_a_series_without_labels_and_changes_nothing():
-    check = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    check = Check("hot", {"__name__": "cpu"}, 5.0)
     check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[1])))
     data = check.snapshot()
-    target = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    target = Check("hot", {"__name__": "cpu"}, 5.0)
     with pytest.raises(MalformedState):
         target.restore(data, {})
     assert target.states() == {}
@@ -230,18 +226,18 @@ def test_restore_refuses_a_series_without_labels_and_changes_nothing():
 
 @pytest.mark.parametrize("cut", [0, 3, 5, 14])
 def test_truncated_check_snapshot_is_refused(cut):
-    check = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    check = Check("hot", {"__name__": "cpu"}, 5.0)
     check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[1])))
     with pytest.raises(MalformedState):
-        ThresholdCheck("hot", {"__name__": "cpu"}, 5.0).restore(check.snapshot()[:cut], AnyLabels())
+        Check("hot", {"__name__": "cpu"}, 5.0).restore(check.snapshot()[:cut], AnyLabels())
 
 
 def test_check_snapshot_with_trailing_bytes_or_unsorted_series_is_refused():
-    check = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    check = Check("hot", {"__name__": "cpu"}, 5.0)
     for s in (1, 2):
         check.apply(Recorded(0, SeriesDefined(SeriesId(s), AnyLabels()[s])))
     data = check.snapshot()
-    target = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    target = Check("hot", {"__name__": "cpu"}, 5.0)
     with pytest.raises(MalformedState):
         target.restore(data + b"x", AnyLabels())
     # the same two entries, swapped: not what snapshot() writes
@@ -719,7 +715,7 @@ def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused():
     # Also fuzzed; here so coverage doesn't depend on what the fuzzer draws.
     data = struct.pack("<I", 1) + struct.pack("<QI", 1, 100) + bytes(19)
     with pytest.raises(MalformedState, match="truncated"):
-        ThresholdCheck("hot", {"__name__": "cpu"}, 5.0).restore(data, AnyLabels())
+        Check("hot", {"__name__": "cpu"}, 5.0).restore(data, AnyLabels())
 
 
 # --- the open problems (problems as facts) -----------------------------------------

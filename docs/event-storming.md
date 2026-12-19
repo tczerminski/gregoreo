@@ -510,7 +510,7 @@ flowchart LR
 ## 11. Check language, watermark, wall-clock ticks and config compiler (planned, ADR 0044)
 
 Nothing here is built. A check becomes a pipeline of operators over log
-events, not only samples, ending in the one threshold phase machine (ADR
+events, not only samples, ending in the one series phase machine (ADR
 0043). Time comes only from facts in the log: samples; the watermark,
 which says how much data has arrived (late samples, `absent`); and
 wall-clock ticks, which `deliver` reports and which say how much time
@@ -526,7 +526,7 @@ flowchart LR
   watermark[Watermark: tenant data time reached T]:::planned --> ops
   ticks[WallClockTick: the wall clock read T, reported by deliver]:::planned --> ops
   ops --> stale{{"series silent past stale_after in data time → leaves the aggregate, named in the evidence"}}:::planned
-  ops --> machine[threshold phase machine, debounce]:::aggregate
+  ops --> machine[series phase machine, debounce]:::aggregate
   machine --> transition[AlertTransition with evidence]:::event
   dag{{"the check graph is a DAG: a cycle is refused at load; a batch is evaluated in topological order"}}:::planned --> ops
   repo([config repo, pull request]):::actor --> analyzer[analyzer: every diagnostic at once, code, severity, location, hint]:::planned

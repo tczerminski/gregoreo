@@ -41,11 +41,11 @@ from typing import TypeIs
 
 from gregoreo.facts.domain.checks import (
     MAX_SAMPLES,
+    Check,
     Debounce,
     DecidingProjection,
     Duration,
     Samples,
-    ThresholdCheck,
 )
 from gregoreo.facts.domain.ha import HaConfig
 
@@ -321,7 +321,7 @@ def _is_label_names(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(name, str) for name in value)
 
 
-def _threshold_check(
+def _parse_check(
     name: str,
     matcher: dict[str, str],
     threshold: float,
@@ -329,9 +329,9 @@ def _threshold_check(
     resolve_debounce: Debounce | None = None,
     max_gap: int | None = None,
     independent_by: Sequence[str] = (),
-) -> ThresholdCheck:
+) -> Check:
     # Parameters are declared, not passed as **rest, so the types stay checked.
-    return ThresholdCheck(
+    return Check(
         name,
         matcher,
         threshold,
@@ -353,7 +353,7 @@ _RENAMED_KEYS = {"for_duration": "debounce", "resolve_for": "resolve_debounce"}
 # type -> (constructor, required parameters, optional ones), each with its type test.
 _CHECK_TYPES: dict[str, tuple[Callable[..., DecidingProjection], dict, dict]] = {
     "threshold": (
-        _threshold_check,
+        _parse_check,
         {"threshold": _is_number},
         {
             "debounce": _anything,

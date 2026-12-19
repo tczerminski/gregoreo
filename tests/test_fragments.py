@@ -13,7 +13,7 @@ from hypothesis import strategies as st
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
 from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.application import fragments
@@ -337,7 +337,7 @@ or a CDATA section, and htmx's own eval hooks (the reviewer's corpus)."""
 TEXTS = st.one_of(st.sampled_from(PAYLOADS), st.text(min_size=1, max_size=40))
 
 
-class Hostile(ThresholdCheck):
+class Hostile(Check):
     """A check named `text` that raises `text` on a NaN: its quarantine's
     subject and error both carry it."""
 

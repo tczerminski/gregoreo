@@ -48,7 +48,7 @@ from gregoreo.facts.domain.audit import (
     SegmentCompactedEntry,
     TtlDropEntry,
 )
-from gregoreo.facts.domain.checks import Samples, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, Samples
 from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
@@ -321,14 +321,14 @@ def test_the_positions_point_at_the_writes_that_hold_the_facts(data):
         assert entry.lsn == row["lsn"]
 
 
-def _several_checks() -> list[ThresholdCheck]:
+def _several_checks() -> list[Check]:
     """Three checks on the one series: one fires at once, one waits two samples
     either way, one has a lower threshold. A sample can move several of them,
     and each move writes its lifecycle edge (PhaseEntry) before its alert's
     transition."""
     return [
-        ThresholdCheck("hot", TEMP, 0.9, independent_by=["host"]),
-        ThresholdCheck("slow", TEMP, 0.5, Samples(2), Samples(2), independent_by=["host"]),
+        Check("hot", TEMP, 0.9, independent_by=["host"]),
+        Check("slow", TEMP, 0.5, Samples(2), Samples(2), independent_by=["host"]),
         warm(),
     ]
 
@@ -853,7 +853,7 @@ def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data):
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, math.nan)
-    moved = ThresholdCheck("nanny", TEMP, 0.8, independent_by=["host"])
+    moved = Check("nanny", TEMP, 0.8, independent_by=["host"])
     with open_disk_store(data, [moved], Receipts(), lambda: WALL):
         pass
     with explored(data) as explorer:

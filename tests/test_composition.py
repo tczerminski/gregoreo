@@ -8,7 +8,7 @@ One write path: the same root over a `DiskMedium` (what `ingest` runs) and a
 import pytest
 
 from gregoreo.facts.domain import ConfigApplied, Delivered, DeliveryFailing, SampleAppended, TooOld
-from gregoreo.facts.domain.checks import AlertTransition, CheckState, ThresholdCheck
+from gregoreo.facts.domain.checks import AlertTransition, Check, CheckState
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
@@ -44,7 +44,7 @@ def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path):
     # rolls as it fills, and retention, after each roll, deletes the
     # segments whose newest sample is past the TTL, on disk.
     clock = Clock()
-    config = _config(ThresholdCheck("cpu_high", CPU, 0.9), ttl_ms=20, segment_size=512)
+    config = _config(Check("cpu_high", CPU, 0.9), ttl_ms=20, segment_size=512)
     with (
         DiskMedium(tmp_path, base_of) as medium,
         open_tenant_store(medium, config, Refusing(), clock) as store,
@@ -68,7 +68,7 @@ def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path):
 
 def test_open_tenant_store_runs_the_config_s_checks_before_other_projections(tmp_path):
     seen: list[str] = []
-    check = ThresholdCheck("cpu_high", CPU, 0.9)
+    check = Check("cpu_high", CPU, 0.9)
 
     class Seen:
         def apply(self, entry) -> None:
@@ -105,7 +105,7 @@ def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_pat
     # A config per process, as `ingest` loads it: a check holds its alerts'
     # state, so a store must never share one with another store.
     def config() -> Config:
-        return _config(ThresholdCheck("cpu_high", CPU, 0.9))
+        return _config(Check("cpu_high", CPU, 0.9))
 
     with (
         DiskMedium(tmp_path, base_of) as medium,
@@ -147,12 +147,12 @@ def test_a_changed_config_on_an_existing_directory_recovers_like_memory(tmp_path
     # segments: a ConfigApplied for the new checks, and the new size taking
     # effect at the next roll.
     def first() -> Config:
-        return _config(ThresholdCheck("cpu_high", CPU, 0.9), segment_size=4096)
+        return _config(Check("cpu_high", CPU, 0.9), segment_size=4096)
 
     def second() -> Config:
         return _config(
-            ThresholdCheck("cpu_high", CPU, 0.9),
-            ThresholdCheck("cpu_very_high", CPU, 0.99),
+            Check("cpu_high", CPU, 0.9),
+            Check("cpu_very_high", CPU, 0.99),
             segment_size=256,
         )
 

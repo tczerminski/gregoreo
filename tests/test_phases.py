@@ -10,12 +10,12 @@ import itertools
 import pytest
 
 from gregoreo.facts.domain import CheckQuarantined, Sample
-from gregoreo.facts.domain.checks import Cause, ThresholdCheck, ThresholdPhase, ThresholdState
+from gregoreo.facts.domain.checks import Cause, Check, SeriesPhase, SeriesState
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from tests.stores import memory_events
 
-P = ThresholdPhase
+P = SeriesPhase
 
 
 def _phases():
@@ -105,17 +105,17 @@ def test_the_named_illegal_moves_are_refused_for_a_sample(before, after):
 
 def test_edge_of_a_state_pair():
     E = _phases().PhaseEdge
-    edge = ThresholdCheck.edge
-    ok, firing = ThresholdState(P.OK, last_seen=10), ThresholdState(P.FIRING, last_seen=10)
+    edge = Check.edge
+    ok, firing = SeriesState(P.OK, last_seen=10), SeriesState(P.FIRING, last_seen=10)
     # No phase change and no window restarted: no fact.
-    assert edge(ok, ThresholdState(P.OK, last_seen=20)) is None
-    assert edge(firing, ThresholdState(P.FIRING, last_seen=20)) is None
-    pending = ThresholdState(P.PENDING, 10, 1, 10)
-    assert edge(pending, ThresholdState(P.PENDING, 10, 2, 20)) is None
-    assert edge(pending, ThresholdState(P.PENDING, 90, 1, 90)) is E.WINDOW_RESTARTED
-    resolving = ThresholdState(P.RESOLVING, 10, 2, 15)
-    assert edge(resolving, ThresholdState(P.RESOLVING, 10, 3, 20)) is None
-    assert edge(resolving, ThresholdState(P.RESOLVING, 90, 1, 90)) is E.WINDOW_RESTARTED
+    assert edge(ok, SeriesState(P.OK, last_seen=20)) is None
+    assert edge(firing, SeriesState(P.FIRING, last_seen=20)) is None
+    pending = SeriesState(P.PENDING, 10, 1, 10)
+    assert edge(pending, SeriesState(P.PENDING, 10, 2, 20)) is None
+    assert edge(pending, SeriesState(P.PENDING, 90, 1, 90)) is E.WINDOW_RESTARTED
+    resolving = SeriesState(P.RESOLVING, 10, 2, 15)
+    assert edge(resolving, SeriesState(P.RESOLVING, 10, 3, 20)) is None
+    assert edge(resolving, SeriesState(P.RESOLVING, 90, 1, 90)) is E.WINDOW_RESTARTED
     # A phase change is the table's.
     assert edge(ok, pending) is E.PENDING_ENTERED
     assert edge(pending, ok) is E.PENDING_CANCELLED
@@ -132,7 +132,7 @@ def test_edge_of_a_state_pair():
         edge(firing, pending)
 
 
-class SkipsToResolving(ThresholdCheck):
+class SkipsToResolving(Check):
     """A check whose step has a bug: a sample above moves OK straight to
     RESOLVING, a move the table lacks."""
 
@@ -141,16 +141,16 @@ class SkipsToResolving(ThresholdCheck):
 
     def _step(self, current, sample):
         if current.phase is P.OK and sample.value > self.threshold:
-            return ThresholdState(P.RESOLVING, sample.timestamp, 1, sample.timestamp)
+            return SeriesState(P.RESOLVING, sample.timestamp, 1, sample.timestamp)
         return super()._step(current, sample)
 
 
 def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks():
     check = SkipsToResolving()
     # A legal move still goes through: the table is asked, not a blanket refusal.
-    assert check.evaluate(ThresholdState(), Sample(1, 0.1)) == ThresholdState(last_seen=1)
+    assert check.evaluate(SeriesState(), Sample(1, 0.1)) == SeriesState(last_seen=1)
     with pytest.raises(_phases().IllegalTransition):
-        check.evaluate(ThresholdState(), Sample(2, 1.0))
+        check.evaluate(SeriesState(), Sample(2, 1.0))
 
 
 def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact():
@@ -183,10 +183,10 @@ def test_phase_codes_are_pinned():
 
 
 def test_the_phase_is_one_enum_wherever_it_is_imported_from():
-    from gregoreo.facts.domain.checks import threshold
+    from gregoreo.facts.domain.checks import check
 
-    assert _phases().ThresholdPhase is P
-    assert threshold.ThresholdPhase is P
+    assert _phases().SeriesPhase is P
+    assert check.SeriesPhase is P
 
 
 # PHASE u8 | HAS_SINCE u8 | SINCE u64 | COUNT u32 | HAS_LAST_SEEN u8 | LAST_SEEN u64,
@@ -194,13 +194,13 @@ def test_the_phase_is_one_enum_wherever_it_is_imported_from():
 # fmt: off
 STATES_WRITTEN_BEFORE = [
     ("01" "01" "e803000000000000" "03000000" "01" "b004000000000000",
-     ThresholdState(P.PENDING, 1_000, 3, 1_200)),
+     SeriesState(P.PENDING, 1_000, 3, 1_200)),
     ("02" "00" "0000000000000000" "00000000" "01" "b004000000000000",
-     ThresholdState(P.FIRING, None, 0, 1_200)),
+     SeriesState(P.FIRING, None, 0, 1_200)),
     ("03" "01" "0000000000000000" "01000000" "00" "0000000000000000",
-     ThresholdState(P.RESOLVING, 0, 1, None)),
+     SeriesState(P.RESOLVING, 0, 1, None)),
     ("00" "00" "0000000000000000" "00000000" "00" "0000000000000000",
-     ThresholdState(P.OK)),
+     SeriesState(P.OK)),
 ]
 # fmt: on
 
@@ -208,5 +208,5 @@ STATES_WRITTEN_BEFORE = [
 @pytest.mark.parametrize("hex_bytes, state", STATES_WRITTEN_BEFORE)
 def test_a_state_written_before_the_move_still_decodes(hex_bytes, state):
     data = bytes.fromhex(hex_bytes)
-    assert ThresholdCheck.decode_state(data) == state
-    assert ThresholdCheck.encode_state(state) == data
+    assert Check.decode_state(data) == state
+    assert Check.encode_state(state) == data

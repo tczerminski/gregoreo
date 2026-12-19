@@ -1,7 +1,8 @@
 # 64. A check has no type, and a check no version of which runs is "removed"
 
 - Status: Accepted (to be implemented together with checks submitted as
-  facts)
+  facts); amended by [0066](0066-names-in-the-code-are-the-glossarys-terms.md)
+  (the names the code takes)
 - Date: 2026-12-18
 - Amends: [0043](0043-one-check-type.md) (the name of the one kind of
   check), [0048](0048-domain-driven-design.md) (one language)
@@ -41,7 +42,9 @@ one gap in the model showed up too.
 
 - **A check is a "check".** `ThresholdCheck` becomes `Check`,
   `ThresholdPhase` becomes `Phase`, and `ThresholdState` becomes
-  `CheckState`. The canonical definition carries no `type`, and
+  `CheckState`. (Superseded by ADR 0066: "`ThresholdState` becomes
+  `CheckState`" collided with the existing `CheckState`; the names are
+  `SeriesPhase` and `SeriesState`.) The canonical definition carries no `type`, and
   "threshold" names only the value compared. The UI never shows a
   check's kind.
 - **A check no version of which runs is `removed`.** The name's state

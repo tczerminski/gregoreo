@@ -16,7 +16,7 @@ import pytest
 
 from gregoreo.__main__ import main
 from gregoreo.facts.domain import Labels
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -471,7 +471,7 @@ def test_a_series_without_a_grouping_label_is_found_by_name_equals_nothing(capsy
 
 def test_a_check_grouping_by_no_label_has_one_group_and_says_so(capsys, tmp_path):
     data = tmp_path / "data"
-    alone = ThresholdCheck("hot", {"__name__": "temp"}, 0.9)
+    alone = Check("hot", {"__name__": "temp"}, 0.9)
     with open_disk_store(data, [alone], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     code, _, err = run(capsys, "hot", "--group", "host=a", "--data", str(data))
@@ -489,7 +489,7 @@ def test_versions_that_group_differently_are_each_named(capsys, tmp_path):
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         store.append(A, 2_000, 0.1)
-    by_job = ThresholdCheck("hot", {"__name__": "temp"}, 0.9, independent_by=["host", "job"])
+    by_job = Check("hot", {"__name__": "temp"}, 0.9, independent_by=["host", "job"])
     with open_disk_store(data, [by_job], Receipts(), lambda: WALL) as store:
         store.append(A, 3_000, 0.95)
     code, _, err = run(capsys, "hot", "--group", "host=b", "--data", str(data))

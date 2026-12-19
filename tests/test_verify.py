@@ -23,7 +23,7 @@ from hypothesis import strategies as st
 
 from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined
 from gregoreo.facts.domain.audit import Audited
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
@@ -62,8 +62,8 @@ LOG, OTHER = bytes(16), bytes([7]) * 16
 CPU = {"__name__": "cpu"}
 
 
-def _hot() -> ThresholdCheck:
-    return ThresholdCheck("hot", CPU, 50.0)
+def _hot() -> Check:
+    return Check("hot", CPU, 50.0)
 
 
 def _config() -> Config:
@@ -1165,7 +1165,7 @@ def test_a_read_only_store_never_finishes_recovery():
     assert _files(m) == before
 
 
-class _Still(ThresholdCheck):
+class _Still(Check):
     """hot's definition, so its identity; its evaluate never moves a series."""
 
     def evaluate(self, current, sample):

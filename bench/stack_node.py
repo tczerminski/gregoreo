@@ -24,7 +24,7 @@ import time
 
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
-from gregoreo.facts.domain.checks import CheckState, Debounce, Duration, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, CheckState, Debounce, Duration
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
@@ -64,8 +64,8 @@ def _in_ms(debounce: Debounce | None, ms_per_scrape: int) -> Debounce | None:
 def scaled(rule: Rule, ms_per_scrape: int):
     """The rule's check with durations in milliseconds instead of scrapes."""
     check = rule.check
-    if isinstance(check, ThresholdCheck):
-        return ThresholdCheck(
+    if isinstance(check, Check):
+        return Check(
             check.name,
             rule.matcher,
             threshold=check.threshold,

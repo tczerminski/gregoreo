@@ -246,11 +246,18 @@ segment changed, lost or reordered breaks the chain. A `.col` carries its
 hash to it. Integrity, not authentication (unkeyed). Not the physical hash.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), [ADR 0040](adr/0040-compacted-segments.md)
 
-**Check.** A projection that decides: it follows the series its matcher
-selects, keeps a state per series (OK, PENDING, FIRING) and emits alert
-transitions. It judges each sample in the write path, as soon as the
-sample is durable. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
-[`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
+**Check (`Check`).** A projection that decides (a *deciding
+projection*): it follows the series its matcher selects, keeps a *series
+state* per series and emits alert transitions. It judges each sample in
+the write path, as soon as the sample is durable. The one kind of check,
+with no type name. An extended finite state machine (eFSM): the *series
+phase* is its finite state, the series state's window and last seen time
+its extended variables, the debounces and `max_gap` its guards, and the
+*transition table* (`TRANSITIONS`) the one place its transitions live.
+→ [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
+[ADR 0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md),
+[`checks/check.py`](../gregoreo/facts/domain/checks/check.py),
+[`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
 **Check batch (`CheckBatch`, `SeriesCheck.batch()`).** What a check will
 decide for a batch's samples, known before they are durable, with the
@@ -283,7 +290,7 @@ two versions of `cpu_high` are two identities.
 **Check language (planned).** gregoreo's own rule language, not PromQL
 (PromQL lives only in the `query` process). A check is a pipeline of
 operators over log events (samples and other facts, such as other checks'
-decisions or deliveries) ending in the threshold phase machine with its
+decisions or deliveries) ending in the series phase machine with its
 debounce. Written as a JSON expression tree first; a text syntax later
 compiles to the same tree. Specified by the *check language standard*.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
@@ -309,7 +316,7 @@ badge says `quarantined`, `dead`, `firing` with its count, or `ok`.
 → `query/domain/shard_view.py` (`Section`), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Check type.** The rule a check follows, the `"type"` of a check's JSON
-file. There is one: `threshold` (`ThresholdCheck`). A type defines its
+file. There is one: `threshold` (`Check`). A type defines its
 initial state, how one sample moves it, and a codec for its snapshot
 section. New expressiveness is planned as operators feeding this type, not
 as new types. → [ADR 0043](adr/0043-one-check-type.md),
@@ -536,7 +543,7 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 `Duration` window's count stops there. → [ADR 0043](adr/0043-one-check-type.md),
 [ADR 0005](adr/0005-data-time-in-checks.md),
 [`checks/debounce.py`](../gregoreo/facts/domain/checks/debounce.py),
-[`checks/threshold.py`](../gregoreo/facts/domain/checks/threshold.py)
+[`checks/check.py`](../gregoreo/facts/domain/checks/check.py)
 
 **Deciding (`Deciding`).** The write path's tentative side: per batch,
 each applied check's *check batch*, asked for a sample's decisions before
@@ -557,7 +564,7 @@ identity, which records decisions in outboxes (`drain`, `decided`),
 decides a batch before it is durable (`batch`) and says where its alerts
 stand (`alerts`). Every *check* is one; test doubles that decide without
 being a `SeriesCheck` are one too. Not a term of its own beside *check*:
-the protocol's name, kept apart from `ThresholdCheck`, the one kind of check.
+the protocol's name, kept apart from `Check`, the one kind of check.
 → [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
 **Deciding sample (`DecidingSample`).** The audit's readable copy of the
@@ -737,13 +744,13 @@ machine whose every transition is a fact, and whose timeouts are decided
 by *wall-clock ticks*, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **Evaluation semantics number (`EVALUATION_SEMANTICS`).** The number of
-what `ThresholdCheck.evaluate` and its phase machine decide, 1 today. It
-is the second key of every threshold check's definition (`"semantics"`,
+what `Check.evaluate` and its phase machine decide, 1 today. It
+is the second key of every check's definition (`"semantics"`,
 after `"type"`), so it is hashed into every version. Bumped by a change
 that decides differently for some input, it gives every check a new
 identity instead of a `DecisionMismatch`; kept by one that decides the
 same. Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
-[`threshold.py`](../gregoreo/facts/domain/checks/threshold.py)
+[`check.py`](../gregoreo/facts/domain/checks/check.py)
 
 **Evidence (the evidence contract).** An episode explained from its facts,
 as JSON: what opened and closed it (each decision with its `cause` and
@@ -906,7 +913,7 @@ is silent" is an ordinary check. → [ADR 0020](adr/0020-sharding-kubernetes-nat
 phases that the *transition table* has no row for: OK → RESOLVING, PENDING →
 RESOLVING, FIRING → PENDING, RESOLVING → PENDING, staying in OK or FIRING,
 or any move a config causes. It is refused, never ignored: `edge_of` raises
-it, and so does a threshold check's `evaluate` if its match ever produced
+it, and so does a check's `evaluate` if its match ever produced
 such a move, which quarantines the check. A `ValueError`.
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
@@ -1048,7 +1055,7 @@ in a Markdown file: a fenced block with the language `marble`, one row per
 line (`check:`, `series:`, `t:`, `value:`, then the expected `count:`,
 `phase:`, `notify:`; `●` the alert fired, `○` it resolved), one column
 per sample. A test feeds the `value:` row
-to a real `ThresholdCheck` and fails, naming file, line and column, when
+to a real `Check` and fails, naming file, line and column, when
 the diagram claims something the check does not do. →
 [checks.md](../gregoreo/facts/docs/checks.md#the-phase-machine-drawn),
 [ADR 0043](adr/0043-one-check-type.md),
@@ -1217,12 +1224,12 @@ them. Not the PENDING series state of a check (a series waiting out its
 `debounce`). → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
 **Phase edge (`PhaseEdge`).** The name of one allowed move of a series in
-the threshold phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
+the series phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
 `RESOLVING_ENTERED`, `RESOLVING_CANCELLED`, `RESOLVED`, `WINDOW_RESTARTED`
 (a sample past `max_gap` restarts the running *window* and keeps the
 phase) and `DROPPED` (the series was dropped). Named for what happened, not
 for the pair of phases: OK → FIRING and PENDING → FIRING are both `FIRED`.
-`ThresholdCheck.edge(before, after)` names the edge one sample took, or
+`Check.edge(before, after)` names the edge one sample took, or
 None when the phase is the same and no window restarted (a count going up).
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
@@ -1553,15 +1560,24 @@ samples, the hot tail's and each series' newest (eviction by position):
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
-**Series phase (`ThresholdPhase`; `ok`, `pending`, `firing`, `resolving`).**
-Where one series of a threshold check stands in its debounce machine:
+**Series phase (`SeriesPhase`; `ok`, `pending`, `firing`, `resolving`).**
+Where one series of a check stands in its debounce machine:
 `ok`, `pending` (above the threshold, waiting out its debounce), `firing`,
 `resolving` (back under it, waiting out its resolve debounce). The strips
 draw it: `ok` green and `firing` red, filled; `pending` and `resolving`
 hatched in their destination's hue (on its way to `firing`, to `ok`).
 Spelled lowercase everywhere a reader reads it; the marble notation's
 codes (`OK`, `PEND`, `FIRE`, `RESOLV`) are shown only in a diagram's
-legend, beside their words. → `facts/domain/checks/threshold.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
+legend, beside their words. The finite state of the check's eFSM; its
+moves are the *transition table*'s (`TRANSITIONS`).
+→ `facts/domain/checks/check.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md),
+[`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
+
+**Series state (`SeriesState`).** One series' place in a check's
+automaton: its *series phase*, the window of a `pending` or `resolving`
+phase (`since`, `count`) and the time of its last sample (`last_seen`,
+for `max_gap`). What a check's snapshot section holds per series, in the
+check's own codec. → [`checks/check.py`](../gregoreo/facts/domain/checks/check.py)
 
 **Shard.** One WAL and its one writer, `ingest`: the unit that orders
 facts. Every page of the shard explorer is one shard's. Today a shard is
@@ -1784,7 +1800,7 @@ refuses (`WalCorrupted`, exit 65) and changes nothing.
 → [ADR 0003](adr/0003-sync-every-record-and-torn-tail-recovery.md)
 
 **Transition table (`phases.TRANSITIONS`, `edge_of`).** The one place the
-threshold phase machine's rule lives: 13 rows keyed (before, after, cause),
+series phase machine's rule lives: 13 rows keyed (before, after, cause),
 10 caused by a sample and 3 by a dropped series, each naming its *phase
 edge*. `edge_of(before, after, cause)` looks a move up and raises an
 *illegal transition* for anything else. Not the *second look*'s

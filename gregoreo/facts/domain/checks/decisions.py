@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from gregoreo.facts.domain.checks.kinds import Cause, CheckState
 from gregoreo.facts.domain.checks.phases import (
     PhaseEdge,
-    ThresholdPhase,
+    SeriesPhase,
     Window,
     check_window,
     edge_of,
@@ -57,8 +57,8 @@ class SeriesPhaseChanged:
     check: str
     version: str
     series_id: SeriesId
-    from_phase: ThresholdPhase
-    to_phase: ThresholdPhase
+    from_phase: SeriesPhase
+    to_phase: SeriesPhase
     window: Window | None
     cause: Cause = Cause.SAMPLE
 

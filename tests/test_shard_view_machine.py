@@ -47,7 +47,7 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, pr
 
 from gregoreo.facts.domain import Delivered
 from gregoreo.facts.domain.audit import HaLeaderEntry, TransitionEntry
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
@@ -96,8 +96,8 @@ PROBE = "probe"
 PREADS_PASSED = 15
 
 
-def _probe() -> ThresholdCheck:
-    return ThresholdCheck(PROBE, TEMP, 0.9, independent_by=["host"])
+def _probe() -> Check:
+    return Check(PROBE, TEMP, 0.9, independent_by=["host"])
 
 
 class FailingReads(FileOps):

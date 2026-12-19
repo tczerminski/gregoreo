@@ -23,10 +23,10 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
+    Check,
     CheckRemoved,
     CheckState,
     Notification,
-    ThresholdCheck,
 )
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -61,12 +61,12 @@ class RecordingNotifier:
         return [ONCALL]
 
 
-def cpu_high(threshold: float = 0.9) -> ThresholdCheck:
-    return ThresholdCheck("cpu_high", CPU, threshold=threshold)
+def cpu_high(threshold: float = 0.9) -> Check:
+    return Check("cpu_high", CPU, threshold=threshold)
 
 
-def mem_high() -> ThresholdCheck:
-    return ThresholdCheck("mem_high", MEM, threshold=0.9)
+def mem_high() -> Check:
+    return Check("mem_high", MEM, threshold=0.9)
 
 
 def events(m: MemoryMedium) -> list[Recorded]:
@@ -419,7 +419,7 @@ def test_config_applied_reaches_every_projection():
 def test_a_config_too_large_for_a_record_is_refused_before_anything_is_written():
     m = MemoryMedium()
     name = "x" * 1000
-    checks = [ThresholdCheck(f"{name}{i}", CPU, threshold=0.9) for i in range(100)]
+    checks = [Check(f"{name}{i}", CPU, threshold=0.9) for i in range(100)]
     with pytest.raises(ValueError, match="record"):
         open_memory_store(m, checks)
     assert MAX_PAYLOAD_SIZE < 100 * 1000

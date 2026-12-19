@@ -38,11 +38,11 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import CheckQuarantinedEntry, PhaseEntry, TransitionEntry
 from gregoreo.facts.domain.checks import (
     AlertChanged,
+    Check,
     CheckState,
     Samples,
+    SeriesPhase,
     SeriesPhaseChanged,
-    ThresholdCheck,
-    ThresholdPhase,
 )
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.phases import Window
@@ -59,7 +59,7 @@ from tests.test_retention import Clock
 from tests.test_routing import IdentityCounting
 
 CPU = {"__name__": "cpu"}
-OK, PENDING, FIRING = ThresholdPhase.OK, ThresholdPhase.PENDING, ThresholdPhase.FIRING
+OK, PENDING, FIRING = SeriesPhase.OK, SeriesPhase.PENDING, SeriesPhase.FIRING
 ALERT_OK, ALERT_FIRING = CheckState.OK, CheckState.FIRING
 AT = 1_000  # the stores' wall clock: a CheckQuarantined's `at`
 
@@ -103,11 +103,11 @@ def _message(recorded, recomputed) -> str:
 # --- the doubles: hot's identity, another evaluate ---------------------------------
 
 
-def hot(**kwargs) -> ThresholdCheck:
-    return ThresholdCheck("hot", CPU, 50.0, independent_by=["host"], **kwargs)
+def hot(**kwargs) -> Check:
+    return Check("hot", CPU, 50.0, independent_by=["host"], **kwargs)
 
 
-class Numb77(ThresholdCheck):
+class Numb77(Check):
     """hot's definition; 77.0 never moves it."""
 
     def evaluate(self, current, sample):
@@ -116,7 +116,7 @@ class Numb77(ThresholdCheck):
         return super().evaluate(current, sample)
 
 
-class Eager33(ThresholdCheck):
+class Eager33(Check):
     """hot's definition; 33.0 counts as above."""
 
     def evaluate(self, current, sample):
@@ -125,14 +125,14 @@ class Eager33(ThresholdCheck):
         return super().evaluate(current, sample)
 
 
-class Early(ThresholdCheck):
+class Early(Check):
     """hot's definition; every sample seen 1 ms early, so a window opens at t - 1."""
 
     def evaluate(self, current, sample):
         return super().evaluate(current, Sample(sample.timestamp - 1, sample.value))
 
 
-def double(kind, **kwargs) -> ThresholdCheck:
+def double(kind, **kwargs) -> Check:
     made = kind("hot", CPU, 50.0, independent_by=["host"], **kwargs)
     assert made.identity == hot(**kwargs).identity  # the same identity: same definition()
     return made
@@ -276,7 +276,7 @@ class _Lies(CheckBatch):
         ]
 
 
-class Liar(ThresholdCheck):
+class Liar(Check):
     """Records every window one ms early and applies the honest one: a check
     whose live record and live apply differ, its record holding entries."""
 
@@ -387,7 +387,7 @@ def _a_new_version_warming_up():
     # v1 records; v2 (another threshold, another identity) warms up over the
     # same samples, deciding where the record holds only v1's entries.
     def v2():
-        return ThresholdCheck("hot", CPU, 20.0, independent_by=["host"])
+        return Check("hot", CPU, 20.0, independent_by=["host"])
 
     m = MemoryMedium()
     with _open(m, [hot()]) as s:
@@ -416,9 +416,9 @@ def _a_removed_identity():
     with _open(m, [hot()]) as s:
         _flapping(s, "a", 1, 6)
     m = m.crash()
-    with _open(m, [ThresholdCheck("cold", CPU, 50.0)]) as s:
+    with _open(m, [Check("cold", CPU, 50.0)]) as s:
         s.append_batch([(host("a"), 10, 99.0)])
-    return m, lambda: [ThresholdCheck("cold", CPU, 50.0)], (), {}
+    return m, lambda: [Check("cold", CPU, 50.0)], (), {}
 
 
 @pytest.mark.parametrize(
@@ -441,8 +441,8 @@ def test_entries_of_a_check_that_did_not_apply_are_not_compared(case):
 # --- the other checks ------------------------------------------------------------------
 
 
-def sound() -> ThresholdCheck:
-    return ThresholdCheck("sound", CPU, 50.0, independent_by=["host"])
+def sound() -> Check:
+    return Check("sound", CPU, 50.0, independent_by=["host"])
 
 
 def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absence():
@@ -455,7 +455,7 @@ def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absen
     big, tiny = 1 << 20, 64
 
     def hot3():
-        return ThresholdCheck("hot", CPU, 50.0, debounce=Samples(3), independent_by=["host"])
+        return Check("hot", CPU, 50.0, debounce=Samples(3), independent_by=["host"])
 
     m = MemoryMedium()
     runs = [
@@ -481,7 +481,7 @@ def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absen
     fired = [
         e
         for e in logged
-        if isinstance(e.event, SeriesPhaseChanged) and e.event.to_phase is ThresholdPhase.FIRING
+        if isinstance(e.event, SeriesPhaseChanged) and e.event.to_phase is SeriesPhase.FIRING
     ]
     assert len(fired) == 1 and configs[2].lsn < fired[0].lsn < configs[3].lsn
     assert len([n for n in m.names() if n.endswith(".seg")]) >= 3
@@ -574,7 +574,7 @@ class _ForgetsOn77(CheckBatch):
         return [] if sample.value == 77.0 else made
 
 
-class Forgets77(ThresholdCheck):
+class Forgets77(Check):
     """Its tentative side forgets what it decides at 77.0, keeping its overlay."""
 
     def batch(self):
@@ -679,7 +679,7 @@ def test_nothing_found_asks_no_check_for_its_identity(found):
 
 
 def test_a_mismatch_quarantines_the_check_it_names_once():
-    checks = [ThresholdCheck(name, CPU, 50.0) for name in ("a", "b", "c")]
+    checks = [Check(name, CPU, 50.0) for name in ("a", "b", "c")]
     b = checks[1]
     sample = Recorded(7, SampleAppended(SeriesId(1), Sample(0, 90.0)))
     fired = SeriesPhaseChanged("b", b.version, SeriesId(1), OK, FIRING, Window(0, 1))

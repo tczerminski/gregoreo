@@ -5,7 +5,7 @@ import json
 import pytest
 
 from gregoreo.facts.domain import Delivered
-from gregoreo.facts.domain.checks import Duration, Samples, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, Duration, Samples
 from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -24,23 +24,23 @@ def write(directory, relative, content):
 
 
 def test_version_ignores_how_the_check_was_written():
-    a = ThresholdCheck("cpu", {"host": "a", "__name__": "cpu"}, 0.9, debounce=Duration(30))
-    b = ThresholdCheck("cpu", {"__name__": "cpu", "host": "a"}, 0.90, debounce=Duration(30))
+    a = Check("cpu", {"host": "a", "__name__": "cpu"}, 0.9, debounce=Duration(30))
+    b = Check("cpu", {"__name__": "cpu", "host": "a"}, 0.90, debounce=Duration(30))
     assert a.version == b.version and a.identity == f"cpu@{a.version}"
     assert len(a.version) == 16
-    assert ThresholdCheck("c", CPU, 1).version == ThresholdCheck("c", CPU, 1.0).version
+    assert Check("c", CPU, 1).version == Check("c", CPU, 1.0).version
 
 
 def test_any_parameter_change_is_a_new_version():
-    assert ThresholdCheck("cpu", CPU, 0.9).version != ThresholdCheck("cpu", CPU, 0.95).version
-    base = ThresholdCheck("cpu", CPU, 0.9)
+    assert Check("cpu", CPU, 0.9).version != Check("cpu", CPU, 0.95).version
+    base = Check("cpu", CPU, 0.9)
     for changed in (
-        ThresholdCheck("cpu2", CPU, 0.9),
-        ThresholdCheck("cpu", {"host": "a"}, 0.9),
-        ThresholdCheck("cpu", CPU, 0.9, debounce=Duration(1)),
-        ThresholdCheck("cpu", CPU, 0.9, resolve_debounce=Duration(1)),
-        ThresholdCheck("cpu", CPU, 0.9, max_gap=1),
-        ThresholdCheck("cpu", CPU, 0.9, debounce=Samples(3)),
+        Check("cpu2", CPU, 0.9),
+        Check("cpu", {"host": "a"}, 0.9),
+        Check("cpu", CPU, 0.9, debounce=Duration(1)),
+        Check("cpu", CPU, 0.9, resolve_debounce=Duration(1)),
+        Check("cpu", CPU, 0.9, max_gap=1),
+        Check("cpu", CPU, 0.9, debounce=Samples(3)),
     ):
         assert changed.version != base.version
 
@@ -65,11 +65,9 @@ def test_loaded_check_has_the_version_of_the_same_check_built_in_code(tmp_path):
     )
     config = load_config(tmp_path)
     cpu, flap = config.checks
-    built = ThresholdCheck(
-        "cpu", {"__name__": "cpu", "host": "a"}, 0.9, debounce=Duration(30), max_gap=60
-    )
+    built = Check("cpu", {"__name__": "cpu", "host": "a"}, 0.9, debounce=Duration(30), max_gap=60)
     assert cpu.version == built.version
-    assert flap.version == ThresholdCheck("flap", {}, 1.0, debounce=Samples(3)).version
+    assert flap.version == Check("flap", {}, 1.0, debounce=Samples(3)).version
 
 
 def test_tenant_defaults(tmp_path):
@@ -255,7 +253,7 @@ def test_transitions_and_deliveries_carry_the_version():
             seen.append(transition)
             return [Receipt("alice", "slack", "#oncall")]
 
-    check = ThresholdCheck("hot", CPU, 0.9)
+    check = Check("hot", CPU, 0.9)
     medium = MemoryMedium()
     with open_memory_store(medium, [check], Notifier()) as store:
         store.append(CPU, timestamp=1, value=1.0)

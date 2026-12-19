@@ -24,9 +24,9 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 
 if TYPE_CHECKING:
     # Only for the bound of SeriesCheck's type parameter, which is evaluated
-    # lazily (PEP 695): threshold.py subclasses SeriesCheck, so a runtime
+    # lazily (PEP 695): check.py subclasses SeriesCheck, so a runtime
     # import here would be a cycle.
-    from gregoreo.facts.domain.checks.threshold import ThresholdState
+    from gregoreo.facts.domain.checks.check import SeriesState
 
 __all__ = [
     # Defined in kinds.py and decisions.py, re-exported here: every module
@@ -35,8 +35,8 @@ __all__ = [
     "CODE_CAUSE",
     "CODE_STATE",
     "STATE_CODE",
-    "AlertChanged",
     "Alert",
+    "AlertChanged",
     "AlertTransition",
     "Cause",
     "CheckRemoved",
@@ -223,7 +223,7 @@ class DecidingProjection(Projection, Protocol):
         ...
 
 
-class SeriesCheck[S: ThresholdState](ABC):
+class SeriesCheck[S: SeriesState](ABC):
     """A check that judges every matching series on its own, and alerts per group.
 
     Takes care of everything a check type has in common: which series it
@@ -370,7 +370,7 @@ class SeriesCheck[S: ThresholdState](ABC):
         """The lifecycle edge a sample (`after` its state) or a drop (`after`
         and `sample` None) made a series take, or None.
 
-        Not abstract: ThresholdCheck, the one check type, overrides it.
+        Not abstract: Check, the one check type, overrides it.
         Options were an abstract method every check type must write (a
         two-state type would invent phases it doesn't have) or this default.
         Cost: a type that keeps it can't record an alert change either. The

@@ -1,6 +1,6 @@
 """The checks a configuration runs, with the matcher each one selects series by.
 
-Every scenario but mixed runs K identical ThresholdChecks matching every
+Every scenario but mixed runs K identical checks matching every
 series: the worst case, N x K evaluations per scrape. mixed runs K varied
 checks, most of them selecting a small part of the series, as a real rule
 set does:
@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from bench.workload import JOBS, METRICS, THRESHOLD, Workload
-from gregoreo.facts.domain.checks import Duration, Samples, SeriesCheck, ThresholdCheck
+from gregoreo.facts.domain.checks import Check, Duration, Samples, SeriesCheck
 
 MATCHER = {"job": "bench"}
 REFERENCE_CHECK = "c000"
@@ -38,10 +38,10 @@ class Rule:
     matcher: Mapping[str, str]
 
 
-def make_checks(k: int) -> list[ThresholdCheck]:
+def make_checks(k: int) -> list[Check]:
     """K identical checks matching every series, no debounce."""
     return [
-        ThresholdCheck(f"c{i:03d}", MATCHER, threshold=THRESHOLD, independent_by=PER_SERIES)
+        Check(f"c{i:03d}", MATCHER, threshold=THRESHOLD, independent_by=PER_SERIES)
         for i in range(k)
     ]
 
@@ -50,7 +50,7 @@ def make_rules(workload: Workload, k: int) -> list[Rule]:
     if workload.scenario != "mixed":
         return [Rule(check, MATCHER) for check in make_checks(k)]
     rng = random.Random(f"{workload.seed}:rules:{k}")
-    reference = ThresholdCheck(REFERENCE_CHECK, {}, threshold=THRESHOLD, independent_by=PER_SERIES)
+    reference = Check(REFERENCE_CHECK, {}, threshold=THRESHOLD, independent_by=PER_SERIES)
     rules = [Rule(reference, {})]
     globals_ = 1 + k // 500
     for i in range(1, k):
@@ -65,7 +65,7 @@ def make_rules(workload: Workload, k: int) -> list[Rule]:
             matcher = {"job": job, "metric": metric}
         kind = rng.random()
         if kind < 0.60:
-            check = ThresholdCheck(
+            check = Check(
                 name,
                 matcher,
                 threshold=rng.choice((0.9, 0.95, 1.2)),
@@ -73,7 +73,7 @@ def make_rules(workload: Workload, k: int) -> list[Rule]:
             )
         elif kind < 0.85:
             hold = rng.choice((5, 15, 30))
-            check = ThresholdCheck(
+            check = Check(
                 name,
                 matcher,
                 threshold=THRESHOLD,
@@ -82,7 +82,7 @@ def make_rules(workload: Workload, k: int) -> list[Rule]:
                 independent_by=PER_SERIES,
             )
         else:
-            check = ThresholdCheck(
+            check = Check(
                 name,
                 matcher,
                 threshold=THRESHOLD,

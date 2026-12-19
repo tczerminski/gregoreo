@@ -16,7 +16,7 @@ of samples, the check as an operator, and the streams it makes.
 
 The phase codes are the docs' notation, shared with gregoreo/facts/docs/checks.md, whose
 diagrams run as tests; they are the one place a phase is not spelled as
-the domain spells it (`ThresholdPhase`'s values, docs/adr/0061). So every
+the domain spells it (`SeriesPhase`'s values, docs/adr/0061). So every
 diagram carries a legend that says each code it uses and its domain word
 (`legend`), and every other word in it meant for a reader (the edge's
 label, a column's tooltip) is the domain's. Options were the domain's
@@ -32,7 +32,7 @@ middle elided as one marble that says how many it skips; a gap past the
 check's `max_gap` breaks the input line (`_stream`).
 
 The rows are the check's own machine, not a picture of it: `fold` runs the
-check's `evaluate` (facts/domain/checks/threshold.py), built from the recorded
+check's `evaluate` (facts/domain/checks/check.py), built from the recorded
 definition, over the chart's samples, exactly as the check folded them
 (a NaN is no sample: SeriesCheck.apply drops it). A test holds them equal
 to the docs' marble engine over the series' every sample. The fold starts
@@ -61,8 +61,8 @@ import math
 from collections.abc import Mapping
 
 from gregoreo.facts.domain.checks.base import CheckState
+from gregoreo.facts.domain.checks.check import Check, SeriesPhase, SeriesState
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
-from gregoreo.facts.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.facts import Json
@@ -108,15 +108,15 @@ SLOT = 52
 """One column's width: a value's text, four or five characters at FONT."""
 
 PHASES = {
-    ThresholdPhase.OK: "OK",
-    ThresholdPhase.PENDING: "PEND",
-    ThresholdPhase.FIRING: "FIRE",
-    ThresholdPhase.RESOLVING: "RESOLV",
+    SeriesPhase.OK: "OK",
+    SeriesPhase.PENDING: "PEND",
+    SeriesPhase.FIRING: "FIRE",
+    SeriesPhase.RESOLVING: "RESOLV",
 }
 """Each phase by its code in the docs' notation (tests/marble.py)."""
 
 WORDS = {code: phase.value for phase, code in PHASES.items()}
-"""Each phase code's domain word: `ThresholdPhase`'s value (`PEND`: pending)."""
+"""Each phase code's domain word: `SeriesPhase`'s value (`PEND`: pending)."""
 
 PHASE_LOOK = {
     "OK": (GREEN, GREEN, "○"),
@@ -133,12 +133,12 @@ NOTIFY_COLOURS = {"●": RED, "○": GREEN, "✗": PROBLEM, ".": MUTED}
 _DEBOUNCES = {"samples": Samples, "ms": Duration}
 
 
-def machine(definition: dict | None) -> ThresholdCheck | None:
+def machine(definition: dict | None) -> Check | None:
     """The check a recorded threshold definition describes, None for anything
     else (no definition, another type)."""
     if definition is None or definition.get("type") != "threshold":
         return None
-    return ThresholdCheck(
+    return Check(
         str(definition["name"]),
         definition["matcher"],
         float(definition["threshold"]),
@@ -182,7 +182,7 @@ def _value(raw: object) -> float:
     return float(raw)  # type: ignore[arg-type]
 
 
-def _column(check: ThresholdCheck, before, state, t: int, raw: object) -> Json:
+def _column(check: Check, before, state, t: int, raw: object) -> Json:
     """One sample's column: the state after it and what it notified."""
     value = _value(raw)
     was, now = before.state is CheckState.FIRING, state.state is CheckState.FIRING
@@ -196,11 +196,11 @@ def _column(check: ThresholdCheck, before, state, t: int, raw: object) -> Json:
     }
 
 
-def fold(check: ThresholdCheck, points: list, first: int, phase: ThresholdPhase) -> list[Json]:
+def fold(check: Check, points: list, first: int, phase: SeriesPhase) -> list[Json]:
     """The check folded over `points[first:]` (the chart's [t, value]), from a
     state in `phase` with no window: a column per sample, as
     `SeriesCheck.apply` and the docs' engine make them."""
-    state = ThresholdState(phase)
+    state = SeriesState(phase)
     out = []
     for t, raw in points[first:]:
         value = _value(raw)
@@ -211,7 +211,7 @@ def fold(check: ThresholdCheck, points: list, first: int, phase: ThresholdPhase)
     return out
 
 
-def _start(check: ThresholdCheck, points: list, at: int, above: bool) -> int:
+def _start(check: Check, points: list, at: int, above: bool) -> int:
     """The index of the last sample before data time `at` with a finite value on
     the `above` side of the threshold: where the fold's state is known (the
     module docstring). 0 when there is none: the chart's first sample, in
@@ -288,9 +288,9 @@ def diagrams(evidence: Json, points: list, known: Mapping[int, tuple[int, int]])
         for sample in row["inputs"][:1]
     }
     owed = set((evidence["blocked_by"] or {}).get("decisions", ()))
-    edges = [("open", opened["at"], False, ThresholdPhase.OK, "firing")]
+    edges = [("open", opened["at"], False, SeriesPhase.OK, "firing")]
     if closed is not None and closed["clock"] == "data":
-        edges.append(("resolve", closed["at"], True, ThresholdPhase.FIRING, "ok"))
+        edges.append(("resolve", closed["at"], True, SeriesPhase.FIRING, "ok"))
     spec = spec_parts(definition)  # type: ignore[arg-type]
     # An empty state per edge not drawn, then a column per diagram drawn: side
     # by side where the screen holds both (shard.css, `.columns`).
@@ -406,10 +406,10 @@ def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> st
     return "".join(parts)
 
 
-def _stream(check: ThresholdCheck, folded, shown, x_of, width: int) -> list[str]:
+def _stream(check: Check, folded, shown, x_of, width: int) -> list[str]:
     """The input stream's line, broken between two neighbouring samples further
     apart than the check's `max_gap`: there the machine forgot its window
-    (facts/domain/checks/threshold.py), and a line drawn through would say the
+    (facts/domain/checks/check.py), and a line drawn through would say the
     samples ran on. Neighbours with an elided stretch between them are not
     a gap: the elided marble says what lies there."""
     gap = check.max_gap

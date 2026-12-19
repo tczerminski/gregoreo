@@ -18,7 +18,7 @@ import math
 import pytest
 
 from gregoreo.facts.domain import Labels
-from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.query.application.chart import (
@@ -75,7 +75,7 @@ def _evidence(
 
 
 def _threshold(debounce):
-    return ThresholdCheck("hot", CPU, 0.9, debounce=debounce).definition()
+    return Check("hot", CPU, 0.9, debounce=debounce).definition()
 
 
 def test_a_duration_debounce_opens_the_window_that_long_before_the_opening():

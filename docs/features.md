@@ -260,7 +260,7 @@ decision can be reproduced by replaying the log up to that point. A new
 check type only defines its initial state and how one sample moves it.
 One type exists (ADR [0043](adr/0043-one-check-type.md)):
 
-- `ThresholdCheck` (`"type": "threshold"`) fires once the value has stayed
+- `Check` (`"type": "threshold"`) fires once the value has stayed
   above a threshold for `debounce`, and resolves once it has stayed at or
   below it for `resolve_debounce`. Each is a count of samples
   (`Samples(n)`: the n-th sample in a row, the one that opens the wait

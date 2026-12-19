@@ -219,7 +219,7 @@ change ([`bench.yml`](../.github/workflows/bench.yml), ADR
 
 `bench/` compares checks evaluated in the write path (push) with a
 Prometheus-like evaluator that polls the store every T seconds (poll). Both
-run the same `ThresholdCheck` over the same seeded data; only the
+run the same `Check` over the same seeded data; only the
 evaluation model differs (ADR [0012](adr/0012-benchmark-methodology.md)).
 
 ```sh

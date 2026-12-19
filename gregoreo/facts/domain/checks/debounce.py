@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 # The most samples a debounce window counts, and so the largest n a Samples
 # debounce can ask for. A window's count is a u32 in a check's snapshot
-# state (threshold.py): a Duration window keeps counting for as long as the
+# state (check.py): a Duration window keeps counting for as long as the
 # value holds, so its count saturates here, and an n above it could never be
 # reached, so a check with it could never fire. One constant for the type,
 # the state codec and the config loader, so the three cannot drift apart.

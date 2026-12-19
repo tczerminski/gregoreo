@@ -215,7 +215,7 @@ def test_every_module_of_both_layers_is_scanned():
     }
     assert "gregoreo.query.application.live_shard" in names
     assert "gregoreo.query.domain.shard_view" in names
-    assert "gregoreo.facts.domain.checks.threshold" in names
+    assert "gregoreo.facts.domain.checks.check" in names
 
 
 # --- the scanner on its own, over fake trees -------------------------------------------
