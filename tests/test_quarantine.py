@@ -933,7 +933,7 @@ class _Watching(TimeSeriesStore):
                 _Watching.seen.append(self.problems())
             return append(event)
 
-        log.append = noted  # type: ignore[method-assign]
+        vars(log)["append"] = noted
         super().__init__(log, *args, **kwargs)
 
 

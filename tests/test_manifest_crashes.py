@@ -297,14 +297,14 @@ def _run(m, state: State, observe: Callable[[TimeSeriesStore], None] | None = No
         forget(segment, reason, now)
         boundary()
 
-    store._forget = forgetting  # type: ignore[method-assign]
+    vars(store)["_forget"] = forgetting
     roll = store._log.roll
 
     def rolling(snapshot) -> bool:
         boundary()
         return roll(snapshot)
 
-    store._log.roll = rolling  # type: ignore[method-assign]
+    vars(store._log)["roll"] = rolling
     if observe:
         observe(store)
     for i, step in enumerate(state.scenario.steps, 1):
@@ -505,12 +505,9 @@ def _leftovers() -> MemoryMedium:
     each named by a fact in the active segment, for the restart to delete."""
     state = State(SCENARIOS["ttl_delete"])
     m = MemoryMedium()
-    real = TimeSeriesStore._delete_segment
-    TimeSeriesStore._delete_segment = lambda store, start: None  # type: ignore[method-assign]
-    try:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(TimeSeriesStore, "_delete_segment", lambda store, start: None)
         _run(m, state)
-    finally:
-        TimeSeriesStore._delete_segment = real  # type: ignore[method-assign]
     return m.crash()
 
 

@@ -82,7 +82,7 @@ def open_disk_store(
         finally:
             medium.close()
 
-    store.close = closing  # type: ignore[method-assign]
+    vars(store)["close"] = closing
     return store
 
 
@@ -429,7 +429,7 @@ def forge_snapshots(log: TenantLog, change: Callable[[Snapshot], Snapshot]) -> N
     makes. The log's `roll` is wrapped, since it is where the store hands
     its snapshot over."""
     roll = log.roll
-    log.roll = lambda snapshot: roll(lambda lsn: change(snapshot(lsn)))  # type: ignore[method-assign]
+    vars(log)["roll"] = lambda snapshot: roll(lambda lsn: change(snapshot(lsn)))
 
 
 def after_each_roll(log: TenantLog, act: Callable[[], None]) -> None:
@@ -443,7 +443,7 @@ def after_each_roll(log: TenantLog, act: Callable[[], None]) -> None:
             act()
         return done
 
-    log.roll = rolled  # type: ignore[method-assign]
+    vars(log)["roll"] = rolled
 
 
 def before_each_delete(log: TenantLog, act: Callable[[], None]) -> None:
@@ -455,4 +455,4 @@ def before_each_delete(log: TenantLog, act: Callable[[], None]) -> None:
         act()
         delete(start)
 
-    log.delete_segment = deleting  # type: ignore[method-assign]
+    vars(log)["delete_segment"] = deleting

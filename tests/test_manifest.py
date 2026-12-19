@@ -190,7 +190,7 @@ class Spy(MemoryMedium):
             self.ops.append(("append", name, len(self._files[name].entries) - 1))
             return lsn
 
-        file.append = noted  # type: ignore[method-assign]
+        vars(file)["append"] = noted
         return file
 
     def delete(self, name: str) -> None:

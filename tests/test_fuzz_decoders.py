@@ -1488,10 +1488,13 @@ def _problems(draw, below: int):
     for first in list(problems):
         used = {entry.lsn for entry in problems}
         free = [lsn for lsn in range(first.lsn + 1, min(below, first.lsn + 64)) if lsn not in used]
-        failed = getattr(first.event, "failed_lsn", 0)
+        quarantined = first.event
+        if not isinstance(quarantined, CheckQuarantined):
+            continue
+        failed = quarantined.failed_lsn
         if failed > 0 and free and draw(st.booleans()):
             second = draw(st.sampled_from(free))
-            identity = first.event.identity  # type: ignore[union-attr]
+            identity = quarantined.identity
             problems.append(
                 Recorded(second, quarantine(identity, draw(st.integers(0, failed - 1))))
             )

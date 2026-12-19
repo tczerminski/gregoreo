@@ -1006,7 +1006,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
                     raise AssertionError(f"the live store read unread segment {start}")
                 return file_of(start)
 
-            log._file = first_read  # type: ignore[method-assign]
+            vars(log)["_file"] = first_read
         return store
 
     @invariant()

@@ -287,7 +287,9 @@ def test_restore_newest_then_replay_equals_live(ops, pick) -> None:
     assert live.last_timestamps() == replay.last_timestamps()
     for series_id in defined.values():
         labels = _labels(series_id)
-        assert live.get(labels).samples == replay.get(labels).samples  # type: ignore[union-attr]
+        live_series, replayed = live.get(labels), replay.get(labels)
+        assert live_series is not None and replayed is not None
+        assert live_series.samples == replayed.samples
     assert live.latest({}) == replay.latest({})
     assert live.newest_samples() == replay.newest_samples()
     assert live.held() == replay.held()

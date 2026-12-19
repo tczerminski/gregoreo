@@ -289,7 +289,8 @@ class _ReceiverHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.send_response(200)
         self.end_headers()
-        server: _Receiver = self.server  # type: ignore[assignment]
+        server = self.server
+        assert isinstance(server, _Receiver)
         for alert in json.loads(body or b"[]"):
             labels = alert.get("labels", {})
             if labels.get("alertname") != REFERENCE_CHECK or "series" not in labels:

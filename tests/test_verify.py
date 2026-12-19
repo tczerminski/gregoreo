@@ -858,23 +858,24 @@ def _goes(store: TimeSeriesStore, clock: Clock, *, fact: bool = True) -> None:
         store._log._medium.delete(oldest.name)
 
 
-def _once(when, then):
-    """`on_open` that runs `then()` the first time `when(name, medium)` holds."""
-    fired: list[str] = []
+class _Once:
+    """`on_open` that runs `then()` the first time `when(name, medium)` holds;
+    `fired` names the file it ran at."""
 
-    def on_open(name, medium) -> None:
-        if not fired and when(name, medium):
-            fired.append(name)
-            then()
+    def __init__(self, when, then) -> None:
+        self.when, self.then = when, then
+        self.fired: list[str] = []
 
-    on_open.fired = fired  # type: ignore[attr-defined]
-    return on_open
+    def __call__(self, name, medium) -> None:
+        if not self.fired and self.when(name, medium):
+            self.fired.append(name)
+            self.then()
 
 
 def test_verify_retries_when_a_segment_goes_under_it(full_reads) -> None:
     m, store, clock = _serving()
     victim = store._log.segments()[0].name
-    under = _once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
+    under = _Once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
     report = verify_log(_Shared(m._files, on_open=under), _config())
     assert under.fired == [victim]
     assert report.start == store._log.segments()[0].start
@@ -884,7 +885,7 @@ def test_verify_retries_when_a_segment_goes_under_it(full_reads) -> None:
 def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads) -> None:
     m, store, clock = _serving()
     victim = store._log.segments()[0].name
-    under = _once(
+    under = _Once(
         lambda name, medium: name == victim and medium.full,
         lambda: _goes(store, clock, fact=False),
     )
@@ -899,7 +900,7 @@ def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads
     # the directory as it is now, and so does verify.
     m, store, clock = _serving()
     middle = store._log.segments()[3].name
-    under = _once(lambda name, medium: name == middle and medium.full, lambda: m._files.pop(middle))
+    under = _Once(lambda name, medium: name == middle and medium.full, lambda: m._files.pop(middle))
     before = {name: f for name, f in _files(m).items() if name != middle}
     with pytest.raises(WALCorrupted, match=f"{middle}: listed, then missing"):
         verify_log(_Shared(m._files, on_open=under), _config())
@@ -1080,7 +1081,7 @@ def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads) -> Non
     assert store.compaction_begin(start)
     col = compacted_name(start)
     assert col in m.names()  # beside its `.seg`, no fact
-    under = _once(
+    under = _Once(
         lambda name, medium: name == col and medium.full,
         lambda: store.compaction_abort(start),
     )
@@ -1098,7 +1099,7 @@ def test_verify_retries_when_a_partial_newer_catalog_generation_goes(full_reads)
     file = m.open(partial)
     list(file.recover())
     file.append(RecordType.CATALOG_HEADER, encode_catalog_header(CatalogHeader(LOG, 3)))
-    under = _once(
+    under = _Once(
         lambda name, medium: name == partial and medium.full, lambda: m._files.pop(partial)
     )
     report = verify_log(_Shared(m._files, on_open=under), _config())
@@ -1114,12 +1115,12 @@ def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads
     m, store, clock = _serving()
     log = store._log
     retire = log.retire_segment
-    log.retire_segment = lambda start: None  # type: ignore[method-assign]
+    vars(log)["retire_segment"] = lambda start: None
     start = compact_inline(store)
-    log.retire_segment = retire  # type: ignore[method-assign]
+    del vars(log)["retire_segment"]  # the method again
     seg = segment_name(start)
     assert {seg, compacted_name(start)} <= set(m.names())
-    under = _once(lambda name, medium: name == seg and medium.full, lambda: retire(start))
+    under = _Once(lambda name, medium: name == seg and medium.full, lambda: retire(start))
     report = verify_log(_Shared(m._files, on_open=under), _config())
     assert under.fired == [seg] and seg not in m.names()
     assert report.start == log.segments()[0].start
@@ -1231,7 +1232,7 @@ def test_verify_gives_each_pass_checks_of_its_own(full_reads) -> None:
     m, store, clock = _serving()
     victim = store._log.segments()[0].name
     config = _config()
-    under = _once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
+    under = _Once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
     verify_log(_Shared(m._files, on_open=under), config)
     assert under.fired == [victim]
     verify_log(m, config)

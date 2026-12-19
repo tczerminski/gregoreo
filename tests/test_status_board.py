@@ -2049,8 +2049,8 @@ def stream_lines(diagram: Node) -> list[tuple[float, float]]:
 
 def column_x(column: Node) -> float:
     """A column's x: its value marble's centre (the stream's circle)."""
-    [cx] = {float(c.attrs["cx"]) for c in column.tagged("circle")} or {None}
-    return cx  # type: ignore[return-value]
+    [cx] = {float(c.attrs["cx"]) for c in column.tagged("circle")}
+    return cx
 
 
 def test_a_gap_past_max_gap_breaks_the_input_line(board) -> None:
