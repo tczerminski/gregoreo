@@ -10,16 +10,20 @@ classes of `tests/` are read for the methods they override (see "Exempt").
 - A **candidate** is a `def` or `async def` whose name has one leading
   underscore and is not a dunder (`_x`, not `__x__`), defined directly in a
   module body or directly in a class body.
-- A **reference** is every `ast.Name` whose `id` is the name, every
-  `ast.Attribute` whose `attr` is the name, and every name an import brings
-  in, anywhere in `gregoreo/`. Matching by name alone is deliberately
-  conservative: a same-named attribute elsewhere counts as a reference and
-  exempts the candidate. A reference inside the candidate itself (recursion)
-  is not a caller.
+- A **reference** is a name or an attribute that mypy resolves to the
+  candidate (`mypy --export-ref-info`: each expression's fully qualified
+  target), anywhere in `gregoreo/`: `a._h` for a module function, `a.C._h`
+  for a method, or the same method reached through a subclass of C
+  (`a.D._h`, by simple name). An import is no reference, its uses are. An
+  annotation holds none: mypy resolves no function there. An attribute
+  mypy cannot resolve (an `Any` or untyped receiver) reaches nothing, and
+  is listed as unresolved, which the package's test refuses: no
+  conservative fallback, the type gate types every receiver. A reference
+  inside the candidate itself (recursion) is not a caller.
 - **Used by one function:** every reference lies in the body of one and the
   same function F, in the candidate's own module (a function nested in F
   counts as inside F), and none lies at module or class level, in a
-  decorator, a default value or an annotation. The fix: fold the candidate
+  decorator or a default value. The fix: fold the candidate
   into F as a closure.
 - **Used by nothing:** a candidate with no reference is dead code. The fix:
   remove it.
@@ -30,15 +34,27 @@ classes of `tests/` are read for the methods they override (see "Exempt").
   simple name (a seam a test hooks into, not a single-use helper); a
   candidate referenced from more than one function, from module or class
   level, or from another module.
+- A test class that defines a private method names its bases as classes
+  the scan resolves (a class of `gregoreo/` or `tests/`, an imported name,
+  a builtin): a base held in a variable would hide an override.
+- A `def` under a module-level `if` or `try` is not a candidate: chosen at
+  import time, not a module body's.
 - A class is told apart by its module's path and its place in it, never by
   `id()`: a scanned tree may be freed and a later class reuse its id.
 
-Why an AST scan and not a linter: no linter knows "one caller", and the
-scan needs no dependency, as tests/test_architecture.py's.
+Why an AST scan over mypy's references and not a linter: no linter knows
+"one caller"; names alone can't tell `self._run` from another module's
+`_run`, mypy's resolved targets can. mypy runs once per set of sources
+(the package's once per session), on a copy in a temporary directory.
 """
 
 import ast
 import builtins
+import functools
+import json
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,37 +79,78 @@ class _Reference:
     # In a decorator, a default value or an annotation: evaluated where the
     # function is defined, so never inside one caller.
     loose: bool
-    # What the name can reach, by how it is written:
-    # - "name": a bare name, a module's own: from another module it reaches
-    #   a function only through an import, whose name exempts already;
-    # - "self": `self._x` or `cls._x`, a method of some class;
-    # - a module's path: `m._x` with `m` an imported module of the scan,
-    #   that module's function;
-    # - "any": an import's name or any other attribute (`x._h`, `super()._h`),
-    #   conservatively a method of any class or any module's function.
-    via: str = "any"
+    # What mypy resolved the name or attribute to, fully qualified.
+    targets: frozenset[str]
 
 
 def _is_candidate(name: str) -> bool:
     return name.startswith("_") and not name.startswith("__")
 
 
-def _scan(path: str, tree: ast.Module, found: dict) -> None:
-    """Add one module's candidates, references, methods and function names to `found`."""
+def _module(path: str) -> str:
+    """`gregoreo/x/y.py` -> `gregoreo.x.y`; a package's `__init__.py` -> the package."""
+    return path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+
+@functools.cache
+def _refs(sources: tuple[tuple[str, str], ...]) -> dict[str, list[dict]]:
+    """Each module's references as mypy resolves them: (line, column,
+    fully qualified target) entries from `--export-ref-info`. One mypy run
+    per set of sources, cached for the session: the package's is shared by
+    every test that reads it. Type errors don't stop the export; a missing
+    file of refs (a syntax error, a crash) fails here."""
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        for path, source in sources:
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            (work / path).write_text(source, encoding="utf-8")
+        cache = work / ".mypy_cache"
+        run = subprocess.run(
+            [
+                *(sys.executable, "-m", "mypy", "--config-file="),
+                *("--export-ref-info", "--no-sqlite-cache", "--cache-dir", str(cache)),
+                *("--explicit-package-bases", "--check-untyped-defs"),
+                *(path for path, _ in sources),
+            ],
+            cwd=work,
+            capture_output=True,
+            text=True,
+        )
+        version = f"{sys.version_info.major}.{sys.version_info.minor}"
+        found = {}
+        for path, _ in sources:
+            file = cache / version / (path.removesuffix(".py") + ".refs.json")
+            assert file.exists(), (
+                f"mypy exported no references for {path}:\n{run.stdout}{run.stderr}"
+            )
+            found[path] = json.loads(file.read_text(encoding="utf-8"))
+        return found
+
+
+def _scan(path: str, tree: ast.Module, refs: list[dict], found: dict) -> None:
+    """Add one module's candidates, references, unresolved attributes,
+    methods and function names to `found`."""
     functions = (ast.FunctionDef, ast.AsyncFunctionDef)
-    # The names this module binds to a module of the scan, by import.
-    modules = {}
+    # mypy's place of a name is where its expression starts: `self._a._b`,
+    # `self._a` and `self` start alike, so a target is told apart by its
+    # last part. One that matches no attribute there is the bare name's,
+    # under the name it was imported as (`from a import _h as h`). An
+    # attribute through such an alias (`m.h`) is not told apart: no such
+    # re-export is in gregoreo/.
+    names: dict[tuple[int, int], str] = {}
+    attributes: dict[tuple[int, int], set[str]] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import | ast.ImportFrom):
-            for alias in node.names:
-                if isinstance(node, ast.ImportFrom):
-                    dotted = f"{node.module}.{alias.name}"
-                else:
-                    dotted = alias.name if alias.asname else alias.name.split(".")[0]
-                stem = dotted.replace(".", "/")
-                for module in (f"{stem}.py", f"{stem}/__init__.py"):
-                    if module in found["paths"]:
-                        modules[alias.asname or dotted.split(".")[-1]] = module
+        if isinstance(node, ast.Name):
+            names[node.lineno, node.col_offset] = node.id
+        elif isinstance(node, ast.Attribute):
+            attributes.setdefault((node.lineno, node.col_offset), set()).add(node.attr)
+    at: dict[tuple[int, int, str], set[str]] = {}
+    for ref in refs:
+        target, place = ref["target"], (ref["line"], ref["column"])
+        last = target.rsplit(".", 1)[-1]
+        if last not in attributes.get(place, ()) and place in names:
+            last = names[place]
+        at.setdefault((*place, last), set()).add(target)
 
     def visit(node, prefix, inside, loose, defining):
         """`defining`: the node is a direct child of a module or class body."""
@@ -130,18 +187,17 @@ def _scan(path: str, tree: ast.Module, found: dict) -> None:
                 if child is not None:
                     visit(child, prefix, inside, loose, False)
             return
-        name, via = None, "any"
-        if isinstance(node, ast.Name):
-            name, via = node.id, "name"
-        elif isinstance(node, ast.Attribute):
-            name = node.attr
-            if isinstance(node.value, ast.Name):
-                receiver = node.value.id
-                via = "self" if receiver in ("self", "cls") else modules.get(receiver, "any")
-        elif isinstance(node, ast.alias):
-            name = node.asname or node.name
+        name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
         if name is not None:
-            found["references"].setdefault(name, []).append(_Reference(path, inside, loose, via))
+            targets = frozenset(
+                t
+                for t in at.get((node.lineno, node.col_offset, name), ())
+                if not t.startswith("*.")
+            )
+            if targets:
+                found["references"].append(_Reference(path, inside, loose, targets))
+            elif isinstance(node, ast.Attribute) and _is_candidate(name):
+                found["unresolved"].append((path, node))
         for child in ast.iter_child_nodes(node):
             visit(child, prefix, inside, loose, False)
 
@@ -243,16 +299,13 @@ def unresolved_bases(sources: dict[str, str], hooks: dict[str, str]) -> list[str
     return sorted(wrong)
 
 
-def _reaches(reference: _Reference, path: str, owner: str | None) -> bool:
-    """Whether a reference can name the candidate at `path`, a method of
-    `owner` or, with no owner, a module function."""
-    if reference.via == "name":
-        return reference.path == path
-    if reference.via == "self":
-        return owner is not None
-    if reference.via != "any":
-        return owner is None and reference.via == path
-    return True
+def _found(sources: dict[str, str]) -> dict:
+    items = tuple(sorted(sources.items()))
+    refs = _refs(items)
+    found = {"candidates": [], "references": [], "unresolved": [], "methods": {}, "names": {}}
+    for path, source in items:
+        _scan(path, ast.parse(source, path), refs[path], found)
+    return found
 
 
 def violations(
@@ -261,10 +314,46 @@ def violations(
     """(used by one function, used by nothing) over `sources`, path to text, each
     sorted; `hooks`, path to text (tests/), are read only for the methods their
     classes override."""
-    found = {"candidates": [], "references": {}, "methods": {}, "names": {}, "paths": set(sources)}
-    for path, source in sources.items():
-        _scan(path, ast.parse(source, path), found)
+    found = _found(sources)
     overridden = _overridden(hooks or {})
+    by_target: dict[str, list[_Reference]] = {}
+    for reference in found["references"]:
+        for target in reference.targets:
+            by_target.setdefault(target, []).append(reference)
+    # mypy names an inherited method by the class it is reached through:
+    # `self._grouping()` in Check is `...Check._grouping`, though SeriesCheck
+    # defines it. So a method's references are those through its class or
+    # any subclass, by simple name (two classes of one name are one: more
+    # references, never fewer).
+    subclasses: dict[str, set[str]] = {}
+    for source in sources.values():
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.ClassDef):
+                for base in filter(None, map(_base_name, node.bases)):
+                    subclasses.setdefault(base, set()).add(node.name)
+
+    def through(owner: str) -> set[str]:
+        seen, todo = set(), [owner]
+        while todo:
+            if (name := todo.pop()) not in seen:
+                seen.add(name)
+                todo += subclasses.get(name, ())
+        return seen
+
+    def reaching(candidate: _Candidate, owner: str | None) -> list[_Reference]:
+        if owner is None:
+            return by_target.get(f"{_module(candidate.path)}.{candidate.node.name}", [])
+        classes = through(owner)
+        return [
+            reference
+            for target, references in by_target.items()
+            if target.rsplit(".", 2)[-1] == candidate.node.name
+            # A class defined in a function is named with its line there:
+            # `a.Handler@26._read_body`.
+            and target.rsplit(".", 2)[-2].split("@")[0] in classes
+            for reference in references
+        ]
+
     one, unused = [], []
     for candidate in found["candidates"]:
         node = candidate.node
@@ -274,9 +363,7 @@ def violations(
         owner = candidate.qualname.split(".")[-2] if "." in candidate.qualname else None
         if (owner, node.name) in overridden:
             continue
-        references = [
-            r for r in found["references"].get(node.name, []) if _reaches(r, candidate.path, owner)
-        ]
+        references = reaching(candidate, owner)
         # Recursion: a reference inside the candidate itself is no caller.
         callers = [r for r in references if all(f is not node for f in r.inside)]
         where = f"{candidate.path}:{node.lineno} {candidate.qualname}"
@@ -299,6 +386,21 @@ def violations(
     return sorted(one), sorted(unused)
 
 
+def unresolved(sources: dict[str, str]) -> list[str]:
+    """Each attribute `x._name` mypy resolved to nothing (`x` typed `Any`, or
+    not typed): no candidate is reached through it, so a caller there would
+    be missed. Sorted, `path:line expression`."""
+    found = _found(sources)
+    # Only a name some candidate has: an annotation's `hashlib._Hash` names
+    # no function of the scan, and mypy exports no reference for it.
+    names = {candidate.node.name for candidate in found["candidates"]}
+    return sorted(
+        f"{path}:{node.lineno} {ast.unparse(node)}"
+        for path, node in found["unresolved"]
+        if node.attr in names
+    )
+
+
 def _package(directory: str = "gregoreo") -> dict[str, str]:
     found = sorted((ROOT / directory).rglob("*.py"))
     return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in found}
@@ -315,6 +417,14 @@ def test_a_private_helper_used_by_one_function_is_a_closure():
 def test_no_private_helper_is_left_unused():
     _, unused = violations(_package(), _package("tests"))
     assert unused == [], f"{len(unused)} unused:\n" + "\n".join(unused)
+
+
+def test_every_reference_to_a_private_function_name_resolves():
+    # The guard counts only what mypy resolves: an attribute it cannot (its
+    # receiver `Any` or untyped) would hide a caller. The type gate types
+    # every receiver; none is left.
+    found = unresolved(_package())
+    assert found == [], f"{len(found)} unresolved:\n" + "\n".join(found)
 
 
 def test_every_test_class_with_a_private_method_names_its_bases():
@@ -459,18 +569,17 @@ def test_a_decorated_helper_is_exempt():
     assert _check(m=source) == ([], [])
 
 
-def test_a_reference_in_a_decorator_default_or_annotation_exempts():
+def test_a_reference_in_a_decorator_or_a_default_exempts():
     # Each beside a call in the same function `f`, so only the place exempts:
     # inside `f`'s body, on a function nested in it, and at module level.
+    # An annotation holds no reference: mypy resolves none to a function
+    # there (a function is no type, `Annotated`'s metadata included).
     head = "def _h():\n    return 1\n\n\n"
     for loose in (
         "def f():\n    @_h\n    def g():\n        pass\n\n    return _h()\n",
         "def f():\n    def g(x=_h):\n        pass\n\n    return _h()\n",
+        "def f():\n    def g(x=_h, /):\n        pass\n\n    return _h()\n",
         "def f():\n    def g(*, x=_h):\n        pass\n\n    return _h()\n",
-        "def f():\n    def g(x: _h):\n        pass\n\n    return _h()\n",
-        "def f():\n    def g(*x: _h):\n        pass\n\n    return _h()\n",
-        "def f():\n    def g() -> _h:\n        pass\n\n    return _h()\n",
-        "def f():\n    x: _h = 1\n    return _h() + x\n",
         "@_h\ndef f():\n    return _h()\n",
         "def f(x=_h):\n    return _h()\n",
     ):
@@ -579,25 +688,37 @@ def test_a_method_a_test_class_overrides_is_a_hook():
 
 def test_a_reference_from_another_module_exempts():
     helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
-    other = "def g(m):\n    return m._h()\n"
-    assert _check(a=helper, b=other) == ([], [])
-    other = "from a import _h\n"
-    assert _check(a=helper, b=other) == ([], [])
+    for other in (
+        "import a\n\n\ndef g():\n    return a._h()\n",
+        "from a import _h\n\n\ndef g():\n    return _h()\n",
+        "from a import _h as h\n\n\ndef g():\n    return h()\n",
+    ):
+        assert _check(a=helper, b=other) == ([], []), other
     # Called from one function of another module only: still not foldable.
-    other = "def g(m):\n    return m._h()\n"
+    other = "import a\n\n\ndef g():\n    return a._h()\n"
     assert _check(a="def _h():\n    return 1\n", b=other) == ([], [])
 
 
-def test_a_same_named_attribute_elsewhere_exempts():
-    # Conservative by design: matching by name cannot tell two `_h` apart.
+def test_a_same_named_attribute_mypy_cannot_resolve_is_no_reference():
+    # No conservative fallback: an untyped receiver's `x._h` reaches nothing,
+    # and is listed as unresolved, which the package's test refuses.
     helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
     other = "class C:\n    def g(self, x):\n        return x._h\n"
-    assert _check(a=helper, b=other) == ([], [])
+    sources = {"a.py": helper, "b.py": other}
+    assert violations(sources) == (["a.py:1 _h (only caller: f)"], [])
+    assert unresolved(sources) == ["b.py:3 x._h"]
+    # Typed, it is resolved: to this one, or to another of the name.
+    typed = "import a\n\n\ndef g(x: type[a.C]) -> object:\n    return x._h\n"
+    method = "class C:\n    def _h(self):\n        return 1\n\n\n" + helper
+    sources = {"a.py": method, "b.py": typed}
+    assert violations(sources) == (["a.py:6 _h (only caller: f)"], [])
+    assert unresolved(sources) == []
 
 
-def test_an_imported_name_counts_as_a_reference():
-    source = "def _h():\n    return 1\n\n\ndef f():\n    from os import _h\n    return _h\n"
-    assert _check(m=source) == (["m.py:1 _h (only caller: f)"], [])
+def test_an_import_alone_is_no_reference():
+    # Its uses are: an import nobody calls through reaches nothing.
+    helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
+    assert _check(a=helper, b="from a import _h\n") == (["a.py:1 _h (only caller: f)"], [])
 
 
 def test_dunders_and_public_names_are_not_candidates():
@@ -693,13 +814,13 @@ def test_a_class_base_keyword_or_decorator_is_a_class_level_reference():
         assert _check(m=head + cls + tail) == ([], []), cls
 
 
-def test_an_import_alias_is_a_reference_by_its_new_name():
+def test_another_thing_imported_under_the_name_is_no_reference():
     source = (
         "def _h():\n    return 1\n\n\n"
         "def f():\n    return _h()\n\n\n"
-        "def g():\n    import os as _h\n"
+        "def g():\n    import os as _h\n\n    return _h\n"
     )
-    assert _check(m=source) == ([], [])
+    assert _check(m=source) == (["m.py:1 _h (only caller: f)"], [])
 
 
 def test_an_async_method_counts_as_a_definition_in_a_class():
@@ -725,9 +846,14 @@ def test_an_async_override_in_a_test_class_is_a_hook():
     assert violations({"log.py": base}, {"tests/t.py": seam}) == ([], [])
 
 
-def test_a_positional_only_annotation_is_loose():
-    source = "def _h():\n    return 1\n\n\ndef f():\n    def g(x: _h, /):\n        pass\n\n    return _h()\n"
-    assert _check(m=source) == ([], [])
+def test_an_annotation_holds_no_reference():
+    source = (
+        "from typing import Annotated\n\n\n"
+        "def _h():\n    return 1\n\n\n"
+        "def f():\n    def g(x: Annotated[int, _h], /, *y: _h) -> _h:\n        pass\n\n"
+        "    return _h()\n"
+    )
+    assert _check(m=source) == (["m.py:4 _h (only caller: f)"], [])
 
 
 def test_a_def_under_a_module_level_if_or_try_is_not_a_candidate():
@@ -749,7 +875,7 @@ def test_a_test_class_with_a_private_method_names_its_bases():
         return unresolved_bases(src, {"tests/t.py": test})
 
     # A parameter, a call, `type(...)`: the guard could not see an override.
-    for base in ("base", "make()", "type('X', (), {})", "base[int]"):
+    for base in ("base", "make()", "type('X', (), {})", "base[int]", "box.base"):
         test = f"def _logging(base):\n    class Logged({base}):\n        def _h(self):\n            pass\n"
         assert refused(test) == [f"tests/t.py:2 Logged (base: {base})"], base
         asynchronous = test.replace("def _h", "async def _h")
@@ -779,36 +905,46 @@ def test_a_test_class_with_a_private_method_names_its_bases():
     )
 
 
-def test_an_attribute_reaches_by_its_receiver():
+def test_an_attribute_reaches_what_mypy_resolves_its_receiver_to():
     helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
     method = "class C:\n    def run(self):\n        return self._h()\n\n    def _h(self):\n        return 1\n"
     found_helper = "a.py:1 _h (only caller: f)"
     found_method = "a.py:5 C._h (only caller: C.run)"
-    # `self._h`, `cls._h`: a method, never a module function.
+    # Through a subclass: mypy names it by the subclass, the guard follows.
     for receiver in ("self", "cls"):
-        other = f"class D:\n    def g(self):\n        return {receiver}._h()\n"
-        assert _check(a=helper, b=other) == ([found_helper], []), receiver
-        assert _check(a=method, b=other) == ([], []), receiver
-    # An imported module of the scan: its own function only.
-    for imported in ("import a as m", "from pkg import a as m", "import a"):
+        head = "    @classmethod\n" if receiver == "cls" else ""
+        sub = (
+            f"from a import C\n\n\nclass D(C):\n{head}    def g({receiver}):\n"
+            f"        return {receiver}._h()\n"
+        )
+        assert _check(a=method, b=sub) == ([], []), receiver
+        sub = sub.replace("class D(C)", "class E(C):\n    pass\n\n\nclass D(E)")
+        assert _check(a=method, b=sub) == ([], []), receiver
+    # An unrelated class's `self._h` is not C's, nor a module function:
+    # mypy names the member it looked for, `b.D._h`, which no candidate is.
+    other = "class D:\n    def _x(self):\n        return self._h()\n"
+    for target, found in ((helper, found_helper), (method, found_method)):
+        sources = {"a.py": target, "b.py": other}
+        assert violations(sources)[0] == [found], target
+        assert unresolved(sources) == []
+    # A module, by any name it is imported as: its own function only.
+    for imported in ("import a as m", "import a", "from pkg import a as m"):
         name = "a" if imported == "import a" else "m"
         other = f"{imported}\n\n\ndef g():\n    return {name}._h()\n"
-        sources = {"a.py": helper, "pkg/a.py": helper, "b.py": other}
+        sources = {"a.py": helper, "pkg/__init__.py": "", "pkg/a.py": helper, "b.py": other}
         mine = "pkg/a.py" if "pkg" in imported else "a.py"
         theirs = "a.py" if mine == "pkg/a.py" else "pkg/a.py"
         assert violations(sources) == ([f"{theirs}:1 _h (only caller: f)"], []), imported
-        sources = {"a.py": method, "pkg/a.py": "", "b.py": other}
-        assert violations(sources) == ([found_method], []), imported
-    # A package's `__init__`, imported by its name.
-    other = "from pkg import a as m\n\n\ndef g():\n    return m._h()\n"
-    sources = {"pkg/a/__init__.py": helper, "c.py": method, "b.py": other}
-    assert violations(sources) == (["c.py:5 C._h (only caller: C.run)"], [])
-    # `import pkg.a` binds `pkg`, not `a`: a parameter named `a` is no module.
-    other = "import pkg.a\n\n\ndef g(a):\n    return a._h()\n"
-    assert violations({"a.py": helper, "pkg/a.py": "", "b.py": other}) == ([], [])
-    # Any other receiver (a variable, a call, a name bound to no scanned
-    # module) may be either.
-    for expression in ("x._h()", "super()._h()", "os._h()"):
-        other = f"import os\n\n\ndef g(x):\n    return {expression}\n"
-        assert _check(a=helper, b=other) == ([], []), expression
-        assert _check(a=method, b=other) == ([], []), expression
+    # A class defined in a function: mypy names it with its line.
+    made = (
+        "def handler():\n"
+        "    class Handler:\n"
+        "        def run(self):\n"
+        "            return self._r()\n"
+        "\n"
+        "        def _r(self):\n"
+        "            return 1\n"
+        "\n"
+        "    return Handler\n"
+    )
+    assert _check(m=made) == (["m.py:6 handler.Handler._r (only caller: handler.Handler.run)"], [])

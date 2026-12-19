@@ -531,17 +531,26 @@ def test_a_series_loaded_meanwhile_is_not_loaded_again():
     # A reader that saw the series missing from a part-read .seg leads a
     # load only after another's load for it ended and kept it: the leader
     # looks again before reading, so one read, and its bytes counted once.
+    # The other reader's load is placed right before the leader's, at the
+    # cache's single-flight gate, so a read through the public path meets it.
     script, cache = _scripted(cache_bytes=10_000)
     big = ManifestEntry(0, 100, bytes(32), False, None, 2, 100)
     script.queued = [Rolled(100, (replace(big, size=10**6),)), _sample(110, 0, 3, 3.0)]
     cache.poll()
-    _points(cache, "a")
+    _points(cache, "a")  # the .seg read in part: series a only
+    calls = len(script.calls)
+    once = cache._flights.once
+
+    def after_another(key, load):
+        if isinstance(key[2], int):  # a series of a .seg read in part
+            once(key, load)
+        return once(key, load)
+
+    cache._flights.once = after_another
+    _points(cache, "b")
+    assert len(script.calls) == calls + 1
     state = cache._state
     entry = state.cold[0]
-    calls = len(script.calls)
-    for _ in range(2):
-        cache._flights.once((state, 0, 1), lambda: cache._series(state, 0, entry, 1))
-    assert len(script.calls) == calls + 1
     held = sum(series_state.columns_bytes(c) for c in entry.series.values())
     assert entry.size == state.cold_bytes == held
 

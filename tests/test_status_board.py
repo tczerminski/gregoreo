@@ -2443,8 +2443,9 @@ def test_a_version_change_inside_the_window_draws_the_lane(tmp_path):
 
 def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path):
     """The window is [start, end): a change placed exactly at its end falls
-    after it, and draws no lane; one unit later, the window holds it."""
-    from gregoreo.query.application.pages import _changed_inside
+    after it, and draws no lane; one unit later, the window holds it. The
+    page's window ends at the chart's end, which the test places."""
+    from gregoreo.query.application.pages import episode_page
     from gregoreo.query.application.strips import placed
 
     found = two_versions(tmp_path)
@@ -2453,8 +2454,14 @@ def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path):
         for t, row in placed(found)
         if row["kind"] == "config_applied" and row.get("change") is not None
     ]
-    assert not _changed_inside(found, t - 1, t)
-    assert _changed_inside(found, t - 1, t + 1)
+
+    def lane(end: int) -> bool:
+        chart = {"series": None, "start": 0, "end": end, "note": None}
+        chart |= {"points": [[1_000, 0.95], [2_000, 0.5]], "beyond_retention": False}
+        return any("band" in g.classes() for g in tree(episode_page(found, chart)).tagged("g"))
+
+    assert not lane(t)
+    assert lane(t + 1)
 
 
 # The page's code: names and signatures the fixes settle.

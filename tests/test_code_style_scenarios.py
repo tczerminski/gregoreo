@@ -199,6 +199,10 @@ def classify(
 
 
 def test_the_guard_agrees_with_a_second_checker_on_the_package():
+    # The second checker matches by name and receiver, the guard by mypy's
+    # resolved targets. Where a name collides (`self._run` beside another
+    # module's `_run`), only the guard tells them apart; once every helper
+    # is folded, no such collision hides one, and the two agree exactly.
     sources, hooks = _package(), _package("tests")
     _, one, unused = classify(sources, hooks)
     assert violations(sources, hooks) == (one, unused)
@@ -219,10 +223,10 @@ def test_the_exemptions_are_counted():
         "decorated": 4,
         "defined in two classes": 27,
         "overridden by a test class": 7,
-        "another module": 16,
+        "another module": 9,
         "loose": 2,
         "module or class level": 25,
-        "two callers": 123,
+        "two callers": 118,
     }, dict(why)
 
 
@@ -265,10 +269,27 @@ _SHAPES = {
         None,
     ),
     "a default": ("def _hN():\n    return 1\n\n\ndef fN(x=_hN):\n    return _hN()\n", "", "", None),
-    "decorated": ("@functools.cache\ndef _hN():\n    return 1\n", "", "", None),
-    "an attribute elsewhere": (
+    "decorated": (
+        "import functools\n\n\n@functools.cache\ndef _hN():\n    return 1\n",
+        "",
+        "",
+        None,
+    ),
+    "an untyped attribute elsewhere": (
         "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n",
         "def gN(m):\n    return m._hN()\n",
+        "",
+        "fN",
+    ),
+    "a subclass's self elsewhere": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "from a import CN\n\n\nclass DN(CN):\n    def gN(self):\n        return self._hN()\n",
+        "",
+        None,
+    ),
+    "imported under another name elsewhere": (
+        "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n",
+        "from a import _hN as hN\n\n\ndef gN():\n    return hN()\n",
         "",
         None,
     ),
@@ -296,11 +317,11 @@ _SHAPES = {
         "",
         None,
     ),
-    "a method by self elsewhere": (
+    "a method by an unrelated class's self elsewhere": (
         "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
         "class DN:\n    def gN(self):\n        return self._hN()\n",
         "",
-        None,
+        "CN.run",
     ),
     "a method by an imported module elsewhere": (
         "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
@@ -341,7 +362,9 @@ _SHAPES = {
 }
 
 
-@settings(max_examples=examples(200), deadline=None)
+# Each example is one mypy run (about half a second): fewer examples than
+# a pure-Python fuzz, every shape still reached in a run (event counts).
+@settings(max_examples=examples(25), deadline=None)
 @given(st.lists(st.sampled_from(sorted(_SHAPES)), min_size=1, max_size=8))
 def test_the_guard_answers_generated_modules(shapes):
     a, b, t, expected = [], [], [], set()
@@ -369,30 +392,41 @@ def test_the_guard_answers_generated_modules(shapes):
 # --- the closures the write path builds per call -------------------------------
 
 # Each outer on the per-sample or per-batch path, by module and qualified
-# name: (the closures defined before its first statement that can return, so
-# on every call; those defined at the top of its body in all). A def inside
-# a branch (a refusal, a rare case) is not counted: it is built only there.
-# Each closure costs a function object per call (about 55 ns), accepted in
-# ADR 0066 for the outers it lists; one built before an early return is paid
-# by the calls that return there too.
+# name: (the closures built before its first statement that can return, so
+# on every call; those it builds in all). A closure is a def or a lambda
+# anywhere in the outer, in a loop, a `with`, a `try` or another closure,
+# except under an `if`, a `match` or an `except`: a branch (a refusal, a
+# rare case) builds it only there. Each costs a function object per call
+# (about 55 ns), accepted in ADR 0066 for the outers it lists; one built
+# before an early return is paid by the calls that return there too.
 _WRITE_PATH = {
     ("gregoreo/ingest/domain/registry.py", "RecordBatch.record"): (0, 0),
-    ("gregoreo/ingest/application/deciding.py", "Deciding.decide"): (2, 2),
+    # `_decides`, `_batch` and the decisions' sort key.
+    ("gregoreo/ingest/application/deciding.py", "Deciding.decide"): (3, 3),
     ("gregoreo/facts/domain/ha.py", "HABatch.decide"): (0, 0),
     ("gregoreo/ingest/application/store.py", "TimeSeriesStore._dispatch"): (3, 3),
     ("gregoreo/facts/infrastructure/decision_codec.py", "CanonicalOrder.place"): (0, 0),
     ("gregoreo/facts/infrastructure/tenant_log.py", "TenantLog.append_encoded"): (0, 0),
-    ("gregoreo/ingest/infrastructure/compactor.py", "Compactor.maybe_start"): (0, 5),
+    # Five below its early returns, and the build's done callback.
+    ("gregoreo/ingest/infrastructure/compactor.py", "Compactor.maybe_start"): (0, 6),
 }
 
 
 def _closures(function: ast.FunctionDef) -> tuple[int, int]:
+    def built(node: ast.AST) -> int:
+        if isinstance(node, ast.If | ast.Match | ast.ExceptHandler):
+            return 0
+        own = isinstance(node, (*_FUNCTIONS, ast.Lambda))
+        return own + sum(built(child) for child in ast.iter_child_nodes(node))
+
     every, total, returned = 0, 0, False
     for statement in function.body:
-        if isinstance(statement, _FUNCTIONS):
-            total += 1
-            every += not returned
-        elif any(isinstance(n, ast.Return | ast.Raise) for n in ast.walk(statement)):
+        count = built(statement)
+        total += count
+        every += 0 if returned else count
+        if not isinstance(statement, _FUNCTIONS) and any(
+            isinstance(n, ast.Return | ast.Raise) for n in ast.walk(statement)
+        ):
             returned = True
     return every, total
 
