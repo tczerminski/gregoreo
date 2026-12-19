@@ -28,8 +28,8 @@ from gregoreo.facts.domain.events import (
     DeliveryRestored,
     DomainEvent,
     DropReason,
-    HaConfigApplied,
-    HaLeaderChanged,
+    HAConfigApplied,
+    HALeaderChanged,
     RetentionForced,
     SampleAppended,
     SegmentCompacted,
@@ -95,7 +95,7 @@ class DropCause:
     the dropped series whose closing it was.
 
     `series`, its labels: a TTL drop's own entry is only a count and an ID
-    range (TtlDropEntry), and the catalog forgets the series once it has
+    range (TTLDropEntry), and the catalog forgets the series once it has
     been compacted, so without them a closing would name no series at all.
     """
 
@@ -220,7 +220,7 @@ class OperatorDropEntry:
 
 
 @dataclass(frozen=True, slots=True)
-class TtlDropEntry:
+class TTLDropEntry:
     """`count` series past the TTL were dropped, IDs `lowest` to `highest`.
 
     Compact on purpose (decided, docs/adr/0031): a TTL sweep after an outage can
@@ -263,7 +263,7 @@ class DeliveredEntry:
 
 
 @dataclass(frozen=True, slots=True)
-class HaLeaderEntry:
+class HALeaderEntry:
     """An HA cluster's leader changed (docs/adr/0034): which cluster, from whom
     to whom, at which sample time. Reads on its own: "replica a went silent,
     b took over at 03:12" is the answer to why an alert resolved then.
@@ -281,16 +281,16 @@ class HaLeaderEntry:
     """
 
     lsn: int
-    change: HaLeaderChanged
+    change: HALeaderChanged
     sample: DecidingSample
 
 
 @dataclass(frozen=True, slots=True)
-class HaConfigEntry:
+class HAConfigEntry:
     """The HA policy changed, or HA was turned on or off (docs/adr/0034)."""
 
     lsn: int
-    applied: HaConfigApplied
+    applied: HAConfigApplied
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,12 +330,12 @@ type AuditEntry = (
     | CheckRemovedEntry
     | ConfigEntry
     | OperatorDropEntry
-    | TtlDropEntry
+    | TTLDropEntry
     | RetentionEntry
     | SegmentCompactedEntry
     | DeliveredEntry
-    | HaLeaderEntry
-    | HaConfigEntry
+    | HALeaderEntry
+    | HAConfigEntry
     | CheckQuarantinedEntry
     | DeliveryFailingEntry
     | DeliveryRestoredEntry

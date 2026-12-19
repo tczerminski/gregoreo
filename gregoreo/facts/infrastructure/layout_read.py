@@ -9,7 +9,7 @@ def read_layout(log: TenantLog) -> Layout:
     """What `log`, a read-only TenantLog not recovered yet, reads as a local start:
     the manifest (each closed segment's start and form) and the active
     segment's start; `log` closed after. Raises what the read raises:
-    FileNotFoundError for a file listed and then gone, WalCorrupted for a log
+    FileNotFoundError for a file listed and then gone, WALCorrupted for a log
     it refuses, LogNotCreated for none.
 
     A local read, not a full one: it is what the facts in the hot tail say,

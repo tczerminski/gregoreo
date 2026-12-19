@@ -6,7 +6,7 @@ from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.infrastructure.layout_read import read_layout
 from gregoreo.facts.infrastructure.medium import Medium
 from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, TenantLog
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config
 
@@ -17,8 +17,8 @@ class LogKeptMoving(Exception):
     stood. The message says to run it again, and names the last pass's
     refusal (a damage hiding behind the movement is still named).
 
-    Not a WalCorrupted: nothing is known to be damaged, and a caller that
-    treats WalCorrupted as "page a human" must not page for a busy `ingest`.
+    Not a WALCorrupted: nothing is known to be damaged, and a caller that
+    treats WALCorrupted as "page a human" must not page for a busy `ingest`.
     """
 
 
@@ -60,7 +60,7 @@ class VerifyReport:
 
 def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> VerifyReport:
     """Read the whole retained log as a full-read start does, changing nothing;
-    WalCorrupted, naming the segment and the check, on any mismatch.
+    WALCorrupted, naming the segment and the check, on any mismatch.
 
     `gregoreo verify` (docs/adr/0042, "`gregoreo verify`").
     A start reads the hot tail and checks every older segment by name, form
@@ -83,7 +83,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     caught mid-creation (segment 0 without a complete snapshot, or a
     catalog and an audit log and no segment, with nothing cataloged). A
     medium that holds the log's other files but lost its segments is a log
-    that lost data: WalCorrupted, as a start of it says.
+    that lost data: WALCorrupted, as a start of it says.
 
     Beside `ingest`, the log moves under the read: retention deletes the
     oldest segment, a compaction retires a `.seg`, a restart of `ingest`
@@ -100,9 +100,9 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
       of a month's log takes longer than that. If that second read meets a
       file listed and then gone (a deletion in progress, `_MOVING`), it has
       no answer yet: the pass is read again, under the rule below.
-      Otherwise WalCorrupted at once: no fact explains it (an operator's
+      Otherwise WALCorrupted at once: no fact explains it (an operator's
       `rm`, the active segment's included: no fact deletes one).
-    - A pass that fails with WalCorrupted or FileNotFoundError is read again
+    - A pass that fails with WALCorrupted or FileNotFoundError is read again
       only if the manifest, read locally before the pass and again after
       it, changed in presence or form, or a file went while it was read
       again, or the pass missed a file and the second local read accepts
@@ -133,7 +133,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     for _ in range(retries):
         try:
             report, gone = _verify_pass(medium, config)
-        except (WalCorrupted, FileNotFoundError) as error:
+        except (WALCorrupted, FileNotFoundError) as error:
             failure = error
         else:
             if not gone:
@@ -143,12 +143,12 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
             if after is not _MOVING:
                 if isinstance(after, Layout) and went(_forms(gone), after):
                     return report
-                raise WalCorrupted(f"{first}: read, then gone, and no fact says it went")
+                raise WALCorrupted(f"{first}: read, then gone, and no fact says it went")
             # A deletion in progress as the manifest was read again: no
             # answer yet, so the pass is retried like one the log moved
             # under. Options were reading the manifest again alone (a loop
             # of its own, for the window of one unlink) or this.
-            failure = WalCorrupted(f"{first}: read, then gone while the log moved")
+            failure = WALCorrupted(f"{first}: read, then gone while the log moved")
             before = after
             continue
         after = _layout(medium)
@@ -179,7 +179,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
             before = after
             continue
         if isinstance(failure, FileNotFoundError):
-            raise WalCorrupted(
+            raise WALCorrupted(
                 f"{failure.filename}: listed, then missing when read, and no fact says it went"
             ) from failure
         raise failure
@@ -215,7 +215,7 @@ def _layout(medium: Medium) -> Layout | object | None:
         return read_layout(TenantLog(medium, read_only=True))
     except FileNotFoundError:
         return _MOVING
-    except WalCorrupted:
+    except WALCorrupted:
         return None
 
 
@@ -248,7 +248,7 @@ def _verify_pass(
         return report, log.gone()
     except MalformedState as error:
         # As the composition root reports it (_open): damage in a snapshot.
-        raise WalCorrupted(f"snapshot: {error}") from error
+        raise WALCorrupted(f"snapshot: {error}") from error
     finally:
         log.close()
 

@@ -7,7 +7,7 @@ from gregoreo.facts.domain import (
     DeliveryFailing,
     DeliveryRestored,
     DomainEvent,
-    HaConfigApplied,
+    HAConfigApplied,
     Recorded,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
@@ -35,7 +35,7 @@ class MemoryEventLog:
         E: (
             Delivered,
             ConfigApplied,
-            HaConfigApplied,
+            HAConfigApplied,
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,

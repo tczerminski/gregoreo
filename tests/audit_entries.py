@@ -16,7 +16,7 @@ from gregoreo.facts.domain import (
     Delivery,
     DropReason,
     ErrorValue,
-    HaLeaderChanged,
+    HALeaderChanged,
     Labels,
     QuarantineCause,
 )
@@ -28,7 +28,7 @@ from gregoreo.facts.domain.audit import (
     DecidingSample,
     DeliveredEntry,
     DropCause,
-    HaLeaderEntry,
+    HALeaderEntry,
     PhaseEntry,
     TransitionEntry,
 )
@@ -140,9 +140,9 @@ def quarantined(
     return CheckQuarantinedEntry(lsn, CheckQuarantined(identity, failed, cause, BOOM, 2_000 + lsn))
 
 
-def leader(lsn: int, new: str = "b", previous: str | None = "a") -> HaLeaderEntry:
-    change = HaLeaderChanged("eu", previous, new, lsn * 10)
-    return HaLeaderEntry(lsn, change, DecidingSample(Labels.of({"gregoreo_cluster": "eu"}), 1.0))
+def leader(lsn: int, new: str = "b", previous: str | None = "a") -> HALeaderEntry:
+    change = HALeaderChanged("eu", previous, new, lsn * 10)
+    return HALeaderEntry(lsn, change, DecidingSample(Labels.of({"gregoreo_cluster": "eu"}), 1.0))
 
 
 class CheckedView(ShardView):

@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from typing import Protocol, runtime_checkable
 
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 
 # Why a port: the retention core (segments, catalog, snapshots) is built and
 # tested in memory first, and a disk medium is added later (ADR 0023). The
@@ -65,7 +65,7 @@ class RecordFile(Protocol):
         of the file as it is now; for a reader beside the writer.
 
         Changes nothing and needs no recovery. A torn tail ends it quietly;
-        WalCorrupted for a valid record after an invalid one, and for a
+        WALCorrupted for a valid record after an invalid one, and for a
         `start` before the first record or past the end. What is before
         `start` is not read, so damage there is not seen (docs/adr/0031).
         """
@@ -182,7 +182,7 @@ class MemoryRecordFile:
                 # thing, anything valid after it means acknowledged data was
                 # damaged and cutting would lose it.
                 if strict or i != len(entries) - 1:
-                    raise WalCorrupted(f"WAL corrupted at LSN {lsn}")
+                    raise WALCorrupted(f"WAL corrupted at LSN {lsn}")
                 if not cut:
                     self._torn_at = lsn
                     return
@@ -204,13 +204,13 @@ class MemoryRecordFile:
                 if i == len(entries) - 1:
                     break
                 if lsn >= start:
-                    raise WalCorrupted(f"WAL corrupted at LSN {lsn}")
+                    raise WALCorrupted(f"WAL corrupted at LSN {lsn}")
                 continue
             if entry[0] >= start:
                 yield entry
             lsn = entry[0] + HEADER_SIZE + len(entry[2])
         if not self._file.base <= start <= lsn:
-            raise WalCorrupted(f"WAL has no record at LSN {start}")
+            raise WALCorrupted(f"WAL has no record at LSN {start}")
 
     def cut_tail(self, at: int | None = None) -> None:
         self._check_open()
@@ -243,7 +243,7 @@ class MemoryRecordFile:
         if not boundary and start < end:
             # A start inside a record is not a record: the disk WAL would read
             # garbage there and report corruption, so the model does too.
-            raise WalCorrupted(f"WAL corrupted at LSN {start}")
+            raise WALCorrupted(f"WAL corrupted at LSN {start}")
 
 
 class MemoryMedium:

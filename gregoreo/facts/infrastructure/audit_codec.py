@@ -21,14 +21,14 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HaConfigEntry,
-    HaLeaderEntry,
+    HAConfigEntry,
+    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TransitionEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import (
     CAUSE_CODE,
@@ -68,7 +68,7 @@ from gregoreo.facts.infrastructure.phase_entry_codec import (
     decode_phase_body,
     encode_phase_body,
 )
-from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 
 LOG_ID_SIZE = 16  # as tenant_log.LOG_ID_SIZE; not imported: tenant_log imports this
 # The audit's own format number, first in its header, as a `.col` begins
@@ -142,12 +142,12 @@ _KINDS: dict[type, AuditKind] = {
     CheckRemovedEntry: AuditKind.CHECK_REMOVED,
     ConfigEntry: AuditKind.CONFIG_APPLIED,
     OperatorDropEntry: AuditKind.SERIES_DROPPED_OPERATOR,
-    TtlDropEntry: AuditKind.SERIES_DROPPED_TTL,
+    TTLDropEntry: AuditKind.SERIES_DROPPED_TTL,
     RetentionEntry: AuditKind.RETENTION_FORCED,
     SegmentCompactedEntry: AuditKind.SEGMENT_COMPACTED,
     DeliveredEntry: AuditKind.DELIVERED,
-    HaLeaderEntry: AuditKind.HA_LEADER_CHANGED,
-    HaConfigEntry: AuditKind.HA_CONFIG_APPLIED,
+    HALeaderEntry: AuditKind.HA_LEADER_CHANGED,
+    HAConfigEntry: AuditKind.HA_CONFIG_APPLIED,
     CheckQuarantinedEntry: AuditKind.CHECK_QUARANTINED,
     DeliveryFailingEntry: AuditKind.DELIVERY_FAILING,
     DeliveryRestoredEntry: AuditKind.DELIVERY_RESTORED,
@@ -211,7 +211,7 @@ def _encode_body(entry: AuditEntry) -> bytes:
                     *(encode_labels(labels) for labels in entry.labels),
                 )
             )
-        case TtlDropEntry():
+        case TTLDropEntry():
             return _TTL.pack(entry.at, entry.count, entry.lowest, entry.highest)
         case RetentionEntry():
             return encode_retention_forced(entry.forced)
@@ -219,13 +219,13 @@ def _encode_body(entry: AuditEntry) -> bytes:
             return encode_segment_compacted(entry.compacted)
         case DeliveredEntry():
             return encode_delivered(entry.delivered)
-        case HaLeaderEntry():
+        case HALeaderEntry():
             return (
                 encode_ha_leader_changed(entry.change)
                 + encode_labels(entry.sample.labels)
                 + _VALUE.pack(entry.sample.value)
             )
-        case HaConfigEntry():
+        case HAConfigEntry():
             return encode_ha_config_applied(entry.applied)
         case CheckQuarantinedEntry():
             return encode_check_quarantined(entry.fact)
@@ -236,7 +236,7 @@ def _encode_body(entry: AuditEntry) -> bytes:
 
 
 def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
-    """The entry of `kind` at SOURCE_LSN `lsn` that `encode_body` wrote; WalCorrupted
+    """The entry of `kind` at SOURCE_LSN `lsn` that `encode_body` wrote; WALCorrupted
     for anything else."""
     try:
         match kind:
@@ -255,9 +255,9 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 entry = _decode_operator_drop(body, lsn)
             case AuditKind.SERIES_DROPPED_TTL:
                 if len(body) != _TTL.size:
-                    raise WalCorrupted("bad TTL drop in the audit")
+                    raise WALCorrupted("bad TTL drop in the audit")
                 at, count, lowest, highest = _TTL.unpack(body)
-                entry = TtlDropEntry(lsn, at, count, SeriesId(lowest), SeriesId(highest))
+                entry = TTLDropEntry(lsn, at, count, SeriesId(lowest), SeriesId(highest))
             case AuditKind.RETENTION_FORCED:
                 entry = RetentionEntry(lsn, decode_retention_forced(body))
             case AuditKind.SEGMENT_COMPACTED:
@@ -269,9 +269,9 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 labels, pos = decode_labels(body, pos)
                 (value,) = _unpack(_VALUE, body, pos)
                 _end(body, pos + _VALUE.size)
-                entry = HaLeaderEntry(lsn, change, DecidingSample(labels, value))
+                entry = HALeaderEntry(lsn, change, DecidingSample(labels, value))
             case AuditKind.HA_CONFIG_APPLIED:
-                entry = HaConfigEntry(lsn, decode_ha_config_applied(body))
+                entry = HAConfigEntry(lsn, decode_ha_config_applied(body))
             case AuditKind.CHECK_QUARANTINED:
                 entry = CheckQuarantinedEntry(lsn, decode_check_quarantined(body))
             case AuditKind.DELIVERY_FAILING:
@@ -279,22 +279,22 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             case AuditKind.DELIVERY_RESTORED:
                 entry = DeliveryRestoredEntry(lsn, decode_delivery_restored(body))
             case _:
-                raise WalCorrupted(f"unknown audit kind {kind}")
+                raise WALCorrupted(f"unknown audit kind {kind}")
     except ValueError as error:
         # An entry's own rules (TransitionEntry and the others check
         # themselves): bytes that break them are not what we wrote.
-        raise WalCorrupted(f"audit entry at LSN {lsn} not as we write them: {error}") from None
+        raise WALCorrupted(f"audit entry at LSN {lsn} not as we write them: {error}") from None
     return entry
 
 
 def _end(body: bytes, pos: int) -> None:
     if pos != len(body):
-        raise WalCorrupted("trailing bytes in audit entry")
+        raise WALCorrupted("trailing bytes in audit entry")
 
 
 def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple:
     if pos + layout.size > len(body):
-        raise WalCorrupted("truncated audit entry")
+        raise WALCorrupted("truncated audit entry")
     return layout.unpack_from(body, pos)
 
 
@@ -305,9 +305,9 @@ def _decode_transition(body: bytes, lsn: int) -> TransitionEntry:
     from_code, to_code, cause_code, timestamp = _unpack(_TRANSITION, body, pos)
     pos += _TRANSITION.size
     if from_code not in CODE_STATE or to_code not in CODE_STATE:
-        raise WalCorrupted("unknown state in audit entry")
+        raise WALCorrupted("unknown state in audit entry")
     if cause_code not in CODE_CAUSE:
-        raise WalCorrupted(f"unknown cause {cause_code} in audit entry")
+        raise WALCorrupted(f"unknown cause {cause_code} in audit entry")
     cause = CODE_CAUSE[cause_code]
     sample = drop = None
     if cause is Cause.SAMPLE:
@@ -318,7 +318,7 @@ def _decode_transition(body: bytes, lsn: int) -> TransitionEntry:
     elif cause is Cause.SERIES_DROPPED:
         (code,) = _unpack(_REASON, body, pos)
         if code not in _CODE_REASON:
-            raise WalCorrupted(f"unknown drop reason {code} in audit entry")
+            raise WALCorrupted(f"unknown drop reason {code} in audit entry")
         note, pos = _decode_str(body, pos + _REASON.size)
         series, pos = decode_labels(body, pos)
         drop = DropCause(_CODE_REASON[code], note, series)
@@ -365,13 +365,13 @@ def encode_write(entries: Sequence[AuditEntry]) -> bytes:
 
 
 def decode_write(stream: bytes) -> list[AuditEntry]:
-    """The entries `encode_write` wrote; WalCorrupted for anything else."""
+    """The entries `encode_write` wrote; WALCorrupted for anything else."""
     entries, pos = [], 0
     while pos < len(stream):
         lsn, kind, length = _unpack(_ENTRY, stream, pos)
         pos += _ENTRY.size
         if pos + length > len(stream):
-            raise WalCorrupted("truncated audit entry")
+            raise WALCorrupted("truncated audit entry")
         entries.append(decode_body(kind, stream[pos : pos + length], lsn))
         pos += length
     return entries
@@ -389,13 +389,13 @@ def write_records(entries: Sequence[AuditEntry]) -> list[bytes]:
 
 
 def decode_audit_record(payload: bytes) -> tuple[bool, bytes]:
-    """(whether the write goes on, this part of its stream); WalCorrupted for a
+    """(whether the write goes on, this part of its stream); WALCorrupted for a
     record `encode_audit_record` never writes."""
     if len(payload) <= _FLAG.size:
-        raise WalCorrupted("empty audit record")
+        raise WALCorrupted("empty audit record")
     (flag,) = _FLAG.unpack_from(payload)
     if flag > 1:
-        raise WalCorrupted(f"bad audit record flag {flag}")
+        raise WALCorrupted(f"bad audit record flag {flag}")
     return bool(flag), payload[_FLAG.size :]
 
 
@@ -406,16 +406,16 @@ def encode_audit_header(log_id: bytes) -> bytes:
 
 
 def decode_audit_header(rtype: int, payload: bytes) -> bytes:
-    """The log id an AUDIT_HEADER holds; WalCorrupted for anything else, an
+    """The log id an AUDIT_HEADER holds; WALCorrupted for anything else, an
     audit format version other than AUDIT_FORMAT_VERSION included."""
     if rtype != RecordType.AUDIT_HEADER:
-        raise WalCorrupted("audit log does not begin with a header")
+        raise WALCorrupted("audit log does not begin with a header")
     if len(payload) == LOG_ID_SIZE:
         # The log id alone: the header of an audit from before the number.
-        raise WalCorrupted("audit header without an audit format version: an older format")
+        raise WALCorrupted("audit header without an audit format version: an older format")
     if len(payload) != _FORMAT.size + LOG_ID_SIZE:
-        raise WalCorrupted("bad audit header")
+        raise WALCorrupted("bad audit header")
     (version,) = _FORMAT.unpack_from(payload)
     if version != AUDIT_FORMAT_VERSION:
-        raise WalCorrupted(f"unknown audit format version {version}")
+        raise WALCorrupted(f"unknown audit format version {version}")
     return payload[_FORMAT.size :]

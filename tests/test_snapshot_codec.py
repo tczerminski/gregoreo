@@ -33,7 +33,7 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.checks.base import MalformedState
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import snapshot_codec
@@ -42,7 +42,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_check_quarantined,
     encode_delivery_failing,
 )
-from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 
 OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
 
@@ -342,7 +342,7 @@ def _snapshot(**kw) -> Snapshot:
         open_alerts=alerts.snapshot(),
         last_timestamps={SeriesId(1): 10, SeriesId(2): 2**64 - 1},
         config=ConfigApplied("abc123", ("a@v1", "b@v1"), 1_700_000_000_000),
-        ha_config=HaConfig("gregoreo_cluster", "__replica__", 30_000),
+        ha_config=HAConfig("gregoreo_cluster", "__replica__", 30_000),
         ha_leaders={"prod-eu": ("prometheus-0", 1_000), "prød": ("b", 2**64 - 1)},
         problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILING)),
     )
@@ -428,7 +428,7 @@ def test_problems_are_written_in_lsn_order_whatever_the_order_given():
 def test_truncated_snapshot_payload_is_corruption():
     (payload,) = snapshot_codec.encode(_snapshot())
     for cut in range(len(payload)):
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             snapshot_codec.decode([payload[:cut]])
 
 
@@ -445,13 +445,13 @@ def test_a_missing_or_extra_or_misshapen_payload_is_corruption():
         [payloads[0][:-1], payloads[1][:-1]],  # a split the encoder never makes
         [],
     ):
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             snapshot_codec.decode(damaged)
 
 
 def test_unknown_format_version_is_corruption():
     (payload,) = snapshot_codec.encode(_empty())
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         snapshot_codec.decode([bytes([payload[0] + 1]) + payload[1:]])
 
 
@@ -529,20 +529,20 @@ def test_the_crafted_ha_section_is_valid():
     snapshot = snapshot_codec.decode(
         _stream(_body(ha=_ha(), leaders=_n(2, _leader("x"), _leader("y", "b", 2))))
     )
-    assert snapshot.ha_config == HaConfig("c", "r", 5)
+    assert snapshot.ha_config == HAConfig("c", "r", 5)
     assert snapshot.ha_leaders == {"x": ("a", 1), "y": ("b", 2)}
 
 
 def test_a_snapshot_of_the_format_before_ha_is_refused():
     # No legacy formats (the project's rule): version 1 had no HA section, and
     # is refused by its number, not misread as a body cut short.
-    with pytest.raises(WalCorrupted, match="unknown snapshot version 1"):
+    with pytest.raises(WALCorrupted, match="unknown snapshot version 1"):
         snapshot_codec.decode(_stream(_body()[: -len(_NO_HA + _ZERO * 3)], version=1))
 
 
 def test_a_snapshot_of_the_format_before_problems_is_refused():
     # Version 2 had no problems section: refused by its number, as version 1.
-    with pytest.raises(WalCorrupted, match="unknown snapshot version 2"):
+    with pytest.raises(WALCorrupted, match="unknown snapshot version 2"):
         snapshot_codec.decode(_stream(_body()[: -len(_ZERO * 2)], version=2))
 
 
@@ -623,7 +623,7 @@ def test_a_crafted_pending_alert_is_valid():
     ],
 )
 def test_bytes_the_encoder_never_writes_are_corruption(payloads):
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         snapshot_codec.decode(payloads)
 
 
@@ -650,7 +650,7 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads):
     ],
 )
 def test_a_damaged_ha_section_is_corruption(body, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(body))
 
 
@@ -662,7 +662,7 @@ def test_swapped_payloads_are_corruption():
     assert len(payloads) >= 4
     swapped = [payloads[0], payloads[2], payloads[1], *payloads[3:]]
     assert swapped != payloads
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         snapshot_codec.decode(swapped)
 
 
@@ -677,7 +677,7 @@ def test_a_stream_of_exactly_whole_payloads_round_trips(k):
     assert [len(p) for p in payloads] == [MAX_PAYLOAD_SIZE] * k
     assert snapshot_codec.decode(payloads) == snapshot
     for extra in ([*payloads, b""], [*payloads, b"x"]):
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             snapshot_codec.decode(extra)
 
 
@@ -802,7 +802,7 @@ def test_a_quarantine_s_second_fact_failing_earlier_is_valid():
     ],
 )
 def test_a_damaged_problems_section_is_corruption(problems, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(_body(pos=_AT_1000, problems=problems)))
 
 
@@ -969,14 +969,14 @@ def test_encode_refuses_what_decode_would(change, match):
 
 def test_decode_refuses_version_3():
     # Version 3 had no newest samples and no manifest: refused by its number.
-    with pytest.raises(WalCorrupted, match="unknown snapshot version 3"):
+    with pytest.raises(WALCorrupted, match="unknown snapshot version 3"):
         snapshot_codec.decode(_stream(_body()[: -len(_ZERO)], version=3))
 
 
 def test_decode_refuses_version_4():
     # Version 4's threshold states had no COUNT: refused by its number, not
     # misread as a state of the wrong size.
-    with pytest.raises(WalCorrupted, match="unknown snapshot version 4"):
+    with pytest.raises(WALCorrupted, match="unknown snapshot version 4"):
         snapshot_codec.decode(_stream(_body(), version=4))
 
 
@@ -985,7 +985,7 @@ def test_snapshot_version_5_is_refused():
     # because decisions became entries of their sample's EVENTS record. A log
     # from before them would replay with every decision "decided but not
     # recorded", so it is refused by its number instead.
-    with pytest.raises(WalCorrupted, match="unknown snapshot version 5"):
+    with pytest.raises(WALCorrupted, match="unknown snapshot version 5"):
         snapshot_codec.decode(_stream(_body(), version=5))
     assert snapshot_codec.decode(_stream(_body())) == _empty()
 
@@ -1035,11 +1035,11 @@ def test_a_crafted_manifest_is_valid():
     ],
 )
 def test_decode_manifest_refuses(data, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode_manifest(data)
     # The same bytes as a snapshot's last section are refused the same way
     # (the snapshot's own trailing check names the snapshot).
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         snapshot_codec.decode(_stream(_body(pos=_AT_4096, manifest=data)))
 
 
@@ -1047,7 +1047,7 @@ def test_decode_refuses_a_manifest_ending_after_its_snapshot():
     # Only `decode` knows the snapshot's LSN; the section alone is valid.
     data = _n(1, _entry(0, 4097))
     assert snapshot_codec.decode_manifest(data)
-    with pytest.raises(WalCorrupted, match="manifest ends after its snapshot"):
+    with pytest.raises(WALCorrupted, match="manifest ends after its snapshot"):
         snapshot_codec.decode(_stream(_body(pos=_AT_4096, manifest=data)))
 
 
@@ -1075,5 +1075,5 @@ def test_a_crafted_newest_sample_is_valid():
     ],
 )
 def test_a_damaged_newest_sample_is_corruption(stamps, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(_body(pos=_AT_1000, stamps=stamps)))

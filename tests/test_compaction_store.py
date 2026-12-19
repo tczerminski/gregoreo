@@ -49,11 +49,11 @@ from gregoreo.facts.infrastructure.audit_log import (
     AUDIT,
     OperatorDropEntry,
     SegmentCompactedEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store, open_tenant_store
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.verify import verify_log
@@ -486,7 +486,7 @@ def test_a_corrupt_next_segment_does_not_fail_the_deletion_of_the_oldest():
     after = store._log.segments()[1].start
     entries = m._files[compacted_name(after)].entries
     entries[1] = (entries[1][0], entries[1][1], b"\xff" * len(entries[1][2]))
-    store.append_batch(batch)  # no WalCorrupted: the damaged one isn't read
+    store.append_batch(batch)  # no WALCorrupted: the damaged one isn't read
     assert store._log.segments()[0].start == after
     assert compacted_name(oldest) not in m.names()
     store.close()
@@ -497,7 +497,7 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     # RetentionForced is written first and synced, then the log's delete
     # reads the segment (its catalog check and the trim: this process wrote
     # it, so read it), finds the damage and raises before deleting anything:
-    # the store stops (fail-stop, as on any WalCorrupted), leaving the fact
+    # the store stops (fail-stop, as on any WALCorrupted), leaving the fact
     # and the segment. Options for the order were reading first (a damaged
     # segment then leaves no fact; but the delete must read it again for its
     # catalog check, two reads per deletion) or this, one read.
@@ -509,7 +509,7 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     store, batch, oldest = _limited(m)
     entries = m._files[compacted_name(oldest)].entries
     entries[1] = (entries[1][0], entries[1][1], b"\xff" * len(entries[1][2]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         store.append_batch(batch)
     assert compacted_name(oldest) in m.names()
     m = m.crash()
@@ -520,7 +520,7 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     copy.tear(copy_active := max(n for n in copy.names() if n.endswith(".seg")))
     before = _files(copy)
     assert before[copy_active] != _files(m)[copy_active]
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _store(copy, clock=Clock(0), retention=Retention(ttl_ms=10**12), log=full)
     assert _files(copy) == before  # refused before any repair
     _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12)).close()
@@ -1346,7 +1346,7 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     assert audit == list(twin.audit())
     assert sum(isinstance(e, SegmentCompactedEntry) for e in audit) > 20
     assert [len(e.labels) for e in audit if isinstance(e, OperatorDropEntry)] == [1] * len(drops)
-    assert [e.count for e in audit if isinstance(e, TtlDropEntry)] == [series // 3]
+    assert [e.count for e in audit if isinstance(e, TTLDropEntry)] == [series // 3]
     assert min(lapse.seen) < subject._log.segments()[0].start  # retention deleted
     assert lapse.reopens == days
     assert {n.check for n in lapse.notifiers[0].sent} == {"hot", "flap"}

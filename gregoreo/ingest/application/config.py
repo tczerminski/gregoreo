@@ -47,7 +47,7 @@ from gregoreo.facts.domain.checks import (
     Duration,
     Samples,
 )
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 
 DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
 DEFAULT_SEGMENT_SIZE = 64 << 20
@@ -68,7 +68,7 @@ class Config:
     segment_size: int
     checks: tuple[DecidingProjection, ...]
     # None: HA off, every sample passes as it is (docs/adr/0034).
-    ha: HaConfig | None = None
+    ha: HAConfig | None = None
 
 
 def load_config(directory: str | Path) -> Config:
@@ -104,8 +104,8 @@ def load_config(directory: str | Path) -> Config:
     return Config(Retention(ttl, max_disk, future_margin), segment_size, tuple(checks), ha)
 
 
-def _ha(value: object, path: Path) -> HaConfig:
-    """The `ha` object: each key optional, with HaConfig's default (docs/adr/0035).
+def _ha(value: object, path: Path) -> HAConfig:
+    """The `ha` object: each key optional, with HAConfig's default (docs/adr/0035).
 
     An object only, `null` refused: with no `ha` key HA is off. Options were
     `null` as a second way to say "off" (two spellings of one setting, where
@@ -126,8 +126,8 @@ def _ha(value: object, path: Path) -> HaConfig:
     if "failover_timeout" in value:
         fields["failover_timeout_ms"] = _duration(value["failover_timeout"], path)
     try:
-        return HaConfig(**fields)  # type: ignore[arg-type]
-    except ValueError as e:  # HaConfig's own rules: names that differ, not __name__
+        return HAConfig(**fields)  # type: ignore[arg-type]
+    except ValueError as e:  # HAConfig's own rules: names that differ, not __name__
         raise ValueError(f"{path}: 'ha': {e}") from None
 
 

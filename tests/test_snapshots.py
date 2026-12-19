@@ -21,7 +21,7 @@ from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
-    HaLeaderChanged,
+    HALeaderChanged,
     Labels,
     OutOfOrderSample,
     Receipt,
@@ -39,7 +39,7 @@ from gregoreo.facts.domain.checks import (
     MalformedState,
     Samples,
 )
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.event_log import RecordType
@@ -58,7 +58,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     encode_segment_header,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
@@ -250,12 +250,12 @@ def _snapshot_of(m: MemoryMedium, name: str) -> Snapshot:
 
 
 def _refuses(m: MemoryMedium, match: str, opener=None, **kwargs) -> None:
-    """Recovery refuses with WalCorrupted, repairing nothing.
+    """Recovery refuses with WALCorrupted, repairing nothing.
 
     `opener`: how the store is opened, `_open` by default; the composition
     root for damage only it reports as corruption (a snapshot's)."""
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         (opener or _open)(m, **kwargs)
     assert _files(m) == before
 
@@ -704,7 +704,7 @@ def test_a_section_that_is_not_the_check_type_s_is_corruption():
         _open(m, [Check("hot", CPU, 50.0)])
     # ...and opening a store reports it as what it is: a damaged log.
     before = _files(m)
-    with pytest.raises(WalCorrupted, match="snapshot"):
+    with pytest.raises(WALCorrupted, match="snapshot"):
         open_memory_store(m, [Check("hot", CPU, 50.0)], segment_size=64)
     assert _files(m) == before
 
@@ -721,7 +721,7 @@ def test_a_snapshot_naming_an_undefined_series_is_refused():
         _open(m, [])
     # ...so opening a store reports it as corruption, changing nothing.
     before = _files(m)
-    with pytest.raises(WalCorrupted, match="snapshot: .*undefined series"):
+    with pytest.raises(WALCorrupted, match="snapshot: .*undefined series"):
         open_memory_store(m, [], segment_size=32)
     assert _files(m) == before
 
@@ -785,7 +785,7 @@ def test_a_snapshot_the_store_refuses_leaves_pending_repairs_unmade(refused, pen
     else:
         _catalog_lagging(m)
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         open_memory_store(m, checks, segment_size=64)
     assert _files(m) == before
 
@@ -1063,7 +1063,7 @@ _END = (RecordType.SNAPSHOT_END, b"")
     ],
 )
 def test_a_head_out_of_frame_is_corruption(records):
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _reader(*records).read_head()
 
 
@@ -1071,7 +1071,7 @@ def test_a_head_out_of_frame_is_corruption(records):
 def test_framing_among_events_is_corruption(framing):
     reader = _reader(_HEADER, _SNAP, _END, (RecordType.EVENTS, b"x"), framing)
     assert reader.read_head()
-    with pytest.raises(WalCorrupted, match="framing"):
+    with pytest.raises(WALCorrupted, match="framing"):
         list(reader.rest())
 
 
@@ -1334,10 +1334,10 @@ _SIZE = 200
 # batch is a ms); a longer one; HA off, which keeps the leaders; and another
 # cluster label, which the pair's samples lack, so they are rejected.
 HA_CONFIGS = [
-    HaConfig(failover_timeout_ms=2),
-    HaConfig(failover_timeout_ms=4),
+    HAConfig(failover_timeout_ms=2),
+    HAConfig(failover_timeout_ms=4),
     None,
-    HaConfig(cluster_label="pair", failover_timeout_ms=2),
+    HAConfig(cluster_label="pair", failover_timeout_ms=2),
 ]
 
 
@@ -1852,7 +1852,7 @@ def test_snapshot_and_full_replay_agree_on_leaders():
     machine.the_same()
     for store in machine.stores:
         assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
-        changes = [r.event for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)]
+        changes = [r.event for r in store._log.replay(0) if isinstance(r.event, HALeaderChanged)]
         assert [(c.cluster, c.previous, c.leader) for c in changes] == [
             ("c1", None, "a"),
             ("c2", None, "b"),

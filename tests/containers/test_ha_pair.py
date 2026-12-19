@@ -13,14 +13,14 @@ election is known: `p0` leads until it stops.
 
 import pytest
 
-from gregoreo.facts.domain import HaLeaderChanged
+from gregoreo.facts.domain import HALeaderChanged
 from gregoreo.facts.domain.checks import CheckState
 from gregoreo.facts.domain.delivery import Delivered
 from tests.containers.conftest import (
     JOB,
     Gregoreo,
     Sender,
-    WalContents,
+    WALContents,
     assert_acked_are_in_the_wal,
     assert_audit_agrees_with_the_wal,
     assert_events,
@@ -66,16 +66,16 @@ def _up_test(gregoreo: Gregoreo, target) -> tuple:
 
 
 def _changes(contents) -> list[tuple[str | None, str]]:
-    return [(c.previous, c.leader) for c in contents.of(HaLeaderChanged)]
+    return [(c.previous, c.leader) for c in contents.of(HALeaderChanged)]
 
 
-def _checks_of_the_log(gregoreo: Gregoreo, contents: WalContents) -> None:
+def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
     """What every HA test asserts about the log itself.
 
     Every sample gregoreo acknowledged from the leader of its time is in the
     WAL (a follower's are answered 204 and dropped, by design); a segment
     rolled, and the audit agrees with the WAL."""
-    changes = contents.of(HaLeaderChanged)
+    changes = contents.of(HALeaderChanged)
 
     def from_the_leader(labels, timestamp) -> bool:
         leaders = [c.leader for c in changes if c.at <= timestamp]
@@ -114,7 +114,7 @@ def test_ha_pair_of_prometheus_gives_one_stream(gregoreo_server, metrics_target,
     for series in contents.samples:
         assert dict(series)["gregoreo_cluster"] == "it"
         assert "__replica__" not in dict(series)
-    assert_events(contents, {"ConfigApplied": 1, "HaConfigApplied": 1, "HaLeaderChanged": 1})
+    assert_events(contents, {"ConfigApplied": 1, "HAConfigApplied": 1, "HALeaderChanged": 1})
     assert _changes(contents) == [(None, "p0")]
     # One stream, and it is the leader's: gregoreo's WAL equals p0's own TSDB,
     # across the restart.
@@ -146,7 +146,7 @@ def test_ha_failover_when_the_leader_container_stops(gregoreo_server, metrics_ta
     # samples are a scrape apart: no gap longer than the timeout plus one.
     assert gap <= TIMEOUT_MS + SCRAPE_MS, gap
     assert max(times) > last + TIMEOUT_MS, "the series does not go on after the takeover"
-    assert_events(contents, {"ConfigApplied": 1, "HaConfigApplied": 1, "HaLeaderChanged": 2})
+    assert_events(contents, {"ConfigApplied": 1, "HAConfigApplied": 1, "HALeaderChanged": 2})
     _checks_of_the_log(gregoreo, contents)
 
 
@@ -184,8 +184,8 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
         contents,
         {
             "ConfigApplied": 1,
-            "HaConfigApplied": 1,
-            "HaLeaderChanged": 2,
+            "HAConfigApplied": 1,
+            "HALeaderChanged": 2,
             "SeriesPhaseChanged": 2,
             "AlertChanged": 2,
             "Delivered": 2,
@@ -195,7 +195,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     [firing, resolved] = [d for e in contents.of(Delivered) for d in e.deliveries]
     assert (firing.state, resolved.state) == (CheckState.FIRING, CheckState.OK)
     # The resolve was decided by p1's sample, after p1 took over.
-    [_, takeover] = [r for r in contents.events if isinstance(r.event, HaLeaderChanged)]
+    [_, takeover] = [r for r in contents.events if isinstance(r.event, HALeaderChanged)]
     assert resolved.lsn > takeover.lsn
     _checks_of_the_log(gregoreo, contents)
 
@@ -214,6 +214,6 @@ def test_ha_misconfigured_replica_without_cluster_is_rejected_loudly(
 
     contents = gregoreo.read_back()
     assert contents.samples == {}
-    assert_events(contents, {"ConfigApplied": 1, "HaConfigApplied": 1})
+    assert_events(contents, {"ConfigApplied": 1, "HAConfigApplied": 1})
     assert not gregoreo.acked_all()
     assert_audit_agrees_with_the_wal(contents)  # nothing to roll: no sample was written

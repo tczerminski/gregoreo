@@ -43,7 +43,7 @@ from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.compacted import Built, build_from_path
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import compacted_name, segment_name
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.compactor import (
     RETRY_AFTER_S,
@@ -234,7 +234,7 @@ def test_build_from_path_refuses_a_segment_that_is_not_whole(tmp_path):
     path = _data(tmp_path) / segment_name(start)
     whole = path.read_bytes()
     path.write_bytes(whole[:-1])
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         build_from_path(str(path), LOG, start)
     assert path.read_bytes() == whole[:-1]  # left as found: no cut
 
@@ -249,7 +249,7 @@ def test_build_from_path_refuses_bytes_after_the_last_record(tmp_path):
     store.close()
     path = _data(tmp_path) / segment_name(start)
     path.write_bytes(path.read_bytes() + b"\x00" * (HEADER_SIZE - 1))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         build_from_path(str(path), LOG, start)
 
 
@@ -570,7 +570,7 @@ def test_a_failed_build_keeps_its_pool(tmp_path, caplog):
         return pools[-1]
 
     def damaged(path, log_id, start):
-        raise WalCorrupted("WAL corrupted at LSN 3")
+        raise WALCorrupted("WAL corrupted at LSN 3")
 
     store = _disk(tmp_path)
     writer, compactor = _wired(
@@ -578,7 +578,7 @@ def test_a_failed_build_keeps_its_pool(tmp_path, caplog):
     )
     _roll(writer, store)
     _pump(writer)
-    assert "WalCorrupted" in _warnings(caplog)[0]
+    assert "WALCorrupted" in _warnings(caplog)[0]
     assert len(pools) == 1 and not pools[0].shut
     assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
     writer.stop()

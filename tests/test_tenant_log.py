@@ -45,7 +45,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     encode_catalog_end,
     encode_catalog_header,
 )
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.verify import verify_log
@@ -197,7 +197,7 @@ def test_gap_between_segments_is_corruption():
         for t in (1, 2, 3):
             s.append(CPU, t, float(t))
     m.delete(_recovered(m).segments()[1].name)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
@@ -210,7 +210,7 @@ def test_damaged_tail_of_a_closed_segment_is_corruption():
     # The closed segment's last record is gone (cut as invalid, say): its
     # end no longer meets the next segment's start, data was lost.
     m._files[first.name].entries.pop()
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
@@ -224,7 +224,7 @@ def test_garbage_after_a_closed_segment_is_corruption_and_left_alone():
     # closed one. Bytes after its last record are damage, not a torn tail.
     m.tear(first.name)
     size = m.size(first.name)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
     assert m.size(first.name) == size
 
@@ -322,7 +322,7 @@ def test_catalog_ahead_of_the_log_is_corruption():
     list(catalog.recover())
     bogus = SeriesDefined(SeriesId(1), Labels.of(CPU))
     catalog.append(RecordType.DEFINITIONS, encode_catalog([(HEADER_SIZE, bogus)]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
@@ -339,7 +339,7 @@ def test_catalog_disagreeing_with_the_log_is_corruption():
     catalog.append(header[1], header[2])
     catalog.append(end[1], end[2])
     catalog.append(RecordType.DEFINITIONS, encode_catalog([(lsn, other)]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
@@ -351,16 +351,16 @@ def test_a_definition_twice_in_the_catalog_is_corruption():
     catalog = m.open(CATALOG)
     list(catalog.recover())
     catalog.append(RecordType.DEFINITIONS, encode_catalog([(lsn, definition)]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(m)
 
 
 def test_catalog_records_of_another_type_are_corruption():
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode_catalog(RecordType.EVENTS, encode_catalog([(0, _definition(1))]))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode_catalog(RecordType.DEFINITIONS, b"")
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode_catalog(RecordType.DEFINITIONS, b"\x00" * 7)
 
 
@@ -549,15 +549,15 @@ def test_catalog_header_and_end_round_trip_and_refuse_the_wrong_type_or_size():
     header = CatalogHeader(bytes(range(16)), 2**64 - 1)
     payload = encode_catalog_header(header)
     assert decode_catalog_header(RecordType.CATALOG_HEADER, payload) == header
-    with pytest.raises(WalCorrupted, match="does not begin"):
+    with pytest.raises(WALCorrupted, match="does not begin"):
         decode_catalog_header(RecordType.EVENTS, payload)
-    with pytest.raises(WalCorrupted, match="bad catalog header"):
+    with pytest.raises(WALCorrupted, match="bad catalog header"):
         decode_catalog_header(RecordType.CATALOG_HEADER, bytes(16))  # the old layout
     end = encode_catalog_end(3, bytes(range(32)))
     assert decode_catalog_end(RecordType.CATALOG_END, end) == (3, bytes(range(32)))
-    with pytest.raises(WalCorrupted, match="not a catalog end"):
+    with pytest.raises(WALCorrupted, match="not a catalog end"):
         decode_catalog_end(RecordType.DEFINITIONS, end)
-    with pytest.raises(WalCorrupted, match="bad catalog end"):
+    with pytest.raises(WALCorrupted, match="bad catalog end"):
         decode_catalog_end(RecordType.CATALOG_END, end[:-1])
     with pytest.raises(ValueError):
         encode_catalog_header(CatalogHeader(b"short", 0))
@@ -671,7 +671,7 @@ def _refused_as_found(m: MemoryMedium, match: str, *, full_read: bool = False) -
     start checks such a segment by name, form and size alone, so what is in
     it is the full read's (and `verify`'s) to refuse."""
     before = snap._files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         _recovered(m, full_read=full_read)
     assert snap._files(m) == before
 
@@ -697,7 +697,7 @@ def _refused_at_first_read(m: MemoryMedium, start: int, match: str) -> None:
         assert start in log._unread
         before = snap._files(m)
         # A query's read, as production's first reader: by the `.col`'s index.
-        with pytest.raises(WalCorrupted, match=match):
+        with pytest.raises(WALCorrupted, match=match):
             list(log.read_series({1, 2}, -(2**62), 2**62))
         assert snap._files(m) == before
     finally:
@@ -707,7 +707,7 @@ def _refused_at_first_read(m: MemoryMedium, start: int, match: str) -> None:
 def _verify_refuses(m: MemoryMedium, match: str) -> None:
     """`verify` reads what a local start passed unread, and refuses it, changing nothing."""
     before = snap._files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         verify_log(m, None)
     assert snap._files(m) == before
 
@@ -1211,7 +1211,7 @@ def test_delete_of_a_col_with_a_damaged_index_deletes_nothing():
     end = (RecordType.COL_END, struct.pack("<QI32s", index_offset, count, hasher.digest()))
     m._files[compacted_name(0)].entries[:] = compacted._with_offsets([*body, end])
     _forget(log, 0)
-    with pytest.raises(WalCorrupted, match="out of order"):
+    with pytest.raises(WALCorrupted, match="out of order"):
         log.delete_segment(0)
     assert compacted_name(0) in m.names()
 

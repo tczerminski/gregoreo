@@ -112,6 +112,12 @@ drifted apart:
 - No stored byte changes: the state codes are explicit tables, and no
   class name is stored. Snapshots, the WAL, the audit and the HTTP
   answers read and write the same bytes before and after.
+- One string follows a class name by construction: an error recorded in
+  a fact (`ErrorValue.type`, in `CheckQuarantined` or `DeliveryFailing`)
+  holds its exception's type name, so a `WALCorrupted` recorded after the
+  acronym rename reads `WALCorrupted`, and one recorded before reads
+  `WalCorrupted`. No code reads that string back as a key: it is shown,
+  never matched, and no data directory is deployed (ADR 0042).
 - The config's `"type": "threshold"` stays until checks are submitted as
   facts (ADR 0064), which drops `type` along with the next definition
   format.

@@ -29,9 +29,9 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 import gregoreo.facts.infrastructure.wal as wal_module
-from gregoreo.facts.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
+from gregoreo.facts.domain import HAConfigApplied, HALeaderChanged, SampleAppended, SeriesDefined
 from gregoreo.facts.domain.checks import Check, Samples
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import (
@@ -200,14 +200,14 @@ def _outcome(result: BatchResult) -> tuple:
     )
 
 
-_DATA = SeriesDefined | SampleAppended | HaLeaderChanged | HaConfigApplied
+_DATA = SeriesDefined | SampleAppended | HALeaderChanged | HAConfigApplied
 
 
 def _data(store) -> list:
     """The data events in order, the HA leader changes and configuration included
     (an HA configuration without its wall-clock time: when each store opened)."""
     return [
-        dataclasses.replace(r.event, at=0) if isinstance(r.event, HaConfigApplied) else r.event
+        dataclasses.replace(r.event, at=0) if isinstance(r.event, HAConfigApplied) else r.event
         for r in store._log.replay(0)
         if isinstance(r.event, _DATA)
     ]
@@ -235,7 +235,7 @@ _SAMPLE = st.tuples(
     st.sampled_from(_SENDERS),
 )
 _REQUEST = st.lists(_SAMPLE, max_size=4)
-_HA = HaConfig(failover_timeout_ms=3)
+_HA = HAConfig(failover_timeout_ms=3)
 
 
 def _labels(host: int, sender: str) -> dict[str, str]:
@@ -906,7 +906,7 @@ def test_no_store_call_off_the_writer_thread():
         (None, 'm{a="1"}'),
         # HA on, and a replica's sample: the one path that removes a label
         # (the replica label, ADR 0034) on its way into the store.
-        (HaConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
+        (HAConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
     ],
 )
 def test_cached_label_sets_are_not_changed_by_writing(ha, line):

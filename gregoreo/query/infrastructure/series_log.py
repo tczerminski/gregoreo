@@ -39,7 +39,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     compacted_name,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.query.application.chart import (
     LogMoved,
     LogRefused,
@@ -64,7 +64,7 @@ class LogSeries:
             return read_layout(TenantLog(self._medium, read_only=True))
         except FileNotFoundError as error:
             raise LogMoved(str(error)) from error
-        except (WalCorrupted, LogNotCreated, OSError) as error:
+        except (WALCorrupted, LogNotCreated, OSError) as error:
             raise LogRefused(str(error)) from error
 
     def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
@@ -73,7 +73,7 @@ class LogSeries:
             return self._read(log, selector, as_of_lsn, start, end)
         except FileNotFoundError as error:
             raise LogMoved(str(error)) from error
-        except (WalCorrupted, LogNotCreated, OSError) as error:
+        except (WALCorrupted, LogNotCreated, OSError) as error:
             raise LogRefused(str(error)) from error
         finally:
             log.close()

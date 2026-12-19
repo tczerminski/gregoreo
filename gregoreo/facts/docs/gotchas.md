@@ -354,7 +354,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **What happens:** a segment the start skipped is recovered strictly the
   first time something reads it: a query (`read_series`), or `replay` below
   the hot tail. Its frames, CRCs and header (this log, this start) are
-  checked then, and damage there raises `WalCorrupted` to that reader. Its
+  checked then, and damage there raises `WALCorrupted` to that reader. Its
   physical hash and its chain are not: those are `verify`'s.
 - **Why:** "verified when read", the same rule cold segments will follow
   once they are fetched on read.
@@ -512,7 +512,7 @@ root [gotchas](../../../docs/gotchas.md).
   builder writes (series, then time, no block named twice, a series' blocks
   apart in time), a decoded block must match its entry (series, count,
   first and last time), and its times must strictly increase, or the read
-  raises `WalCorrupted`. So the one lie a range read can't see is an
+  raises `WALCorrupted`. So the one lie a range read can't see is an
   omission: an entry left out of the index, or one whose time range makes
   the read skip its block, leaves those samples out of the answer. A
   sample is never returned twice or out of order.

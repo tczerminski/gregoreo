@@ -39,7 +39,7 @@ from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -1135,7 +1135,7 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past):
     [active] = [n for n in medium.names() if n.startswith("wal/")][-1:]
     medium.tear(active)
     before = _files(medium)
-    with pytest.raises(WalCorrupted, match="not below its own"):
+    with pytest.raises(WALCorrupted, match="not below its own"):
         _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
     assert _files(medium) == before
 
@@ -1159,7 +1159,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old):
     assert payload[0] == 6
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     before = _files(medium)
-    with pytest.raises(WalCorrupted, match=f"unknown snapshot version {old}"):
+    with pytest.raises(WALCorrupted, match=f"unknown snapshot version {old}"):
         _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
     assert _files(medium) == before
 

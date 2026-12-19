@@ -148,7 +148,7 @@ def _recovered(root) -> tuple[dict[Labels, tuple[int, float]], list[Sample]]:
     # were real syncs (about 3x slower there) or this.
     #
     # A recovery that raises is a failed check too, not an error of the
-    # test: a missing file between two segments, say, is WalCorrupted.
+    # test: a missing file between two segments, say, is WALCorrupted.
     try:
         with DiskMedium(root, base_of, ops=_Unsynced()) as m, _store(m, Clock(_LAST)) as s:
             latest = {labels: (x.timestamp, x.value) for _, labels, x in s.latest(CPU)}

@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from gregoreo.facts.domain.audit import CheckQuarantinedEntry
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.query.application.evidence import blocked_by, check, quarantined_since, shard
-from gregoreo.query.application.facts import Json
+from gregoreo.query.application.facts import JSON
 from gregoreo.query.application.page_parts import PAGE_ROWS, check_href, timeline_place
 from gregoreo.query.application.row_strips import shared_axis
 from gregoreo.query.application.strips import history_spans
@@ -36,7 +36,7 @@ def threshold_of(definition: Mapping[str, object] | None) -> float | None:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
-def board_alerts(view: ShardView, answer: Json, definition: Definition) -> list[Json]:
+def board_alerts(view: ShardView, answer: JSON, definition: Definition) -> list[JSON]:
     """Each open alert, as the answer has it, with what its row shows: its
     identity's threshold (None when not recorded), whether its decisions
     were delivered (`notified`: no decision waits behind a delivery problem,
@@ -66,7 +66,7 @@ def board_alerts(view: ShardView, answer: Json, definition: Definition) -> list[
     return out
 
 
-def check_rows(view: ShardView, alerts: Sequence[Json], definition: Definition) -> list[Json]:
+def check_rows(view: ShardView, alerts: Sequence[JSON], definition: Definition) -> list[JSON]:
     """Every check as a row: its section, its answer (evidence.py's `check`,
     drawn as its strip on the axis every row shares, row_strips.py's
     `shared_axis`), its state (the strip's last segment: quarantined while
@@ -131,7 +131,7 @@ def _fact_place(view: ShardView, problem: Problem) -> tuple[str, int]:
 
 def board_model(
     view: ShardView, definition: Definition = unknown, newest: int | None = None
-) -> Json:
+) -> JSON:
     """What the board's sections show (all but the timeline), as of the view's
     LSN: the shard answer, the open alerts' rows, each open problem with its
     answer, its fact (for its wall time) and where that fact is, the page

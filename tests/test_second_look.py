@@ -2,7 +2,7 @@
 log's), deciding what a poll's failure means.
 
 A poll ends clean, unreadable (an OSError: the environment), damaged (a
-WalCorrupted: the bytes) or changed (another file than the one followed).
+WALCorrupted: the bytes) or changed (another file than the one followed).
 Damage is believed on the second look only, at the same place with the same
 verdict (a restart's cut and re-append can show "damage" once); an OSError is
 never believed (too many open files, a permission during a deploy, a network

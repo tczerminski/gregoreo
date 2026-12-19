@@ -17,7 +17,7 @@ from gregoreo.facts.domain import (
     Delivery,
     DeliveryFailing,
     DeliveryRestored,
-    HaConfigApplied,
+    HAConfigApplied,
     Labels,
     RetentionForced,
     SegmentCompacted,
@@ -27,15 +27,15 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HaConfigEntry,
+    HAConfigEntry,
     OperatorDropEntry,
     RetentionEntry,
     SegmentCompactedEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import Cause, CheckState
 from gregoreo.facts.domain.problems import Problem
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.query.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
 from tests.audit_entries import (
     BOOM,
@@ -572,10 +572,10 @@ def test_a_delivered_with_no_deliveries_is_on_the_timeline():
 def test_the_timeline_holds_only_facts_of_no_check_and_no_alert():
     shard_facts = (
         OperatorDropEntry(4, 9_000, "decommissioned", (DB,)),
-        TtlDropEntry(5, 9_100, 2, SeriesId(3), SeriesId(4)),
+        TTLDropEntry(5, 9_100, 2, SeriesId(3), SeriesId(4)),
         RetentionEntry(6, RetentionForced(0, 100, "ttl", 9_200)),
         SegmentCompactedEntry(10, SegmentCompacted(100, 200, b"\x01" * 32, 512)),
-        HaConfigEntry(11, HaConfigApplied(None, 9_300)),
+        HAConfigEntry(11, HAConfigApplied(None, 9_300)),
         leader(13),
     )
     check_facts = (config(3, "cpu@v1"), firing(7), delivered(8, delivery(7)), quarantined(12))
@@ -806,9 +806,9 @@ def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place():
 def test_the_guard_refuses_what_the_scanner_refuses():
     # Decisions of one LSN out of group order, a fact twice at one LSN, and
     # an LSN over two writes: shapes no audit holds, so no test may build one.
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         fold(config(3, "cpu@v1"), firing(7), firing(7, group=DB))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         fold(leader(4), RetentionEntry(4, RetentionForced(0, 1, "ttl", 1)))
     view = CheckedView()
     view.apply(config(3, "cpu@v1"), 40)

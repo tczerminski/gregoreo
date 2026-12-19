@@ -58,7 +58,7 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.query.application.board import Definition, board_model, unknown
 from gregoreo.query.application.evidence import timeline
-from gregoreo.query.application.facts import Json, fact
+from gregoreo.query.application.facts import JSON, fact
 from gregoreo.query.application.page_parts import (
     BARE,
     PAGE_ROWS,
@@ -136,7 +136,7 @@ _BOARD = (
 
 def page_model(
     view: ShardView, definition: Definition = unknown, newest: int | None = None
-) -> Json:
+) -> JSON:
     """What the status page shows, as of the view's LSN."""
     model = board_model(view, definition, newest)
     return {**model, "timeline": timeline(view, None, PAGE_ROWS)}
@@ -149,7 +149,7 @@ def lsn_fragment(lsn: int) -> str:
     return f'<span id="lsn" title="the last audit entry folded">LSN {esc(lsn)}</span>'
 
 
-def problem_count(answer: Json) -> str:
+def problem_count(answer: JSON) -> str:
     """The header's count of open problems, a link to them."""
     count = len(answer["problems"])
     said = "no problems" if count == 0 else f"{count} problem{'s' if count > 1 else ''}"
@@ -160,7 +160,7 @@ def problem_count(answer: Json) -> str:
     )
 
 
-def _troubles(reader: Json) -> list[str]:
+def _troubles(reader: JSON) -> list[str]:
     return [
         f"{what}: {reader[key]}"
         for key, what in (
@@ -172,7 +172,7 @@ def _troubles(reader: Json) -> list[str]:
     ]
 
 
-def _doubts(reader: Json) -> list[str]:
+def _doubts(reader: JSON) -> list[str]:
     return [
         f"{what} could not be read ({reader[key]}); retrying"
         for key, what in (("audit_doubt", "audit.log"), ("series_doubt", "the series log"))
@@ -180,7 +180,7 @@ def _doubts(reader: Json) -> list[str]:
     ]
 
 
-def reader_status(reader: Json) -> str:
+def reader_status(reader: JSON) -> str:
     """The header's word on how this process follows the shard: caught up,
     catching up, retrying a read that failed, or stopped (the why of either
     is the banner, `log_banner`)."""
@@ -193,7 +193,7 @@ def reader_status(reader: Json) -> str:
     return f'<span id="reader" class="reader behind">{icon("hourglass")}catching up</span>'
 
 
-def log_banner(reader: Json) -> str:
+def log_banner(reader: JSON) -> str:
     """Why this process stopped following the shard, as a banner beside the
     others (`#reader-problem`, after `#problems`): a log it can't read is a
     problem of the board's, not a word in its header. Empty while it reads.
@@ -225,7 +225,7 @@ def log_banner(reader: Json) -> str:
 # The banners: one per open problem, its impact counted from the rows.
 
 
-def problems_section(model: Json) -> str:
+def problems_section(model: JSON) -> str:
     """The open problems, oldest first, as banners, each with its impact: the
     notifications a failing delivery owes (the view's count, over open and
     closed episodes alike: an alert that resolved with nobody told is owed
@@ -276,7 +276,7 @@ def problems_section(model: Json) -> str:
 # The checks table.
 
 
-def checks_section(rows: Sequence[Json]) -> str:
+def checks_section(rows: Sequence[JSON]) -> str:
     """A row per check: its name, its state badge (firing with its count), its
     history strip, and how many of its open alerts were notified."""
     items = []
@@ -307,7 +307,7 @@ def checks_section(rows: Sequence[Json]) -> str:
 # The open alerts.
 
 
-def _value_text(opened: Json, threshold: float | None) -> str:
+def _value_text(opened: JSON, threshold: float | None) -> str:
     """Why it opened: each deciding value against its threshold when recorded."""
     values = [str(sample["value"]) for sample in opened["inputs"]]
     if threshold is not None:
@@ -325,7 +325,7 @@ def told_html(notified: bool) -> str:
     )
 
 
-def open_alerts(alerts: Sequence[Json], newest: int | None = None) -> str:
+def open_alerts(alerts: Sequence[JSON], newest: int | None = None) -> str:
     """The open alerts, oldest first (the first is often the cause): each
     firing (an alert is ok or firing, never anything else), with
     quarantined beside its check's name while its check's quarantine holds
@@ -362,7 +362,7 @@ def stream_url(position: str) -> str:
     return f"/events?after={position}"
 
 
-def status_page(model: Json, reader: Json, position: str, assets: Assets = BARE) -> str:
+def status_page(model: JSON, reader: JSON, position: str, assets: Assets = BARE) -> str:
     """The status page, whole, rendered at `position` (an event id)."""
     answer = model["shard"]
     body = (
@@ -567,7 +567,7 @@ def reset_fragments(
     )
 
 
-def reader_event(reader: Json) -> str:
+def reader_event(reader: JSON) -> str:
     """The `reader` event: the reader state, alone (its header word and its
     banner)."""
     return _oob(reader_status(reader)) + _oob(log_banner(reader))

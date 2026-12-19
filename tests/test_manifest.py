@@ -38,7 +38,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     compacted_name,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.stores import compact_inline, events_from
@@ -302,7 +302,7 @@ def test_segment_compacted_of_a_segment_retention_took_is_refused():
 
 def _refused(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         _recovered(m, full_read=full_read)
     assert _files(m) == before
 

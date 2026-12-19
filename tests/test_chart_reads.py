@@ -32,7 +32,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     compacted_name,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_explorer, open_series_log
@@ -598,7 +598,7 @@ def test_a_segment_without_a_whole_snapshot_is_refused_when_its_snapshot_is_aske
     oldest = log.segments()[0].start
     file = m._files[segment_name(oldest)]
     file.entries[:] = file.entries[:1]  # the header only: frames fine, no snapshot
-    with pytest.raises(WalCorrupted, match=f"segment {oldest} has no complete snapshot"):
+    with pytest.raises(WALCorrupted, match=f"segment {oldest} has no complete snapshot"):
         log.snapshot_of(oldest)
     log.close()
 

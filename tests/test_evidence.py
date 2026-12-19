@@ -30,7 +30,7 @@ from gregoreo.facts.domain import (
     DeliveryRestored,
     DropReason,
     ErrorValue,
-    HaConfigApplied,
+    HAConfigApplied,
     Labels,
     RetentionForced,
     SegmentCompacted,
@@ -41,16 +41,16 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
-    HaConfigEntry,
+    HAConfigEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
     SegmentCompactedEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
 from gregoreo.facts.domain.checks import Check, Samples
 from gregoreo.facts.domain.checks.base import Cause
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -779,7 +779,7 @@ def test_an_ha_leader_change_is_context_and_its_nan_sample_a_string(data):
     """Replica y takes over with a staleness marker (NaN) while the alert is open:
     a fact every open alert of the shard shows, and about none of them."""
     cluster = {"gregoreo_cluster": "eu"}
-    with open_disk_store(data, [hot()], Receipts(), lambda: WALL, ha=HaConfig()) as store:
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL, ha=HAConfig()) as store:
         store.append({**A, **cluster, "__replica__": "x"}, 1_000, 0.95)
         store.append({**A, **cluster, "__replica__": "y"}, 40_000, math.nan)
     with explored(data) as explorer:
@@ -1252,9 +1252,9 @@ def test_every_shard_fact_kind_reads_on_its_own():
     """The kinds a short test can't make a store write (TTL, retention,
     compaction), each with its kind-specific fields and no position."""
     view = fold(
-        HaConfigEntry(1, HaConfigApplied(HaConfig(), 10)),
-        HaConfigEntry(2, HaConfigApplied(None, 20)),
-        TtlDropEntry(3, 30, 2, SeriesId(4), SeriesId(9)),
+        HAConfigEntry(1, HAConfigApplied(HAConfig(), 10)),
+        HAConfigEntry(2, HAConfigApplied(None, 20)),
+        TTLDropEntry(3, 30, 2, SeriesId(4), SeriesId(9)),
         RetentionEntry(4, RetentionForced(0, 100, "ttl", 40)),
         SegmentCompactedEntry(5, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
         DeliveredEntry(6, Delivered(5)),

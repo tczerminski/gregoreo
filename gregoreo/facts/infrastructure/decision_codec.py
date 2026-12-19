@@ -1,6 +1,6 @@
 """A check's decisions as entries of their sample's EVENTS record.
 
-A sample and the decisions it caused are one unit, `[HaLeaderChanged?,
+A sample and the decisions it caused are one unit, `[HALeaderChanged?,
 SeriesDefined?, SampleAppended, decisions...]`, written in one record under
 one CRC and one sync, so they are durable together or not at all. Options
 were a DECISIONS record after the batch's records (one more sync per batch
@@ -58,7 +58,7 @@ from gregoreo.facts.domain.checks import AlertChanged, Cause, CheckState, Series
 from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, PhaseEdge, Window
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
     EntryType,
     _decode_str,
@@ -118,18 +118,18 @@ def encode(event: Decision, back: int) -> bytes:
 
 def decode(etype: int, payload: bytes, pos: int) -> tuple[Decision, int, int]:
     """The decision `encode` wrote at `pos` (just past its TYPE byte): the
-    event, its BACK, and where the entry ends. WalCorrupted for anything the
+    event, its BACK, and where the entry ends. WALCorrupted for anything the
     encoder never writes. `etype` is one of the two decision types: the log
     dispatches on TYPE and calls this for those only."""
     phase = etype == EntryType.SERIES_PHASE_CHANGED
     head = _PHASE_HEAD if phase else _ALERT_HEAD
     if pos + head.size > len(payload):
-        raise WalCorrupted("truncated decision")
+        raise WALCorrupted("truncated decision")
     fields = head.unpack_from(payload, pos)
     back, series_id = fields[0], SeriesId(fields[1])
     # BACK 0 would make the entry its own cause; the encoder never writes it.
     if back == 0:
-        raise WalCorrupted("decision with BACK 0")
+        raise WALCorrupted("decision with BACK 0")
     check, pos = _decode_str(payload, pos + head.size)
     version, pos = _decode_str(payload, pos)
     # The domain types check the rest, the transition table first: a pair
@@ -153,7 +153,7 @@ def decode(etype: int, payload: bytes, pos: int) -> tuple[Decision, int, int]:
                 check, version, group, series_id, _code(CODE_STATE, frm), _code(CODE_STATE, to)
             )
     except ValueError as error:
-        raise WalCorrupted(f"decision not as we write them: {error}") from None
+        raise WALCorrupted(f"decision not as we write them: {error}") from None
     return event, back, pos
 
 
@@ -161,7 +161,7 @@ def _code[T](table: Mapping[int, T], code: int) -> T:
     try:
         return table[code]
     except KeyError:
-        raise WalCorrupted(f"unknown code {code} in a decision") from None
+        raise WALCorrupted(f"unknown code {code} in a decision") from None
 
 
 class CanonicalOrder:
@@ -195,7 +195,7 @@ class CanonicalOrder:
     The decoder also refuses a BACK that is not the distance `place` gives.
 
     `refuse` is the exception it raises: ValueError for the encoder (a bug
-    in the writer fails the write), WalCorrupted for the decoder.
+    in the writer fails the write), WALCorrupted for the decoder.
     """
 
     def __init__(self, refuse: type[Exception]) -> None:

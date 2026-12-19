@@ -1,7 +1,7 @@
 """What the event log refuses to write, and what it refuses to read back.
 
 Every record kind has its corrupted forms here, one test each: a restart
-over damaged bytes must stop with WalCorrupted, never with another error
+over damaged bytes must stop with WALCorrupted, never with another error
 and never with an event that was not written (docs/adr/0024). The fuzz
 tests (test_fuzz_decoders.py) look for the cases nobody thought of.
 """
@@ -20,8 +20,8 @@ from gregoreo.facts.domain import (
     DeliveryRestored,
     DropReason,
     ErrorValue,
-    HaConfigApplied,
-    HaLeaderChanged,
+    HAConfigApplied,
+    HALeaderChanged,
     Labels,
     QuarantineCause,
     Recorded,
@@ -34,7 +34,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import CheckState
 from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.event_log import (
     HASH_SIZE,
     EntryType,
@@ -57,7 +57,7 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 
 SAMPLE, DEFINITION = b"\x00", b"\x01"
 
@@ -221,7 +221,7 @@ def test_well_formed_records_read_back_as_written():
     ],
 )
 def test_a_corrupted_record_stops_recovery(rtype, payload):
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(rtype, payload)
 
 
@@ -352,9 +352,9 @@ def test_the_control_for_the_damaged_drop_records_is_valid():
     ],
 )
 def test_a_damaged_series_dropped_record_is_corruption(payload, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         decode_series_dropped(payload)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(RecordType.SERIES_DROPPED, payload)
 
 
@@ -371,9 +371,9 @@ def test_ha_codes_are_the_ones_the_spec_fixes():
 @pytest.mark.parametrize(
     "change",
     [
-        HaLeaderChanged("prod-eu", None, "prometheus-0", 1_000),
-        HaLeaderChanged("prød", "prometheus-0", "prometheus-1", 2**64 - 1),
-        HaLeaderChanged("", "", "b", 0),
+        HALeaderChanged("prod-eu", None, "prometheus-0", 1_000),
+        HALeaderChanged("prød", "prometheus-0", "prometheus-1", 2**64 - 1),
+        HALeaderChanged("", "", "b", 0),
     ],
 )
 def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(change):
@@ -392,17 +392,17 @@ def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(change):
 
 
 def test_a_leader_change_is_laid_out_as_documented():
-    payload = encode_events([HaLeaderChanged("c", "a", "b", 7)]).data
+    payload = encode_events([HALeaderChanged("c", "a", "b", 7)]).data
     assert payload == HA_CHANGE + struct.pack("<QB", 7, 1) + _str(b"c") + _str(b"b") + _str(b"a")
-    payload = encode_events([HaLeaderChanged("c", None, "b", 7)]).data
+    payload = encode_events([HALeaderChanged("c", None, "b", 7)]).data
     assert payload == HA_CHANGE + struct.pack("<QB", 7, 0) + _str(b"c") + _str(b"b")
 
 
 def test_a_leader_change_that_cannot_be_written_is_refused():
     with pytest.raises(ValueError, match="can't be encoded"):
-        encode_events([HaLeaderChanged("c", None, "b", -1)])
+        encode_events([HALeaderChanged("c", None, "b", -1)])
     with pytest.raises(ValueError, match="string too long"):
-        encode_events([HaLeaderChanged("c" * 0x10000, None, "b", 1)])
+        encode_events([HALeaderChanged("c" * 0x10000, None, "b", 1)])
 
 
 def _change(at=7, flag=1, cluster=b"c", leader=b"b", previous=b"a") -> bytes:
@@ -417,7 +417,7 @@ def _change(at=7, flag=1, cluster=b"c", leader=b"b", previous=b"a") -> bytes:
 
 def test_the_control_for_the_damaged_leader_changes_is_valid():
     [recorded] = decode_record(0, RecordType.EVENTS, _change())
-    assert recorded.event == HaLeaderChanged("c", "a", "b", 7)
+    assert recorded.event == HALeaderChanged("c", "a", "b", 7)
 
 
 @pytest.mark.parametrize(
@@ -434,18 +434,18 @@ def test_the_control_for_the_damaged_leader_changes_is_valid():
     ],
 )
 def test_a_damaged_leader_change_is_corruption(payload, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.EVENTS, payload))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(RecordType.EVENTS, payload)
 
 
 @pytest.mark.parametrize(
     "event",
     [
-        HaConfigApplied(HaConfig(), 1_700_000_000_000),
-        HaConfigApplied(HaConfig("ćluster", "replica", 2**64 - 1), -5),
-        HaConfigApplied(None, 0),
+        HAConfigApplied(HAConfig(), 1_700_000_000_000),
+        HAConfigApplied(HAConfig("ćluster", "replica", 2**64 - 1), -5),
+        HAConfigApplied(None, 0),
     ],
 )
 def test_ha_config_applied_round_trips(event):
@@ -455,17 +455,17 @@ def test_ha_config_applied_round_trips(event):
 
 
 def test_ha_config_applied_is_laid_out_as_documented():
-    assert encode_ha_config_applied(HaConfigApplied(HaConfig("c", "r", 5), 9)) == (
+    assert encode_ha_config_applied(HAConfigApplied(HAConfig("c", "r", 5), 9)) == (
         struct.pack("<qB", 9, 1) + _str(b"c") + _str(b"r") + struct.pack("<Q", 5)
     )
-    assert encode_ha_config_applied(HaConfigApplied(None, 9)) == struct.pack("<qB", 9, 0)
+    assert encode_ha_config_applied(HAConfigApplied(None, 9)) == struct.pack("<qB", 9, 0)
 
 
 def test_an_ha_config_that_cannot_be_written_is_refused():
     with pytest.raises(ValueError, match="string too long"):
-        encode_ha_config_applied(HaConfigApplied(HaConfig("c" * 0x10000), 0))
+        encode_ha_config_applied(HAConfigApplied(HAConfig("c" * 0x10000), 0))
     with pytest.raises(ValueError, match="can't be encoded"):
-        encode_ha_config_applied(HaConfigApplied(None, 2**63))
+        encode_ha_config_applied(HAConfigApplied(None, 2**63))
 
 
 def _ha_config(flag=1, cluster=b"c", replica=b"r", timeout=5, tail=b"") -> bytes:
@@ -476,7 +476,7 @@ def _ha_config(flag=1, cluster=b"c", replica=b"r", timeout=5, tail=b"") -> bytes
 
 
 def test_the_control_for_the_damaged_ha_configs_is_valid():
-    assert decode_ha_config_applied(_ha_config()) == HaConfigApplied(HaConfig("c", "r", 5), 9)
+    assert decode_ha_config_applied(_ha_config()) == HAConfigApplied(HAConfig("c", "r", 5), 9)
 
 
 @pytest.mark.parametrize(
@@ -494,9 +494,9 @@ def test_the_control_for_the_damaged_ha_configs_is_valid():
     ],
 )
 def test_a_damaged_ha_config_record_is_corruption(payload, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         decode_ha_config_applied(payload)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(RecordType.HA_CONFIG_APPLIED, payload)
 
 
@@ -708,7 +708,7 @@ def test_a_quarantine_not_after_its_failed_lsn_is_corruption(failed_lsn):
     # record saying otherwise is an inconsistent log, refused where it is
     # read (problems as facts, "Recovery").
     payload = encode_check_quarantined(CheckQuarantined("c@1", failed_lsn, None, ERROR, 0))
-    with pytest.raises(WalCorrupted, match=f"failed LSN {failed_lsn} not below its own, 4096"):
+    with pytest.raises(WALCorrupted, match=f"failed LSN {failed_lsn} not below its own, 4096"):
         list(decode_record(4096, RecordType.CHECK_QUARANTINED, payload))
 
 
@@ -904,9 +904,9 @@ _TYPE_TOO_LONG = _str(b"E" * 129) + _str(b"m")
     ],
 )
 def test_a_damaged_problem_fact_is_corruption(rtype, payload, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, rtype, payload))
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _recovered(rtype, payload)
 
 
@@ -960,5 +960,5 @@ _COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST, 1))
     ],
 )
 def test_a_damaged_segment_compacted_record_is_corruption(payload, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.SEGMENT_COMPACTED, payload))

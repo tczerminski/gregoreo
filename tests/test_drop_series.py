@@ -21,7 +21,7 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks import Cause, Check, CheckState, Duration
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import (
@@ -36,7 +36,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     encode_catalog_end,
     encode_catalog_header,
 )
-from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -70,7 +70,7 @@ def _store(
     segment_size: int = 1 << 20,
     retention: Retention | None = None,
     log=TenantLog,
-    ha: HaConfig | None = None,
+    ha: HAConfig | None = None,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG)
     try:
@@ -529,7 +529,7 @@ def test_catalog_drop_entries_round_trip_and_refuse_what_we_never_write():
     ids = (SeriesId(1), SeriesId(5))
     payload = encode_catalog_drops(77, ids)
     assert decode_catalog_drops(RecordType.CATALOG_DROPS, payload) == (77, ids)
-    with pytest.raises(WalCorrupted, match="catalog record type"):
+    with pytest.raises(WALCorrupted, match="catalog record type"):
         decode_catalog_drops(RecordType.DEFINITIONS, payload)
     for bad in (
         payload[:-1],  # truncated
@@ -537,11 +537,11 @@ def test_catalog_drop_entries_round_trip_and_refuse_what_we_never_write():
         payload[:4],  # no count
         encode_catalog_drops(77, ids)[:12],  # a count of 2, no ids
     ):
-        with pytest.raises(WalCorrupted, match="catalog drop"):
+        with pytest.raises(WALCorrupted, match="catalog drop"):
             decode_catalog_drops(RecordType.CATALOG_DROPS, bad)
-    with pytest.raises(WalCorrupted, match="catalog drop"):
+    with pytest.raises(WALCorrupted, match="catalog drop"):
         decode_catalog_drops(RecordType.CATALOG_DROPS, encode_catalog_drops(77, ()))
-    with pytest.raises(WalCorrupted, match="catalog drop"):
+    with pytest.raises(WALCorrupted, match="catalog drop"):
         unsorted = encode_catalog_drops(77, (SeriesId(5), SeriesId(1)))
         decode_catalog_drops(RecordType.CATALOG_DROPS, unsorted)
 

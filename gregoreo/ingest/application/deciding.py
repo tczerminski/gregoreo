@@ -89,7 +89,7 @@ class Deciding:
         self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = None
 
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
-        """The decisions of one unit (`[HaLeaderChanged?, SeriesDefined?,
+        """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
         SampleAppended]`, `labels` its series' as stored), in canonical order."""
         defined, appended, undo, by_identity = None, None, [], []
         for event in events:

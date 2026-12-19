@@ -28,7 +28,7 @@ from gregoreo.facts.domain import (
     Delivered,
     DropReason,
     ErrorValue,
-    HaLeaderChanged,
+    HALeaderChanged,
     Labels,
     QuarantineCause,
     Recorded,
@@ -57,7 +57,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.phases import Window
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -333,13 +333,13 @@ def test_nothing_recorded_for_a_duplicate():
 def test_nothing_recorded_for_a_non_leader_s_sample():
     pair = {**CPU, "gregoreo_cluster": "c1"}
     m = MemoryMedium()
-    with _open(m, [Check("hot", CPU, 50.0)], ha=HaConfig(failover_timeout_ms=250)) as s:
+    with _open(m, [Check("hot", CPU, 50.0)], ha=HAConfig(failover_timeout_ms=250)) as s:
         s.append({**pair, "__replica__": "a"}, 1, 10.0)  # a leads, nothing decided
         result = s.append_batch([({**pair, "__replica__": "b"}, 2, 99.0)])
         assert result.not_leader == (0,)
     assert _decisions(m) == []
-    assert [type(e.event) for e in _log(m) if isinstance(e.event, HaLeaderChanged)] == [
-        HaLeaderChanged
+    assert [type(e.event) for e in _log(m) if isinstance(e.event, HALeaderChanged)] == [
+        HALeaderChanged
     ]
 
 

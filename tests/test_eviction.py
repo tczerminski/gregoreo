@@ -32,7 +32,7 @@ from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -558,7 +558,7 @@ def test_a_newest_sample_of_an_undefined_series_is_corruption():
         _store(m)
     # ...and opening a store reports it as a damaged log, changing nothing.
     before = _files(m)
-    with pytest.raises(WalCorrupted, match="newest samples: .*undefined series 99"):
+    with pytest.raises(WALCorrupted, match="newest samples: .*undefined series 99"):
         open_memory_store(m, [], segment_size=32)
     assert _files(m) == before
 

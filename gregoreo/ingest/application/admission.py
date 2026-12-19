@@ -14,7 +14,7 @@ from typing import Any
 from gregoreo.facts.domain import DomainEvent, Labels, OutOfOrderSample, Sample
 from gregoreo.facts.domain.audit import DecidingSample
 from gregoreo.facts.domain.checks.decisions import Decision
-from gregoreo.facts.domain.ha import HaBatch
+from gregoreo.facts.domain.ha import HABatch
 from gregoreo.ingest.domain.registry import RecordBatch
 
 
@@ -70,7 +70,7 @@ class BatchResult:
 def admit(
     samples: Iterable[tuple[Mapping[str, str], int, float]],
     batch: RecordBatch,
-    ha: HaBatch,
+    ha: HABatch,
     encode: Callable[[Sequence[DomainEvent]], Any],
     decide: Callable[[list[DomainEvent], Labels], list[Decision]] | None = None,
     undo: Callable[[], None] | None = None,

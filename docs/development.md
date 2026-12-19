@@ -90,7 +90,7 @@ speed later ([ADR 0022](adr/0022-python-prototype-correctness-first-rust-later.m
 - **Every decoder fuzzed.** Each decoder of bytes from disk or from the
   network (snappy, protobuf, zstd) has a Hypothesis test: any bytes,
   damaged or random, give either exactly what was written (it re-encodes to
-  the same bytes) or `WalCorrupted`, never another exception. The first run
+  the same bytes) or `WALCorrupted`, never another exception. The first run
   found two real bugs.
 - **A power cut at every system call.** On disk, every system call goes
   through an injectable `FileOps`. A model of it with a page cache for file

@@ -294,7 +294,7 @@ class Compactor:
             # reached it, a SystemExit), never the writer's, and nothing a
             # build does may end the writer thread. BrokenProcessPool (the
             # child died: killed, out of memory, a crash) leaves the pool
-            # unusable, so it is replaced; any other error (WalCorrupted,
+            # unusable, so it is replaced; any other error (WALCorrupted,
             # CompactionFailed, a file retention deleted) came from the build
             # itself, in a sound pool.
             if isinstance(error, BrokenExecutor):

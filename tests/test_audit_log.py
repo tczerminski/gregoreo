@@ -20,8 +20,8 @@ from gregoreo.facts.domain import (
     DomainEvent,
     DropReason,
     ErrorValue,
-    HaConfigApplied,
-    HaLeaderChanged,
+    HAConfigApplied,
+    HALeaderChanged,
     Labels,
     QuarantineCause,
     SeriesDropped,
@@ -38,13 +38,13 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HaConfigEntry,
-    HaLeaderEntry,
+    HAConfigEntry,
+    HALeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TransitionEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
 from gregoreo.facts.domain.checks import (
     AlertChanged,
@@ -59,7 +59,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.base import STATE_CODE
 from gregoreo.facts.domain.checks.phases import Window
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_codec import (
     CHUNK,
     AuditKind,
@@ -81,7 +81,7 @@ from gregoreo.facts.infrastructure.audit_log import (
 from gregoreo.facts.infrastructure.event_log import RecordType, encode_ha_leader_changed
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests import audit_entries as ae
@@ -202,9 +202,9 @@ def test_a_ttl_drop_is_audited_as_a_count_and_id_range():
             s.append(host(name), 1, 1.0)
         clock.now = 100
         s.append(host("d"), 100, 1.0)  # rolls; a, b and c are past the TTL
-        [entry] = _of(s, TtlDropEntry)
+        [entry] = _of(s, TTLDropEntry)
         [record] = [r for r in s._log.replay(0) if isinstance(r.event, SeriesDropped)]
-    assert entry == TtlDropEntry(record.lsn, 100, 3, SeriesId(1), SeriesId(3))
+    assert entry == TTLDropEntry(record.lsn, 100, 3, SeriesId(1), SeriesId(3))
 
 
 def test_a_ttl_drop_closing_names_its_series():
@@ -220,7 +220,7 @@ def test_a_ttl_drop_closing_names_its_series():
             s.append(host(name), 1, 99.0)
         clock.now = 100
         s.append(host("c"), 100, 1.0)  # rolls; a and b are past the TTL
-        [drop] = _of(s, TtlDropEntry)
+        [drop] = _of(s, TTLDropEntry)
         closings = [e for e in _of(s, TransitionEntry) if e.lsn == drop.lsn]
     assert [c.drop for c in closings] == [
         DropCause(DropReason.TTL, "", Labels.of(host(name))) for name in ("a", "b")
@@ -396,7 +396,7 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once():
         CheckRemovedEntry,
         ConfigEntry,
         OperatorDropEntry,
-        TtlDropEntry,
+        TTLDropEntry,
         DeliveredEntry,
     }
 
@@ -674,7 +674,7 @@ def test_a_retention_pass_is_one_audit_write():
         deleted = len(_of(s, RetentionEntry)) - deleted
         assert deleted > 0
         assert len(_audit_records(m)) == before + deleted + 1
-        [drop] = _of(s, TtlDropEntry)
+        [drop] = _of(s, TTLDropEntry)
         closings = [e for e in _of(s, TransitionEntry) if e.lsn == drop.lsn]
     assert len(closings) == 3
 
@@ -1056,7 +1056,7 @@ def test_entries_refuse_what_the_store_never_decides():
         OperatorDropEntry(0, 0, "", ())
     for count, low, high in ((0, 1, 1), (2, 1, 1), (1, 1, 2), (3, 1, 2), (1, 2, 1)):
         with pytest.raises(ValueError):
-            TtlDropEntry(0, 0, count, SeriesId(low), SeriesId(high))
+            TTLDropEntry(0, 0, count, SeriesId(low), SeriesId(high))
 
 
 def test_an_audited_closing_needs_its_drop_and_an_operator_drop_its_labels():
@@ -1115,7 +1115,7 @@ def _patched(at: int, value: int) -> bytes:
     ],
 )
 def test_a_damaged_entry_body_is_corruption(kind, body, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
 
@@ -1154,18 +1154,18 @@ def test_ha_audit_kinds_are_the_ones_the_spec_fixes():
     ("event", "entry"),
     [
         (
-            HaLeaderChanged("prod-eu", "a", "b", 33_000),
-            HaLeaderEntry(4096, HaLeaderChanged("prod-eu", "a", "b", 33_000), _HA_SAMPLE),
+            HALeaderChanged("prod-eu", "a", "b", 33_000),
+            HALeaderEntry(4096, HALeaderChanged("prod-eu", "a", "b", 33_000), _HA_SAMPLE),
         ),
         (
-            HaLeaderChanged("prod-eu", None, "a", 1_000),
-            HaLeaderEntry(4096, HaLeaderChanged("prod-eu", None, "a", 1_000), _HA_SAMPLE),
+            HALeaderChanged("prod-eu", None, "a", 1_000),
+            HALeaderEntry(4096, HALeaderChanged("prod-eu", None, "a", 1_000), _HA_SAMPLE),
         ),
         (
-            HaConfigApplied(HaConfig(), 1_700_000_000_000),
-            HaConfigEntry(4096, HaConfigApplied(HaConfig(), 1_700_000_000_000)),
+            HAConfigApplied(HAConfig(), 1_700_000_000_000),
+            HAConfigEntry(4096, HAConfigApplied(HAConfig(), 1_700_000_000_000)),
         ),
-        (HaConfigApplied(None, 5), HaConfigEntry(4096, HaConfigApplied(None, 5))),
+        (HAConfigApplied(None, 5), HAConfigEntry(4096, HAConfigApplied(None, 5))),
     ],
 )
 def test_ha_facts_are_audited_and_read_on_their_own(event, entry):
@@ -1182,7 +1182,7 @@ def test_ha_facts_are_audited_and_read_on_their_own(event, entry):
         (AuditKind.HA_LEADER_CHANGED, b"\x00" * 5, "truncated leader change"),
         (
             AuditKind.HA_LEADER_CHANGED,
-            encode_body(HaLeaderEntry(0, HaLeaderChanged("c", None, "a", 1), _HA_SAMPLE)) + b"x",
+            encode_body(HALeaderEntry(0, HALeaderChanged("c", None, "a", 1), _HA_SAMPLE)) + b"x",
             "trailing bytes in audit entry",
         ),
         (
@@ -1195,7 +1195,7 @@ def test_ha_facts_are_audited_and_read_on_their_own(event, entry):
     ],
 )
 def test_a_damaged_ha_entry_is_corruption(kind, body, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
 
@@ -1213,11 +1213,11 @@ def test_ha_leader_entry_round_trips_its_sample(value):
     # transition's sample, which a NaN never decides), so the entry keeps NaN
     # and its exact payload. Options were refusing NaN (an audit that can't
     # record a real election) or this.
-    change = HaLeaderChanged("prod-eu", "a", "b", 33_000)
+    change = HALeaderChanged("prod-eu", "a", "b", 33_000)
     labels = Labels.of({"__name__": "cpu", "gregoreo_cluster": "prod-eu"})
-    entry = HaLeaderEntry(7, change, DecidingSample(labels, value))
+    entry = HALeaderEntry(7, change, DecidingSample(labels, value))
     [back] = decode_write(encode_write([entry]))
-    assert isinstance(back, HaLeaderEntry)
+    assert isinstance(back, HALeaderEntry)
     assert back.change == change
     assert back.sample.labels == labels
     assert _bits(back.sample.value) == _bits(value)
@@ -1229,7 +1229,7 @@ def test_ha_leader_entry_without_its_sample_is_refused():
     # misread: the labels' count is missing, so decoding runs out of bytes.
     # The medium is left as it was.
     m = _audited_medium()
-    change = HaLeaderChanged("eu", None, "a", 1)
+    change = HALeaderChanged("eu", None, "a", 1)
     old = encode_ha_leader_changed(change)
     entry = struct.pack("<QBI", 10**6, AuditKind.HA_LEADER_CHANGED, len(old)) + old
     _append_audit(m, encode_audit_record(False, entry))
@@ -1241,7 +1241,7 @@ def test_an_ha_change_handed_over_without_its_sample_is_not_encoded():
     # is unknown is worse than a write that fails loudly (the drop's labels
     # are refused the same way).
     with pytest.raises(ValueError, match="without its sample"):
-        encode_entry(Audited(1, HaLeaderChanged("eu", None, "a", 1)))
+        encode_entry(Audited(1, HALeaderChanged("eu", None, "a", 1)))
 
 
 def test_leader_change_reads_on_its_own_in_the_audit():
@@ -1252,27 +1252,27 @@ def test_leader_change_reads_on_its_own_in_the_audit():
     # start before it; the delivery round last. Nothing else is needed to
     # read "a leads eu from 1 ms". The sample's decisions are its series'
     # phase entry, then its alert's transition (docs/adr/0049).
-    store = _store(MemoryMedium(), Clock(1_000), [_hot()], ha=HaConfig())
+    store = _store(MemoryMedium(), Clock(1_000), [_hot()], ha=HAConfig())
     with store as s:
         [lsn] = s.append_batch(
             [({**CPU, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 99.0)]
         ).lsns
         entries = list(s.audit())
     assert [type(e) for e in entries] == [
-        HaConfigEntry,
+        HAConfigEntry,
         ConfigEntry,
-        HaLeaderEntry,
+        HALeaderEntry,
         PhaseEntry,
         TransitionEntry,
         DeliveredEntry,
     ]
-    assert entries[0] == HaConfigEntry(entries[0].lsn, HaConfigApplied(HaConfig(), 1_000))
+    assert entries[0] == HAConfigEntry(entries[0].lsn, HAConfigApplied(HAConfig(), 1_000))
     change = entries[2]
     # The sample that caused it: the stored labels (the cluster kept, the
     # replica label removed, ADR 0035) and its value.
-    assert change == HaLeaderEntry(
+    assert change == HALeaderEntry(
         change.lsn,
-        HaLeaderChanged("eu", None, "a", 1),
+        HALeaderChanged("eu", None, "a", 1),
         DecidingSample(Labels.of({**CPU, "gregoreo_cluster": "eu"}), 99.0),
     )
     assert change.lsn < entries[3].lsn == entries[4].lsn == lsn
@@ -1340,7 +1340,7 @@ def test_a_quarantine_audit_entry_keeps_its_cause_nan_bit_for_bit():
     ],
 )
 def test_a_damaged_problem_entry_is_corruption(kind, body, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         decode_body(kind, body, 0)
 
 
@@ -1579,7 +1579,7 @@ _PHASE_REFUSALS = [
 def test_a_damaged_phase_entry_is_corruption(control, damaged):  # fmt: skip
     entry = decode_body(13, control, 4096)
     assert encode_body(entry) == control
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode_body(13, damaged, 4096)
 
 
@@ -1689,7 +1689,7 @@ def _operator_drop(lsn: int, *series: Labels) -> OperatorDropEntry:
     return OperatorDropEntry(lsn, 1_000 + lsn, "gone", series)
 
 
-_TTL_DROP = TtlDropEntry(500, 1_500, 1, SeriesId(7), SeriesId(7))
+_TTL_DROP = TTLDropEntry(500, 1_500, 1, SeriesId(7), SeriesId(7))
 
 OK_PHASE, PENDING_PHASE, FIRING_PHASE = (
     SeriesPhase.OK,
@@ -1831,5 +1831,5 @@ def test_the_scanner_orders_phase_entries_before_their_transitions(name):
     assert list(cases) == _ORDER_NAMES
     control, damaged, match = cases[name]
     assert _scanned(*control) == control
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         _scanned(*damaged)

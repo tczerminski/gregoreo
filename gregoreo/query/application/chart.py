@@ -88,7 +88,7 @@ from typing import Protocol
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.domain.status_json import number
-from gregoreo.query.application.facts import Json, labels_object
+from gregoreo.query.application.facts import JSON, labels_object
 
 DEFAULT_SPAN_MS = 5 * 60 * 1000
 """How far a chart reaches before an opening whose debounce has no span in
@@ -246,7 +246,7 @@ def series_window(
     end: int,
     *,
     as_of_lsn: int | None = None,
-) -> Json:
+) -> JSON:
     """The samples of the series `series` names (exact labels, or a `Selector`),
     at `as_of_lsn` (`series_selected`), with start <= timestamp < end, read
     by the module's rule; never raises for what the log does. See the module
@@ -315,7 +315,7 @@ def _answer(
     found: SeriesPass | None = None,
     as_of_lsn: int | None = None,
     note: str | None = None,
-) -> Json:
+) -> JSON:
     """The answer's one shape: every key, always. `series` is the series charted:
     the one a selector selected, else exact labels as asked, else null."""
     points: list[list[object]] = []
@@ -361,7 +361,7 @@ def _unselected(selector: Selector, count: int, as_of_lsn: int | None) -> str:
 # The window and the series, from the evidence.
 
 
-def chart_window(evidence: Json, newest_ms: int | None) -> tuple[int, int]:
+def chart_window(evidence: JSON, newest_ms: int | None) -> tuple[int, int]:
     """[start, end) of an episode's chart, ms, in data time.
 
     Start: the opening's time, or the earliest input's when older (the
@@ -426,13 +426,13 @@ def chart_window(evidence: Json, newest_ms: int | None) -> tuple[int, int]:
     return start, newest
 
 
-def _definition(evidence: Json) -> Mapping[str, object] | None:
+def _definition(evidence: JSON) -> Mapping[str, object] | None:
     """The definition of the identity that opened the episode, None if not recorded."""
     entry = evidence["definitions"].get(evidence["opened"]["identity"])
     return None if entry is None else entry["definition"]
 
 
-def _lead(evidence: Json) -> int:
+def _lead(evidence: JSON) -> int:
     definition = _definition(evidence)
     debounce = None if definition is None else definition.get("debounce")
     if isinstance(debounce, dict) and "ms" in debounce:
@@ -440,7 +440,7 @@ def _lead(evidence: Json) -> int:
     return DEFAULT_SPAN_MS
 
 
-def chart_series(evidence: Json) -> tuple[Selector, int] | None:
+def chart_series(evidence: JSON) -> tuple[Selector, int] | None:
     """The series an episode's chart shows, and the LSN to select it at; None if
     its facts name none.
 
@@ -483,7 +483,7 @@ def chart_series(evidence: Json) -> tuple[Selector, int] | None:
     return Selector(matcher, Labels.of(evidence["group"])), opening
 
 
-def lead_window(evidence: Json, chart: Json) -> tuple[int, int]:
+def lead_window(evidence: JSON, chart: JSON) -> tuple[int, int]:
     """[start, end) of the samples just before a chart's window, as far back
     again as its lead: where a marble diagram's wait may begin.
 
@@ -498,8 +498,8 @@ def lead_window(evidence: Json, chart: Json) -> tuple[int, int]:
 
 
 def episode_chart(
-    log: SeriesLog, evidence: Json, newest_ms: int | None, window: tuple[int, int] | None = None
-) -> Json:
+    log: SeriesLog, evidence: JSON, newest_ms: int | None, window: tuple[int, int] | None = None
+) -> JSON:
     """The chart of the episode `evidence` explains: its window (`newest_ms` the
     newest sample time the log holds: `chart_window`; or `window`), its
     series' points in it; with `series` null and a note when its facts name

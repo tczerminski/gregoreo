@@ -11,7 +11,7 @@ page_parts.py's parts.
 import json
 
 from gregoreo.query.application.fact_text import words
-from gregoreo.query.application.facts import Json
+from gregoreo.query.application.facts import JSON
 from gregoreo.query.application.page_parts import (
     age_html,
     badge,
@@ -26,7 +26,7 @@ from gregoreo.query.application.page_parts import (
 from gregoreo.query.application.svg import esc
 
 
-def episode_badges(evidence: Json) -> str:
+def episode_badges(evidence: JSON) -> str:
     """The episode's badges: firing while open, or closed with its cause
     (`closed · series_dropped`). Never ok: ok is a series' phase and a
     check's state, and a closed alert is neither. Never quarantined: that
@@ -38,13 +38,13 @@ def episode_badges(evidence: Json) -> str:
     return badge("closed", cause=closed["cause"])
 
 
-def opening_threshold(evidence: Json) -> float | None:
+def opening_threshold(evidence: JSON) -> float | None:
     definition = evidence["definitions"].get(evidence["opened"]["identity"], {}).get("definition")
     value = None if definition is None else definition.get("threshold")
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
-def definition_html(entry: Json) -> str:
+def definition_html(entry: JSON) -> str:
     """A definition's JSON, or the note saying why none is recorded."""
     if entry["definition"] is None:
         return f'<p class="note" data-empty="">{esc(entry["note"])}</p>'
@@ -52,7 +52,7 @@ def definition_html(entry: Json) -> str:
     return f"<pre>{esc(text)}</pre>"
 
 
-def identity_title(identity: str, entry: Json) -> str:
+def identity_title(identity: str, entry: JSON) -> str:
     """An identity line's tooltip: the whole identity, and where its definition
     came from when one is recorded (`hot@7f64… · definition from the config`).
 
@@ -66,7 +66,7 @@ def identity_title(identity: str, entry: Json) -> str:
     return f"{identity} · definition from the {entry['source']}"
 
 
-def _anchor(row: Json) -> str:
+def _anchor(row: JSON) -> str:
     """A fact's row id on the alert page: a decision's `d-<lsn>` (the marble
     diagrams link there), any other fact's `f-<lsn>-<index>` (`fact_id`, as
     on every page), so every card's evidence line lands on its row.
@@ -80,7 +80,7 @@ def _anchor(row: Json) -> str:
     return fact_id(row["lsn"], row["position"]["index"])
 
 
-def _evidence(evidence: Json, page: str, lsn: int) -> str:
+def _evidence(evidence: JSON, page: str, lsn: int) -> str:
     """A card's last line: the LSN of the fact the card states, linked to its
     row in the episode timeline.
 
@@ -113,7 +113,7 @@ def _evidence(evidence: Json, page: str, lsn: int) -> str:
     return f'<div class="evidence"><a href="{esc(href)}">LSN {esc(lsn)}</a></div>'
 
 
-def why(evidence: Json, page: str) -> str:
+def why(evidence: JSON, page: str) -> str:
     """Why it opened: each deciding value against the threshold, then the
     opening's LSN."""
     opened = evidence["opened"]
@@ -131,7 +131,7 @@ def why(evidence: Json, page: str) -> str:
     )
 
 
-def status(evidence: Json, page: str, newest: int | None) -> str:
+def status(evidence: JSON, page: str, newest: int | None) -> str:
     """The episode's state, as the title chip says it. While open ("current
     status"), how long it has fired so far, and no evidence line: the state
     now is no fact yet. Once closed ("status"), when, how long it lasted (by
@@ -158,7 +158,7 @@ def status(evidence: Json, page: str, newest: int | None) -> str:
     )
 
 
-def who_knows(evidence: Json, page: str) -> str:
+def who_knows(evidence: JSON, page: str) -> str:
     """Who was told, and when (each delivery, its wall time); or that its
     decisions were not sent, since the first that waits. Its evidence: the
     failing delivery's fact it waits behind, else the newest delivery, else
@@ -179,7 +179,7 @@ def who_knows(evidence: Json, page: str) -> str:
     return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{body}{line}</div>'
 
 
-def episode_timeline(evidence: Json) -> str:
+def episode_timeline(evidence: JSON) -> str:
     """The episode's facts in audit order, each row with its id (`_anchor`):
     the episode's own timeline, as the status page's shard timeline is the
     shard's."""
@@ -192,7 +192,7 @@ def episode_timeline(evidence: Json) -> str:
     )
 
 
-def versions(evidence: Json) -> str:
+def versions(evidence: JSON) -> str:
     """The definition of each version the episode ran under, open (not a
     collapsed `<details>`): beside the timeline, it is the context the
     facts are read in. When a config changed the version inside the

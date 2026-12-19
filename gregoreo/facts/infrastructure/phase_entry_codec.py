@@ -42,7 +42,7 @@ from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, Window
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.infrastructure.decision_codec import _code
 from gregoreo.facts.infrastructure.event_log import _CODE_REASON, _REASON_CODE
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
     _decode_str,
     _encode_str,
@@ -143,15 +143,15 @@ def encode_phase_body(entry: PhaseEntry) -> bytes:
 
 
 def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
-    """The PhaseEntry `encode_phase_body` wrote; WalCorrupted for a layout
+    """The PhaseEntry `encode_phase_body` wrote; WALCorrupted for a layout
     it never writes, ValueError for an entry that breaks its own rules (the
-    audit's decode_body turns that into WalCorrupted, as for its other kinds)."""
+    audit's decode_body turns that into WALCorrupted, as for its other kinds)."""
     check, pos = _decode_str(body, 0)
     version, pos = _decode_str(body, pos)
     frm, to, cause_code, has_window, timestamp, since, count = _unpack(_PHASE_ENTRY, body, pos)
     pos += _PHASE_ENTRY.size
     if has_window > 1 or (not has_window and (since or count)):
-        raise WalCorrupted("a phase entry's window not as we write it")
+        raise WALCorrupted("a phase entry's window not as we write it")
     cause = _code(CODE_CAUSE, cause_code)
     sample = drop = None
     if cause is Cause.SAMPLE:
@@ -165,7 +165,7 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
         series, pos = decode_labels(body, pos)
         drop = DropCause(_code(_CODE_REASON, reason), note, series)
     if pos != len(body):
-        raise WalCorrupted("trailing bytes in a phase entry")
+        raise WALCorrupted("trailing bytes in a phase entry")
     return PhaseEntry(
         lsn,
         check,
@@ -185,5 +185,5 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
 
 def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple:
     if pos + layout.size > len(body):
-        raise WalCorrupted("truncated phase entry")
+        raise WALCorrupted("truncated phase entry")
     return layout.unpack_from(body, pos)

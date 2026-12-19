@@ -65,7 +65,7 @@ from gregoreo.facts.domain.checks.check import Check, SeriesPhase, SeriesState
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.status_json import iso_time
-from gregoreo.query.application.facts import Json
+from gregoreo.query.application.facts import JSON
 from gregoreo.query.application.page_parts import alert_href, icon
 from gregoreo.query.application.svg import (
     BACKGROUND,
@@ -182,7 +182,7 @@ def _value(raw: object) -> float:
     return float(raw)  # type: ignore[arg-type]
 
 
-def _column(check: Check, before, state, t: int, raw: object) -> Json:
+def _column(check: Check, before, state, t: int, raw: object) -> JSON:
     """One sample's column: the state after it and what it notified."""
     value = _value(raw)
     was, now = before.state is CheckState.FIRING, state.state is CheckState.FIRING
@@ -196,7 +196,7 @@ def _column(check: Check, before, state, t: int, raw: object) -> Json:
     }
 
 
-def fold(check: Check, points: list, first: int, phase: SeriesPhase) -> list[Json]:
+def fold(check: Check, points: list, first: int, phase: SeriesPhase) -> list[JSON]:
     """The check folded over `points[first:]` (the chart's [t, value]), from a
     state in `phase` with no window: a column per sample, as
     `SeriesCheck.apply` and the docs' engine make them."""
@@ -224,7 +224,7 @@ def _start(check: Check, points: list, at: int, above: bool) -> int:
     return found[-1] if found else 0
 
 
-def window(columns: list[Json], edge: int, most: int) -> tuple[list[int], int]:
+def window(columns: list[JSON], edge: int, most: int) -> tuple[list[int], int]:
     """The columns a diagram shows: from the fold's first (where the wait before
     the edge began) through the edge and AFTER more, at most `most`, the
     middle cut after HEAD; and how many samples the cut skips (0: none)."""
@@ -234,7 +234,7 @@ def window(columns: list[Json], edge: int, most: int) -> tuple[list[int], int]:
     return middle[:HEAD] + middle[HEAD + cut :] + after, cut
 
 
-def decisions_of(check_answer: Json, group_key: str) -> dict[int, tuple[int, int]]:
+def decisions_of(check_answer: JSON, group_key: str) -> dict[int, tuple[int, int]]:
     """Each decision of one group of a check, by the data time of the sample
     that decided it: its LSN and its episode's opening LSN (evidence.py's
     `check` answer). What a diagram links a decision of the episode before
@@ -255,7 +255,7 @@ EXPECTED = {"open": "FIRE", "resolve": "OK"}
 edge: else the diagram is not drawn (`diagrams`)."""
 
 
-def diagrams(evidence: Json, points: list, known: Mapping[int, tuple[int, int]]) -> str:
+def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]]) -> str:
     """The episode's marble diagrams, one per edge, each in a wide and a phone
     layout with its replay button; an empty state when the check is not a
     threshold check whose definition is recorded, or there are no samples.
@@ -439,7 +439,7 @@ def _elided(cut: int, x: float, step: int) -> list[str]:
     ]
 
 
-def _marks(column: Json, step: int, x: float) -> str:
+def _marks(column: JSON, step: int, x: float) -> str:
     """One sample's column: its value marble, its count, its phase marble and its
     notification; a decision's links to its fact."""
     lsn = column["lsn"]

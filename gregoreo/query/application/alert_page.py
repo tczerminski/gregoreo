@@ -25,7 +25,7 @@ from gregoreo.query.application.alert_cards import (
     why,
 )
 from gregoreo.query.application.fact_text import title, words
-from gregoreo.query.application.facts import Json
+from gregoreo.query.application.facts import JSON
 from gregoreo.query.application.fragments import stream_url
 from gregoreo.query.application.marbles import diagrams
 from gregoreo.query.application.page_parts import (
@@ -56,7 +56,7 @@ PHONE_HEIGHT = 180
 # The alert page.
 
 
-def fitted(evidence: Json, chart: Json, newest: int | None = None) -> tuple[int, int]:
+def fitted(evidence: JSON, chart: JSON, newest: int | None = None) -> tuple[int, int]:
     """The chart's window, fitted to the episode: [start, end) of data time.
 
     The chart answer (chart.py) reaches minutes back and to the newest
@@ -87,7 +87,7 @@ def fitted(evidence: Json, chart: Json, newest: int | None = None) -> tuple[int,
     return max(opened - lead, chart["start"]), end
 
 
-def _chart_marks(evidence: Json, end: int):
+def _chart_marks(evidence: JSON, end: int):
     """The chart's threshold lines (per version band, when its definition
     records one), its decision dots (inputs with a finite value) and, by
     each dot's time, what the readout's label says of its decision."""
@@ -122,7 +122,7 @@ def _chart_marks(evidence: Json, end: int):
     return thresholds, markers, decisions, (evidence["opened"]["at"], until)
 
 
-def _charts(evidence: Json, chart: Json, start: int, end: int) -> str:
+def _charts(evidence: JSON, chart: JSON, start: int, end: int) -> str:
     """The chart twice, laid out for a wide screen and for a phone (shard.css
     shows one): one picture scaled to a phone has unreadable text."""
     window = {**chart, "start": start, "end": end}
@@ -142,7 +142,7 @@ def _charts(evidence: Json, chart: Json, start: int, end: int) -> str:
     )
 
 
-def _changed_inside(evidence: Json, start: int, end: int) -> bool:
+def _changed_inside(evidence: JSON, start: int, end: int) -> bool:
     """Whether a config changed the episode's version inside [start, end): the
     only case its strip draws a version lane. Two definitions known is not
     enough (one may be the identity before the window)."""
@@ -155,7 +155,7 @@ def _changed_inside(evidence: Json, start: int, end: int) -> bool:
     )
 
 
-def _strips(evidence: Json, start: int, end: int) -> str:
+def _strips(evidence: JSON, start: int, end: int) -> str:
     """The time strip under each layout of the chart, on its plot's edges: the
     wide one under the wide chart, the phone's (its text 11 px on a phone)
     under the phone's."""
@@ -178,8 +178,8 @@ def _strips(evidence: Json, start: int, end: int) -> str:
 
 
 def episode_page(
-    evidence: Json,
-    chart: Json,
+    evidence: JSON,
+    chart: JSON,
     assets: Assets = BARE,
     *,
     decisions: Mapping[int, tuple[int, int]] = {},

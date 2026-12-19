@@ -45,8 +45,8 @@ from gregoreo.facts.domain import (
     DeliveryFailing,
     DeliveryRestored,
     DropReason,
-    HaConfigApplied,
-    HaLeaderChanged,
+    HAConfigApplied,
+    HALeaderChanged,
     RetentionForced,
     SegmentCompacted,
     SeriesDropped,
@@ -63,13 +63,13 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HaConfigEntry,
-    HaLeaderEntry,
+    HAConfigEntry,
+    HALeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TransitionEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import (
     AlertTransition,
@@ -91,7 +91,7 @@ from gregoreo.facts.infrastructure.phase_entry_codec import (
     alert_entry,
     phase_entry,
 )
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 AUDIT = "audit.log"
 
@@ -133,12 +133,12 @@ def _config(audited: Audited) -> ConfigEntry:
     return ConfigEntry(audited.lsn, audited.event)
 
 
-def _dropped(audited: Audited) -> OperatorDropEntry | TtlDropEntry:
+def _dropped(audited: Audited) -> OperatorDropEntry | TTLDropEntry:
     drop = audited.event
     assert isinstance(drop, SeriesDropped)
     ids = drop.series_ids
     if drop.reason is DropReason.TTL:
-        return TtlDropEntry(audited.lsn, drop.at, len(ids), ids[0], ids[-1])
+        return TTLDropEntry(audited.lsn, drop.at, len(ids), ids[0], ids[-1])
     if len(audited.labels) != len(ids):
         raise ValueError(f"an operator's drop at LSN {audited.lsn} without every series' labels")
     return OperatorDropEntry(audited.lsn, drop.at, drop.note, audited.labels)
@@ -154,16 +154,16 @@ def _delivered(audited: Audited) -> DeliveredEntry:
     return DeliveredEntry(audited.lsn, audited.event)
 
 
-def _ha_leader(audited: Audited) -> HaLeaderEntry:
-    assert isinstance(audited.event, HaLeaderChanged)
+def _ha_leader(audited: Audited) -> HALeaderEntry:
+    assert isinstance(audited.event, HALeaderChanged)
     if audited.sample is None:
         raise ValueError(f"an HA leader change at LSN {audited.lsn} without its sample")
-    return HaLeaderEntry(audited.lsn, audited.event, audited.sample)
+    return HALeaderEntry(audited.lsn, audited.event, audited.sample)
 
 
-def _ha_config(audited: Audited) -> HaConfigEntry:
-    assert isinstance(audited.event, HaConfigApplied)
-    return HaConfigEntry(audited.lsn, audited.event)
+def _ha_config(audited: Audited) -> HAConfigEntry:
+    assert isinstance(audited.event, HAConfigApplied)
+    return HAConfigEntry(audited.lsn, audited.event)
 
 
 def _check_quarantined(audited: Audited) -> CheckQuarantinedEntry:
@@ -200,8 +200,8 @@ AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
     RetentionForced: _retention,
     SegmentCompacted: _segment_compacted,
     Delivered: _delivered,
-    HaLeaderChanged: _ha_leader,
-    HaConfigApplied: _ha_config,
+    HALeaderChanged: _ha_leader,
+    HAConfigApplied: _ha_config,
     CheckQuarantined: _check_quarantined,
     DeliveryFailing: _delivery_failing,
     DeliveryRestored: _delivery_restored,
@@ -239,7 +239,7 @@ class AuditLog:
     def recover(self, log_id: bytes) -> None:
         """Read and check every record; torn tails stay for `finish` to cut.
 
-        WalCorrupted for a header of another log or none, a record we never
+        WALCorrupted for a header of another log or none, a record we never
         write, or entries out of order (see AuditScanner). A write whose last
         record is missing may end the file: a crash between its records,
         torn like a torn record, which `finish` cuts.
@@ -249,7 +249,7 @@ class AuditLog:
         if first is None:
             return  # a crash before the header was durable: `finish` writes it
         if decode_audit_header(first[1], first[2]) != log_id:
-            raise WalCorrupted("audit log belongs to another log")
+            raise WALCorrupted("audit log belongs to another log")
         self._headed = True
         scanner = AuditScanner()
         for lsn, rtype, payload in records:

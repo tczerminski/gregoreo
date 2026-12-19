@@ -6,7 +6,7 @@ Terms (docs/adr/0034's, exactly):
 - replica: one member, the value of the replica label, different on every
   member; removed before the series is identified;
 - leader: the one replica of a cluster whose samples are accepted now.
-  State, not a label, and every change of it is a HaLeaderChanged.
+  State, not a label, and every change of it is a HALeaderChanged.
 
 Pure domain: no I/O and no clock. Time is the sample's timestamp (ADR
 0034, as ADR 0005 for checks), so every decision is a function of the log
@@ -15,8 +15,8 @@ restart, a slow disk or a replayed log would elect differently than live
 did, and recovery could not check a change against its log) or this. The
 cost: clock skew between replicas moves a failover by the skew.
 
-Driven like the registry: `HaLeaders.batch()` decides a batch's samples
-without changing anything (`HaBatch.decide`, `undo` when the registry then
+Driven like the registry: `HALeaders.batch()` decides a batch's samples
+without changing anything (`HABatch.decide`, `undo` when the registry then
 refuses the sample), and only after the batch is durable does the store
 `apply` the changes and `observe` the accepted samples, live and on replay
 alike.
@@ -25,12 +25,12 @@ alike.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from gregoreo.facts.domain.events import HaConfigApplied, HaLeaderChanged
+from gregoreo.facts.domain.events import HAConfigApplied, HALeaderChanged
 from gregoreo.facts.domain.labels import Labels
 
 
 @dataclass(frozen=True, slots=True)
-class HaConfig:
+class HAConfig:
     """The HA policy: which labels name the cluster and the replica, and how long
     a leader may be silent before another replica takes over.
 
@@ -83,7 +83,7 @@ class MissingReplicaLabel(ValueError):
         super().__init__("cluster label without a replica label")
 
 
-class HaLeaders:
+class HALeaders:
     """Each cluster's leader and `last_seen`, the newest timestamp it was accepted at.
 
     Changes only through `apply` and `observe`, with what the log holds:
@@ -92,19 +92,19 @@ class HaLeaders:
     samples that carry the cluster label, which is why that label is kept.
     """
 
-    def __init__(self, config: HaConfig | None) -> None:
+    def __init__(self, config: HAConfig | None) -> None:
         self._config = config
         self._table: dict[str, tuple[str, int]] = {}
 
     @property
-    def config(self) -> HaConfig | None:
+    def config(self) -> HAConfig | None:
         return self._config
 
-    def batch(self) -> HaBatch:
+    def batch(self) -> HABatch:
         """Decide the samples of one batch before any of them is applied."""
-        return HaBatch(self)
+        return HABatch(self)
 
-    def apply(self, event: HaLeaderChanged | HaConfigApplied) -> None:
+    def apply(self, event: HALeaderChanged | HAConfigApplied) -> None:
         """Take a durable fact: a leader change, or another HA config.
 
         A change sets `last_seen` to its own time: the new leader's sample at
@@ -128,9 +128,9 @@ class HaLeaders:
           is two short strings and a number per cluster ever seen.
         """
         match event:
-            case HaLeaderChanged(cluster, _, leader, at):
+            case HALeaderChanged(cluster, _, leader, at):
                 self._table[cluster] = (leader, at)
-            case HaConfigApplied(config):  # pragma: no branch (the two events are every case)
+            case HAConfigApplied(config):  # pragma: no branch (the two events are every case)
                 self._config = config
 
     def observe(self, labels: Labels, timestamp: int) -> None:
@@ -155,7 +155,7 @@ class HaLeaders:
         """Cluster to (leader, last_seen): what a snapshot keeps. A copy."""
         return dict(self._table)
 
-    def restore(self, table: Mapping[str, tuple[str, int]], config: HaConfig | None) -> None:
+    def restore(self, table: Mapping[str, tuple[str, int]], config: HAConfig | None) -> None:
         """Take back a snapshot's leaders and HA config, replacing what was held."""
         self._table = dict(table)
         self._config = config
@@ -164,7 +164,7 @@ class HaLeaders:
 _NOTHING = object()  # the batch had no entry for a cluster before a decision
 
 
-class HaBatch:
+class HABatch:
     """Decides a batch's samples without changing the leaders.
 
     A batch is written as a whole before anything is applied, so a decision
@@ -173,7 +173,7 @@ class HaBatch:
     on the side, as RecordBatch keeps definitions (ingest/domain/registry.py).
     """
 
-    def __init__(self, leaders: HaLeaders) -> None:
+    def __init__(self, leaders: HALeaders) -> None:
         self._leaders = leaders
         self._table: dict[str, tuple[str, int]] = {}  # clusters this batch moved
         # What `undo` puts back: (cluster, its entry before, or _NOTHING), or
@@ -182,7 +182,7 @@ class HaBatch:
 
     def decide(
         self, labels: Mapping[str, str], timestamp: int
-    ) -> tuple[dict[str, str] | None, HaLeaderChanged | None]:
+    ) -> tuple[dict[str, str] | None, HALeaderChanged | None]:
         """(labels to store, the leader change it makes) for a sample to accept,
         (None, None) for a non-leader's sample to drop.
 
@@ -207,7 +207,7 @@ class HaBatch:
 
         current = self._current(cluster)
         if current is None:
-            change: HaLeaderChanged | None = HaLeaderChanged(cluster, None, replica, timestamp)
+            change: HALeaderChanged | None = HALeaderChanged(cluster, None, replica, timestamp)
             entry = (replica, timestamp)
         else:
             leader, last_seen = current
@@ -216,7 +216,7 @@ class HaBatch:
             elif timestamp > last_seen + config.failover_timeout_ms:
                 # Strictly after: at exactly the timeout the leader is late,
                 # not yet gone (Mimir's rule too).
-                change = HaLeaderChanged(cluster, leader, replica, timestamp)
+                change = HALeaderChanged(cluster, leader, replica, timestamp)
                 entry = (replica, timestamp)
             else:
                 # A non-leader's sample: dropped, no event, and the caller
@@ -234,7 +234,7 @@ class HaBatch:
         """Take back the last `decide`: the registry refused its sample, and a
         refused sample elects no leader and moves no `last_seen` (ADR 0034).
 
-        The caller must also discard the HaLeaderChanged that the undone
+        The caller must also discard the HALeaderChanged that the undone
         `decide` returned: it is not written, not applied, and decided
         nothing. Undoing a sample that passed or was dropped changes nothing.
 

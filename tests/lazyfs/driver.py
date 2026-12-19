@@ -53,9 +53,9 @@ is patched; the variable is not read by gregoreo.
   audit, synced, leads the log, or the log recovers and the acknowledgement
   rule finds an acknowledged batch gone. Options were skipping every
   fsync (the first version: the catalog is lost too, and recovery fails
-  with WalCorrupted before the rule is ever asked, so it proved the
+  with WALCorrupted before the rule is ever asked, so it proved the
   clear, not the rule), never syncing a segment (closed segments lose
-  their snapshots: WalCorrupted again) or this.
+  their snapshots: WALCorrupted again) or this.
 
 `shrink` (below) is the other direction of a size change: a torn tail cut
 by a restart's truncate must stay cut after a power cut, which holds only
@@ -140,7 +140,7 @@ class SkipSegmentFsync(FileOps):
     The bug of a log that syncs on rotation instead of on every append.
     Options were never syncing a segment (the first try: a cut then loses
     a closed segment's snapshot, and recovery refuses the whole log with
-    WalCorrupted before the acknowledgement rule is asked) or this: every
+    WALCorrupted before the acknowledgement rule is asked) or this: every
     closed segment is complete, so recovery succeeds (a newest segment
     whose snapshot didn't survive is deleted, as after a cut mid-roll) and
     the acknowledged batches of the active one are gone: the rule finds
@@ -160,7 +160,7 @@ class SkipSegmentFsync(FileOps):
         # The rotation: the segments before are synced now, and before the
         # new file exists. After, a cut between the create and the sync
         # would leave an empty newest segment behind an incomplete one:
-        # WalCorrupted, not the rule.
+        # WALCorrupted, not the rule.
         for older in self._segments:
             super().fsync(older)
         fd = super().open(path, flags, mode)

@@ -21,7 +21,7 @@ from gregoreo.facts.infrastructure.column_codec import (
     encode_timestamps,
     encode_values,
 )
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 _INT64 = st.integers(-(2**63), 2**63 - 1)
 # Every float: Hypothesis' own (it favours edge cases: ±0.0, ±Inf, subnormals,
@@ -101,7 +101,7 @@ def test_a_block_needs_columns_of_one_length():
 def test_a_block_over_the_limit_is_refused_both_ways(monkeypatch):
     # Decoding: a frame whose content is one byte over, refused while it is
     # decoded (a zstd bomb stops there, whatever its frame declares).
-    with pytest.raises(WalCorrupted, match="more than"):
+    with pytest.raises(WALCorrupted, match="more than"):
         decode_block(zstd.compress(bytes(column_codec.MAX_BLOCK_STREAMS + 1)))
     # Encoding: never writes what decoding refuses (a smaller limit, so the
     # test needn't build 16 MiB of samples).
@@ -119,9 +119,9 @@ def test_a_block_over_its_sample_bound_is_refused_before_it_is_inflated():
     # refused as soon as it is read, before a timestamp is decoded.
     bound = column_codec.max_block_streams(4)
     assert bound == 10 + 4 * 10 + 10 + 1 + 4 * 10
-    with pytest.raises(WalCorrupted, match=f"more than {bound} bytes"):
+    with pytest.raises(WALCorrupted, match=f"more than {bound} bytes"):
         decode_block(zstd.compress(bytes(bound + 1)), 4)
-    with pytest.raises(WalCorrupted, match="5 samples, over 4"):
+    with pytest.raises(WALCorrupted, match="5 samples, over 4"):
         decode_block(encode_block([1, 2, 3, 4, 5], [1.0] * 5), 4)
     # At the bound it decodes, the largest block of 4 samples included.
     widest = [-(2**63), 2**63 - 1, -(2**63), 2**63 - 1]
@@ -182,5 +182,5 @@ _VALUES = encode_values([1.5, float("nan"), 2.5])
     ],
 )
 def test_malformed_raises_walcorrupted(decode):
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode()

@@ -7,7 +7,7 @@ import pytest
 from gregoreo.facts.domain import Delivered
 from gregoreo.facts.domain.checks import Check, Duration, Samples
 from gregoreo.facts.domain.delivery import Receipt
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
@@ -143,14 +143,14 @@ def test_an_empty_ha_object_takes_every_default(tmp_path):
     # The defaults of ADR 0035: the cluster label is kept, so it is ours
     # (gregoreo_), the replica label is never stored, so it is __x__.
     write(tmp_path, "tenant.json", {"ha": {}})
-    assert load_config(tmp_path).ha == HaConfig("gregoreo_cluster", "__replica__", 30_000)
+    assert load_config(tmp_path).ha == HAConfig("gregoreo_cluster", "__replica__", 30_000)
 
 
 def test_each_ha_key_has_its_own_default(tmp_path):
     write(tmp_path, "tenant.json", {"ha": {"cluster_label": "pair"}})
-    assert load_config(tmp_path).ha == HaConfig("pair", "__replica__", 30_000)
+    assert load_config(tmp_path).ha == HAConfig("pair", "__replica__", 30_000)
     write(tmp_path, "tenant.json", {"ha": {"replica_label": "replica", "failover_timeout": "1m"}})
-    assert load_config(tmp_path).ha == HaConfig("gregoreo_cluster", "replica", 60_000)
+    assert load_config(tmp_path).ha == HAConfig("gregoreo_cluster", "replica", 60_000)
 
 
 @pytest.mark.parametrize(

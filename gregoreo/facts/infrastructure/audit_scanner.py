@@ -14,14 +14,14 @@ from gregoreo.facts.domain.audit import (
     OperatorDropEntry,
     PhaseEntry,
     TransitionEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.checks.phases import edge_of
 from gregoreo.facts.infrastructure.audit_codec import CHUNK, decode_audit_record, decode_write
 from gregoreo.facts.infrastructure.decision_codec import CROSSING
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 
 def _rank(entry: AuditEntry) -> tuple:
@@ -51,7 +51,7 @@ def _caused(decision: AuditEntry, fact: AuditEntry | None) -> bool:
     assert isinstance(decision, TransitionEntry | PhaseEntry) and decision.drop is not None
     if isinstance(fact, OperatorDropEntry):
         return decision.drop.reason is DropReason.OPERATOR and decision.drop.note == fact.note
-    return isinstance(fact, TtlDropEntry) and decision.drop.reason is DropReason.TTL
+    return isinstance(fact, TTLDropEntry) and decision.drop.reason is DropReason.TTL
 
 
 def _phased(entry: AuditEntry, previous: AuditEntry | None) -> bool:
@@ -99,14 +99,14 @@ class AuditScanner:
     def feed(self, record_lsn: int, rtype: int, payload: bytes) -> list[AuditEntry]:
         """The entries of the write this record completes, if it does."""
         if rtype != RecordType.AUDIT:
-            raise WalCorrupted(f"record of type {rtype} in the audit log")
+            raise WALCorrupted(f"record of type {rtype} in the audit log")
         more, chunk = decode_audit_record(payload)
         if not self._parts:
             self.unfinished_at = record_lsn
         self._parts.append(chunk)
         if more:
             if len(chunk) != CHUNK:
-                raise WalCorrupted(f"audit record {record_lsn} cut where the encoder never cuts")
+                raise WALCorrupted(f"audit record {record_lsn} cut where the encoder never cuts")
             return []
         # A record's chunk is never empty, so the stream holds an entry at least.
         entries = decode_write(b"".join(self._parts))
@@ -125,14 +125,14 @@ class AuditScanner:
     def _order(self, entry: AuditEntry) -> None:
         rank = _rank(entry)
         if entry.lsn < self._lsn or (entry.lsn == self._lsn and rank <= self._rank):
-            raise WalCorrupted(f"audit entries out of order at LSN {entry.lsn}")
+            raise WALCorrupted(f"audit entries out of order at LSN {entry.lsn}")
         if entry.lsn != self._lsn:
             self._fact = None if rank[0] else entry
         self._lsn, self._rank = entry.lsn, rank
         if rank[0] and not _caused(entry, self._fact):
-            raise WalCorrupted(
+            raise WALCorrupted(
                 f"an audit decision at LSN {entry.lsn} without the record that caused it"
             )
         if not _phased(entry, self._previous):
-            raise WalCorrupted(f"an alert transition at LSN {entry.lsn} without its phase entry")
+            raise WALCorrupted(f"an alert transition at LSN {entry.lsn} without its phase entry")
         self._previous = entry

@@ -100,7 +100,7 @@ PROTOCOLS = ("remote_write", "text")
 # -remoteWrite.maxRowsPerBlock (10,000), or Prometheus' (this): the smaller
 # of the two real senders' requests, so per-request costs are not hidden.
 SAMPLES_PER_REQUEST = 2000
-# The HA pair's labels, gregoreo's defaults (HaConfig, ADR 0035).
+# The HA pair's labels, gregoreo's defaults (HAConfig, ADR 0035).
 HA_CLUSTER = "bench"
 HA_CLUSTER_LABEL = "gregoreo_cluster"
 HA_REPLICA_LABEL = "__replica__"

@@ -39,7 +39,7 @@ from gregoreo.query.application.alert_page import PHONE_WIDTH as PHONE_WIDTH
 from gregoreo.query.application.alert_page import _changed_inside as _changed_inside
 from gregoreo.query.application.alert_page import episode_page as episode_page
 from gregoreo.query.application.fact_text import title
-from gregoreo.query.application.facts import Json
+from gregoreo.query.application.facts import JSON
 from gregoreo.query.application.page_parts import (
     BARE,
     PAGE_ROWS,
@@ -74,7 +74,7 @@ EPISODE_RUN = 3
 two read as two lines; past that, a flapping series fills the page."""
 
 
-def _definitions(definitions: Json) -> str:
+def _definitions(definitions: JSON) -> str:
     """Each definition, collapsed: its identity on the line that opens it (the
     version cut, whole in the title), the JSON inside."""
     items = []
@@ -93,7 +93,7 @@ def _definitions(definitions: Json) -> str:
 # The check page.
 
 
-def check_state(check: Json) -> tuple[str, int]:
+def check_state(check: JSON) -> tuple[str, int]:
     """The check's state and its open alerts: quarantined while quarantined,
     dead when no config runs it, else firing with any open, else ok."""
     count = sum(1 for e in check["episodes"] if e["closed"] is None)
@@ -108,7 +108,7 @@ data time (ten minutes) up to its last opening."""
 FLAP_MIN = 3
 
 
-def _flapping(episodes: list[Json]) -> str:
+def _flapping(episodes: list[JSON]) -> str:
     """`×N / 10 min` when the series opened FLAP_MIN or more episodes in the ten
     minutes of data time up to its last opening; an empty cell otherwise. Data
     time: openings are decided by samples (a config's announcement carries
@@ -122,7 +122,7 @@ def _flapping(episodes: list[Json]) -> str:
     return f'<div class="flap"{title}>{said}</div>'
 
 
-def _last_change(episodes: list[Json]) -> int:
+def _last_change(episodes: list[JSON]) -> int:
     """The data time of the series' last edge: its last opening, or its last
     closing by a sample."""
     ends = [e["opened"]["at"] for e in episodes]
@@ -130,7 +130,7 @@ def _last_change(episodes: list[Json]) -> int:
     return max(ends)
 
 
-def _series(check: Json) -> list[tuple[Json, list[Json]]]:
+def _series(check: JSON) -> list[tuple[JSON, list[JSON]]]:
     """The series the check fired for, with their episodes: those with an
     open episode first, then by their last change, newest first, ties by
     group key. By first opening (the order `groups` gives), a series firing
@@ -145,7 +145,7 @@ def _series(check: Json) -> list[tuple[Json, list[Json]]]:
     )
 
 
-def _series_rows(check: Json, newest: int, number: int, href: str) -> str:
+def _series_rows(check: JSON, newest: int, number: int, href: str) -> str:
     """A row per series the check fired for, page `number` of them: its
     state (its strip's last segment) and for how long (its age: from its
     last edge to `newest`, in data time), whether it flaps, and its history
@@ -178,7 +178,7 @@ def _series_rows(check: Json, newest: int, number: int, href: str) -> str:
     )
 
 
-def _episode(check: Json, e: Json, owed: bool, newest: int | None) -> str:
+def _episode(check: JSON, e: JSON, owed: bool, newest: int | None) -> str:
     """One episode: its state (firing, or closed with its cause; a
     quarantine is the check's state, said by the page's h1), its series, when it
     opened, how long it fired (else, on the wall clock, its LSNs), and ✗
@@ -201,7 +201,7 @@ def _episode(check: Json, e: Json, owed: bool, newest: int | None) -> str:
     )
 
 
-def _each(closed: list[Json]) -> str:
+def _each(closed: list[JSON]) -> str:
     """How long each episode of a run lasted (`each 15s`, or its range), by
     data time: those closed by a sample only."""
     lasted = sorted(
@@ -214,7 +214,7 @@ def _each(closed: list[Json]) -> str:
 
 
 def _episodes(
-    check: Json, owed: Collection[tuple[str, int]], newest: int | None, number: int, href: str
+    check: JSON, owed: Collection[tuple[str, int]], newest: int | None, number: int, href: str
 ) -> str:
     """Page `number` of the episodes: open ones first, then closed ones by
     their closing, newest first, across every series; a run of EPISODE_RUN
@@ -228,7 +228,7 @@ def _episodes(
     list then reads as time, newest first, and a page boundary falls at one
     place; a series' run gives way where another's closing falls between."""
 
-    def row(e: Json) -> str:
+    def row(e: JSON) -> str:
         return _episode(check, e, (e["group_key"], e["opened"]["lsn"]) in owed, newest)
 
     every = [e for e in check["episodes"] if e["closed"] is None] + sorted(
@@ -265,7 +265,7 @@ def _episodes(
     )
 
 
-def summary(check: Json) -> str:
+def summary(check: JSON) -> str:
     """What the check watches, in a check file's terms: `> 0.9 on temp, per
     host`, from its newest recorded threshold definition; nothing for
     another type or none recorded."""
@@ -284,7 +284,7 @@ def summary(check: Json) -> str:
 
 
 def check_page(
-    check: Json,
+    check: JSON,
     assets: Assets = BARE,
     *,
     newest: int | None = None,

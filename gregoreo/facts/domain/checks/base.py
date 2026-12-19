@@ -53,7 +53,7 @@ class MalformedState(ValueError):
     """Bytes that are not a check state or a check's snapshot as we write them.
 
     The domain's own error, as it can't import the infrastructure's
-    WalCorrupted; whoever reads a snapshot from a medium turns it into one.
+    WALCorrupted; whoever reads a snapshot from a medium turns it into one.
     """
 
 
@@ -129,7 +129,7 @@ class AlertTransition:
 
     def __post_init__(self) -> None:
         # Checked, not trusted: a decoder reading anything else is reading
-        # bytes we didn't write (the snapshot codec turns this into WalCorrupted).
+        # bytes we didn't write (the snapshot codec turns this into WALCorrupted).
         if {self.from_state, self.to_state} != {CheckState.OK, CheckState.FIRING}:
             raise ValueError("an alert goes from OK to FIRING or back")
         if (self.value is None) is (self.cause is Cause.SAMPLE):

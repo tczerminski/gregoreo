@@ -34,7 +34,7 @@ small negatives stay small):
     BLOCK      = one zstd frame of VARINT(count) TIMESTAMPS VALUES
 
 Canonical: every input has exactly one encoding, and every decoder refuses
-anything else with WalCorrupted. So decoding is exact (what comes out
+anything else with WALCorrupted. So decoding is exact (what comes out
 re-encodes to the same bytes, the fuzz property of docs/adr/0024), and a
 damaged stream can't be read as other data. The uncompressed streams are
 the canonical bytes; zstd frames are not (levels and versions differ).
@@ -46,7 +46,7 @@ import struct
 from collections.abc import Sequence
 from compression import zstd
 
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
 _UINT64 = 2**64
@@ -104,16 +104,16 @@ def read_varint(data: bytes, at: int) -> tuple[int, int]:
     value = 0
     for index in range(_MAX_VARINT_BYTES):
         if at + index >= len(data):
-            raise WalCorrupted("column stream ends inside a varint")
+            raise WALCorrupted("column stream ends inside a varint")
         byte = data[at + index]
         value |= (byte & 0x7F) << (7 * index)
         if not byte & 0x80:
             if byte == 0 and index:
-                raise WalCorrupted("column varint is overlong")
+                raise WALCorrupted("column varint is overlong")
             if value >= _UINT64:
-                raise WalCorrupted("column varint is over 64 bits")
+                raise WALCorrupted("column varint is over 64 bits")
             return value, at + index + 1
-    raise WalCorrupted("column varint is longer than 10 bytes")
+    raise WALCorrupted("column varint is longer than 10 bytes")
 
 
 def _encode_ints(ints: Sequence[int]) -> bytes:
@@ -155,7 +155,7 @@ def _decode_ints(data: bytes, at: int, count: int) -> tuple[list[int], int]:
 
 def _check_count(count: int) -> None:
     if count < 0:
-        raise WalCorrupted(f"column count {count} is negative")
+        raise WALCorrupted(f"column count {count} is negative")
 
 
 def encode_timestamps(ts: Sequence[int]) -> bytes:
@@ -170,7 +170,7 @@ def decode_timestamps(data: bytes, count: int) -> list[int]:
     _check_count(count)
     timestamps, at = _decode_ints(data, 0, count)
     if at != len(data):
-        raise WalCorrupted(f"{len(data) - at} bytes after {count} timestamps")
+        raise WALCorrupted(f"{len(data) - at} bytes after {count} timestamps")
     return timestamps
 
 
@@ -248,18 +248,18 @@ def decode_values(data: bytes, count: int) -> list[float]:
     _check_count(count)
     if count == 0:
         if data:
-            raise WalCorrupted(f"{len(data)} bytes in a stream of no values")
+            raise WALCorrupted(f"{len(data)} bytes in a stream of no values")
         return []
     word, at = read_varint(data, 0)
     exponent = _unzigzag(word)
     bitmap = data[at : at + (count + 7) // 8]
     if len(bitmap) * 8 < count:
-        raise WalCorrupted("values stream ends inside its raw bitmap")
+        raise WALCorrupted("values stream ends inside its raw bitmap")
     at += len(bitmap)
     raw = [bool(bitmap[i >> 3] >> (i & 7) & 1) for i in range(count)]
     mantissas, at = _decode_ints(data, at, raw.count(False))
     if len(data) - at != _DOUBLE.size * raw.count(True):
-        raise WalCorrupted(
+        raise WALCorrupted(
             f"values stream has {len(data) - at} bytes for {raw.count(True)} raw values"
         )
     decimals = iter(mantissas)
@@ -271,7 +271,7 @@ def decode_values(data: bytes, count: int) -> list[float]:
     # would restate the encoder (and drift from it); re-encoding is the
     # encoder itself, so "accepted" means "exactly what it writes".
     if encode_values(values) != data:
-        raise WalCorrupted("values stream is not in canonical form")
+        raise WALCorrupted("values stream is not in canonical form")
     return values
 
 
@@ -292,7 +292,7 @@ def encode_block(timestamps: Sequence[int], values: Sequence[float]) -> bytes:
 
 
 def unzstd(payload: bytes, limit: int = MAX_BLOCK_STREAMS) -> bytes:
-    """One zstd frame -> its content, at most `limit` bytes of it; WalCorrupted otherwise.
+    """One zstd frame -> its content, at most `limit` bytes of it; WALCorrupted otherwise.
 
     The same guards as remote write's zstd (`http_ingest._unzstd`, which
     explains each): a window capped at the limit's log, output bounded while
@@ -310,15 +310,15 @@ def unzstd(payload: bytes, limit: int = MAX_BLOCK_STREAMS) -> bytes:
     try:
         streams = decompressor.decompress(payload, max_length=limit + 1)
     except zstd.ZstdError as e:
-        raise WalCorrupted(
+        raise WALCorrupted(
             f"zstd frame in a column block or .col stream can't be decoded: {e}"
         ) from e
     if len(streams) > limit:
-        raise WalCorrupted(f"zstd frame decodes to more than {limit} bytes")
+        raise WALCorrupted(f"zstd frame decodes to more than {limit} bytes")
     if not decompressor.eof:
-        raise WalCorrupted("zstd frame is cut short")
+        raise WALCorrupted("zstd frame is cut short")
     if decompressor.unused_data:
-        raise WalCorrupted(f"{len(decompressor.unused_data)} bytes after the zstd frame")
+        raise WALCorrupted(f"{len(decompressor.unused_data)} bytes after the zstd frame")
     return streams
 
 
@@ -331,7 +331,7 @@ def max_block_streams(count: int) -> int:
 
 
 def decode_block(payload: bytes, max_count: int | None = None) -> tuple[list[int], list[float]]:
-    """A BLOCK's timestamps and values; WalCorrupted for anything `encode_block`
+    """A BLOCK's timestamps and values; WALCorrupted for anything `encode_block`
     doesn't write, or for more than `max_count` samples.
 
     `max_count`, when the caller bounds a block's samples (the `.col` format's
@@ -348,7 +348,7 @@ def decode_block(payload: bytes, max_count: int | None = None) -> tuple[list[int
     streams = unzstd(payload, min(limit, MAX_BLOCK_STREAMS))
     count, at = read_varint(streams, 0)
     if max_count is not None and count > max_count:
-        raise WalCorrupted(f"column block of {count} samples, over {max_count}")
+        raise WALCorrupted(f"column block of {count} samples, over {max_count}")
     # A count the streams can't hold fails in the timestamps, one varint
     # per count, before anything is sized by it.
     timestamps, at = _decode_ints(streams, at, count)

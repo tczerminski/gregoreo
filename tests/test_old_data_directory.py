@@ -35,7 +35,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
 from tests.stores import open_disk_store
@@ -66,7 +66,7 @@ def _hot() -> Check:
 
 def test_a_directory_from_before_decisions_is_refused_by_its_number(tmp_path):
     data = _copy(tmp_path)
-    with pytest.raises(WalCorrupted, match=BY_NUMBER):
+    with pytest.raises(WALCorrupted, match=BY_NUMBER):
         open_disk_store(data, [_hot()], None, lambda: 1000)
     assert _tree(data) == _tree(FIXTURE)  # the torn tail and the catalog as found
 
@@ -75,7 +75,7 @@ def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path
     data = _copy(tmp_path)
     with (
         DiskMedium(data, base_of, read_only=True) as medium,
-        pytest.raises(WalCorrupted, match=BY_NUMBER),
+        pytest.raises(WALCorrupted, match=BY_NUMBER),
     ):
         verify_log(medium, None)
     assert _tree(data) == _tree(FIXTURE)
@@ -119,10 +119,10 @@ def test_an_audit_of_an_unknown_format_version_is_refused():
     # this code writes is read, an older number as much as a newer one.
     unknown = (0, AUDIT_FORMAT_VERSION + 1, 255)
     for version in unknown:
-        with pytest.raises(WalCorrupted, match=f"unknown audit format version {version}$"):
+        with pytest.raises(WALCorrupted, match=f"unknown audit format version {version}$"):
             decode_audit_header(RecordType.AUDIT_HEADER, struct.pack("<B", version) + snap.LOG_A)
     # An audit from before the number: its header is the log id alone.
-    with pytest.raises(WalCorrupted, match="audit format version"):
+    with pytest.raises(WALCorrupted, match="audit format version"):
         decode_audit_header(RecordType.AUDIT_HEADER, snap.LOG_A)
     # At a start, as found: refused, the medium byte for byte as it was.
     for version in unknown:

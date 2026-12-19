@@ -28,7 +28,7 @@ check's problem, not damage: it is reported, not refused.
 
 There is no log to verify (`LogNotCreated`, exit 2) when the medium holds
 none of the log's files, or a log caught mid-creation. A medium that holds
-the log's other files but lost its segments lost data: `WalCorrupted`
+the log's other files but lost its segments lost data: `WALCorrupted`
 (exit 65), as a start says.
 
 ## Beside a log that moves

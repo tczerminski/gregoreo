@@ -88,7 +88,7 @@ from gregoreo.facts.infrastructure.event_log import (
 from gregoreo.facts.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,
-    WalCorrupted,
+    WALCorrupted,
     parse_records,
 )
 
@@ -130,7 +130,7 @@ MAX_BLOCK_SAMPLES = 4096
 # Part of the on-disk format, not a tuning knob: streams are cut every
 # COL_RECORD_TARGET bytes and blocks packed greedily under it, and `expand`
 # holds a file to exactly that cut and that packing. A `.col` written under
-# one value is refused under another (WalCorrupted: a start exits 65) as
+# one value is refused under another (WALCorrupted: a start exits 65) as
 # soon as a stream spans two records (test_col_record_target_is_part_of_
 # the_format). So changing it needs a FORMAT_VERSION bump, with a reader for
 # each version, or a migration of every `.col`. Above MAX_PAYLOAD_SIZE it
@@ -245,12 +245,12 @@ def _head_end(records: Sequence[tuple[int, int, bytes]], at: int) -> int:
     reads the snapshot checks it, from the `.col` as from the segment).
     """
     if at >= len(records) or records[at][1] != RecordType.SEGMENT_HEADER:
-        raise WalCorrupted("segment does not begin with a header")
+        raise WALCorrupted("segment does not begin with a header")
     at += 1
     while at < len(records) and records[at][1] == RecordType.SNAPSHOT:
         at += 1
     if at >= len(records) or records[at][1] != RecordType.SNAPSHOT_END:
-        raise WalCorrupted("segment head has no snapshot end")
+        raise WALCorrupted("segment head has no snapshot end")
     return at + 1
 
 
@@ -290,7 +290,7 @@ def _encode_index(blocks: Iterable[BlockEntry]) -> bytes:
 
 def _decode_index(stream: bytes) -> tuple[BlockEntry, ...]:
     if len(stream) % _INDEX_ENTRY.size:
-        raise WalCorrupted(f"index of {len(stream)} bytes is not whole entries")
+        raise WALCorrupted(f"index of {len(stream)} bytes is not whole entries")
     return tuple(BlockEntry(*fields) for fields in _INDEX_ENTRY.iter_unpack(stream))
 
 
@@ -337,15 +337,15 @@ def _framed_blocks(payload: bytes) -> list[tuple[int, int]]:
     places, at = [], 0
     while at < len(payload):
         if at + _BLOCK_HEAD.size > len(payload):
-            raise WalCorrupted("a block runs past its record")
+            raise WALCorrupted("a block runs past its record")
         _, length = _BLOCK_HEAD.unpack_from(payload, at)
         size = _BLOCK_HEAD.size + length
         if at + size > len(payload):
-            raise WalCorrupted("a block runs past its record")
+            raise WALCorrupted("a block runs past its record")
         places.append((at, size))
         at += size
     if not places:
-        raise WalCorrupted("a column block record holds no block")
+        raise WALCorrupted("a column block record holds no block")
     return places
 
 
@@ -375,12 +375,12 @@ def _unstreamed(payloads: Sequence[bytes], limit: int) -> bytes:
     if not payloads:
         return b""
     if any(len(p) != COL_RECORD_TARGET for p in payloads[:-1]) or not payloads[-1]:
-        raise WalCorrupted("stream record of the wrong size")
+        raise WALCorrupted("stream record of the wrong size")
     stream = unzstd(b"".join(payloads), limit)
     # `_stream_records` writes no record for an empty stream, so a frame of
     # nothing is a second encoding of it.
     if not stream:
-        raise WalCorrupted("a stream record for an empty stream")
+        raise WALCorrupted("a stream record for an empty stream")
     return stream
 
 
@@ -398,7 +398,7 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
 
     `records`: the segment's (lsn, type, payload), from SEGMENT_HEADER to its
     last. ValueError if it is not the segment of `log_id` at `start`;
-    WalCorrupted if its records don't decode; CompactionFailed if the
+    WALCorrupted if its records don't decode; CompactionFailed if the
     result doesn't expand to exactly `records` (the builder's own check,
     docs/adr/0040, "Lossless, proven by the builder").
     """
@@ -499,7 +499,7 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
     # a second decoder of its own that could agree with the builder's bugs.
     try:
         rebuilt = list(expand(_with_offsets(out)))
-    except WalCorrupted as error:
+    except WALCorrupted as error:
         raise CompactionFailed(f"the .col of segment {start} is refused: {error}") from error
     if rebuilt != records:
         raise CompactionFailed(f"the .col of segment {start} does not expand to the segment")
@@ -516,7 +516,7 @@ def build_from_path(path: str, log_id: bytes, start: int) -> Built:
 
     Read-only, by construction: one O_RDONLY descriptor, the whole file
     read, the records parsed strictly (`parse_records`): a closed segment is
-    whole, so a torn tail or any invalid byte is WalCorrupted, and nothing
+    whole, so a torn tail or any invalid byte is WALCorrupted, and nothing
     is cut. Options were `WriteAheadLog(path).recover(strict=True)`, which
     opens the file read-write (and creates it if retention deleted it in
     the meantime), and whose non-strict recover syncs (docs/adr/0039): a
@@ -547,7 +547,7 @@ def build_from_path(path: str, log_id: bytes, start: int) -> Built:
 
 
 def read_header(record: tuple[int, int, bytes]) -> ColHeader:
-    """A `.col`'s COL_HEADER; WalCorrupted for any other record or version.
+    """A `.col`'s COL_HEADER; WALCorrupted for any other record or version.
 
     Alone, for what must be known of a `.col` that may be unfinished: which
     log and segment it belongs to (recovery reads only this of one it is
@@ -555,15 +555,15 @@ def read_header(record: tuple[int, int, bytes]) -> ColHeader:
     """
     _, rtype, payload = record
     if rtype != RecordType.COL_HEADER or len(payload) != _COL_HEADER.size:
-        raise WalCorrupted("a .col does not begin with its header")
+        raise WALCorrupted("a .col does not begin with its header")
     version, *fields = _COL_HEADER.unpack(payload)
     if version != FORMAT_VERSION:
-        raise WalCorrupted(f".col format version {version}, not {FORMAT_VERSION}")
+        raise WALCorrupted(f".col format version {version}, not {FORMAT_VERSION}")
     header = ColHeader(*fields)
     if header.end < header.start:
-        raise WalCorrupted(f"the .col's segment ends at {header.end}, before it starts")
+        raise WALCorrupted(f"the .col's segment ends at {header.end}, before it starts")
     if header.end - header.start > MAX_COL_SPAN:
-        raise WalCorrupted(
+        raise WALCorrupted(
             f"the .col's segment spans {header.end - header.start} bytes, "
             f"over MAX_COL_SPAN {MAX_COL_SPAN}"
         )
@@ -574,12 +574,12 @@ def _parse_end(record: tuple[int, int, bytes]) -> tuple[int, int, bytes]:
     """COL_END's fields; its type is the caller's to check (is_complete)."""
     _, _, payload = record
     if len(payload) != _COL_END.size:
-        raise WalCorrupted("bad .col end")
+        raise WALCorrupted("bad .col end")
     return _COL_END.unpack(payload)
 
 
 def end_hash(payload: bytes) -> bytes:
-    """The physical hash a COL_END payload carries; WalCorrupted if it is not one's size."""
+    """The physical hash a COL_END payload carries; WALCorrupted if it is not one's size."""
     return _parse_end((0, RecordType.COL_END, payload))[2]
 
 
@@ -594,16 +594,16 @@ def _index_records(col: Sequence[tuple[int, int, bytes]]) -> Sequence[tuple[int,
     index_offset, count, _ = _parse_end(col[-1])
     first = len(col) - 1 - count
     if first < 1:
-        raise WalCorrupted(f"the .col end points at {count} index records of {len(col)}")
+        raise WALCorrupted(f"the .col end points at {count} index records of {len(col)}")
     records = col[first:-1]
     where = records[0][0] if records else col[-1][0]
     if where != index_offset or any(r[1] != RecordType.COL_INDEX for r in records):
-        raise WalCorrupted("the .col end points at no index")
+        raise WALCorrupted("the .col end points at no index")
     return records
 
 
 def read_index(col: Iterable[tuple[int, int, bytes]]) -> ColIndex:
-    """The header's fields and the block index of a whole `.col`; WalCorrupted
+    """The header's fields and the block index of a whole `.col`; WALCorrupted
     if it is unfinished or its header, end or index don't decode.
 
     No physical hash: a selective read checks what it reads by its records'
@@ -611,7 +611,7 @@ def read_index(col: Iterable[tuple[int, int, bytes]]) -> ColIndex:
     """
     records = list(col)
     if not is_complete(records):
-        raise WalCorrupted("a .col without its end: unfinished")
+        raise WALCorrupted("a .col without its end: unfinished")
     header = read_header(records[0])
     # The bomb guard's bound, from what the file holds: a block takes at
     # least its head in a COL_BLOCK record, so there are no more entries
@@ -643,7 +643,7 @@ END_RECORD_SIZE = HEADER_SIZE + _COL_END.size
 
 
 def _record_of(read: ReadFrom, at: int, rtype: int, what: str) -> tuple[int, int, bytes]:
-    """The record at offset `at`, which must be of type `rtype`; WalCorrupted otherwise.
+    """The record at offset `at`, which must be of type `rtype`; WALCorrupted otherwise.
 
     Its offset checked, not only its type: MemoryRecordFile.read from an
     offset inside a record yields the next record (it refuses the start only
@@ -652,14 +652,14 @@ def _record_of(read: ReadFrom, at: int, rtype: int, what: str) -> tuple[int, int
     """
     record = next(read(at), None)
     if record is None or record[0] != at or record[1] != rtype:
-        raise WalCorrupted(f"no {what} record at {at} of the .col")
+        raise WALCorrupted(f"no {what} record at {at} of the .col")
     return record
 
 
 def read_tail(read: ReadFrom, end: int) -> ColIndex:
     """A complete `.col`'s header and index, read from its end: COL_END (the last
     record, of a fixed size, so at `end` minus END_RECORD_SIZE), the INDEX
-    records it points at, and COL_HEADER. WalCorrupted if they aren't there
+    records it points at, and COL_HEADER. WALCorrupted if they aren't there
     or don't decode.
 
     What a selective read reads before any block: the header, the index and the
@@ -681,7 +681,7 @@ def read_tail(read: ReadFrom, end: int) -> ColIndex:
     """
     at = end - END_RECORD_SIZE
     if at < 0:
-        raise WalCorrupted(f"a .col of {end} bytes has no room for its end")
+        raise WALCorrupted(f"a .col of {end} bytes has no room for its end")
     last = _record_of(read, at, RecordType.COL_END, "end")
     index_offset, count, _ = _parse_end(last)
     tail = list(itertools.islice(read(index_offset), count + 1))
@@ -693,7 +693,7 @@ def read_tail(read: ReadFrom, end: int) -> ColIndex:
         or tail[-1] != last
         or any(r[1] != RecordType.COL_INDEX for r in tail[:-1])
     ):
-        raise WalCorrupted("the .col end points at no index")
+        raise WALCorrupted("the .col end points at no index")
     header = read_header(_record_of(read, 0, RecordType.COL_HEADER, "header"))
     limit = index_offset // _BLOCK_HEAD.size * _INDEX_ENTRY.size
     blocks = _decode_index(_unstreamed([p for _, _, p in tail[:-1]], limit))
@@ -711,7 +711,7 @@ def read_tail(read: ReadFrom, end: int) -> ColIndex:
 
 
 def _check_index_order(blocks: Sequence[BlockEntry]) -> None:
-    """WalCorrupted unless the entries are in the order `build` writes them:
+    """WALCorrupted unless the entries are in the order `build` writes them:
     strictly ascending by (series_id, min_ts), and a series' blocks apart in
     time (each one's min_ts after the previous one's max_ts).
 
@@ -732,7 +732,7 @@ def _check_index_order(blocks: Sequence[BlockEntry]) -> None:
         if (before.series_id, before.min_ts) >= (after.series_id, after.min_ts) or (
             before.series_id == after.series_id and after.min_ts <= before.max_ts
         ):
-            raise WalCorrupted("the .col's index is out of order")
+            raise WALCorrupted("the .col's index is out of order")
 
 
 def select(
@@ -747,7 +747,7 @@ def select(
     ColIndex.blocks) whose time range overlaps that; in block order, which in
     a `.col` is series ascending, a series' samples in log order. Only those
     blocks are read and decoded (read_block), each from its record, read
-    once for the blocks it holds in a row. WalCorrupted for a block that
+    once for the blocks it holds in a row. WALCorrupted for a block that
     isn't where, or what, the index says, and for a record it reads that
     isn't blocks filling it, as `expand` frames it. What it returns is
     correct; that it returns is no proof the file is whole (a full read,
@@ -802,7 +802,7 @@ def select(
             # of 1,722 one-sample blocks.
             places = set(_framed_blocks(record[2]))
         if (entry.within, entry.length) not in places:
-            raise WalCorrupted(f"the .col's index names no block of its record at {entry.offset}")
+            raise WALCorrupted(f"the .col's index names no block of its record at {entry.offset}")
         series_id, ts, values = read_block(record[2], entry.within, entry.length)
         # `not ts` first: an empty block has no min (a builder writes none).
         if (
@@ -810,7 +810,7 @@ def select(
             or series_id != entry.series_id
             or (len(ts), min(ts), max(ts)) != (entry.count, entry.min_ts, entry.max_ts)
         ):
-            raise WalCorrupted(f"the .col's index does not describe its block at {entry.offset}")
+            raise WALCorrupted(f"the .col's index does not describe its block at {entry.offset}")
         for t, value in zip(ts, values, strict=True):
             if start_ts <= t < end_ts:
                 yield series_id, t, value
@@ -818,16 +818,16 @@ def select(
 
 def read_block(payload: bytes, within: int, length: int) -> tuple[int, list[int], list[float]]:
     """The block at `within`, `length` bytes long, of a COL_BLOCK payload: its
-    series id, timestamps (the WAL's u64) and values; WalCorrupted otherwise.
+    series id, timestamps (the WAL's u64) and values; WALCorrupted otherwise.
 
     Decodes that block only, not its neighbours: the place comes from the
     index (BlockEntry.within, .length), and the block's own head must agree.
     """
     if within < 0 or within + _BLOCK_HEAD.size > len(payload):
-        raise WalCorrupted("not a block of its record")
+        raise WALCorrupted("not a block of its record")
     series_id, size = _BLOCK_HEAD.unpack_from(payload, within)
     if _BLOCK_HEAD.size + size != length or within + length > len(payload):
-        raise WalCorrupted("not a block of its record")
+        raise WALCorrupted("not a block of its record")
     ts, values = decode_block(
         payload[within + _BLOCK_HEAD.size : within + length], MAX_BLOCK_SAMPLES
     )
@@ -849,7 +849,7 @@ def read_block(payload: bytes, within: int, length: int) -> tuple[int, list[int]
     #   which checks no chain, would return the forged samples.
     # The cost is one pass over a block's times as it is decoded.
     if any(a >= b for a, b in itertools.pairwise(times)):
-        raise WalCorrupted("a block's times do not increase")
+        raise WALCorrupted("a block's times do not increase")
     return series_id, times, values
 
 
@@ -866,7 +866,7 @@ class Skimmed:
 
 def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
     """A whole `.col` checked and read without decoding a block: its events other
-    than samples, from RECORDS and FRAME. WalCorrupted for what it checks and
+    than samples, from RECORDS and FRAME. WALCorrupted for what it checks and
     finds wrong.
 
     What retention needs of a segment it deletes: the log's catalog check
@@ -922,7 +922,7 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
         else:
             count, frame_at = read_varint(frame, frame_at)
             if count == 0:
-                raise WalCorrupted("an events record of no entries in the frame")
+                raise WALCorrupted("an events record of no entries in the frame")
             size = 0
             for _ in range(count):
                 code, frame_at = read_varint(frame, frame_at)
@@ -931,20 +931,20 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
                     events += _non_sample(lsn + HEADER_SIZE + size, item)
                     size += len(item)
                 elif code > series:
-                    raise WalCorrupted(f"the frame points at series {code} of {series}")
+                    raise WALCorrupted(f"the frame points at series {code} of {series}")
                 else:
                     size += _SAMPLE_ENTRY_SIZE
         # As `expand` holds each rebuilt record: within a record's cap, and
         # within the segment's END, checked before the LSN moves past it.
         if size > MAX_PAYLOAD_SIZE:
-            raise WalCorrupted(f"a rebuilt record of {size} bytes")
+            raise WALCorrupted(f"a rebuilt record of {size} bytes")
         if lsn + HEADER_SIZE + size > header.end:
-            raise WalCorrupted(f"the .col's segment runs past its header's end {header.end}")
+            raise WALCorrupted(f"the .col's segment runs past its header's end {header.end}")
         lsn += HEADER_SIZE + size
     if item_at != len(items):
-        raise WalCorrupted("records in the .col no record holds")
+        raise WALCorrupted("records in the .col no record holds")
     if lsn != header.end:
-        raise WalCorrupted(f"the .col's segment ends at {lsn}, its header says {header.end}")
+        raise WALCorrupted(f"the .col's segment ends at {lsn}, its header says {header.end}")
     return Skimmed(events)
 
 
@@ -958,7 +958,7 @@ def expand(col: Iterable[tuple[int, int, bytes]]) -> Iterator[tuple[int, int, by
     """The segment's records (lsn, type, payload) a `.col` holds, byte for byte.
 
     `col`: the `.col`'s records as a medium reads them, (offset, type,
-    payload) from offset 0. WalCorrupted for an unfinished file, a physical
+    payload) from offset 0. WALCorrupted for an unfinished file, a physical
     or chain hash that doesn't match, records out of place, a block or
     stream that doesn't decode, an index that isn't the blocks', a frame
     that points nowhere or leaves anything unused.
@@ -990,18 +990,18 @@ def _layout(records: list[tuple[int, int, bytes]]) -> _Layout:
     header and the segment header agreeing, the sections in their order,
     and COL_END pointing at the whole index."""
     if not is_complete(records):
-        raise WalCorrupted("a .col without its end: unfinished")
+        raise WALCorrupted("a .col without its end: unfinished")
     offset, physical = 0, hashlib.sha256()
     for record in records[:-1]:
         if record[0] != offset:
-            raise WalCorrupted(f".col record at {record[0]}, expected at {offset}")
+            raise WALCorrupted(f".col record at {record[0]}, expected at {offset}")
         hash_record(physical, *record)
         offset += HEADER_SIZE + len(record[2])
     if records[-1][0] != offset:
-        raise WalCorrupted(f".col end at {records[-1][0]}, expected at {offset}")
+        raise WALCorrupted(f".col end at {records[-1][0]}, expected at {offset}")
     _, _, physical_hash = _parse_end(records[-1])
     if physical.digest() != physical_hash:
-        raise WalCorrupted("the .col's physical hash does not match")
+        raise WALCorrupted("the .col's physical hash does not match")
     header = read_header(records[0])
 
     # The sections, each a run of one record type, in their order.
@@ -1012,18 +1012,18 @@ def _layout(records: list[tuple[int, int, bytes]]) -> _Layout:
         header.start,
         header.prev_hash,
     ):
-        raise WalCorrupted("the .col's header is not its segment's")
+        raise WALCorrupted("the .col's header is not its segment's")
     runs, at = [], head_end
     for rtype in (RecordType.COL_BLOCK, *_STREAMS):
         stop = _run(records, at, rtype)
         runs.append(records[at:stop])
         at = stop
     if at != len(records) - 1:
-        raise WalCorrupted(f"record of type {records[at][1]} out of place in a .col")
+        raise WALCorrupted(f"record of type {records[at][1]} out of place in a .col")
     blocks, *streams = runs
     # COL_END says where the index is; it must be the whole run, not a part.
     if list(_index_records(records)) != streams[-1]:
-        raise WalCorrupted("the .col end points at part of its index")
+        raise WALCorrupted("the .col end points at part of its index")
     return _Layout(header, head_end, blocks, streams)
 
 
@@ -1044,7 +1044,7 @@ def _next_item(items: bytes, at: int) -> tuple[bytes, int]:
     """The RECORDS item at `at`, and where the next one starts."""
     length, start = read_varint(items, at)
     if start + length > len(items):
-        raise WalCorrupted("a .col record runs past its stream")
+        raise WALCorrupted("a .col record runs past its stream")
     return items[start : start + length], start + length
 
 
@@ -1064,7 +1064,7 @@ def _non_sample(lsn: int, item: bytes) -> list[Recorded[DomainEvent]]:
     # Refused here, before decode_entry, to keep the one message every
     # refusal of a .col item that `build` never writes has had.
     if item[:1] == bytes([EntryType.SAMPLE]):
-        raise WalCorrupted("an entry in the .col's records is not one non-sample")
+        raise WALCorrupted("an entry in the .col's records is not one non-sample")
     return [decode_entry(lsn, item)]
 
 
@@ -1086,7 +1086,7 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
         # Packed as `build` packs: no record that could have taken the next
         # one's first block. One list of blocks, one packing.
         if previous and len(previous) + places[0][1] <= COL_RECORD_TARGET:
-            raise WalCorrupted("column blocks packed apart that fit one record")
+            raise WALCorrupted("column blocks packed apart that fit one record")
         previous = payload
         for within, length in places:
             series_id, ts, values = read_block(payload, within, length)
@@ -1094,10 +1094,10 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
             # MAX_BLOCK_SAMPLES, read_block refused), series ascending with a
             # series' blocks together.
             if not ts:
-                raise WalCorrupted("column block of 0 samples")
+                raise WALCorrupted("column block of 0 samples")
             # Ascending, equal allowed: a series' blocks then can't be apart.
             if derived and series_id < derived[-1].series_id:
-                raise WalCorrupted("column blocks out of series order")
+                raise WALCorrupted("column blocks out of series order")
             samples.setdefault(series_id, []).extend(zip(ts, values, strict=True))
             derived.append(_entry(series_id, (block_offset, within, length), ts, values))
     # A series' blocks apart in time, as each block's own times are
@@ -1109,7 +1109,7 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
     # things would send selective reads to the wrong blocks.
     expected = _encode_index(derived)
     if _unstreamed([p for _, _, p in streams[2]], len(expected)) != expected:
-        raise WalCorrupted("the .col's index is not its blocks'")
+        raise WALCorrupted("the .col's index is not its blocks'")
 
     series = list(samples)
     pending = {series_id: iter(s) for series_id, s in samples.items()}
@@ -1132,7 +1132,7 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
             continue
         count, frame_at = read_varint(frame, frame_at)
         if count == 0:
-            raise WalCorrupted("an events record of no entries in the frame")
+            raise WALCorrupted("an events record of no entries in the frame")
         parts, size = [], 0
         for _ in range(count):
             code, frame_at = read_varint(frame, frame_at)
@@ -1144,11 +1144,11 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
                 size += len(item)
                 continue
             if code > len(series):
-                raise WalCorrupted(f"the frame points at series {code} of {len(series)}")
+                raise WALCorrupted(f"the frame points at series {code} of {len(series)}")
             series_id = series[code - 1]
             t, value = next(pending[series_id], (None, 0.0))
             if t is None:
-                raise WalCorrupted(f"the frame points past series {series_id}'s samples")
+                raise WALCorrupted(f"the frame points past series {series_id}'s samples")
             # Through the encoder the log writes samples with, never the
             # byte layout copied here: the two can't drift apart.
             event = SampleAppended(SeriesId(series_id), Sample(t, value))
@@ -1157,26 +1157,26 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
         out.append((0, rtype, b"".join(parts)))
         lsn += HEADER_SIZE + size
     if item_at != len(items):
-        raise WalCorrupted("records in the .col no record holds")
+        raise WALCorrupted("records in the .col no record holds")
     if any(next(rest, None) is not None for rest in pending.values()):
-        raise WalCorrupted("samples in the .col no record holds")
+        raise WALCorrupted("samples in the .col no record holds")
 
     # At their LSNs: a record's LSN is where the one before it ends.
     lsn, chain, logical = header.start, hashlib.sha256(), []
     for _, rtype, payload in out:
         if len(payload) > MAX_PAYLOAD_SIZE:
-            raise WalCorrupted(f"a rebuilt record of {len(payload)} bytes")
+            raise WALCorrupted(f"a rebuilt record of {len(payload)} bytes")
         # Before hashing, not only after the loop: END is a u64, so every LSN
         # at or below it packs as one, and a START near 2**64 can't make an
-        # LSN that doesn't (struct.error, not WalCorrupted). This one check
+        # LSN that doesn't (struct.error, not WALCorrupted). This one check
         # also refuses an END below START.
         if lsn + HEADER_SIZE + len(payload) > header.end:
-            raise WalCorrupted(f"the .col's segment runs past its header's end {header.end}")
+            raise WALCorrupted(f"the .col's segment runs past its header's end {header.end}")
         hash_record(chain, lsn, rtype, payload)
         logical.append((lsn, rtype, payload))
         lsn += HEADER_SIZE + len(payload)
     if lsn != header.end:
-        raise WalCorrupted(f"the .col's segment ends at {lsn}, its header says {header.end}")
+        raise WALCorrupted(f"the .col's segment ends at {lsn}, its header says {header.end}")
     if chain.digest() != header.chain_hash:
-        raise WalCorrupted("the .col's chain hash does not match its records")
+        raise WALCorrupted("the .col's chain hash does not match its records")
     return logical

@@ -32,7 +32,7 @@ from dataclasses import dataclass
 
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.fact_text import CLOCKS, glyph, parts, title, words
-from gregoreo.query.application.facts import Json
+from gregoreo.query.application.facts import JSON
 from gregoreo.query.application.svg import esc
 
 ICONS = "/static/icons.svg?v=1.91.0"
@@ -171,7 +171,7 @@ def fact_id(lsn: int, index: int = 0) -> str:
     return f"f-{lsn}-{index}"
 
 
-def group_text(labels: Json) -> str:
+def group_text(labels: JSON) -> str:
     return ", ".join(f"{k}={v}" for k, v in labels.items()) or "(one group)"
 
 
@@ -326,7 +326,7 @@ def age_html(since: int, now: int) -> str:
     )
 
 
-def firing_html(opened: Json, closed: Json | None, newest: int | None) -> str:
+def firing_html(opened: JSON, closed: JSON | None, newest: int | None) -> str:
     """How long an episode was FIRING, by data time, from its facts: closed at
     − opened at, or `newest` (the newest sample the log holds) − opened at
     while it runs (`data-running`, "so far"). Nothing when an end is on the
@@ -350,7 +350,7 @@ def firing_html(opened: Json, closed: Json | None, newest: int | None) -> str:
 # A fact's row.
 
 
-def fact_row(row: Json, ident: str | None = None) -> str:
+def fact_row(row: JSON, ident: str | None = None) -> str:
     """One fact as a list item: its time and clock, its kind's icon and its
     words, cut short on screen; the whole words, its LSN and its clock in
     its `title`."""

@@ -66,7 +66,7 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_ha_config,
     encode_labels,
 )
-from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
 # (docs/adr/0038), 4 since the newest samples and the manifest
@@ -160,26 +160,26 @@ def encode(snapshot: Snapshot) -> list[bytes]:
 
 
 def decode(payloads: Sequence[bytes]) -> Snapshot:
-    """The snapshot `encode` wrote; WalCorrupted for anything else."""
+    """The snapshot `encode` wrote; WALCorrupted for anything else."""
     for payload in payloads[:-1]:
         if len(payload) != MAX_PAYLOAD_SIZE:
-            raise WalCorrupted("snapshot payload cut where the encoder never cuts")
+            raise WALCorrupted("snapshot payload cut where the encoder never cuts")
     if not payloads or not 0 < len(payloads[-1]) <= MAX_PAYLOAD_SIZE:
-        raise WalCorrupted("snapshot payloads missing or empty")
+        raise WALCorrupted("snapshot payloads missing or empty")
     stream = b"".join(payloads)
     if len(stream) < _HEAD.size:
-        raise WalCorrupted("truncated snapshot")
+        raise WALCorrupted("truncated snapshot")
     version, length, crc = _HEAD.unpack_from(stream)
     if version != _VERSION:
-        raise WalCorrupted(f"unknown snapshot version {version}")
+        raise WALCorrupted(f"unknown snapshot version {version}")
     if len(stream) - _HEAD.size != length:
-        raise WalCorrupted("snapshot length does not match its payloads")
+        raise WALCorrupted("snapshot length does not match its payloads")
     if zlib.crc32(stream[_HEAD.size :]) != crc:
-        raise WalCorrupted("snapshot checksum mismatch")
+        raise WALCorrupted("snapshot checksum mismatch")
     reader = _Reader(stream, _HEAD.size)
     snapshot = _decode_body(reader)
     if reader.pos != len(stream):
-        raise WalCorrupted("trailing bytes in snapshot")
+        raise WALCorrupted("trailing bytes in snapshot")
     return snapshot
 
 
@@ -338,7 +338,7 @@ class _Reader:
 
     def unpack(self, layout: struct.Struct) -> tuple:
         if self.pos + layout.size > len(self.data):
-            raise WalCorrupted("truncated snapshot")
+            raise WALCorrupted("truncated snapshot")
         values = layout.unpack_from(self.data, self.pos)
         self.pos += layout.size
         return values
@@ -353,7 +353,7 @@ class _Reader:
 
     def raw(self, length: int) -> bytes:
         if self.pos + length > len(self.data):
-            raise WalCorrupted("truncated snapshot")
+            raise WALCorrupted("truncated snapshot")
         value = self.data[self.pos : self.pos + length]
         self.pos += length
         return value
@@ -367,21 +367,21 @@ class _Reader:
 
 def _strictly_ascending(keys: Sequence, what: str) -> None:
     if any(a >= b for a, b in zip(keys, keys[1:], strict=False)):
-        raise WalCorrupted(f"snapshot {what} not sorted or not unique")
+        raise WALCorrupted(f"snapshot {what} not sorted or not unique")
 
 
 def _state(code: int):
     try:
         return CODE_STATE[code]
     except KeyError:
-        raise WalCorrupted(f"unknown state {code}") from None
+        raise WALCorrupted(f"unknown state {code}") from None
 
 
 def _cause(code: int):
     try:
         return CODE_CAUSE[code]
     except KeyError:
-        raise WalCorrupted(f"unknown cause {code}") from None
+        raise WALCorrupted(f"unknown cause {code}") from None
 
 
 def _decode_body(r: _Reader) -> Snapshot:
@@ -394,12 +394,12 @@ def _decode_body(r: _Reader) -> Snapshot:
     def stamp():
         series_id, timestamp, has_sample = r.unpack(_STAMP)
         if has_sample > 1:
-            raise WalCorrupted(f"bad newest-sample flag {has_sample} in a snapshot")
+            raise WALCorrupted(f"bad newest-sample flag {has_sample} in a snapshot")
         if not has_sample:
             return series_id, timestamp, None
         value, written = r.unpack(_HELD)
         if written >= lsn:
-            raise WalCorrupted(f"a newest sample written after its snapshot, at LSN {written}")
+            raise WALCorrupted(f"a newest sample written after its snapshot, at LSN {written}")
         return series_id, timestamp, (Sample(timestamp, value), written)
 
     timestamps = r.items(stamp)
@@ -410,7 +410,7 @@ def _decode_body(r: _Reader) -> Snapshot:
         at, code = r.unpack(_DECIDED)
         state = _state(code)
         if state is CheckState.PENDING:
-            raise WalCorrupted("a pending alert in a snapshot")  # alerts are OK or FIRING
+            raise WALCorrupted("a pending alert in a snapshot")  # alerts are OK or FIRING
         return identity, group, at, state
 
     decided_entries = r.items(decided)
@@ -426,7 +426,7 @@ def _decode_body(r: _Reader) -> Snapshot:
     problems = r.items(lambda: _decode_problem(r))
     _strictly_ascending([entry.lsn for entry in problems], "problems")
     if any(entry.lsn >= lsn for entry in problems):
-        raise WalCorrupted("a problem opened after its snapshot")
+        raise WALCorrupted("a problem opened after its snapshot")
     # Per kind and subject as the projection holds them: one, or of a
     # quarantine two, the second failing earlier than the first (Problems
     # keeps the opening fact and the one that failed earliest). Anything
@@ -439,11 +439,11 @@ def _decode_body(r: _Reader) -> Snapshot:
         if first is entry:
             continue
         if key is None or key in seconds or entry.event.failed_lsn >= first.event.failed_lsn:
-            raise WalCorrupted("two open problems of one kind and subject in a snapshot")
+            raise WALCorrupted("two open problems of one kind and subject in a snapshot")
         seconds.add(key)
     manifest = _decode_manifest(r)
     if manifest and manifest[-1].end > lsn:
-        raise WalCorrupted(f"manifest ends after its snapshot: {manifest[-1].end} > {lsn}")
+        raise WALCorrupted(f"manifest ends after its snapshot: {manifest[-1].end} > {lsn}")
     return Snapshot(
         lsn,
         dict(checks),
@@ -461,14 +461,14 @@ def _decode_body(r: _Reader) -> Snapshot:
 
 
 def decode_manifest(data: bytes) -> tuple[ManifestEntry, ...]:
-    """The entries `encode_manifest` wrote; WalCorrupted for anything else.
+    """The entries `encode_manifest` wrote; WALCorrupted for anything else.
 
     It has no snapshot LSN, so the last entry's END is checked by `decode`.
     """
     reader = _Reader(data, 0)
     entries = _decode_manifest(reader)
     if reader.pos != len(data):
-        raise WalCorrupted("trailing bytes in manifest")
+        raise WALCorrupted("trailing bytes in manifest")
     return entries
 
 
@@ -476,7 +476,7 @@ def _decode_manifest(r: _Reader) -> tuple[ManifestEntry, ...]:
     entries = tuple(r.items(lambda: _decode_manifest_entry(r)))
     for older, newer in itertools.pairwise(entries):
         if older.end != newer.start:
-            raise WalCorrupted(f"manifest entries not contiguous: {older.end} then {newer.start}")
+            raise WALCorrupted(f"manifest entries not contiguous: {older.end} then {newer.start}")
     return entries
 
 
@@ -485,15 +485,15 @@ def _decode_manifest_entry(r: _Reader) -> ManifestEntry:
     # One encoding per entry, so decoding stays exact: a known form, a flag
     # of 0 or 1, zeros where nothing is held, and a `.seg`'s size its range.
     if form not in (_SEG_FORM, _COL_FORM):
-        raise WalCorrupted(f"unknown segment form {form} in a manifest")
+        raise WALCorrupted(f"unknown segment form {form} in a manifest")
     if has_newest > 1:
-        raise WalCorrupted(f"bad newest flag {has_newest} in a manifest")
+        raise WALCorrupted(f"bad newest flag {has_newest} in a manifest")
     if not has_newest and newest != 0:
-        raise WalCorrupted("a newest time where there is none in a manifest")
+        raise WALCorrupted("a newest time where there is none in a manifest")
     if form == _SEG_FORM and physical != _NO_HASH:
-        raise WalCorrupted("a physical hash on a .seg in a manifest")
+        raise WALCorrupted("a physical hash on a .seg in a manifest")
     if form == _SEG_FORM and size != end - start:
-        raise WalCorrupted(f"a .seg of size {size} in a manifest, not end - start {end - start}")
+        raise WALCorrupted(f"a .seg of size {size} in a manifest, not end - start {end - start}")
     try:
         return ManifestEntry(
             start,
@@ -507,7 +507,7 @@ def _decode_manifest_entry(r: _Reader) -> ManifestEntry:
     except ValueError as error:
         # An empty or reversed range, or a `.col` of size 0: the entry's own
         # checks, as corruption here, not a crash (no ValueError escapes).
-        raise WalCorrupted(f"a manifest entry not as we write them: {error}") from None
+        raise WALCorrupted(f"a manifest entry not as we write them: {error}") from None
 
 
 def _decode_problem(r: _Reader) -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:
@@ -518,7 +518,7 @@ def _decode_problem(r: _Reader) -> Recorded[CheckQuarantined] | Recorded[Deliver
             return Recorded(lsn, decode_quarantine_at(lsn, payload))
         case RecordType.DELIVERY_FAILING:
             return Recorded(lsn, decode_delivery_failing(payload))
-    raise WalCorrupted(f"unknown problem record type {rtype} in a snapshot")
+    raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
 
 
 def _decode_config(r: _Reader) -> ConfigApplied | None:
@@ -526,14 +526,14 @@ def _decode_config(r: _Reader) -> ConfigApplied | None:
     if present == 0:
         return None
     if present != 1:
-        raise WalCorrupted("bad config flag in snapshot")
+        raise WALCorrupted("bad config flag in snapshot")
     sha = r.string()
     (at,) = r.unpack(_AT)
     identities = r.items(r.string)
     try:
         return ConfigApplied(sha, tuple(identities), at)
     except ValueError:
-        raise WalCorrupted("config identities not sorted or not unique") from None
+        raise WALCorrupted("config identities not sorted or not unique") from None
 
 
 def _decode_notification(r: _Reader) -> Notification:
@@ -542,18 +542,18 @@ def _decode_notification(r: _Reader) -> Notification:
     if kind == _REMOVED_KIND:
         return CheckRemoved(check, version, r.unpack(_I64)[0])
     if kind != _ALERT_KIND:
-        raise WalCorrupted(f"unknown notification kind {kind}")
+        raise WALCorrupted(f"unknown notification kind {kind}")
     group = r.labels()
     from_code, to_code, cause_code, lsn, timestamp, series_id, has_value, value = r.unpack(_ALERT)
     # One encoding per decision, so decoding stays exact: a flag is 0 or 1,
     # no value is 0.0, and a value is never NaN (a NaN sample is no sample,
     # it decides nothing: SeriesCheck.apply).
     if has_value > 1:
-        raise WalCorrupted("bad value flag in a pending alert")
+        raise WALCorrupted("bad value flag in a pending alert")
     if not has_value and r.data[r.pos - len(_ZERO) : r.pos] != _ZERO:  # VALUE ends _ALERT
-        raise WalCorrupted("a value where a pending alert has none")
+        raise WALCorrupted("a value where a pending alert has none")
     if has_value and math.isnan(value):
-        raise WalCorrupted("NaN value in a pending alert")
+        raise WALCorrupted("NaN value in a pending alert")
     labels = r.labels()
     try:
         return AlertTransition(
@@ -570,4 +570,4 @@ def _decode_notification(r: _Reader) -> Notification:
             _cause(cause_code),
         )
     except ValueError:
-        raise WalCorrupted("a pending alert that is not as we write them") from None
+        raise WALCorrupted("a pending alert that is not as we write them") from None

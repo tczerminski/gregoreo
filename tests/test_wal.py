@@ -5,7 +5,7 @@ import struct
 import pytest
 
 from gregoreo.facts.infrastructure.disk_medium import FileOps
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted, WriteAheadLog
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, WriteAheadLog
 
 
 @pytest.fixture
@@ -67,7 +67,7 @@ def test_recover_rejects_corruption_before_tail(path, wal):
     data[25] ^= 0xFF  # flip a byte in the first record: not tail, so fatal
     path.write_bytes(bytes(data))
 
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(wal.recover())
 
 
@@ -79,7 +79,7 @@ def test_recover_rejects_corruption_followed_by_valid_records_near_the_end(path,
     data[lsns[95] + 20] ^= 0xFF  # corrupt the 96th of 100 records
     path.write_bytes(bytes(data))
 
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(wal.recover())
 
 
@@ -390,7 +390,7 @@ def test_records_carry_their_lsn_from_the_base(path):
     # would take them for a torn tail.)
     size = os.path.getsize(path)
     other = WriteAheadLog(path, 0)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         list(other.recover(strict=True))
     other.close()
     assert os.path.getsize(path) == size

@@ -96,7 +96,7 @@ from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.query.application.chart import SeriesLog, episode_chart, lead_window
 from gregoreo.query.application.evidence import check, evidence, shard, timeline
 from gregoreo.query.application.explorer import Explorer
-from gregoreo.query.application.facts import NOT_FACT_ROWS, Json, fact
+from gregoreo.query.application.facts import JSON, NOT_FACT_ROWS, fact
 from gregoreo.query.domain.episodes import Position as Place
 from gregoreo.query.domain.shard_view import ShardView
 
@@ -189,10 +189,10 @@ class PolledLog(SeriesLog, Protocol):
 
 type RenderDelta = Callable[[ShardView, Sequence[Row]], str]
 type RenderReset = Callable[[ShardView], str]
-type RenderReader = Callable[[Json], str]
+type RenderReader = Callable[[JSON], str]
 
 
-def _line(answer: Json) -> str:
+def _line(answer: JSON) -> str:
     # One line each: json.dumps escapes every newline inside a string.
     return json.dumps(answer, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
@@ -213,7 +213,7 @@ def reset_text(view: ShardView) -> str:
     return _line(shard(view))
 
 
-def reader_text(reader: Json) -> str:
+def reader_text(reader: JSON) -> str:
     """The reader state, on one line."""
     return _line(reader)
 
@@ -373,7 +373,7 @@ class LiveShard:
 
     # The answers: the evidence contract's, built under the lock.
 
-    def _reader(self) -> Json:
+    def _reader(self) -> JSON:
         """How this process follows the shard (under the lock)."""
         return {
             "caught_up": self._explorer.caught_up,
@@ -392,7 +392,7 @@ class LiveShard:
             self._reader_changes += 1
             self._changed.notify_all()
 
-    def shard(self) -> Json:
+    def shard(self) -> JSON:
         """The shard answer, and `reader`: how this process follows the shard
         (caught up, and why following stopped, if it did)."""
         with self._lock:
@@ -400,7 +400,7 @@ class LiveShard:
             answer["reader"] = self._reader()
             return answer
 
-    def snapshot[T](self, build: Callable[[ShardView], T]) -> tuple[T, Json, Position]:
+    def snapshot[T](self, build: Callable[[ShardView], T]) -> tuple[T, JSON, Position]:
         """`build(view)`, the reader state and the view's position, all as of one
         moment: what a page is rendered from, and the position its stream
         starts at, so nothing between the render and the stream is lost."""
@@ -412,7 +412,7 @@ class LiveShard:
         """An identity's definition from the config, None when not recorded."""
         return self._explorer.definition(identity)
 
-    def check(self, name: str) -> Json | None:
+    def check(self, name: str) -> JSON | None:
         with self._lock:
             return check(self._explorer.view, name, self._explorer.definition)
 
@@ -421,24 +421,24 @@ class LiveShard:
         with self._lock:
             return self._explorer.view.owed_episodes(name)
 
-    def alert(self, name: str, group_key: str, opening_lsn: int) -> Json | None:
+    def alert(self, name: str, group_key: str, opening_lsn: int) -> JSON | None:
         with self._lock:
             return evidence(
                 self._explorer.view, name, group_key, opening_lsn, self._explorer.definition
             )
 
-    def timeline(self, before: int | None, limit: int) -> Json:
+    def timeline(self, before: int | None, limit: int) -> JSON:
         with self._lock:
             return timeline(self._explorer.view, before, limit)
 
-    def series(self, name: str, group_key: str, opening_lsn: int) -> Json | None:
+    def series(self, name: str, group_key: str, opening_lsn: int) -> JSON | None:
         """The episode's chart (chart.py, `episode_chart`) through the series cache,
         with the `lsn` of the evidence it was placed by; None for no such
         episode. Asked for, never computed per delta."""
         found = self.alert_chart(name, group_key, opening_lsn)
         return None if found is None else found[1]
 
-    def alert_chart(self, name: str, group_key: str, opening_lsn: int) -> tuple[Json, Json] | None:
+    def alert_chart(self, name: str, group_key: str, opening_lsn: int) -> tuple[JSON, JSON] | None:
         """The episode's evidence and its chart (as `series`), the chart placed by
         that very evidence: what the alert page draws. None for no such episode."""
         with self._lock:
@@ -452,7 +452,7 @@ class LiveShard:
         chart = episode_chart(self._series, found, self._series.newest)
         return found, {"lsn": found["lsn"], **chart}
 
-    def lead_in(self, evidence: Json, chart: Json) -> list:
+    def lead_in(self, evidence: JSON, chart: JSON) -> list:
         """The episode's series' samples just before its chart's window
         (chart.py, `lead_window`): what the alert page's marble diagram reads
         when its wait began before the chart does."""

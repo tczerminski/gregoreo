@@ -46,9 +46,9 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
 from gregoreo.facts.domain import Delivered
-from gregoreo.facts.domain.audit import HaLeaderEntry, TransitionEntry
+from gregoreo.facts.domain.audit import HALeaderEntry, TransitionEntry
 from gregoreo.facts.domain.checks import Check
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
@@ -189,7 +189,7 @@ class ShardMachine(RuleBasedStateMachine):
             [*self.checks, self.delivered],
             self.notifier,
             lambda: WALL + self.t,
-            ha=HaConfig(failover_timeout_ms=10),
+            ha=HAConfig(failover_timeout_ms=10),
         )
         self.subscribed = False
         self._track("removed")
@@ -431,7 +431,7 @@ class ShardMachine(RuleBasedStateMachine):
             for e in view.episodes(name)
         )
         event(f"an episode continued across a version change: {continued}")
-        leaders = any(isinstance(e, HaLeaderEntry) for e in view.timeline(None, 10**6))
+        leaders = any(isinstance(e, HALeaderEntry) for e in view.timeline(None, 10**6))
         event(f"HA leader change folded: {leaders}")
         event(f"sections: {sorted({s.section for s in checks.values()})}")
 

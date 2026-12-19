@@ -38,14 +38,14 @@ from gregoreo.facts.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     DropCause,
-    HaConfigEntry,
-    HaLeaderEntry,
+    HAConfigEntry,
+    HALeaderEntry,
     OperatorDropEntry,
     PhaseEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TransitionEntry,
-    TtlDropEntry,
+    TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.delivery import Delivery
@@ -54,7 +54,7 @@ from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import error_text, number
 from gregoreo.query.domain.episodes import ClosedBy, Position
 
-type Json = dict[str, object]
+type JSON = dict[str, object]
 
 CAUSES = ("sample", "config", "series_dropped", "removed")
 """What decided a decision, the one vocabulary of every `cause` the answers
@@ -110,7 +110,7 @@ def labels_object(labels: Labels) -> dict[str, str]:
     return dict(labels.pairs)
 
 
-def fact(entry: AuditEntry, position: Position | None = None, role: str | None = None) -> Json:
+def fact(entry: AuditEntry, position: Position | None = None, role: str | None = None) -> JSON:
     """An audit entry as a row: `kind`, `lsn`, `at`, `clock`, then `role` and
     `position` when given (an episode's facts have a role, see evidence.py;
     a reader of the file has positions), then the kind's own fields. Every
@@ -118,7 +118,7 @@ def fact(entry: AuditEntry, position: Position | None = None, role: str | None =
     kind is a new row type here (and its test), or a name in that set.
     """
     at, clock, fields = _fields(entry)
-    row: Json = {"kind": _KINDS[type(entry)], "lsn": entry.lsn, "at": at, "clock": clock}
+    row: JSON = {"kind": _KINDS[type(entry)], "lsn": entry.lsn, "at": at, "clock": clock}
     if role is not None:
         row["role"] = role
     if position is not None:
@@ -132,19 +132,19 @@ _KINDS: dict[type, str] = {
     CheckRemovedEntry: "check_removed",
     ConfigEntry: "config_applied",
     OperatorDropEntry: "operator_drop",
-    TtlDropEntry: "ttl_drop",
+    TTLDropEntry: "ttl_drop",
     RetentionEntry: "retention_forced",
     SegmentCompactedEntry: "segment_compacted",
     DeliveredEntry: "delivered",
-    HaLeaderEntry: "ha_leader_changed",
-    HaConfigEntry: "ha_config_applied",
+    HALeaderEntry: "ha_leader_changed",
+    HAConfigEntry: "ha_config_applied",
     CheckQuarantinedEntry: "check_quarantined",
     DeliveryFailingEntry: "delivery_failing",
     DeliveryRestoredEntry: "delivery_restored",
 }
 
 
-def _fields(entry: AuditEntry) -> tuple[int | None, str | None, Json]:
+def _fields(entry: AuditEntry) -> tuple[int | None, str | None, JSON]:
     """(at, clock, the kind's own fields) of one entry."""
     match entry:
         case TransitionEntry():
@@ -157,7 +157,7 @@ def _fields(entry: AuditEntry) -> tuple[int | None, str | None, Json]:
         case OperatorDropEntry():
             series = [labels_object(labels) for labels in entry.labels]
             return entry.at, "wall", {"note": entry.note, "series": series}
-        case TtlDropEntry():
+        case TTLDropEntry():
             span = {"count": entry.count, "lowest": entry.lowest, "highest": entry.highest}
             return entry.at, "wall", span
         case RetentionEntry(forced=forced):
@@ -180,7 +180,7 @@ def _fields(entry: AuditEntry) -> tuple[int | None, str | None, Json]:
         case DeliveredEntry(delivered=round_):
             rows = [_delivered_row(delivery) for delivery in round_.deliveries]
             return None, None, {"up_to": round_.up_to, "deliveries": rows}
-        case HaLeaderEntry(change=change):
+        case HALeaderEntry(change=change):
             return (
                 change.at,
                 "data",
@@ -191,7 +191,7 @@ def _fields(entry: AuditEntry) -> tuple[int | None, str | None, Json]:
                     "sample": _sample(entry.sample, change.at),
                 },
             )
-        case HaConfigEntry(applied=applied):
+        case HAConfigEntry(applied=applied):
             ha = applied.config
             policy = (
                 None
@@ -244,7 +244,7 @@ def transition_clock(entry: TransitionEntry) -> str:
     return "wall" if entry.drop is not None else "data"
 
 
-def _transition(entry: TransitionEntry) -> Json:
+def _transition(entry: TransitionEntry) -> JSON:
     return {
         "identity": identity(entry.check, entry.version),
         "from": entry.from_state.value,
@@ -255,7 +255,7 @@ def _transition(entry: TransitionEntry) -> Json:
     }
 
 
-def inputs(entry: TransitionEntry) -> list[Json]:
+def inputs(entry: TransitionEntry) -> list[JSON]:
     """The samples that decided, each {labels, value, timestamp}.
 
     A list though today it holds one sample for a sample's decision and none
@@ -269,7 +269,7 @@ def inputs(entry: TransitionEntry) -> list[Json]:
     return [] if entry.sample is None else [_sample(entry.sample, entry.timestamp)]
 
 
-def _sample(sample: DecidingSample, timestamp: int) -> Json:
+def _sample(sample: DecidingSample, timestamp: int) -> JSON:
     return {
         "labels": labels_object(sample.labels),
         "value": number(sample.value),
@@ -277,7 +277,7 @@ def _sample(sample: DecidingSample, timestamp: int) -> Json:
     }
 
 
-def failure_object(failing: QuarantineCause | None) -> Json | None:
+def failure_object(failing: QuarantineCause | None) -> JSON | None:
     """The sample a check failed on, as a quarantine's fact row says it (null when
     it failed on no sample): `failure`, never `cause`, which in a row is
     always a word of CAUSES."""
@@ -291,17 +291,17 @@ def failure_object(failing: QuarantineCause | None) -> Json | None:
     }
 
 
-def drop_object(drop: DropCause | None) -> Json | None:
+def drop_object(drop: DropCause | None) -> JSON | None:
     if drop is None:
         return None
     return {"reason": drop.reason.value, "note": drop.note, "series": labels_object(drop.series)}
 
 
-def position_object(position: Position) -> Json:
+def position_object(position: Position) -> JSON:
     return {"offset": position.offset, "index": position.index}
 
 
-def _delivered_row(delivery: Delivery) -> Json:
+def _delivered_row(delivery: Delivery) -> JSON:
     """One Delivery inside a `delivered` fact (a check's or the timeline's)."""
     return {
         "decision_lsn": delivery.lsn,

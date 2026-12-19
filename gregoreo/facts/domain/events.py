@@ -15,9 +15,9 @@ if TYPE_CHECKING:
     # import this module. A `type` alias is evaluated lazily, so this is enough.
     from gregoreo.facts.domain.delivery import Delivered
 
-    # Only for HaConfigApplied's annotation, which Python 3.14 evaluates
+    # Only for HAConfigApplied's annotation, which Python 3.14 evaluates
     # lazily too: facts/domain/ha.py imports the HA events from here.
-    from gregoreo.facts.domain.ha import HaConfig
+    from gregoreo.facts.domain.ha import HAConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +110,7 @@ class CompactionFailed(Exception):
 
     A bug in the builder or in the caller's slices (records lost, repeated
     or out of order between the builder and the writer), never damage on
-    the medium (that is WalCorrupted, when the segment is read). The
+    the medium (that is WALCorrupted, when the segment is read). The
     segment stays as it is, and the store cancels the job
     (TimeSeriesStore.compaction_commit).
 
@@ -208,7 +208,7 @@ class SeriesDropped:
 
 
 @dataclass(frozen=True, slots=True)
-class HaLeaderChanged:
+class HALeaderChanged:
     """From the sample at `at` on, `leader` is the replica of HA cluster `cluster`
     whose samples are accepted (docs/adr/0034).
 
@@ -236,7 +236,7 @@ class HaLeaderChanged:
 
 
 @dataclass(frozen=True, slots=True)
-class HaConfigApplied:
+class HAConfigApplied:
     """The HA policy the store runs from now on: label names and failover timeout,
     or None for HA off (docs/adr/0034).
 
@@ -247,7 +247,7 @@ class HaConfigApplied:
     something a replay decides again.
     """
 
-    config: HaConfig | None
+    config: HAConfig | None
     at: int
 
 
@@ -431,8 +431,8 @@ class DeliveryRestored:
 # of a decision needs next to the data. RetentionForced with docs/adr/0029:
 # data deleted before its time is a fact a user must be able to find.
 # SeriesDropped with docs/adr/0030: forgetting a series is a fact the log
-# must replay, not a side effect of a file somewhere. HaLeaderChanged and
-# HaConfigApplied with docs/adr/0034: who leads a cluster, and by which
+# must replay, not a side effect of a file somewhere. HALeaderChanged and
+# HAConfigApplied with docs/adr/0034: who leads a cluster, and by which
 # rule, decides which samples exist. CheckQuarantined, DeliveryFailing and
 # DeliveryRestored with problems as facts: a problem a restart must find,
 # and a view (/status, the audit) must explain, is in the log.
@@ -446,8 +446,8 @@ type DomainEvent = (
     | RetentionForced
     | SegmentCompacted
     | SeriesDropped
-    | HaLeaderChanged
-    | HaConfigApplied
+    | HALeaderChanged
+    | HAConfigApplied
     | CheckQuarantined
     | DeliveryFailing
     | DeliveryRestored

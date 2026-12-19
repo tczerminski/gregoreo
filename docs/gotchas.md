@@ -67,7 +67,7 @@ entry that spans packages stays here.
     this process read.
   - **One this process read** (the hot tail as it ages, or one a query
     read) is read once more for the catalog check. On damage the delete
-    raises `WalCorrupted` before anything is deleted, and the store stops;
+    raises `WALCorrupted` before anything is deleted, and the store stops;
     the `RetentionForced` is already written and synced, and the next start
     completes the deletion by that fact without reading the segment again.
 - **What "damage" means for a `.col` read here:** the delete decodes no block

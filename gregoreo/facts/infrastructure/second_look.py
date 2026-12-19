@@ -43,7 +43,7 @@ class Outcome(Enum):
     UNREADABLE = "unreadable"
     """An OSError: the environment, not the bytes."""
     DAMAGED = "damaged"
-    """A WalCorrupted: the bytes."""
+    """A WALCorrupted: the bytes."""
     CHANGED = "changed"
     """Another file than the one followed."""
 

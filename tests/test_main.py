@@ -25,7 +25,7 @@ from gregoreo.__main__ import main
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.tenant_log import base_of
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted, parse_records
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted, parse_records
 from gregoreo.ingest import open_tenant_store
 from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
@@ -294,7 +294,7 @@ def test_data_in_the_config_directory_exits_2_and_creates_nothing(capsys, tmp_pa
 def test_a_corrupted_log_exits_65_with_one_line(monkeypatch, capsys, config, data):
     # EX_DATAERR, not 70: a restart can't repair it, so a supervisor must
     # be able to tell it from a disk failure and stop (ADR 0039).
-    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(WalCorrupted("bad CRC")))
+    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(WALCorrupted("bad CRC")))
     err = refused(capsys, ingest_argv(config, data), code=65)
     assert err == f"data directory {data}: corrupted log: bad CRC\n"
     with DiskMedium(data, base_of):  # the medium was closed: the lock is free

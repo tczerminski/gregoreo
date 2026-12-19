@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from gregoreo.facts.domain import HaLeaderChanged, Labels, SampleAppended, SeriesId
+from gregoreo.facts.domain import HALeaderChanged, Labels, SampleAppended, SeriesId
 from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
@@ -12,7 +12,7 @@ from gregoreo.facts.domain.checks import (
     Duration,
     Samples,
 )
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
@@ -442,7 +442,7 @@ def _segments(m: MemoryMedium):
 # The time-lapse's HA pair (docs/adr/0034): a leader silent for more than
 # 250 ms is taken over from; the pair is a cpu series, so the checks see
 # the leader's stream.
-_HA = HaConfig(failover_timeout_ms=250)
+_HA = HAConfig(failover_timeout_ms=250)
 _PAIR = {"__name__": "cpu", "gregoreo_cluster": "c1"}
 
 
@@ -572,7 +572,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
             # roll: subscribe warms up from the same hot tail.
             assert store._log.hot_tail_start() == hot
             changes += [
-                r.lsn < hot for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)
+                r.lsn < hot for r in store._log.replay(0) if isinstance(r.event, HALeaderChanged)
             ]
             model = _model(store._log.replay(0), hot, checkpoint)
             # Whether the rule bit here: a whole-log warm-up would differ.

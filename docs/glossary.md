@@ -218,7 +218,7 @@ check identity as one string, `check@version`, strictly ascending
 (code-point order; the audit's order too), and for one identity the phase change, then its alert change if the alert
 moved. It starts again at each sample. The encoder (`encode_events`)
 refuses a list out of it with `ValueError`, the decoder (`decode_record`)
-refuses a record out of it as `WalCorrupted`: the same decisions are
+refuses a record out of it as `WALCorrupted`: the same decisions are
 always the same bytes. → [`decision_codec.py`](../gregoreo/facts/infrastructure/decision_codec.py)
 
 **Canonical validator (planned).** The part of `ingest` that takes bytes
@@ -438,7 +438,7 @@ downsampling. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **`CompactionFailed`.** The builder's own check failed: the `.col` does not
 expand to the segment, or does not seal. A bug in the builder or the
-slices, never damage on disk (that is `WalCorrupted`). The job is cancelled
+slices, never damage on disk (that is `WALCorrupted`). The job is cancelled
 and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **`Compactor`.** What drives compaction in `ingest`: after each batch it asks
@@ -782,7 +782,7 @@ checking everything on the way: CRCs, physical hash, chain hash, format
 bounds, the index against the blocks, the canonical packing. Used by the
 builder to prove its output and by the full read (`gregoreo verify`); a
 local start expands no `.col`. Strict: any deviation is
-`WalCorrupted`. → [ADR 0040](adr/0040-compacted-segments.md), "Lossless, proven by the builder"
+`WALCorrupted`. → [ADR 0040](adr/0040-compacted-segments.md), "Lossless, proven by the builder"
 
 **Explain (`gregoreo explain`).** `python -m gregoreo explain CHECK --data
 DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`: a check's
@@ -982,7 +982,7 @@ baseline does. Not a range read (`read_series`).
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
 **Leader (HA).** The one replica of a cluster whose samples are kept now.
-State, not a label; every change is a `HaLeaderChanged` fact, decided from
+State, not a label; every change is a `HALeaderChanged` fact, decided from
 sample timestamps (another replica takes over after the leader is silent
 for `failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
 
@@ -1020,7 +1020,7 @@ segments*). It never rolls. Its opposite is the *full read*, which
 
 **`LogKeptMoving`.** What `verify_log` raises when the log moved under every
 one of its passes (a busy `ingest`), so none could finish: not a
-`WalCorrupted`, nothing was found damaged. Its message says to run it
+`WALCorrupted`, nothing was found damaged. Its message says to run it
 again and names the last pass's refusal; `gregoreo verify` exits 75
 (`EX_TEMPFAIL`). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
@@ -1030,7 +1030,7 @@ cataloged, segment 0 without a whole snapshot, a partial first catalog
 generation; and what `verify_log` raises for a medium with none of the
 log's files. Nothing was acknowledged there, so `gregoreo verify` exits 2
 ("no log"), not 65. A catalog of definitions with every segment gone is
-`WalCorrupted` (65), not this.
+`WALCorrupted` (65), not this.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **LSN.** A record's log sequence number: its byte offset in the log
@@ -1796,7 +1796,7 @@ admission, since retention would delete it right away.
 **Torn tail vs corruption.** A torn tail is a last record cut short by a
 crash mid-write: recovery cuts it off, since it was never acknowledged.
 Anything else that doesn't read as valid records is corruption: recovery
-refuses (`WalCorrupted`, exit 65) and changes nothing.
+refuses (`WALCorrupted`, exit 65) and changes nothing.
 → [ADR 0003](adr/0003-sync-every-record-and-torn-tail-recovery.md)
 
 **Transition table (`phases.TRANSITIONS`, `edge_of`).** The one place the
@@ -1831,7 +1831,7 @@ a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
 reads every retained segment as a full read, read-only, beside `ingest`.
 Its code is the read-only tool `gregoreo/verify/`.
 `verify_log(medium, config)` returns `VerifyReport(segments, start, end,
-sections_restored)` or raises `WalCorrupted` naming the segment and the
+sections_restored)` or raises `WALCorrupted` naming the segment and the
 check. A segment that goes after the pass opened it (`TenantLog.gone`) is
 accepted when the manifest, read again, says a fact deleted or retired
 it, without reading again; a pass the log moved under in another way is

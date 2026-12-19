@@ -72,7 +72,7 @@ from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditScanner, decode_audit_header
 from gregoreo.facts.infrastructure.medium import Medium
 from gregoreo.facts.infrastructure.second_look import Look, Outcome, SecondLook, judge
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 
 
 class _Changed(Exception):
@@ -161,7 +161,7 @@ class AuditFollower:
                 outcome, verdict = Outcome.CHANGED, "audit.log is gone"
         except _Changed as changed:
             outcome, verdict = Outcome.CHANGED, str(changed)
-        except WalCorrupted as error:
+        except WALCorrupted as error:
             outcome, verdict = Outcome.DAMAGED, str(error)
         except OSError as error:
             outcome, verdict = Outcome.UNREADABLE, str(error)
@@ -230,7 +230,7 @@ class AuditFollower:
     def _check_header(self, rtype: int, payload: bytes, end: int) -> None:
         try:
             log_id = decode_audit_header(rtype, payload)
-        except WalCorrupted as error:
+        except WALCorrupted as error:
             raise _Changed(str(error)) from None
         if self._log_id is None:
             self._log_id = log_id

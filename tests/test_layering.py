@@ -237,7 +237,7 @@ def _tree(tmp_path: Path, files: dict[str, str]) -> Path:
 @pytest.mark.parametrize(
     ("module", "source", "named"),
     [
-        ("application/x.py", "from gregoreo.infrastructure.wal import WalCorrupted\n", "wal"),
+        ("application/x.py", "from gregoreo.infrastructure.wal import WALCorrupted\n", "wal"),
         ("application/x.py", "import gregoreo.infrastructure.disk_medium\n", "disk_medium"),
         ("application/x.py", "from ..infrastructure import status\n", "infrastructure"),
         ("application/x.py", "from gregoreo import open_explorer\n", "'gregoreo'"),
@@ -272,7 +272,7 @@ def test_a_helper_outside_the_layers_is_followed(tmp_path):
     root = _tree(
         tmp_path,
         {
-            "gregoreo/config.py": "from gregoreo.infrastructure.wal import WalCorrupted\n",
+            "gregoreo/config.py": "from gregoreo.infrastructure.wal import WALCorrupted\n",
             "gregoreo/application/x.py": "from gregoreo.config import Config\n",
         },
     )

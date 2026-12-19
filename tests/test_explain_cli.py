@@ -17,7 +17,7 @@ import pytest
 from gregoreo.__main__ import main
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.domain.checks import Check
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.ingest.application.config import load_config
@@ -193,7 +193,7 @@ def test_the_text_marks_derived_claims_and_context(capsys, tmp_path):
     quarantine is said with the domain's word, in the text and the JSON."""
     data = tmp_path / "data"
     cluster = {"gregoreo_cluster": "eu"}
-    with open_disk_store(data, [NanBuggy()], Switch(), lambda: WALL, ha=HaConfig()) as store:
+    with open_disk_store(data, [NanBuggy()], Switch(), lambda: WALL, ha=HAConfig()) as store:
         opened = store.append({**A, **cluster, "__replica__": "x"}, 1_000, 0.95)
         failed = store.append({**A, **cluster, "__replica__": "y"}, 40_000, math.nan)
     with open_explorer(data, None) as explorer:

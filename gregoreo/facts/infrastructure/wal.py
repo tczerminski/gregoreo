@@ -74,7 +74,7 @@ def sync_directory(path: str | os.PathLike) -> None:
         os.close(fd)
 
 
-class WalCorrupted(Exception):
+class WALCorrupted(Exception):
     pass
 
 
@@ -135,7 +135,7 @@ def parse_records(data: bytes, base: int) -> list[tuple[int, int, bytes]]:
     """The (lsn, rtype, payload) of a whole record file's bytes, the first at `base`.
 
     Strict: every byte must belong to a valid record, so anything else (a
-    torn tail included) is WalCorrupted. For a file closed for writing, read
+    torn tail included) is WALCorrupted. For a file closed for writing, read
     by a process that must not change it: the segment compaction child
     reads a closed segment by path with this (compacted.build_from_path).
     Options were `WriteAheadLog(path).recover(strict=True)` (it opens the
@@ -156,7 +156,7 @@ def parse_records(data: bytes, base: int) -> list[tuple[int, int, bytes]]:
             records.append((base + offset, rtype, payload))
             offset += _HEADER.size + len(payload)
     except _InvalidRecord as invalid:
-        raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
+        raise WALCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
     return records
 
 
@@ -341,7 +341,7 @@ class WriteAheadLog:
         """Yield (lsn, rtype, payload) of every valid record, then cut off a torn tail.
 
         `strict`: the file is closed for writing (a segment that rolled), so
-        it can't have a torn tail; any invalid bytes are WalCorrupted and
+        it can't have a torn tail; any invalid bytes are WALCorrupted and
         the file is left as it is (docs/adr/0025).
 
         `cut=False`: a torn tail is found but left; `cut_tail` cuts it, and
@@ -356,7 +356,7 @@ class WriteAheadLog:
             yield from self._scan(self._base, end)
         except _InvalidRecord as invalid:
             if strict:
-                raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
+                raise WALCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
             self._refuse_unless_torn(invalid.lsn, end)
             if not cut:
                 self._torn_at = invalid.lsn
@@ -438,7 +438,7 @@ class WriteAheadLog:
         its records before the cut; append still refuses until then.
 
         A `start` before the base is no record's, as one inside a record:
-        WalCorrupted, as on the model.
+        WALCorrupted, as on the model.
         """
         self._check_synced()
         stop = self._torn_at if self._torn_at is not None else self.end
@@ -447,7 +447,7 @@ class WriteAheadLog:
                 raise _InvalidRecord(start)
             yield from self._scan(start, stop)
         except _InvalidRecord as invalid:
-            raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
+            raise WALCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
 
     def follow(self, start: int) -> Iterator[tuple[int, int, bytes]]:
         """Yield (lsn, rtype, payload) of the records from `start` to the file's end
@@ -456,7 +456,7 @@ class WriteAheadLog:
         `start` is a record's LSN or the end. The records before it are not
         read, so damage there is not seen: following costs what is new. A torn
         tail ends it quietly (the writer's write in flight, or a crash the
-        writer's next start will cut); WalCorrupted for a valid record after an
+        writer's next start will cut); WALCorrupted for a valid record after an
         invalid one (the verdict `recover` gives) and for a `start` before the
         base or past the end, which names no record.
 
@@ -470,14 +470,14 @@ class WriteAheadLog:
         self._check_open()
         end = self._base + self._ops.fstat_size(self._fd)
         if not self._base <= start <= end:
-            raise WalCorrupted(f"WAL has no record at LSN {start}")
+            raise WALCorrupted(f"WAL has no record at LSN {start}")
         try:
             yield from self._scan(start, end)
         except _InvalidRecord as invalid:
             self._refuse_unless_torn(invalid.lsn, end)
 
     def _refuse_unless_torn(self, lsn: int, end: int) -> None:
-        """WalCorrupted unless the invalid record at `lsn` is a torn tail.
+        """WALCorrupted unless the invalid record at `lsn` is a torn tail.
 
         Every append is synced before the next one starts, so a torn write is
         always the last thing in the file. If any valid record follows the
@@ -487,7 +487,7 @@ class WriteAheadLog:
         damage is.
         """
         if self._valid_record_after(lsn, end):
-            raise WalCorrupted(f"WAL corrupted at LSN {lsn}") from None
+            raise WALCorrupted(f"WAL corrupted at LSN {lsn}") from None
 
     def _valid_record_after(self, lsn: int, end: int) -> bool:
         """Whether any valid record starts after `lsn`.

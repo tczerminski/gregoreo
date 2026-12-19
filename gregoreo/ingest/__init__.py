@@ -2,10 +2,10 @@ from collections.abc import Callable, Iterable
 
 from gregoreo.facts.domain import Projection
 from gregoreo.facts.domain.checks import MalformedState
-from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 
@@ -73,7 +73,7 @@ def open_memory_store(
     *,
     segment_size: int = 64 << 20,
     retention: Retention | None = None,
-    ha: HaConfig | None = None,
+    ha: HAConfig | None = None,
 ) -> TimeSeriesStore:
     """`open_tenant_store` over a memory medium, with each setting its own argument.
 
@@ -107,7 +107,7 @@ def _open(
     *,
     segment_size: int,
     retention: Retention | None,
-    ha: HaConfig | None,
+    ha: HAConfig | None,
 ) -> TimeSeriesStore:
     """The one builder behind both roots: a TenantLog and a store over it.
 
@@ -126,10 +126,10 @@ def _open(
         # damaged, which is corruption like any bad record. The
         # check decodes its own section (the codec can't, it doesn't know
         # check types), in the application layer, which doesn't know about
-        # the log's errors. Options were the store importing WalCorrupted
+        # the log's errors. Options were the store importing WALCorrupted
         # (the application depending on infrastructure) or translating here,
         # where both layers meet (this).
-        raise WalCorrupted(f"snapshot: {error}") from error
+        raise WALCorrupted(f"snapshot: {error}") from error
     except BaseException:
         log.close()
         raise

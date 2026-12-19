@@ -23,7 +23,7 @@ Exit codes:
   recovery replays the log. The same for any other system call that fails
   while the medium or the store opens (ENOSPC, EIO), with one line on
   stderr.
-- 65 (EX_DATAERR) when the log is corrupted (WalCorrupted while the store
+- 65 (EX_DATAERR) when the log is corrupted (WALCorrupted while the store
   opens): one line on stderr naming the data directory and the damage.
   Restarting can't repair it, so a supervisor must stop and page a human,
   not loop; a code of its own lets it tell this from 70 (ADR 0039).
@@ -122,7 +122,7 @@ from gregoreo.facts.domain.status_json import series_text
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import LogNotCreated, base_of
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_tenant_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import serve
 from gregoreo.ingest.application.config import Config, load_config
@@ -258,7 +258,7 @@ def _verify(data: Path, config_dir: Path | None) -> str:
             raise _Refused(f"data directory {data}: {error}", EXIT_TEMPFAIL) from None
         except OSError as error:
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-        except WalCorrupted as error:
+        except WALCorrupted as error:
             # As ingest reports a log it can't start on (65), with the segment
             # and the check verify_log names.
             raise _Refused(
@@ -457,7 +457,7 @@ def _ingest(
             # is the test. Nothing was created, since the create is what
             # failed; recovery creates no file before its first one.
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
-        except WalCorrupted as error:
+        except WALCorrupted as error:
             # Recovery found a log it can't trust (a bad CRC, a gap between
             # segments). Options were 1 with the traceback (what this was:
             # a supervisor that restarts on any failure restarts into the

@@ -37,7 +37,7 @@ from gregoreo.facts.domain.checks import (
 )
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_record, encode_events
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from tests.hypothesis_profiles import examples
 
 OK, PENDING, FIRING, RESOLVING = (
@@ -327,7 +327,7 @@ def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string():
         + phase_entry(check=b"a", version=v)
         + phase_entry(back=SAMPLE_SIZE + 46, check=b"a-b", version=v)
     )
-    with pytest.raises(WalCorrupted, match="not ascending"):
+    with pytest.raises(WALCorrupted, match="not ascending"):
         _decoded(tuple_order)
 
 
@@ -545,7 +545,7 @@ _RESOLVING_CANCELLED = phase_entry(frm=P_RESOLVING, to=P_FIRING, count=2)
 )
 def test_record_refusals(control, damaged):
     _decoded(control)  # the control decodes: the damage is what is refused
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _decoded(damaged)
 
 
@@ -607,14 +607,14 @@ def test_entry_refusals(control, damaged):
 
     lsn = BASE + 100
     decode_entry(lsn, control)  # the control decodes alone
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         decode_entry(lsn, damaged)
     # And inside a record, after the sample (and the phase change) its BACK
     # points at. A trailing byte there is the start of a next entry, cut
     # short, so it is refused all the same.
     head = _head_of(control)
     _decoded(head + control)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WALCorrupted):
         _decoded(head + damaged)
 
 
@@ -633,9 +633,9 @@ def test_an_entry_truncated_at_any_byte_is_refused(entry):
     whole = head + entry
     _decoded(whole)
     for cut in range(1, len(entry)):
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             decode_entry(BASE + 100, entry[:cut])
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             _decoded(whole[: len(head) + cut])
 
 
@@ -643,7 +643,7 @@ def test_decode_entry_refuses_what_is_not_one_non_sample_entry():
     from gregoreo.facts.infrastructure.event_log import decode_entry
 
     for item in (b"", sample_entry(), phase_entry() + phase_entry(), b"\x09"):
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             decode_entry(BASE + 100, item)
 
 
@@ -678,5 +678,5 @@ def test_decode_entry_refuses_a_cause_before_the_log_s_start(entry):
 
     (back,) = struct.unpack_from("<H", entry, 1)
     assert decode_entry(back, entry).cause == 0  # the control: the cause at LSN 0
-    with pytest.raises(WalCorrupted, match="before the log's start"):
+    with pytest.raises(WALCorrupted, match="before the log's start"):
         decode_entry(back - 1, entry)

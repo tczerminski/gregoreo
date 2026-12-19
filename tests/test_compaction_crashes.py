@@ -260,7 +260,7 @@ def _verify(
     `files()` is every byte the medium holds. The lowest checkpoint the log reads
     (None: a prefix of the first, cut during the rolls)."""
     # A recovery that raises is a failed check too, not an error of the
-    # test: a fact without its `.col`, say, is WalCorrupted.
+    # test: a fact without its `.col`, say, is WALCorrupted.
     try:
         with _opened(open_medium()) as m:
             log = _recover(m)

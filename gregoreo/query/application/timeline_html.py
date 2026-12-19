@@ -8,7 +8,7 @@ delta keeps the live list as a fresh render groups it
 
 from collections.abc import Sequence
 
-from gregoreo.query.application.facts import Json
+from gregoreo.query.application.facts import JSON
 from gregoreo.query.application.page_parts import (
     BARE,
     Assets,
@@ -54,13 +54,13 @@ def blocks(kinds: Sequence[str]) -> list[tuple[int, int]]:
     return out
 
 
-def _row_id(row: Json) -> str:
+def _row_id(row: JSON) -> str:
     # The timeline holds at most one fact per LSN (ShardView._page); its id is
     # still the full one (`fact_id`), so the trim deletes what was drawn.
     return fact_id(row["lsn"], row["position"]["index"])
 
 
-def _run(rows: Sequence[Json]) -> str:
+def _run(rows: Sequence[JSON]) -> str:
     """A collapsed run, newest first: one line saying how many times delivery
     failed and was restored, from when to when, opening to every row."""
     failing = sum(1 for row in rows if row["kind"] == "delivery_failing")
@@ -76,7 +76,7 @@ def _run(rows: Sequence[Json]) -> str:
     )
 
 
-def timeline_rows(page: Json) -> str:
+def timeline_rows(page: JSON) -> str:
     """A timeline page's rows, newest first, each with its id; runs of a
     flapping delivery collapsed (`blocks`), every row still there by id."""
     rows = page["facts"]
@@ -99,13 +99,13 @@ def more_button(before: int | None) -> str:
     )
 
 
-def timeline_more(page: Json) -> str:
+def timeline_more(page: JSON) -> str:
     """The button that fetches the next older page in its own place; empty
     (and still there, by id) when this page is the last."""
     return more_button(page["next"])
 
 
-def timeline_section(page: Json, note: str = "") -> str:
+def timeline_section(page: JSON, note: str = "") -> str:
     """The timeline's section: its newest page of rows, the list older pages
     are appended to, the button for the next one, then `note` (HTML)."""
     return (
@@ -117,7 +117,7 @@ def timeline_section(page: Json, note: str = "") -> str:
     )
 
 
-def timeline_page(page: Json, before: int | None = None) -> str:
+def timeline_page(page: JSON, before: int | None = None) -> str:
     """`/fragments/timeline`: an older page's rows, appended out of band, and the
     next page's button in place of the one that asked.
 
@@ -140,7 +140,7 @@ def timeline_page(page: Json, before: int | None = None) -> str:
     )
 
 
-def timeline_from(page: Json, before: int, assets: Assets = BARE, newest: int | None = None) -> str:
+def timeline_from(page: JSON, before: int, assets: Assets = BARE, newest: int | None = None) -> str:
     """`/timeline?before=LSN`: the timeline's own page, from the newest fact
     below `before` down, with the button for each older page (htmx, as on
     the status page; no stream: the page is as of its LSN, and nothing

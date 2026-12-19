@@ -19,7 +19,7 @@ import struct
 from enum import IntEnum
 
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 _U16 = struct.Struct("<H")
 _U32 = struct.Struct("<I")
@@ -49,15 +49,15 @@ def _encode_str(s: str) -> bytes:
 
 def _decode_str(payload: bytes, pos: int) -> tuple[str, int]:
     if pos + _U16.size > len(payload):
-        raise WalCorrupted("truncated string")
+        raise WALCorrupted("truncated string")
     (length,) = _U16.unpack_from(payload, pos)
     pos += _U16.size
     if pos + length > len(payload):
-        raise WalCorrupted("truncated string")
+        raise WALCorrupted("truncated string")
     try:
         return payload[pos : pos + length].decode("utf-8"), pos + length
     except UnicodeDecodeError:
-        raise WalCorrupted("bad string") from None
+        raise WALCorrupted("bad string") from None
 
 
 def encode_labels(labels: Labels) -> bytes:
@@ -74,9 +74,9 @@ def encode_labels(labels: Labels) -> bytes:
 
 
 def decode_labels(payload: bytes, pos: int) -> tuple[Labels, int]:
-    """Labels `encode_labels` wrote at `pos`, and where they end; WalCorrupted otherwise."""
+    """Labels `encode_labels` wrote at `pos`, and where they end; WALCorrupted otherwise."""
     if pos + _U32.size > len(payload):
-        raise WalCorrupted("truncated labels")
+        raise WALCorrupted("truncated labels")
     (count,) = _U32.unpack_from(payload, pos)
     pos += _U32.size
     pairs = []
@@ -89,4 +89,4 @@ def decode_labels(payload: bytes, pos: int) -> tuple[Labels, int]:
     try:
         return Labels(tuple(pairs)), pos
     except ValueError:
-        raise WalCorrupted("labels not sorted or not unique") from None
+        raise WALCorrupted("labels not sorted or not unique") from None

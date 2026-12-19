@@ -77,13 +77,13 @@ from gregoreo.facts.domain.audit import (
     ConfigEntry,
     DeliveredEntry,
     DeliveryFailingEntry,
-    HaLeaderEntry,
+    HALeaderEntry,
     TransitionEntry,
 )
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.status_json import problem_object
 from gregoreo.query.application.facts import (
-    Json,
+    JSON,
     cause_of,
     cause_of_closing,
     drop_object,
@@ -113,7 +113,7 @@ def evidence(
     group_key: str,
     opening_lsn: int,
     definitions: Definitions,
-) -> Json | None:
+) -> JSON | None:
     """The episode (check, group_key, opening_lsn) explained; None when the view
     holds no such episode. See the module docstring for the shape."""
     episode = view.episode(check, group_key, opening_lsn)
@@ -159,7 +159,7 @@ def _identities(episode: Episode) -> list[str]:
     return list(found)
 
 
-def _definitions(identities: Iterable[str], definitions: Definitions) -> Json:
+def _definitions(identities: Iterable[str], definitions: Definitions) -> JSON:
     """Each identity to its definition, where that came from, and why there is
     none when there is none.
 
@@ -175,7 +175,7 @@ def _definitions(identities: Iterable[str], definitions: Definitions) -> Json:
     so `source` is "config" or null; the fact that will hold them adds a
     source of its own.
     """
-    answer: Json = {}
+    answer: JSON = {}
     for identity in identities:
         found = definitions(identity)
         if found is None:
@@ -195,7 +195,7 @@ def _moved_to(episode: Episode, config: ConfigEntry) -> str | None:
     return next((i for i in config.config.identities if i.startswith(prefix)), None)
 
 
-def _change(episode: Episode, config: ConfigEntry, definitions: Definitions) -> Json:
+def _change(episode: Episode, config: ConfigEntry, definitions: Definitions) -> JSON:
     """What a config in the episode changed for it: a step of its chronology,
     from the identity it removed to the one it runs, or to none.
 
@@ -246,7 +246,7 @@ _ABSENT = object()
 """A key a definition doesn't have: unequal to every value, null included."""
 
 
-def _differs(key: str, before: object, after: object) -> Json:
+def _differs(key: str, before: object, after: object) -> JSON:
     # Both absent never differ, so at most one side is.
     absent = "before" if before is _ABSENT else "after" if after is _ABSENT else None
     return {
@@ -257,7 +257,7 @@ def _differs(key: str, before: object, after: object) -> Json:
     }
 
 
-def _opened(episode: Episode) -> Json:
+def _opened(episode: Episode) -> JSON:
     # The opening transition is the episode's first fact: an episode is made
     # by the FIRING that opens it (ShardView._transition), and every fact
     # after it is appended behind it.
@@ -273,7 +273,7 @@ def _opened(episode: Episode) -> Json:
     }
 
 
-def _closed(episode: Episode) -> Json | None:
+def _closed(episode: Episode) -> JSON | None:
     if episode.closed_by is None:
         return None
     # The closing fact: the transition or removal at the closing LSN. Not
@@ -306,10 +306,10 @@ def _closed(episode: Episode) -> Json | None:
 
 
 def _role(entry: AuditEntry) -> str:
-    return "context" if isinstance(entry, HaLeaderEntry) else "cause"
+    return "context" if isinstance(entry, HALeaderEntry) else "cause"
 
 
-def _delivery(entry: DeliveredEntry, position: Position) -> Json:
+def _delivery(entry: DeliveredEntry, position: Position) -> JSON:
     # The fold holds each delivery in an entry of its own round (ShardView._deliver).
     [delivery] = entry.delivered.deliveries
     return {
@@ -330,7 +330,7 @@ def _delivery(entry: DeliveredEntry, position: Position) -> Json:
     }
 
 
-def quarantined_since(episode: Episode) -> Json | None:
+def quarantined_since(episode: Episode) -> JSON | None:
     """Derived: from the failed LSN of a quarantine of the identity the episode is
     held under, nothing evaluates it (the check is blind), so its state is
     where the quarantine left it, `until` the closing (null: quarantined
@@ -358,7 +358,7 @@ def quarantined_since(episode: Episode) -> Json | None:
     }
 
 
-def blocked_by(view: ShardView, episode: Episode) -> Json | None:
+def blocked_by(view: ShardView, episode: Episode) -> JSON | None:
     """Derived: the episode's decisions that wait behind the open delivery problem.
 
     Delivery is in LSN order and stops at the first failure (ADR 0006), so
@@ -406,7 +406,7 @@ def blocked_by(view: ShardView, episode: Episode) -> Json | None:
 # A check, the shard, the timeline.
 
 
-def episode_summary(episode: Episode) -> Json:
+def episode_summary(episode: Episode) -> JSON:
     """An episode in a list: where it is (group_key and opening LSN address it),
     under which identity it is held now, what opened and closed it."""
     return {
@@ -418,7 +418,7 @@ def episode_summary(episode: Episode) -> Json:
     }
 
 
-def check(view: ShardView, name: str, definitions: Definitions) -> Json | None:
+def check(view: ShardView, name: str, definitions: Definitions) -> JSON | None:
     """The check `name` as the audit tells it, None when no fact names it.
 
     `definitions` for every identity it ever had (its versions), as an
@@ -448,7 +448,7 @@ def check(view: ShardView, name: str, definitions: Definitions) -> Json | None:
     }
 
 
-def shard(view: ShardView) -> Json:
+def shard(view: ShardView) -> JSON:
     """What burns and what is broken: the checks by section, the open alerts
     (oldest first: the first is often the cause), the open problems."""
     sections: dict[str, list[str]] = {"live": [], "quarantined": [], "dead": []}
@@ -465,7 +465,7 @@ def shard(view: ShardView) -> Json:
     }
 
 
-def _problem(problem: Problem) -> Json:
+def _problem(problem: Problem) -> JSON:
     """A problem as `/status` shows it, by `/status`'s own serializer (status_json):
     one problem, one shape, `cause` included. Without `impact` and `remedy`,
     which `/status` appends: those are computed from the store's state now
@@ -477,7 +477,7 @@ def _problem(problem: Problem) -> Json:
     return problem_object(problem)
 
 
-def timeline(view: ShardView, before: int | None, limit: int) -> Json:
+def timeline(view: ShardView, before: int | None, limit: int) -> JSON:
     """A page of the timeline, newest first, below LSN `before` (all with None).
 
     `next` is the `before` of the next (older) page: the oldest LSN on this

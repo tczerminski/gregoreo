@@ -69,7 +69,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     read_generation,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WalCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.query.application.chart import LogMoved, LogRefused
 from gregoreo.query.application.series_feed import Block, Cataloged, Change, Columns, Reset, Rolled
 
@@ -118,7 +118,7 @@ def _translated() -> Iterator[None]:
         yield
     except FileNotFoundError as error:
         raise LogMoved(str(error)) from error
-    except (WalCorrupted, OSError) as error:
+    except (WALCorrupted, OSError) as error:
         raise LogRefused(str(error)) from error
 
 
@@ -168,7 +168,7 @@ class LogFollower:
             yield from self._poll()
         except _Changed as changed:
             outcome, verdict = Outcome.CHANGED, str(changed)
-        except WalCorrupted as error:
+        except WALCorrupted as error:
             outcome, verdict = Outcome.DAMAGED, str(error)
         except OSError as error:
             outcome, verdict = Outcome.UNREADABLE, str(error)
@@ -197,7 +197,7 @@ class LogFollower:
 
     def _check_log_id(self, log_id: bytes, what: str, refusal: type[Exception] = _Changed) -> None:
         """The log id of a file read, against the one followed. Another log is
-        _Changed while following (a problem at once), and WalCorrupted in a
+        _Changed while following (a problem at once), and WALCorrupted in a
         cold read (`refusal`): that is the read's refusal, a note for that
         chart, never an exception of this module's leaving the feed."""
         if self._log_id is None:
@@ -261,11 +261,11 @@ class LogFollower:
         if not starts:
             return  # not created yet
         if self._generation is None:
-            raise WalCorrupted("segments without a complete catalog generation")
+            raise WALCorrupted("segments without a complete catalog generation")
         if starts[-1] in segs and not self._head_is_whole(starts[-1]):
             starts.pop()  # a roll under way: not the log's yet
         if starts and starts[-1] not in segs:
-            raise WalCorrupted(f"the newest segment, {starts[-1]}, is compacted")
+            raise WALCorrupted(f"the newest segment, {starts[-1]}, is compacted")
         for start in starts[-2:]:
             if start in segs:
                 yield from self._enter(start)
@@ -301,7 +301,7 @@ class LogFollower:
         records = self._after(name, self._active, self._anchor, what)
         for record in records:
             if record[1] in FRAMING:
-                raise WalCorrupted(f"framing record of type {record[1]} among events")
+                raise WALCorrupted(f"framing record of type {record[1]} among events")
             yield from self._events([record])
 
     def _events(self, records: Iterable[Record]) -> Iterator[Change]:
@@ -317,7 +317,7 @@ class LogFollower:
     ) -> None:
         self._check_log_id(header.log_id, f"segment {start}", refusal)
         if header.start != start:
-            raise WalCorrupted(f"segment {start} says it starts at {header.start}")
+            raise WALCorrupted(f"segment {start} says it starts at {header.start}")
 
     # Cold reads: what the cache reads of a segment older than the hot tail.
 
@@ -348,7 +348,7 @@ class LogFollower:
                             columns[0].append(event.sample.timestamp)
                             columns[1].append(event.sample.value)
                 if reader.end != start + size:
-                    raise WalCorrupted(f"segment {start} corrupted at LSN {reader.end}")
+                    raise WALCorrupted(f"segment {start} corrupted at LSN {reader.end}")
             finally:
                 file.close()
         return found
@@ -356,19 +356,19 @@ class LogFollower:
     def _head_of(self, records: Iterable[Record], start: int) -> SegmentReader:
         reader = SegmentReader(records)
         if not reader.read_head():
-            raise WalCorrupted(f"segment {start} has no complete snapshot")
+            raise WALCorrupted(f"segment {start} has no complete snapshot")
         assert reader.header is not None
-        self._check_header(reader.header, start, WalCorrupted)
+        self._check_header(reader.header, start, WALCorrupted)
         return reader
 
     def _col_header(self, record: Record | None, start: int) -> None:
         if record is None:
-            raise WalCorrupted(f"the .col of segment {start} is empty")
+            raise WALCorrupted(f"the .col of segment {start} is empty")
         header = compacted.read_header(record)
         if header.log_id != self._log_id:
-            raise WalCorrupted(f"the .col of segment {start} belongs to another log")
+            raise WALCorrupted(f"the .col of segment {start} belongs to another log")
         if header.start != start:
-            raise WalCorrupted(f"the .col of segment {start} says it starts at {header.start}")
+            raise WALCorrupted(f"the .col of segment {start} says it starts at {header.start}")
 
     def blocks(self, start: int) -> Mapping[int, tuple[Block, ...]]:
         """The index of `.col` `start`, read from its end (compacted.read_tail),

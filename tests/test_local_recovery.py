@@ -39,7 +39,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     compacted_name,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_tenant_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
@@ -256,7 +256,7 @@ def test_start_reads_constant_in_the_ttl():
 
 def _refused(m: MemoryMedium, match: str) -> None:
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         open_tenant_store(m, _config(), _down(), Clock())
     assert _files(m) == before
 
@@ -466,7 +466,7 @@ def test_an_older_segment_of_another_log_is_found_by_its_first_reader():
     before = _files(m)
     store = _store(m)
     try:
-        with pytest.raises(WalCorrupted, match=f"segment {start} belongs to another log"):
+        with pytest.raises(WALCorrupted, match=f"segment {start} belongs to another log"):
             list(store.read_series({}, -(2**62), 2**62))
     finally:
         store.close()
@@ -490,7 +490,7 @@ def test_a_damaged_older_segment_is_found_by_its_first_reader(tmp_path):
     path.write_bytes(data)
     store = open_disk_store(tmp_path, segment_size=256)
     try:
-        with pytest.raises(WalCorrupted):
+        with pytest.raises(WALCorrupted):
             store.read_series({}, 0, 2**62)
     finally:
         store.close()
@@ -507,7 +507,7 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone(
     m._files[name] = copied(other.m)._files[name]
     open_tenant_store(copied(m), _config(), _down(), Clock()).close()
     before = _files(m)
-    with pytest.raises(WalCorrupted, match=f"segment {base.older[2]} does not follow"):
+    with pytest.raises(WALCorrupted, match=f"segment {base.older[2]} does not follow"):
         verify_log(m, None)
     assert _files(m) == before
 

@@ -17,7 +17,7 @@ from hypothesis.stateful import invariant, rule
 
 from gregoreo.facts.domain import (
     DropReason,
-    HaLeaderChanged,
+    HALeaderChanged,
     Labels,
     Recorded,
     RetentionForced,
@@ -39,7 +39,7 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
-from gregoreo.facts.infrastructure.wal import WalCorrupted
+from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -827,7 +827,7 @@ _GOOD = encode_retention_forced(RetentionForced(0, 10, "x", 0))
     ],
 )
 def test_a_damaged_retention_forced_record_is_corruption(payload, match):
-    with pytest.raises(WalCorrupted, match=match):
+    with pytest.raises(WALCorrupted, match=match):
         list(decode_record(0, RecordType.RETENTION_FORCED, payload))
 
 
@@ -1292,8 +1292,8 @@ def test_retention_keeps_leaders_after_their_records_age_out():
     machine.teardown()
 
 
-def _changes(store: TimeSeriesStore) -> list[HaLeaderChanged]:
-    return [r.event for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)]
+def _changes(store: TimeSeriesStore) -> list[HALeaderChanged]:
+    return [r.event for r in store._log.replay(0) if isinstance(r.event, HALeaderChanged)]
 
 
 def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list, list[int]]:

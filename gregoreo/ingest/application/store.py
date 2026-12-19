@@ -16,8 +16,8 @@ from gregoreo.facts.domain import (
     DomainEvent,
     DropReason,
     ErrorValue,
-    HaConfigApplied,
-    HaLeaderChanged,
+    HAConfigApplied,
+    HALeaderChanged,
     Labels,
     Projection,
     QuarantineCause,
@@ -42,7 +42,7 @@ from gregoreo.facts.domain.checks import (
     SeriesCheck,
     SeriesPhaseChanged,
 )
-from gregoreo.facts.domain.ha import HaConfig, HaLeaders
+from gregoreo.facts.domain.ha import HAConfig, HALeaders
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.problems import Problem, Problems, StatusView
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -97,7 +97,7 @@ class EventLog(Protocol):
     series don't fit one record, one Recorded per record, each a whole
     SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
     note too big to leave room for a single series in any record is
-    ValueError before anything is written; a HaConfigApplied as one; a
+    ValueError before anything is written; a HAConfigApplied as one; a
     CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
     ValueError before anything is written if it doesn't fit one record; a
     SegmentCompacted as one, or ValueError before anything is written if it
@@ -113,7 +113,7 @@ class EventLog(Protocol):
             ConfigApplied,
             RetentionForced,
             SeriesDropped,
-            HaConfigApplied,
+            HAConfigApplied,
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,
@@ -362,7 +362,7 @@ class TimeSeriesStore:
         clock: Callable[[], int] = _wall_ms,
         config_sha: str = "",
         retention: Retention | None = None,
-        ha: HaConfig | None = None,
+        ha: HAConfig | None = None,
         *,
         read_only: bool = False,
     ) -> None:
@@ -582,7 +582,7 @@ class TimeSeriesStore:
         # change against the leader it replaces and every later snapshot's
         # leaders against the replay. The cost: an `observe` per replayed
         # sample, a dict lookup when HA is off.
-        self._ha = HaLeaders(None)
+        self._ha = HALeaders(None)
         if (first := self._log.first_snapshot()) is not None:
             self._ha.restore(first.ha_leaders, first.ha_config)
         # docs/adr/0027. With a snapshot at LSN L, everything before L is
@@ -638,7 +638,7 @@ class TimeSeriesStore:
                 and type(entry.event) not in DATA_EVENTS
                 and entry.cause is None
             ):
-                if isinstance(entry.event, HaLeaderChanged):
+                if isinstance(entry.event, HALeaderChanged):
                     pending = len(facts)
                 facts.append(self._fact(entry))
             match entry.event:
@@ -781,7 +781,7 @@ class TimeSeriesStore:
         # none. Before the ConfigApplied, though either order would do: the
         # two are independent, and neither decides anything at its LSN.
         if ha != self._ha.config:
-            applied = HaConfigApplied(ha, self._clock())
+            applied = HAConfigApplied(ha, self._clock())
             [entry] = self._log.append(applied)
             self._dispatch(entry)
             self._audit([Audited(entry.lsn, applied)])
@@ -936,11 +936,11 @@ class TimeSeriesStore:
             facts: list[Audited] = []
             for position, event_lsns in self._log.append_encoded(admitted.encoded):
                 index, events, sample = admitted.accepted[position]
-                # [HaLeaderChanged?, SeriesDefined?, SampleAppended, decisions...]
+                # [HALeaderChanged?, SeriesDefined?, SampleAppended, decisions...]
                 at = next(i for i, e in enumerate(events) if isinstance(e, SampleAppended))
                 lsns[index] = event_lsns[at]  # the sample's own, not its last decision's
                 for i, (event, lsn) in enumerate(zip(events, event_lsns, strict=True)):
-                    if isinstance(event, HaLeaderChanged):
+                    if isinstance(event, HALeaderChanged):
                         facts.append(Audited(lsn, event, sample=sample))
                     # A check whose decide raised at the sample: out before it
                     # applies it, now that it is durable, as if apply had raised.
@@ -1749,7 +1749,7 @@ class TimeSeriesStore:
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
-                case Delivered() | HaLeaderChanged() | HaConfigApplied() if is_observer(projection):
+                case Delivered() | HALeaderChanged() | HAConfigApplied() if is_observer(projection):
                     continue  # as live: these go to plain projections only
                 case (
                     CheckQuarantined()
@@ -1894,7 +1894,7 @@ class TimeSeriesStore:
                 # Each dropped series' lifecycle ends here (docs/adr/0049):
                 # derived, as the drop's alert closings, never recorded.
                 self._made += closings(entry, self._checks, self._applied, gone)  # type: ignore[arg-type]
-            case HaLeaderChanged() | HaConfigApplied():
+            case HALeaderChanged() | HAConfigApplied():
                 # docs/adr/0034. Then, as a Delivered, to every projection
                 # that isn't an Observer: checks are unaware of HA (they see
                 # one series per pair), and touching every check at every
@@ -2170,7 +2170,7 @@ class TimeSeriesStore:
             # A snapshot naming a series the log never defined is damage in
             # the snapshot, like a check section that isn't its type's, so it
             # is reported the same way: MalformedState, which the composition
-            # root turns into WalCorrupted. Options were the registry raising
+            # root turns into WALCorrupted. Options were the registry raising
             # MalformedState itself (but UnknownSeries is right for a caller
             # passing a bad id, and the registry doesn't know where the ids
             # came from), the composition root catching UnknownSeries too
