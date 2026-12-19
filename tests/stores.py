@@ -106,6 +106,13 @@ def memory_events(medium: MemoryMedium) -> list[Recorded[DomainEvent]]:
     return _events(medium.crash())
 
 
+def tenant_log(store: TimeSeriesStore) -> TenantLog:
+    """The store's log as the TenantLog it is, for what only that log has
+    (its medium, its segments' names)."""
+    assert isinstance(store._log, TenantLog)
+    return store._log
+
+
 def holds[E: DomainEvent](entry: Recorded, kind: type[E]) -> TypeIs[Recorded[E]]:
     """Whether the entry's event is a `kind`: `isinstance(entry.event, kind)`,
     said of the entry, so a test keeping the entry (its LSN, its cause) knows
