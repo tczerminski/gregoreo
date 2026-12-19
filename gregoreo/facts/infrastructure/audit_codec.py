@@ -167,72 +167,72 @@ def encode_body(entry: AuditEntry) -> bytes:
     not IDs), so one format, not two.
     ValueError for a number or a string the layout can't hold.
     """
+
+    def _encode_body() -> bytes:
+        match entry:
+            case TransitionEntry():
+                parts = [
+                    _encode_str(entry.check),
+                    _encode_str(entry.version),
+                    encode_labels(entry.group),
+                    _TRANSITION.pack(
+                        STATE_CODE[entry.from_state],
+                        STATE_CODE[entry.to_state],
+                        CAUSE_CODE[entry.cause],
+                        entry.timestamp,
+                    ),
+                ]
+                if entry.sample is not None:
+                    parts += [encode_labels(entry.sample.labels), _VALUE.pack(entry.sample.value)]
+                if entry.drop is not None:
+                    parts += [
+                        _REASON.pack(_REASON_CODE[entry.drop.reason]),
+                        _encode_str(entry.drop.note),
+                        encode_labels(entry.drop.series),
+                    ]
+                return b"".join(parts)
+            case PhaseEntry():
+                return encode_phase_body(entry)
+            case CheckRemovedEntry():
+                return _encode_str(entry.check) + _encode_str(entry.version)
+            case ConfigEntry():
+                return encode_config(entry.config)
+            case OperatorDropEntry():
+                return b"".join(
+                    (
+                        _AT.pack(entry.at),
+                        _encode_str(entry.note),
+                        _COUNT.pack(len(entry.labels)),
+                        *(encode_labels(labels) for labels in entry.labels),
+                    )
+                )
+            case TTLDropEntry():
+                return _TTL.pack(entry.at, entry.count, entry.lowest, entry.highest)
+            case RetentionEntry():
+                return encode_retention_forced(entry.forced)
+            case SegmentCompactedEntry():
+                return encode_segment_compacted(entry.compacted)
+            case DeliveredEntry():
+                return encode_delivered(entry.delivered)
+            case HALeaderEntry():
+                return (
+                    encode_ha_leader_changed(entry.change)
+                    + encode_labels(entry.sample.labels)
+                    + _VALUE.pack(entry.sample.value)
+                )
+            case HAConfigEntry():
+                return encode_ha_config_applied(entry.applied)
+            case CheckQuarantinedEntry():
+                return encode_check_quarantined(entry.fact)
+            case DeliveryFailingEntry():
+                return encode_delivery_failing(entry.fact)
+            case DeliveryRestoredEntry():  # pragma: no branch (the fourteen kinds are every entry)
+                return encode_delivery_restored(entry.fact)
+
     try:
-        return _encode_body(entry)
+        return _encode_body()
     except struct.error as error:
         raise ValueError(f"audit entry can't be encoded: {error}") from None
-
-
-def _encode_body(entry: AuditEntry) -> bytes:
-    match entry:
-        case TransitionEntry():
-            parts = [
-                _encode_str(entry.check),
-                _encode_str(entry.version),
-                encode_labels(entry.group),
-                _TRANSITION.pack(
-                    STATE_CODE[entry.from_state],
-                    STATE_CODE[entry.to_state],
-                    CAUSE_CODE[entry.cause],
-                    entry.timestamp,
-                ),
-            ]
-            if entry.sample is not None:
-                parts += [encode_labels(entry.sample.labels), _VALUE.pack(entry.sample.value)]
-            if entry.drop is not None:
-                parts += [
-                    _REASON.pack(_REASON_CODE[entry.drop.reason]),
-                    _encode_str(entry.drop.note),
-                    encode_labels(entry.drop.series),
-                ]
-            return b"".join(parts)
-        case PhaseEntry():
-            return encode_phase_body(entry)
-        case CheckRemovedEntry():
-            return _encode_str(entry.check) + _encode_str(entry.version)
-        case ConfigEntry():
-            return encode_config(entry.config)
-        case OperatorDropEntry():
-            return b"".join(
-                (
-                    _AT.pack(entry.at),
-                    _encode_str(entry.note),
-                    _COUNT.pack(len(entry.labels)),
-                    *(encode_labels(labels) for labels in entry.labels),
-                )
-            )
-        case TTLDropEntry():
-            return _TTL.pack(entry.at, entry.count, entry.lowest, entry.highest)
-        case RetentionEntry():
-            return encode_retention_forced(entry.forced)
-        case SegmentCompactedEntry():
-            return encode_segment_compacted(entry.compacted)
-        case DeliveredEntry():
-            return encode_delivered(entry.delivered)
-        case HALeaderEntry():
-            return (
-                encode_ha_leader_changed(entry.change)
-                + encode_labels(entry.sample.labels)
-                + _VALUE.pack(entry.sample.value)
-            )
-        case HAConfigEntry():
-            return encode_ha_config_applied(entry.applied)
-        case CheckQuarantinedEntry():
-            return encode_check_quarantined(entry.fact)
-        case DeliveryFailingEntry():
-            return encode_delivery_failing(entry.fact)
-        case DeliveryRestoredEntry():  # pragma: no branch (the fourteen kinds are every entry)
-            return encode_delivery_restored(entry.fact)
 
 
 def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:

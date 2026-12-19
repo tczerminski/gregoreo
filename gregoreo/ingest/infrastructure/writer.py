@@ -306,10 +306,38 @@ class Writer:
         store from here on. If computing it raises (a bug), the thread
         closes the store and ends, every request is refused, and so is this
         call: a process that cannot say its status does not start serving."""
+
+        def _run() -> None:
+            try:
+                self._watch()
+                self._publish()
+            except Exception as error:
+                self._refuse(Stopped, f"the writer could not start ({error!r})")
+                self._start_error = error
+                # Closed before start() hears of it: it must not return while
+                # this thread still holds the store.
+                try:
+                    self._store.close()
+                finally:
+                    self._started.set()
+                return
+            self._started.set()
+            try:
+                # Checked before each wait, so a stop() or a failure during a batch
+                # ends the loop after it; a stop() while waiting wakes it up.
+                while self._refusal is None:
+                    item = self._take(block=True)
+                    if item is self._wake:
+                        break
+                    # A request taken while stop() drains: written and answered as usual.
+                    self._handle(item)
+            finally:
+                self._store.close()
+
         # Daemon: a process that exits without stop() (a crash in main) must not
         # hang on a writer waiting for work. Killed mid-write, the WAL recovers
         # as from any crash.
-        self._thread = threading.Thread(target=self._run, name="gregoreo-writer", daemon=True)
+        self._thread = threading.Thread(target=_run, name="gregoreo-writer", daemon=True)
         self._thread.start()
         self._started.wait()
         if self._start_error is not None:
@@ -365,33 +393,6 @@ class Writer:
         # durable_lsn first, then the view: see the module docstring.
         self.durable_lsn = max(self.durable_lsn, view.durable_lsn)
         self.status = view
-
-    def _run(self) -> None:
-        try:
-            self._watch()
-            self._publish()
-        except Exception as error:
-            self._refuse(Stopped, f"the writer could not start ({error!r})")
-            self._start_error = error
-            # Closed before start() hears of it: it must not return while
-            # this thread still holds the store.
-            try:
-                self._store.close()
-            finally:
-                self._started.set()
-            return
-        self._started.set()
-        try:
-            # Checked before each wait, so a stop() or a failure during a batch
-            # ends the loop after it; a stop() while waiting wakes it up.
-            while self._refusal is None:
-                item = self._take(block=True)
-                if item is self._wake:
-                    break
-                # A request taken while stop() drains: written and answered as usual.
-                self._handle(item)
-        finally:
-            self._store.close()
 
     def _take(self, *, block: bool) -> _Request | _Posted:
         """The next item off the queue (queue.Empty if none and not `block`); a

@@ -72,6 +72,12 @@ class Config:
 
 
 def load_config(directory: str | Path) -> Config:
+
+    def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
+        unknown = sorted(set(values) - allowed)
+        if unknown:
+            raise ValueError(f"{path}: unknown key {', '.join(map(repr, unknown))}")
+
     directory = Path(directory)
 
     # Read in two phases, the tenant's file, then each check's file; each
@@ -207,12 +213,6 @@ def _ha(value: object, path: Path) -> HAConfig:
         return HAConfig(**fields)  # type: ignore[arg-type]
     except ValueError as e:  # HAConfig's own rules: names that differ, not __name__
         raise ValueError(f"{path}: 'ha': {e}") from None
-
-
-def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
-    unknown = sorted(set(values) - allowed)
-    if unknown:
-        raise ValueError(f"{path}: unknown key {', '.join(map(repr, unknown))}")
 
 
 def _is_int(value: object) -> TypeIs[int]:

@@ -292,6 +292,33 @@ class SeriesCache:
                 plan.append((segment, compacted, found))
             oldest, oldest_compacted, _ = retained[0]
 
+        def _entry(segment: int, compacted: bool) -> Cold:
+            """The segment's entry, from the LRU, or loaded once and kept: a `.col`'s
+            index, a `.seg` whole when it fits the budget, else its one series."""
+
+            def load() -> Cold:
+                # Looked up as the load's leader, not before: a load that ended
+                # between a look and becoming leader has kept what it read.
+                with self._lock:
+                    found = state.used(segment)
+                if found is not None:
+                    return found
+                if compacted:
+                    blocks = self._feed.blocks(segment)
+                    size = sum(block_bytes(b) for found in blocks.values() for b in found)
+                    entry = Cold(blocks=blocks, size=size)
+                else:
+                    whole = state.fits(segment)
+                    series = dict(self._feed.columns(segment, None if whole else {series_id}))
+                    if not whole:
+                        # Its absence too: a series not in the segment isn't read again.
+                        series.setdefault(series_id, _NO_SAMPLES)
+                    entry = Cold(series, whole, size=sum(map(columns_bytes, series.values())))
+                self._keep(state, segment, lambda: state.insert(segment, entry))
+                return entry
+
+            return self._flights.once((state, segment, None), load)
+
         # The segment is passed: the loop below rebinds `segment` and `compacted`.
         def _cold_window(segment: int, compacted: bool) -> tuple[list, int | None]:
             """A cold segment's samples of the series in the window, and its newest
@@ -300,7 +327,7 @@ class SeriesCache:
             An entry in the LRU answers whatever form the manifest says now: a
             `.seg` decoded before its compaction holds the same samples as the
             `.col` after it. Not decoded yet, by the manifest's form."""
-            entry = self._entry(state, segment, compacted, series_id)
+            entry = _entry(segment, compacted)
             if entry.series is not None:
                 with self._lock:
                     columns = entry.series.get(series_id)
@@ -376,33 +403,6 @@ class SeriesCache:
                 " the chart may end short"
             )
         return SeriesPass((labels,), tuple(points), lost_up_to, {}, note)
-
-    def _entry(self, state: State, segment: int, compacted: bool, series_id: int) -> Cold:
-        """The segment's entry, from the LRU, or loaded once and kept: a `.col`'s
-        index, a `.seg` whole when it fits the budget, else its one series."""
-
-        def load() -> Cold:
-            # Looked up as the load's leader, not before: a load that ended
-            # between a look and becoming leader has kept what it read.
-            with self._lock:
-                found = state.used(segment)
-            if found is not None:
-                return found
-            if compacted:
-                blocks = self._feed.blocks(segment)
-                size = sum(block_bytes(b) for found in blocks.values() for b in found)
-                entry = Cold(blocks=blocks, size=size)
-            else:
-                whole = state.fits(segment)
-                series = dict(self._feed.columns(segment, None if whole else {series_id}))
-                if not whole:
-                    # Its absence too: a series not in the segment isn't read again.
-                    series.setdefault(series_id, _NO_SAMPLES)
-                entry = Cold(series, whole, size=sum(map(columns_bytes, series.values())))
-            self._keep(state, segment, lambda: state.insert(segment, entry))
-            return entry
-
-        return self._flights.once((state, segment, None), load)
 
     def _grow(self, state: State, segment: int, entry: Cold, add: Callable[[], int]) -> None:
         """Add to an entry still in the LRU (`add` returns the bytes it added)."""

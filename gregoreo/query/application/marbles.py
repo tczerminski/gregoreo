@@ -352,6 +352,46 @@ def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]])
             f"…{cut}</text></g>"
         ]
 
+    def _marks(column: JSON, step: int, x: float) -> str:
+        """One sample's column: its value marble, its count, its phase marble and its
+        notification; a decision's links to its fact."""
+        lsn = column["lsn"]
+        fill = RED if column["above"] else MUTED
+        # On the marble, four significant digits; the whole value is in its tooltip.
+        shown = f"{_value(column['value']):.4g}"
+        tip = f"{iso_time(column['t'])} data · value {column['value']} · {WORDS[column['phase']]}"
+        tip += f" · count {column['count']}" if column["count"] != "." else ""
+        tip += f" · LSN {lsn} decision {column['notify']}" if lsn is not None else ""
+        ring, edge_colour, glyph = PHASE_LOOK[column["phase"]]
+        marks = (
+            f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{TEXT}" text-anchor="middle">'
+            f"{esc(shown)}</text>"
+            f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{fill}"'
+            f' stroke="{BACKGROUND}"/>'
+            f'<text x="{px(x)}" y="{ROWS_Y["count"] + 6}" fill="{TEXT}" text-anchor="middle">'
+            f"{esc(column['count'])}</text>"
+            f'<circle cx="{px(x)}" cy="{ROWS_Y["phase"]}" r="11" fill="{ring}"'
+            f' stroke="{edge_colour}" stroke-width="2"/>'
+            f'<text x="{px(x)}" y="{ROWS_Y["notify"] + 6}"'
+            f' fill="{NOTIFY_COLOURS[column["notify"]]}"'
+            f' text-anchor="middle">{esc(column["notify"])}</text>'
+        )
+        # A decision links to its fact: on this page, or on its neighbour
+        # episode's, where that fact is (`decisions_of`).
+        linked = (
+            f'<a href="{esc(column["href"])}#d-{lsn}">{marks}</a>' if lsn is not None else marks
+        )
+        data = "".join(
+            f' data-{key}="{esc(column[key])}"'
+            for key in ("t", "value", "count", "phase", "notify")
+        )
+        lsn_attr = f' data-lsn="{lsn}"' if lsn is not None else ""
+        return (
+            f'<g class="col" data-step="{step}"{data}{lsn_attr}><title>{esc(tip)}</title>'
+            f'{linked}<text class="glyph" x="{px(x)}" y="{ROWS_Y["phase"] + 6}" fill="{TEXT}"'
+            f' text-anchor="middle">{glyph}</text></g>'
+        )
+
     opened, closed = evidence["opened"], evidence["closed"]
     definition = evidence["definitions"].get(opened["identity"], {}).get("definition")
     check = machine(definition)
@@ -437,39 +477,3 @@ ROWS_Y = {
     "notify": 244,
 }
 HEIGHT = 258
-
-
-def _marks(column: JSON, step: int, x: float) -> str:
-    """One sample's column: its value marble, its count, its phase marble and its
-    notification; a decision's links to its fact."""
-    lsn = column["lsn"]
-    fill = RED if column["above"] else MUTED
-    # On the marble, four significant digits; the whole value is in its tooltip.
-    shown = f"{_value(column['value']):.4g}"
-    tip = f"{iso_time(column['t'])} data · value {column['value']} · {WORDS[column['phase']]}"
-    tip += f" · count {column['count']}" if column["count"] != "." else ""
-    tip += f" · LSN {lsn} decision {column['notify']}" if lsn is not None else ""
-    ring, edge_colour, glyph = PHASE_LOOK[column["phase"]]
-    marks = (
-        f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{TEXT}" text-anchor="middle">'
-        f"{esc(shown)}</text>"
-        f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{fill}" stroke="{BACKGROUND}"/>'
-        f'<text x="{px(x)}" y="{ROWS_Y["count"] + 6}" fill="{TEXT}" text-anchor="middle">'
-        f"{esc(column['count'])}</text>"
-        f'<circle cx="{px(x)}" cy="{ROWS_Y["phase"]}" r="11" fill="{ring}" stroke="{edge_colour}"'
-        ' stroke-width="2"/>'
-        f'<text x="{px(x)}" y="{ROWS_Y["notify"] + 6}" fill="{NOTIFY_COLOURS[column["notify"]]}"'
-        f' text-anchor="middle">{esc(column["notify"])}</text>'
-    )
-    # A decision links to its fact: on this page, or on its neighbour
-    # episode's, where that fact is (`decisions_of`).
-    linked = f'<a href="{esc(column["href"])}#d-{lsn}">{marks}</a>' if lsn is not None else marks
-    data = "".join(
-        f' data-{key}="{esc(column[key])}"' for key in ("t", "value", "count", "phase", "notify")
-    )
-    lsn_attr = f' data-lsn="{lsn}"' if lsn is not None else ""
-    return (
-        f'<g class="col" data-step="{step}"{data}{lsn_attr}><title>{esc(tip)}</title>'
-        f'{linked}<text class="glyph" x="{px(x)}" y="{ROWS_Y["phase"] + 6}" fill="{TEXT}"'
-        f' text-anchor="middle">{glyph}</text></g>'
-    )

@@ -531,6 +531,20 @@ def round_ticks(low: float, high: float, wanted: int = 4) -> list[tuple[Decimal,
     and `900m` around that `fired`, a step of 0.001), the exact value still
     in its dot's title and the readout.
     """
+
+    def _forms(values: list[Decimal]):
+        """The ticks' texts in each form one axis may use, in the order they are
+        tried: all whole, then all with one SI prefix (`0` stands as it is in
+        any form: `-1k 0 1k`). Every text is exact.
+
+        Why one form per axis: `899m` beside `0.9`, or `9000` beside `10k`,
+        reads as two units on one axis. Whole first, so `0 0.5 1` is never
+        `0 500m 1`. The cost: on a very narrow range the threshold's tick may
+        read `900m`, its own label still `> 0.9`."""
+        yield [_plain(v) for v in values]
+        for power, prefix in _PREFIXES.items():
+            yield [_plain(v.scaleb(-power)) + prefix if v else "0" for v in values]
+
     raw = Decimal(repr((high - low) / wanted))
     lo, hi = Decimal(repr(low)), Decimal(repr(high))
     most = max(abs(lo), abs(hi), raw).adjusted() + 2
@@ -563,20 +577,6 @@ Grafana's and Prometheus' convention for a unitless axis (`1.5G`, `250m`)."""
 def _plain(value: Decimal) -> str:
     """A decimal written whole: 2500, 0.95, never 2.5E+3."""
     return "0" if value == 0 else format(value.normalize(), "f")
-
-
-def _forms(values: list[Decimal]):
-    """The ticks' texts in each form one axis may use, in the order they are
-    tried: all whole, then all with one SI prefix (`0` stands as it is in
-    any form: `-1k 0 1k`). Every text is exact.
-
-    Why one form per axis: `899m` beside `0.9`, or `9000` beside `10k`,
-    reads as two units on one axis. Whole first, so `0 0.5 1` is never
-    `0 500m 1`. The cost: on a very narrow range the threshold's tick may
-    read `900m`, its own label still `> 0.9`."""
-    yield [_plain(v) for v in values]
-    for power, prefix in _PREFIXES.items():
-        yield [_plain(v.scaleb(-power)) + prefix if v else "0" for v in values]
 
 
 def _clock(at: int) -> str:

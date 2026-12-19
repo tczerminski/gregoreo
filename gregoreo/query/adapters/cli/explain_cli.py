@@ -46,6 +46,11 @@ def parse_group(text: str) -> tuple[str, Labels | None]:
     form would put there.
     """
 
+    def _unescape(match: re.Match[str]) -> str:
+        if match[1] not in _ESCAPES:
+            raise ValueError(f"unknown escape \\{match[1]}")
+        return _ESCAPES[match[1]]
+
     def _bare() -> list[tuple[str, str]]:
         pairs = []
         for part in text.split(","):
@@ -94,12 +99,6 @@ def parse_group(text: str) -> tuple[str, Labels | None]:
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PAIR = re.compile(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\Z)', re.DOTALL)
 _ESCAPES = {"\\": "\\", '"': '"', "n": "\n"}
-
-
-def _unescape(match: re.Match[str]) -> str:
-    if match[1] not in _ESCAPES:
-        raise ValueError(f"unknown escape \\{match[1]}")
-    return _ESCAPES[match[1]]
 
 
 def as_json(answer: dict) -> str:

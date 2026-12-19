@@ -205,13 +205,6 @@ def _error(status: int, message: str, headers: tuple[tuple[str, str], ...] = ())
     return _json({"error": message}, status, headers)
 
 
-def _only(params: dict[str, str], *names: str) -> None:
-    for name in params:
-        if name not in names:
-            taken = ", ".join(names) if names else "none"
-            raise _BadRequest(f"parameter {name!r} is not taken here (taken: {taken})")
-
-
 def _lsn(text: str, what: str) -> int:
     if not _DECIMAL.fullmatch(text):
         raise _BadRequest(f"{what} {text!r} is not an LSN (a decimal, no sign, no leading zero)")
@@ -246,6 +239,12 @@ def respond(
     raises for any target, see the module docstring for the refusals."""
     # The phases: the route's helpers (closures over `live` and the parsed
     # `params`), then the target parsed, then routed.
+
+    def _only(*names: str) -> None:
+        for name in params:
+            if name not in names:
+                taken = ", ".join(names) if names else "none"
+                raise _BadRequest(f"parameter {name!r} is not taken here (taken: {taken})")
 
     def _decode(text: str, what: str, *, form: bool = False) -> str:
         """Percent-decoded, strictly: a stray `%` or bytes that aren't UTF-8 are a 400,
@@ -371,59 +370,59 @@ def respond(
         # The route.
         match segments:
             case [""]:
-                _only(params)
+                _only()
                 return _page(live)
             case ["checks", name]:
-                _only(params, *_PAGES)
+                _only(*_PAGES)
                 return _check_page(name)
             case ["checks"]:
-                _only(params, "name", *_PAGES)
+                _only("name", *_PAGES)
                 return _check_page(_required("name"))
             case ["alerts", name, key, opened]:
-                _only(params)
+                _only()
                 return _episode_page(name, key, opened)
             case ["alerts"]:
-                _only(params, "check", "group_key", "opening_lsn")
+                _only("check", "group_key", "opening_lsn")
                 return _episode_page(
                     _required("check"),
                     _required("group_key"),
                     _required("opening_lsn"),
                 )
             case ["timeline"]:
-                _only(params, "before")
+                _only("before")
                 return _timeline_page(_required("before"))
             case ["fragments", "timeline"]:
-                _only(params, "before")
+                _only("before")
                 before = _lsn(_required("before"), "before")
                 return _html(timeline_page(live.timeline(before, PAGE_ROWS), before))
             case ["static", name]:
-                _only(params, "v")
+                _only("v")
                 return _static(name, params.get("v"))
             case ["api", "shard"]:
-                _only(params)
+                _only()
                 return _json(live.shard())
             case ["api", "checks", name]:
-                _only(params)
+                _only()
                 return _found(live.check(name), f"check named {name!r}")
             case ["api", "alerts", name, key, opened]:
-                _only(params)
+                _only()
                 key, lsn = _group_key(key), _lsn(opened, "opening LSN")
                 return _found(live.alert(name, key, lsn), f"episode {name}/{key}/{lsn}")
             case ["api", "timeline"]:
-                _only(params, "before", "limit")
+                _only("before", "limit")
                 before = params.get("before")
                 limit = _limit(params.get("limit", str(DEFAULT_LIMIT)))
                 return _json(
                     live.timeline(None if before is None else _lsn(before, "before"), limit)
                 )
             case ["api", "series"]:
-                _only(params, "check", "group_key", "opening_lsn")
+                _only("check", "group_key", "opening_lsn")
                 name = _required("check")
                 key = _group_key(_required("group_key"))
                 lsn = _lsn(_required("opening_lsn"), "opening LSN")
                 return _found(live.series(name, key, lsn), f"episode {name}/{key}/{lsn}")
             case ["events"]:
-                _only(params, "after")
+                _only("after")
                 return Stream(_after(params.get("after"), last_event_id))
         return _error(404, "no such route")
     except _BadRequest as refusal:

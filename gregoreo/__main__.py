@@ -170,6 +170,37 @@ def main(
     default; tests pass one that keeps them, since pytest owns the signals
     of the process they run in, and only the main thread may install one.
     """
+
+    def _answer(explorer: Explorer, data: Path, group: tuple[str, Labels | None] | None) -> str:
+        name, opened, as_json = args.check, args.opened, args.json
+        view = explorer.view
+        found = check_answer(view, name, explorer.definition)
+        if found is None:
+            raise _Refused(
+                f"no check named {name!r} in the audit of {data} (read to LSN {view.lsn})", 1
+            )
+        if group is None:
+            return explain_text.as_json(found) if as_json else explain_text.listing(found)
+        key, labels = group
+        # Named as it was given: the labels when given as labels, else the key.
+        shown = key if labels is None else series_text(labels)
+        # The newest episode of the group, or the one that opened at --opened.
+        lsns = [e.opening_lsn for e in view.episodes(name) if e.group_key == key]
+        if not lsns:
+            hint = "" if labels is None else _grouping(view.episodes(name))
+            raise _Refused(
+                f"check {name!r} has no episode of group {shown} in the audit of {data}{hint}", 1
+            )
+        lsn = lsns[-1] if opened is None else opened
+        answer = evidence(view, name, key, lsn, explorer.definition)
+        if answer is None:
+            raise _Refused(
+                f"check {name!r} has no episode of group {shown} opened at LSN {opened}"
+                f" in the audit of {data}",
+                1,
+            )
+        return explain_text.as_json(answer) if as_json else explain_text.episode(answer)
+
     # Linux only (ADR 0052): the log's durability rests on Linux's
     # fdatasync semantics, and no other platform's sync is kept. Refused
     # here, before anything is opened, so a refusal changes nothing (before
@@ -318,7 +349,7 @@ def main(
                     held = "holds none" if (data / AUDIT).exists() else None
                     where = f"audit.log in {data} {held}" if held else f"no audit.log in {data}"
                     raise _Refused(f"the audit holds no facts yet ({where})", 1)
-                return _answer(explorer, data, args.check, group, args.opened, args.json)
+                return _answer(explorer, data, group)
         except OSError as error:
             # Opening the medium (missing, not a directory, EACCES: 2), or a
             # read failing under it (EIO: 70). The follower turns its own read
@@ -438,43 +469,6 @@ def main(
         print(refusal, file=sys.stderr)
         return refusal.code
     return 0
-
-
-def _answer(
-    explorer: Explorer,
-    data: Path,
-    name: str,
-    group: tuple[str, Labels | None] | None,
-    opened: int | None,
-    as_json: bool,
-) -> str:
-    view = explorer.view
-    found = check_answer(view, name, explorer.definition)
-    if found is None:
-        raise _Refused(
-            f"no check named {name!r} in the audit of {data} (read to LSN {view.lsn})", 1
-        )
-    if group is None:
-        return explain_text.as_json(found) if as_json else explain_text.listing(found)
-    key, labels = group
-    # Named as it was given: the labels when given as labels, else the key.
-    shown = key if labels is None else series_text(labels)
-    # The newest episode of the group, or the one that opened at --opened.
-    lsns = [e.opening_lsn for e in view.episodes(name) if e.group_key == key]
-    if not lsns:
-        hint = "" if labels is None else _grouping(view.episodes(name))
-        raise _Refused(
-            f"check {name!r} has no episode of group {shown} in the audit of {data}{hint}", 1
-        )
-    lsn = lsns[-1] if opened is None else opened
-    answer = evidence(view, name, key, lsn, explorer.definition)
-    if answer is None:
-        raise _Refused(
-            f"check {name!r} has no episode of group {shown} opened at LSN {opened}"
-            f" in the audit of {data}",
-            1,
-        )
-    return explain_text.as_json(answer) if as_json else explain_text.episode(answer)
 
 
 def _grouping(episodes: Sequence[Episode]) -> str:

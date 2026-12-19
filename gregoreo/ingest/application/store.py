@@ -2350,6 +2350,17 @@ class TimeSeriesStore:
         error: Exception,
         labels_of: Callable[[SeriesId], Labels] | None = None,
     ) -> None:
+
+        def _cause(labels_of: Callable[[SeriesId], Labels]) -> QuarantineCause | None:
+            """The sample a check was applying when it raised: labels, time, value and its
+            LSN; None if the entry was not a sample (a definition, a drop, a config)."""
+            match entry.event:
+                case SampleAppended(series_id, sample):
+                    return QuarantineCause(
+                        labels_of(series_id), sample.timestamp, sample.value, entry.lsn
+                    )
+            return None
+
         # docs/adr/0007. Why quarantine, and not the alternatives:
         #   - fail the append: the record is already durable, so the caller
         #     would see an error for data that was in fact stored, and one
@@ -2378,7 +2389,7 @@ class TimeSeriesStore:
         # its problem could be named by nothing and closed by nothing.
         name = getattr(projection, "name", type(projection).__name__)
         logger.error("projection %s quarantined at LSN %d", name, entry.lsn, exc_info=error)
-        cause = _cause(entry, self._registry.labels_of if labels_of is None else labels_of)
+        cause = _cause(self._registry.labels_of if labels_of is None else labels_of)
         failure = ErrorValue.of(error)
         self._take_out(projection, entry.lsn, failure, cause)
         if self._live and isinstance(projection, DecidingProjection):
@@ -2444,14 +2455,3 @@ class _Held:
     checks: list[SeriesCheck]
     projections: list[Projection]
     all_checks: list[DecidingProjection]
-
-
-def _cause(
-    entry: Recorded[DomainEvent], labels_of: Callable[[SeriesId], Labels]
-) -> QuarantineCause | None:
-    """The sample a check was applying when it raised: labels, time, value and its
-    LSN; None if the entry was not a sample (a definition, a drop, a config)."""
-    match entry.event:
-        case SampleAppended(series_id, sample):
-            return QuarantineCause(labels_of(series_id), sample.timestamp, sample.value, entry.lsn)
-    return None

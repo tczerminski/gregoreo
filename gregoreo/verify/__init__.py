@@ -117,6 +117,29 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     went, and a file no manifest entry or fact needs only when a local start
     would accept the directory without it.
     """
+
+    def _forms(gone: dict[int, tuple[str, bool]]) -> dict[int, bool]:
+        """A pass's `gone` (start to name and form) as `went` takes it: start to
+        whether the pass read the segment's `.col`. `went` (facts/domain/layout.py)
+        is the one copy of the rule, which an alert's chart holds its reads to
+        as well."""
+        return {start: read_col for start, (_, read_col) in gone.items()}
+
+    def _layout() -> Layout | object | None:
+        """The log as a local start reads it now (`Layout`, read_layout); `_MOVING`
+        if a file went while it read; None if it refuses the log.
+
+        A local read (the hot tail, every older segment checked by name, form
+        and size), not a full one: it is what the facts in the hot tail say, and
+        it costs what a start costs, twice per pass at most.
+        """
+        try:
+            return read_layout(TenantLog(medium, read_only=True))
+        except FileNotFoundError:
+            return _MOVING
+        except WALCorrupted:
+            return None
+
     if retries < 1:
         raise ValueError(f"retries must be at least 1, not {retries}")
 
@@ -161,7 +184,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
 
     if not medium.names():
         raise LogNotCreated("no log: the medium holds none of the log's files")
-    before = _layout(medium)
+    before = _layout()
     for _ in range(retries):
         try:
             report, gone = _verify_pass()
@@ -170,7 +193,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         else:
             if not gone:
                 return report
-            after = _layout(medium)
+            after = _layout()
             first = gone[min(gone)][0]
             if after is not _MOVING:
                 if isinstance(after, Layout) and went(_forms(gone), after):
@@ -183,7 +206,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
             failure = WALCorrupted(f"{first}: read, then gone while the log moved")
             before = after
             continue
-        after = _layout(medium)
+        after = _layout()
         # Explained, so read again, when:
         # - a file went while the manifest was read again (a deletion in
         #   progress);
@@ -222,33 +245,9 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     )
 
 
-def _forms(gone: dict[int, tuple[str, bool]]) -> dict[int, bool]:
-    """A pass's `gone` (start to name and form) as `went` takes it: start to
-    whether the pass read the segment's `.col`. `went` (facts/domain/layout.py)
-    is the one copy of the rule, which an alert's chart holds its reads to
-    as well."""
-    return {start: read_col for start, (_, read_col) in gone.items()}
-
-
 # A local read that met a file listed and then gone: a deletion in progress,
 # never equal to any manifest.
 _MOVING = object()
-
-
-def _layout(medium: Medium) -> Layout | object | None:
-    """The log as a local start reads it now (`Layout`, read_layout); `_MOVING`
-    if a file went while it read; None if it refuses the log.
-
-    A local read (the hot tail, every older segment checked by name, form
-    and size), not a full one: it is what the facts in the hot tail say, and
-    it costs what a start costs, twice per pass at most.
-    """
-    try:
-        return read_layout(TenantLog(medium, read_only=True))
-    except FileNotFoundError:
-        return _MOVING
-    except WALCorrupted:
-        return None
 
 
 __all__ = [

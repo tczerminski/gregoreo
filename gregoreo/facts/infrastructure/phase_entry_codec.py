@@ -146,9 +146,15 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
     """The PhaseEntry `encode_phase_body` wrote; WALCorrupted for a layout
     it never writes, ValueError for an entry that breaks its own rules (the
     audit's decode_body turns that into WALCorrupted, as for its other kinds)."""
+
+    def _unpack(layout: struct.Struct, pos: int) -> tuple:
+        if pos + layout.size > len(body):
+            raise WALCorrupted("truncated phase entry")
+        return layout.unpack_from(body, pos)
+
     check, pos = _decode_str(body, 0)
     version, pos = _decode_str(body, pos)
-    frm, to, cause_code, has_window, timestamp, since, count = _unpack(_PHASE_ENTRY, body, pos)
+    frm, to, cause_code, has_window, timestamp, since, count = _unpack(_PHASE_ENTRY, pos)
     pos += _PHASE_ENTRY.size
     if has_window > 1 or (not has_window and (since or count)):
         raise WALCorrupted("a phase entry's window not as we write it")
@@ -156,11 +162,11 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
     sample = drop = None
     if cause is Cause.SAMPLE:
         labels, pos = decode_labels(body, pos)
-        (value,) = _unpack(_VALUE, body, pos)
+        (value,) = _unpack(_VALUE, pos)
         pos += _VALUE.size
         sample = DecidingSample(labels, value)
     elif cause is Cause.SERIES_DROPPED:
-        (reason,) = _unpack(_REASON, body, pos)
+        (reason,) = _unpack(_REASON, pos)
         note, pos = _decode_str(body, pos + _REASON.size)
         series, pos = decode_labels(body, pos)
         drop = DropCause(_code(_CODE_REASON, reason), note, series)
@@ -181,9 +187,3 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
         sample,
         drop,
     )
-
-
-def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple:
-    if pos + layout.size > len(body):
-        raise WALCorrupted("truncated phase entry")
-    return layout.unpack_from(body, pos)

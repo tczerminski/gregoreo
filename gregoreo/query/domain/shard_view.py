@@ -285,7 +285,67 @@ class ShardView:
             case ConfigEntry():
                 self._config(entry)
             case TransitionEntry():
-                self._transition(entry)
+                # Defined here: only a transition entry pays for the closures.
+                def _unhold(episode: EpisodeRecord) -> None:
+                    """Take an open episode out of its identity's: it closes, or moves to
+                    another."""
+                    held = self._open_by_identity[f"{episode.check}@{episode.version}"]
+                    del held[episode.group]
+
+                def _transition() -> None:
+                    name, group = entry.check, entry.group
+                    check = self._check(name, f"{name}@{entry.version}")
+                    episode = self._open.get((name, group))
+                    if entry.to_state is Alert.State.FIRING:
+                        if episode is None:
+                            episode = self._newest.get((name, group))
+                            # A version change: the old identity's removal closed it at
+                            # this LSN, and the new one announces FIRING. Only a config's
+                            # announcement can share a removal's LSN (a sample's LSN holds
+                            # lifecycle edges and transitions, never a removal), so the
+                            # LSN says it.
+                            if episode is None or not (
+                                episode.closed_by == "removed" and episode.closing_lsn == entry.lsn
+                            ):
+                                episode = EpisodeRecord(
+                                    name, entry.version, group, group_key(group), entry.lsn
+                                )
+                                check.episodes.append(episode)
+                                self._newest[(name, group)] = episode
+                                self._by_address[(name, episode.key, episode.opening_lsn)] = episode
+                            # A version change's episode already holds the config that
+                            # made it, before the removal (_removed).
+                            episode.closing_lsn = episode.closed_by = None
+                            self._open[(name, group)] = episode
+                        else:
+                            _unhold(episode)
+                        episode.version = entry.version
+                        self._open_by_identity.setdefault(f"{name}@{entry.version}", {})[group] = (
+                            episode
+                        )
+                    elif episode is None or entry.cause is Cause.CONFIG:
+                        # OK for an alert the audit holds no episode of: the check's. A
+                        # config announces OK only for an identity new to it, whose known
+                        # state comes from Delivered (a subscribed check's FIRING the audit
+                        # never held); an alert the audit holds open is of an identity
+                        # already applied, which announces nothing. So a CONFIG OK never
+                        # meets an open episode, and if one did it would be kept here,
+                        # beside it, rather than close it with a cause it doesn't name.
+                        check.facts.append(self._held(entry))
+                        return
+                    else:
+                        _unhold(episode)
+                        del self._open[(name, group)]
+                        dropped = entry.cause is Cause.SERIES_DROPPED
+                        episode.closing_lsn, episode.closed_by = (
+                            entry.lsn,
+                            "drop" if dropped else "sample",
+                        )
+                    episode.facts.append(self._held(entry))
+                    self._decisions[(name, entry.version, group, entry.lsn)] = episode
+                    self._decision(entry.lsn, (name, entry.version, group, entry.lsn), [episode])
+
+                _transition()
             case CheckRemovedEntry():
                 _removed()
             case DeliveredEntry() if entry.delivered.deliveries:
@@ -423,57 +483,6 @@ class ShardView:
             # lists (docs/adr/0028): it changes no check, its CheckRemovedEntry
             # does, so the config itself is the shard's.
             self._place(entry)
-
-    def _transition(self, entry: TransitionEntry) -> None:
-        def _unhold(episode: EpisodeRecord) -> None:
-            """Take an open episode out of its identity's: it closes, or moves to another."""
-            held = self._open_by_identity[f"{episode.check}@{episode.version}"]
-            del held[episode.group]
-
-        name, group = entry.check, entry.group
-        check = self._check(name, f"{name}@{entry.version}")
-        episode = self._open.get((name, group))
-        if entry.to_state is Alert.State.FIRING:
-            if episode is None:
-                episode = self._newest.get((name, group))
-                # A version change: the old identity's removal closed it at
-                # this LSN, and the new one announces FIRING. Only a config's
-                # announcement can share a removal's LSN (a sample's LSN holds
-                # lifecycle edges and transitions, never a removal), so the
-                # LSN says it.
-                if episode is None or not (
-                    episode.closed_by == "removed" and episode.closing_lsn == entry.lsn
-                ):
-                    episode = EpisodeRecord(name, entry.version, group, group_key(group), entry.lsn)
-                    check.episodes.append(episode)
-                    self._newest[(name, group)] = episode
-                    self._by_address[(name, episode.key, episode.opening_lsn)] = episode
-                # A version change's episode already holds the config that
-                # made it, before the removal (_removed).
-                episode.closing_lsn = episode.closed_by = None
-                self._open[(name, group)] = episode
-            else:
-                _unhold(episode)
-            episode.version = entry.version
-            self._open_by_identity.setdefault(f"{name}@{entry.version}", {})[group] = episode
-        elif episode is None or entry.cause is Cause.CONFIG:
-            # OK for an alert the audit holds no episode of: the check's. A
-            # config announces OK only for an identity new to it, whose known
-            # state comes from Delivered (a subscribed check's FIRING the audit
-            # never held); an alert the audit holds open is of an identity
-            # already applied, which announces nothing. So a CONFIG OK never
-            # meets an open episode, and if one did it would be kept here,
-            # beside it, rather than close it with a cause it doesn't name.
-            check.facts.append(self._held(entry))
-            return
-        else:
-            _unhold(episode)
-            del self._open[(name, group)]
-            dropped = entry.cause is Cause.SERIES_DROPPED
-            episode.closing_lsn, episode.closed_by = entry.lsn, "drop" if dropped else "sample"
-        episode.facts.append(self._held(entry))
-        self._decisions[(name, entry.version, group, entry.lsn)] = episode
-        self._decision(entry.lsn, (name, entry.version, group, entry.lsn), [episode])
 
     def _decision(self, lsn: int, notice: _Notice, episodes: list[EpisodeRecord]) -> None:
         """A notification a decision made, telling of `episodes`: owed at once

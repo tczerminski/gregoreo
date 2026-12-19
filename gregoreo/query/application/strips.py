@@ -430,45 +430,46 @@ def events(
     """(time, symbol, colour, title, wall) of each event marker: `symbol` the
     sprite's, the facts list's for its kind; `wall` when its fact has no
     data time of its own (placed, not timed: the module docstring)."""
+
+    def _marks():
+        out = []
+        for t, row in facts:
+            kind = row["kind"]
+            if kind == "transition":
+                inputs = "; ".join(_input_text(sample) for sample in row["inputs"]) or "no inputs"
+                what = f"decision {row['from']} → {row['to']} ({row['cause']}): {inputs}"
+                colour = STATE_COLOURS.get(row["to"], TEXT)
+                out.append((t, STATE_ICONS[row["to"]], colour, _fact_title(row, what), row))
+            elif kind == "check_removed":
+                what = f"removed: {row['identity']}"
+                out.append((t, KIND_ICONS[kind], TEXT, _fact_title(row, what), row))
+            elif kind == "check_quarantined":
+                what = f"quarantined {row['identity']}: {row['error']}"
+                out.append((t, KIND_ICONS[kind], YELLOW, _fact_title(row, what), row))
+            elif kind == "delivery_failing":
+                what = f"delivery failing: {row['error']}"
+                out.append((t, KIND_ICONS[kind], PROBLEM, _fact_title(row, what), row))
+            elif kind == "delivery_restored":
+                out.append((t, KIND_ICONS[kind], TEXT, _fact_title(row, "delivery restored"), row))
+            elif kind == "ha_leader_changed":
+                what = f"HA leader {row['previous']} → {row['leader']} (context)"
+                out.append((t, KIND_ICONS[kind], MUTED, _fact_title(row, what), row))
+        for delivery in evidence["deliveries"]:
+            t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])
+            times = 1 + len(delivery["also_at"])
+            what = (
+                f"delivered {delivery['state']} to {delivery['recipient']}"
+                f" via {delivery['channel']} {delivery['target']} (ref {delivery['reference']}),"
+                f" decision LSN {delivery['decision_lsn']}"
+                + (f", sent {times} times" if times > 1 else "")
+            )
+            row = {**delivery, "kind": "delivery"}
+            out.append((t, KIND_ICONS["delivery"], TEXT, _fact_title(row, what), row))
+        return out
+
     out = []
-    for t, symbol, colour, title, row in _marks(evidence, facts, decisions):
+    for t, symbol, colour, title, row in _marks():
         out.append((t, symbol, colour, title, row["clock"] != "data"))
-    return out
-
-
-def _marks(evidence: dict, facts: list[tuple[int, dict]], decisions: dict[int, int]):
-    out = []
-    for t, row in facts:
-        kind = row["kind"]
-        if kind == "transition":
-            inputs = "; ".join(_input_text(sample) for sample in row["inputs"]) or "no inputs"
-            what = f"decision {row['from']} → {row['to']} ({row['cause']}): {inputs}"
-            colour = STATE_COLOURS.get(row["to"], TEXT)
-            out.append((t, STATE_ICONS[row["to"]], colour, _fact_title(row, what), row))
-        elif kind == "check_removed":
-            what = f"removed: {row['identity']}"
-            out.append((t, KIND_ICONS[kind], TEXT, _fact_title(row, what), row))
-        elif kind == "check_quarantined":
-            what = f"quarantined {row['identity']}: {row['error']}"
-            out.append((t, KIND_ICONS[kind], YELLOW, _fact_title(row, what), row))
-        elif kind == "delivery_failing":
-            what = f"delivery failing: {row['error']}"
-            out.append((t, KIND_ICONS[kind], PROBLEM, _fact_title(row, what), row))
-        elif kind == "delivery_restored":
-            out.append((t, KIND_ICONS[kind], TEXT, _fact_title(row, "delivery restored"), row))
-        elif kind == "ha_leader_changed":
-            what = f"HA leader {row['previous']} → {row['leader']} (context)"
-            out.append((t, KIND_ICONS[kind], MUTED, _fact_title(row, what), row))
-    for delivery in evidence["deliveries"]:
-        t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])
-        times = 1 + len(delivery["also_at"])
-        what = (
-            f"delivered {delivery['state']} to {delivery['recipient']} via {delivery['channel']}"
-            f" {delivery['target']} (ref {delivery['reference']}), decision LSN"
-            f" {delivery['decision_lsn']}" + (f", sent {times} times" if times > 1 else "")
-        )
-        row = {**delivery, "kind": "delivery"}
-        out.append((t, KIND_ICONS["delivery"], TEXT, _fact_title(row, what), row))
     return out
 
 

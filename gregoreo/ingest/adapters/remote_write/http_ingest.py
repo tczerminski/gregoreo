@@ -135,10 +135,6 @@ _ESCAPES = {"\\\\": "\\", '\\"': '"', "\\n": "\n"}
 _ESCAPE = re.compile(r"\\[\\\"n]")
 
 
-def _unescape(value: str) -> str:
-    return _ESCAPE.sub(lambda m: _ESCAPES[m.group()], value) if "\\" in value else value
-
-
 class TextParser:
     """Prometheus text lines -> (labels, timestamp ms, value).
 
@@ -162,6 +158,9 @@ class TextParser:
         self, body: str, now_ms: int
     ) -> tuple[list[tuple[dict[str, str], int, float]], list[str]]:
         """Samples, and a message per line that could not be parsed."""
+
+        def _unescape(value: str) -> str:
+            return _ESCAPE.sub(lambda m: _ESCAPES[m.group()], value) if "\\" in value else value
 
         def _parse_labels(head: str) -> dict[str, str]:
             # Pairs as written, not a dict built as it goes: a dict would let a

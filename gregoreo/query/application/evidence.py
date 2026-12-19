@@ -117,6 +117,26 @@ def evidence(
     """The episode (check, group_key, opening_lsn) explained; None when the view
     holds no such episode. See the module docstring for the shape."""
 
+    def _delivery(entry: DeliveredEntry, position: Position) -> JSON:
+        # The fold holds each delivery in an entry of its own round (ShardView._deliver).
+        [delivery] = entry.delivered.deliveries
+        return {
+            "lsn": entry.lsn,
+            "at": delivery.at,
+            "clock": "wall",
+            "position": position_object(position),
+            # At least once: where each round that sent it again is ("paged
+            # twice"), read back from the file like any position.
+            "also_at": [{"offset": offset, "index": index} for offset, index in position.also_at],
+            "decision_lsn": delivery.lsn,
+            "identity": identity_of(delivery.check, delivery.version),
+            "state": delivery.state.value,
+            "recipient": delivery.recipient,
+            "channel": delivery.channel,
+            "target": delivery.target,
+            "reference": delivery.reference,
+        }
+
     def _identities() -> list[str]:
         """Every identity the episode names, in the order it first does: those that
         decided (transitions, removals) and those a config moved it to."""
@@ -302,27 +322,6 @@ def _closed(episode: Episode) -> JSON | None:
         "identity": identity_of(last.check, last.version),
         "inputs": samples,
         "drop": drop,
-    }
-
-
-def _delivery(entry: DeliveredEntry, position: Position) -> JSON:
-    # The fold holds each delivery in an entry of its own round (ShardView._deliver).
-    [delivery] = entry.delivered.deliveries
-    return {
-        "lsn": entry.lsn,
-        "at": delivery.at,
-        "clock": "wall",
-        "position": position_object(position),
-        # At least once: where each round that sent it again is ("paged
-        # twice"), read back from the file like any position.
-        "also_at": [{"offset": offset, "index": index} for offset, index in position.also_at],
-        "decision_lsn": delivery.lsn,
-        "identity": identity_of(delivery.check, delivery.version),
-        "state": delivery.state.value,
-        "recipient": delivery.recipient,
-        "channel": delivery.channel,
-        "target": delivery.target,
-        "reference": delivery.reference,
     }
 
 
