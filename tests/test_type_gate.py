@@ -85,6 +85,7 @@ def test_no_type_check_is_switched_off_unlisted() -> None:
 # construction, and says why. A `case _` after exhaustive cases is not one:
 # mypy's exhaustive-match proves the cases, so the arm goes.
 PRAGMAS = [
+    "gregoreo/facts/infrastructure/column_codec.py: if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
     "gregoreo/ingest/infrastructure/compactor.py: def exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)",
     "gregoreo/ingest/infrastructure/writer.py: def exit_process() -> None:  # pragma: no cover (it would end the test run)",

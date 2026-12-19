@@ -467,6 +467,20 @@ def test_open_alerts_keep_the_newest_decided_state_per_alert() -> None:
     assert alerts.state("a@1", y) is FIRING
 
 
+def test_a_closing_is_refused_as_a_delivery_and_changes_nothing() -> None:
+    # A delivery with no group is a removal's closing of every alert of its
+    # identity: OpenAlerts takes it through close(), which knows the LSN
+    # covers them all. Through delivered() it is refused, as one alert's
+    # delivery with no alert named.
+    alerts = OpenAlerts()
+    alerts.record(_decided("a", "1", "x", OK, FIRING, 10))
+    closing = Delivery("a", "1", None, 20, OK, "oncall", "log", "ops", "ref", 0)
+    with pytest.raises(ValueError, match="close"):
+        alerts.delivered(closing)
+    assert alerts.open_for("a@1") == [(Labels.of({"host": "x"}), FIRING)]
+    assert alerts.open_identities() == {"a@1"}
+
+
 def test_an_alert_goes_from_ok_to_firing_or_back() -> None:
     pending = SeriesPhase.PENDING  # a series' phase, never an alert's state
     for frm, to in ((OK, OK), (FIRING, FIRING), (OK, pending), (pending, FIRING)):
