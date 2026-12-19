@@ -163,9 +163,121 @@ class LogFollower:
         the log does (a verdict waits for its second look, see the module)."""
         if self.look.look is Look.STOPPED:
             return
+
+        # The phases a poll reads in, one closure each: the catalog, then the
+        # segments, folded from the files at first (H, then A), then the active
+        # one followed and each next one entered.
+        def _poll() -> Iterator[Change]:
+            yield from _follow_catalog()
+            if self._active is None:
+                yield from _fold()
+                return
+            try:
+                yield from _follow_active()
+            except FileNotFoundError:
+                segs, cols, _ = _starts(self._medium.names())
+                if not any(start > self._active for start in segs | cols):
+                    raise _Changed(f"segment {self._active} is gone") from None
+                self._generation = self._active = None
+                yield Reset()
+                yield from _poll()
+                return
+            while segment_name(next_start := _end(self._anchor)) in self._medium.names():
+                if not (yield from _enter(next_start)):
+                    break
+
+        def _follow_catalog() -> Iterator[Change]:
+            """A newer whole generation, read whole; else what was appended to the
+            one followed. A generation without its end is being written (a
+            catalog compaction), and the one before still holds the catalog."""
+            _, _, generations = _starts(self._medium.names())
+            for generation in reversed(generations):
+                if self._generation is not None and generation <= self._generation:
+                    break
+                file = self._medium.open(catalog_name(generation))
+                try:
+                    records = list(file.follow(0))
+                finally:
+                    file.close()
+                if not any(rtype == RecordType.CATALOG_END for _, rtype, _ in records[1:]):
+                    continue
+                header, entries = read_generation(generation, records)
+                self._check_log_id(header.log_id, f"catalog generation {generation}")
+                self._generation, self._catalog_anchor = generation, records[-1]
+                yield _cataloged(sorted(entries.items()), fresh=True)
+                return
+            if self._generation is None:
+                return
+            name = catalog_name(self._generation)
+            what = f"catalog generation {self._generation}"
+            entries = []
+            for record in self._after(name, 0, self._catalog_anchor, what):
+                entries += catalog_record_entries(record[1], record[2])
+                self._catalog_anchor = record
+            if entries:
+                yield _cataloged(entries, fresh=False)
+
+        def _fold() -> Iterator[Change]:
+            """The log from its files, as a local start reads it: H, then A."""
+            segs, cols, _ = _starts(self._medium.names())
+            starts = sorted(segs | cols)
+            if not starts:
+                return  # not created yet
+            if self._generation is None:
+                raise WALCorrupted("segments without a complete catalog generation")
+            if starts[-1] in segs and not _head_is_whole(starts[-1]):
+                starts.pop()  # a roll under way: not the log's yet
+            if starts and starts[-1] not in segs:
+                raise WALCorrupted(f"the newest segment, {starts[-1]}, is compacted")
+            for start in starts[-2:]:
+                if start in segs:
+                    yield from _enter(start)
+
+        def _head_is_whole(start: int) -> bool:
+            file = self._medium.open(segment_name(start), start)
+            try:
+                return SegmentReader(file.follow(start)).read_head()
+            finally:
+                file.close()
+
+        def _enter(start: int) -> Iterator[Change]:
+            """Segment `start`, from its head: Rolled, then its events; False, giving
+            nothing, while its head is not whole."""
+            file = self._medium.open(segment_name(start), start)
+            try:
+                reader = SegmentReader(file.follow(start))
+                if not reader.read_head():
+                    return False
+                assert reader.header is not None and reader.snapshot is not None
+                self._check_header(reader.header, start)
+                yield Rolled(start, snapshot_codec.decode(reader.snapshot).manifest)
+                self._active = start
+                self._anchor = (reader.events_start - HEADER_SIZE, RecordType.SNAPSHOT_END, b"")
+                yield from _events(reader.rest())
+                return True
+            finally:
+                file.close()
+
+        def _follow_active() -> Iterator[Change]:
+            assert self._active is not None
+            name, what = segment_name(self._active), f"segment {self._active}"
+            records = self._after(name, self._active, self._anchor, what)
+            for record in records:
+                if record[1] in FRAMING:
+                    raise WALCorrupted(f"framing record of type {record[1]} among events")
+                yield from _events([record])
+
+        def _events(records: Iterable[Record]) -> Iterator[Change]:
+            # A record's events decoded whole before any is given: one that fails
+            # halfway gives none, and is read again from its start next poll.
+            for record in records:
+                events = list(decode_record(*record))
+                yield from events
+                self._anchor = record
+
         outcome, verdict = Outcome.CLEAN, None
         try:
-            yield from self._poll()
+            yield from _poll()
         except _Changed as changed:
             outcome, verdict = Outcome.CHANGED, str(changed)
         except WALCorrupted as error:
@@ -175,25 +287,6 @@ class LogFollower:
         # Where the poll stopped: the same damage there next time is believed.
         where = (self._active, self._anchor[0], self._generation, self._catalog_anchor[0])
         self.look = judge(self.look, outcome, where, verdict)
-
-    def _poll(self) -> Iterator[Change]:
-        yield from self._follow_catalog()
-        if self._active is None:
-            yield from self._fold()
-            return
-        try:
-            yield from self._follow_active()
-        except FileNotFoundError:
-            segs, cols, _ = _starts(self._medium.names())
-            if not any(start > self._active for start in segs | cols):
-                raise _Changed(f"segment {self._active} is gone") from None
-            self._generation = self._active = None
-            yield Reset()
-            yield from self._poll()
-            return
-        while segment_name(next_start := _end(self._anchor)) in self._medium.names():
-            if not (yield from self._enter(next_start)):
-                break
 
     def _check_log_id(self, log_id: bytes, what: str, refusal: type[Exception] = _Changed) -> None:
         """The log id of a file read, against the one followed. Another log is
@@ -219,98 +312,7 @@ class LogFollower:
         finally:
             file.close()
 
-    # The catalog.
-
-    def _follow_catalog(self) -> Iterator[Change]:
-        """A newer whole generation, read whole; else what was appended to the
-        one followed. A generation without its end is being written (a
-        catalog compaction), and the one before still holds the catalog."""
-        _, _, generations = _starts(self._medium.names())
-        for generation in reversed(generations):
-            if self._generation is not None and generation <= self._generation:
-                break
-            file = self._medium.open(catalog_name(generation))
-            try:
-                records = list(file.follow(0))
-            finally:
-                file.close()
-            if not any(rtype == RecordType.CATALOG_END for _, rtype, _ in records[1:]):
-                continue
-            header, entries = read_generation(generation, records)
-            self._check_log_id(header.log_id, f"catalog generation {generation}")
-            self._generation, self._catalog_anchor = generation, records[-1]
-            yield _cataloged(sorted(entries.items()), fresh=True)
-            return
-        if self._generation is None:
-            return
-        name = catalog_name(self._generation)
-        what = f"catalog generation {self._generation}"
-        entries = []
-        for record in self._after(name, 0, self._catalog_anchor, what):
-            entries += catalog_record_entries(record[1], record[2])
-            self._catalog_anchor = record
-        if entries:
-            yield _cataloged(entries, fresh=False)
-
     # The segments.
-
-    def _fold(self) -> Iterator[Change]:
-        """The log from its files, as a local start reads it: H, then A."""
-        segs, cols, _ = _starts(self._medium.names())
-        starts = sorted(segs | cols)
-        if not starts:
-            return  # not created yet
-        if self._generation is None:
-            raise WALCorrupted("segments without a complete catalog generation")
-        if starts[-1] in segs and not self._head_is_whole(starts[-1]):
-            starts.pop()  # a roll under way: not the log's yet
-        if starts and starts[-1] not in segs:
-            raise WALCorrupted(f"the newest segment, {starts[-1]}, is compacted")
-        for start in starts[-2:]:
-            if start in segs:
-                yield from self._enter(start)
-
-    def _head_is_whole(self, start: int) -> bool:
-        file = self._medium.open(segment_name(start), start)
-        try:
-            return SegmentReader(file.follow(start)).read_head()
-        finally:
-            file.close()
-
-    def _enter(self, start: int) -> Iterator[Change]:
-        """Segment `start`, from its head: Rolled, then its events; False, giving
-        nothing, while its head is not whole."""
-        file = self._medium.open(segment_name(start), start)
-        try:
-            reader = SegmentReader(file.follow(start))
-            if not reader.read_head():
-                return False
-            assert reader.header is not None and reader.snapshot is not None
-            self._check_header(reader.header, start)
-            yield Rolled(start, snapshot_codec.decode(reader.snapshot).manifest)
-            self._active = start
-            self._anchor = (reader.events_start - HEADER_SIZE, RecordType.SNAPSHOT_END, b"")
-            yield from self._events(reader.rest())
-            return True
-        finally:
-            file.close()
-
-    def _follow_active(self) -> Iterator[Change]:
-        assert self._active is not None
-        name, what = segment_name(self._active), f"segment {self._active}"
-        records = self._after(name, self._active, self._anchor, what)
-        for record in records:
-            if record[1] in FRAMING:
-                raise WALCorrupted(f"framing record of type {record[1]} among events")
-            yield from self._events([record])
-
-    def _events(self, records: Iterable[Record]) -> Iterator[Change]:
-        # A record's events decoded whole before any is given: one that fails
-        # halfway gives none, and is read again from its start next poll.
-        for record in records:
-            events = list(decode_record(*record))
-            yield from events
-            self._anchor = record
 
     def _check_header(
         self, header: SegmentHeader, start: int, refusal: type[Exception] = _Changed
