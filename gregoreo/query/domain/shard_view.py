@@ -359,9 +359,8 @@ class ShardView:
                 # by a config would show a removal and not the change that made it)
                 # or every closing (this).
                 config = self._last_config
-                if (
-                    config is None or config.entry.lsn != entry.lsn
-                ):  # pragma: no cover (ingest audits it so)
+                # Ingest audits it so; an audit that doesn't is damaged.
+                if config is None or config.entry.lsn != entry.lsn:
                     raise ValueError("a check removed by no config at its LSN")
                 for episode in closed:
                     del self._open[(episode.check, episode.group)]

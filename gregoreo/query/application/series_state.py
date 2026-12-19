@@ -60,18 +60,33 @@ def block_bytes(block: Block) -> int:
     return sys.getsizeof(block) + 7 * sys.getsizeof(2**40) + 2 * sys.getsizeof(0.5) + 8
 
 
-@dataclass
 class Cold:
-    """A cold segment in the LRU: a `.seg`'s series (`series`; every one when
-    `whole`, else those asked for so far), or a `.col`'s index (`blocks`) and
-    the blocks decoded from it (`decoded`, by their place); `size`, the bytes
-    counted for it."""
+    """A cold segment in the LRU, in one of two forms (`Cold.Variant`): a `.seg`'s
+    series (`Seg`), or a `.col`'s index and the blocks decoded from it (`Col`).
 
-    series: dict[int, Columns] | None = None
-    whole: bool = True
-    blocks: Mapping[int, tuple[Block, ...]] | None = None
-    decoded: dict[tuple[int, int], Columns] = field(default_factory=dict)
-    size: int = 0
+    Two variants, not one class with both forms as `x | None` fields: an entry is one form
+    from its load to its eviction, so a reader matches the form and holds its
+    fields as there, where `| None` fields left a "neither" no load makes."""
+
+    @dataclass
+    class Seg:
+        """A `.seg`'s series: every one when `whole`, else those asked for so far;
+        `size`, the bytes counted for it."""
+
+        series: dict[int, Columns]
+        whole: bool = True
+        size: int = 0
+
+    @dataclass
+    class Col:
+        """A `.col`'s index (`blocks`) and the blocks decoded from it (`decoded`, by
+        their place); `size`, the bytes counted for it."""
+
+        blocks: Mapping[int, tuple[Block, ...]]
+        decoded: dict[tuple[int, int], Columns] = field(default_factory=dict)
+        size: int = 0
+
+    type Variant = Seg | Col
 
 
 class State:
@@ -109,7 +124,7 @@ class State:
         # The hot tail, oldest first: at most two segments, the last active.
         self.hot: dict[int, State.Hot] = {}
         self.active: int | None = None
-        self.cold: OrderedDict[int, Cold] = OrderedDict()
+        self.cold: OrderedDict[int, Cold.Variant] = OrderedDict()
         self.cold_bytes = 0
         # The oldest retained segment's newest time per series before it
         # (what retention deleted of each), by that segment's start.
@@ -140,7 +155,9 @@ class State:
                 old = next(iter(self.hot))
                 series = self.hot.pop(old).series
                 if old in self.manifest:
-                    self.insert(old, Cold(series, size=sum(map(columns_bytes, series.values()))))
+                    self.insert(
+                        old, Cold.Seg(series, size=sum(map(columns_bytes, series.values())))
+                    )
             self.hot[start] = State.Hot()
             self.active = start
 
@@ -156,7 +173,9 @@ class State:
                 self._record(change.lsn, change.event)
 
     def _record(self, lsn: int, event: DomainEvent) -> None:
-        if self.active is None:  # pragma: no cover (the feed rolls before any event)
+        # A LogFeed rolls into a segment before any of its events (the port's
+        # contract); a feed that doesn't is refused rather than guessed at.
+        if self.active is None:
             raise ValueError("an event before any segment")
         hot = self.hot[self.active]
         match event:
@@ -187,7 +206,7 @@ class State:
                 )
                 # The invariant of a .seg read in part (the class docstring).
                 cold = self.cold.get(start)
-                if cold is not None and not cold.whole:
+                if isinstance(cold, Cold.Seg) and not cold.whole:
                     self.drop_cold(start)
             # Every other fact moves no series' samples: named, not a default,
             # so a fact kind added later is a type error here until placed.
@@ -206,11 +225,11 @@ class State:
 
     # The LRU.
 
-    def insert(self, segment: int, entry: Cold) -> None:
+    def insert(self, segment: int, entry: Cold.Variant) -> None:
         """Hold `entry` as segment's, the newest used, and evict down to the
         budget, least recently used first. Never a `.seg` read in part into a
         compacted segment: the invariant in the class docstring."""
-        if not entry.whole and self.manifest[segment].compacted:
+        if isinstance(entry, Cold.Seg) and not entry.whole and self.manifest[segment].compacted:
             return
         self.drop_cold(segment)
         self.cold[segment] = entry
@@ -227,7 +246,7 @@ class State:
             _, entry = self.cold.popitem(last=False)
             self.cold_bytes -= entry.size
 
-    def used(self, segment: int) -> Cold | None:
+    def used(self, segment: int) -> Cold.Variant | None:
         entry = self.cold.get(segment)
         if entry is not None:
             self.cold.move_to_end(segment)

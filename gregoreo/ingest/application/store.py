@@ -667,8 +667,10 @@ class TimeSeriesStore:
                     self._registry.roll(at)
                 else:
                     first = self._log.first_snapshot()
-                    if first is None:  # pragma: no cover (a log with segments keeps snapshots)
-                        raise ValueError("segments to replay but no snapshot")
+                    # A log with segments keeps their snapshots; one that gives none
+                    # is damaged, and refused as a damaged snapshot is.
+                    if first is None:
+                        raise MalformedState(f"segment {at}: no snapshot to replay from")
                     try:
                         self._registry.restore_newest(first.newest_samples, at)
                     except UnknownSeries as error:

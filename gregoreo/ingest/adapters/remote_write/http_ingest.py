@@ -520,9 +520,14 @@ def handler(
                 # The view first, then durable_lsn: the writer sets them in
                 # the other order, so durable_lsn read here is at least the
                 # view's (writer.py says why, and why no read is torn).
-                view = writer.status
-                if view is None:  # pragma: no cover (serve starts the writer before it serves)
-                    raise RuntimeError("the writer has published no view yet")
+                # No view until the writer starts: serve starts it before it
+                # serves, so only a handler given a writer not started meets
+                # this, and hears 503, as every request to a writer not
+                # running does. Options were an assert (an AssertionError,
+                # a 500) or this.
+                if (view := writer.status) is None:
+                    self._reply(503, b"the writer has not started\n")
+                    return
                 view = replace(view, durable_lsn=writer.durable_lsn)
                 # no-store: the answer is about now; a cache between a monitor
                 # and gregoreo would show it a degraded or healthy store that
@@ -750,18 +755,17 @@ def serve(
     it is closed (its child killed) after the writer stopped.
     """
     failed = threading.Event()
-    server: _Server | None = None
 
     def fatal() -> None:
         # On the writer thread: every waiting request has its LogFailed.
         # Stop serving; the exit itself waits until the handlers answered.
         # The server is bound before the writer starts (below), so whatever
-        # fails on the writer thread, a request or a posted item, finds it.
+        # fails on the writer thread, a request or a posted item, finds it:
+        # `server` is read from this scope when fatal() runs, never declared
+        # empty before it, so it is there by construction order.
         # If serve_forever hasn't started yet, shutdown() waits for it to
         # start and see the request, which it does at once.
         failed.set()
-        if server is None:  # pragma: no cover (bound before the writer started)
-            raise RuntimeError("the writer failed before the server was bound")
         server.shutdown()
 
     # The Compactor needs the writer's post, and the writer the Compactor's

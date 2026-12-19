@@ -145,7 +145,7 @@ class SeriesCache:
         # value so a waiter's value is typed as its leader's: a segment's own
         # load (what: None), a series of a `.seg` read in part or a `.col`'s
         # block place (columns), and the oldest segment's newest times ("head").
-        self._flights: Flights[tuple[State, int, None], Cold] = Flights()
+        self._flights: Flights[tuple[State, int, None], Cold.Variant] = Flights()
         self._column_flights: Flights[tuple[State, int, object], Columns] = Flights()
         self._head_flights: Flights[tuple[State, int, str], Mapping[int, int]] = Flights()
 
@@ -296,11 +296,11 @@ class SeriesCache:
                 plan.append((segment, compacted, found))
             oldest, oldest_compacted, _ = retained[0]
 
-        def _entry(segment: int, compacted: bool) -> Cold:
+        def _entry(segment: int, compacted: bool) -> Cold.Variant:
             """The segment's entry, from the LRU, or loaded once and kept: a `.col`'s
             index, a `.seg` whole when it fits the budget, else its one series."""
 
-            def load() -> Cold:
+            def load() -> Cold.Variant:
                 # Looked up as the load's leader, not before: a load that ended
                 # between a look and becoming leader has kept what it read.
                 with self._lock:
@@ -310,14 +310,14 @@ class SeriesCache:
                 if compacted:
                     blocks = self._feed.blocks(segment)
                     size = sum(block_bytes(b) for found in blocks.values() for b in found)
-                    entry = Cold(blocks=blocks, size=size)
+                    entry: Cold.Variant = Cold.Col(blocks, size=size)
                 else:
                     whole = state.fits(segment)
                     series = dict(self._feed.columns(segment, None if whole else {series_id}))
                     if not whole:
                         # Its absence too: a series not in the segment isn't read again.
                         series.setdefault(series_id, _NO_SAMPLES)
-                    entry = Cold(series, whole, size=sum(map(columns_bytes, series.values())))
+                    entry = Cold.Seg(series, whole, size=sum(map(columns_bytes, series.values())))
                 self._keep(state, segment, lambda: state.insert(segment, entry))
                 return entry
 
@@ -334,17 +334,14 @@ class SeriesCache:
             `.seg` decoded before its compaction holds the same samples as the
             `.col` after it. Not decoded yet, by the manifest's form."""
             entry = _entry(segment, compacted)
-            if (series := entry.series) is not None:
+            if isinstance(entry, Cold.Seg):
                 with self._lock:
-                    columns = series.get(series_id)
+                    columns = entry.series.get(series_id)
                 if columns is None and not entry.whole:
                     columns = self._column_flights.once(
-                        (state, segment, series_id),
-                        lambda: self._series(state, segment, entry, series, series_id),
+                        (state, segment, series_id), partial(_series, segment, entry)
                     )
                 return _window(columns)
-            if entry.blocks is None:  # pragma: no cover (a Cold holds series or blocks)
-                raise ValueError("a cold entry with neither series nor blocks")
             blocks = entry.blocks.get(series_id, ())
             window_points: list[tuple[int, float]] = []
             for block in blocks:
@@ -361,7 +358,24 @@ class SeriesCache:
                 window_points += _window(columns)[0]
             return window_points, blocks[-1].max_ts if blocks else None
 
-        def _block(segment: int, entry: Cold, block: Block) -> Columns:
+        def _series(segment: int, entry: Cold.Seg) -> Columns:
+            """One more series of a `.seg` read in part (its absence kept too)."""
+            # Looked up again as the leader: a load for it may have ended and kept
+            # it since this reader looked (read once, counted once).
+            with self._lock:
+                found = entry.series.get(series_id)
+            if found is not None:
+                return found
+            columns = self._feed.columns(segment, {series_id}).get(series_id, _NO_SAMPLES)
+
+            def add() -> int:
+                entry.series[series_id] = columns
+                return columns_bytes(columns)
+
+            self._grow(state, segment, entry, add)
+            return columns
+
+        def _block(segment: int, entry: Cold.Col, block: Block) -> Columns:
             with self._lock:  # looked up again as the leader, as `_series` does
                 found = entry.decoded.get((block.offset, block.within))
             if found is not None:
@@ -412,7 +426,9 @@ class SeriesCache:
             )
         return SeriesPass((labels,), tuple(points), lost_up_to, {}, note)
 
-    def _grow(self, state: State, segment: int, entry: Cold, add: Callable[[], int]) -> None:
+    def _grow(
+        self, state: State, segment: int, entry: Cold.Variant, add: Callable[[], int]
+    ) -> None:
         """Add to an entry still in the LRU (`add` returns the bytes it added)."""
 
         def keep() -> None:
@@ -424,28 +440,3 @@ class SeriesCache:
                 state.evict()
 
         self._keep(state, segment, keep)
-
-    def _series(
-        self,
-        state: State,
-        segment: int,
-        entry: Cold,
-        series: dict[int, Columns],
-        series_id: int,
-    ) -> Columns:
-        """One more series of a `.seg` read in part (its absence kept too): `series`
-        is `entry.series`, passed as known to be there."""
-        # Looked up again as the leader: a load for it may have ended and kept
-        # it since this reader looked (read once, counted once).
-        with self._lock:
-            found = series.get(series_id)
-        if found is not None:
-            return found
-        columns = self._feed.columns(segment, {series_id}).get(series_id, _NO_SAMPLES)
-
-        def add() -> int:
-            series[series_id] = columns
-            return columns_bytes(columns)
-
-        self._grow(state, segment, entry, add)
-        return columns

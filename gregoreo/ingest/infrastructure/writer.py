@@ -362,11 +362,11 @@ class Writer:
         if self._stopped:
             return
         self._stopped = True
-        self._refuse(Stopped, "gregoreo is stopping")
+        refused = self._refuse(Stopped, "gregoreo is stopping")
         # Drained here, before the join: a request waiting behind a long batch
         # hears 503 now, not after it. The writer may take some of them first,
         # and then writes and answers them: either answer is a true one.
-        self._drain()
+        self._drain(refused)
         # Counted as the request it is, so taking it off uncounts it like any.
         with self._lock:
             self._waiting += 1
@@ -493,28 +493,37 @@ class Writer:
 
     def _fail(self, batch: list[Writer.Request], error: Exception) -> None:
         logger.critical("the writer failed under a batch or a posted item; exiting", exc_info=error)
-        self._refuse(LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later")
+        refused = self._refuse(
+            LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later"
+        )
         for request in batch:
             if not request.future.done():  # those answered before the error keep their answer
-                request.future.set_exception(self._unavailable(error))
-        self._drain(error)
+                request.future.set_exception(self._unavailable(refused, error))
+        self._drain(refused, error)
         self._on_fatal()
 
-    def _refuse(self, refusal: type[Unavailable], reason: str) -> None:
+    def _refuse(self, refusal: type[Unavailable], reason: str) -> tuple[type[Unavailable], str]:
+        """Refuse every new request from now on; the refusal in force, returned:
+        what the caller answers the waiting requests with, so it is known to be
+        there rather than read back from a `| None` field."""
         with self._lock:
             if self._refusal is None:  # the first refusal stands: a failure, then a stop
                 self._refusal, self._reason = refusal, reason
+            return self._refusal, self._reason
 
-    def _unavailable(self, cause: Exception | None = None) -> Unavailable:
+    def _unavailable(
+        self, refused: tuple[type[Unavailable], str], cause: Exception | None = None
+    ) -> Unavailable:
         # One per request: an exception raised in several threads at once
         # would have its traceback rewritten by each.
-        if self._refusal is None:  # pragma: no cover (each caller refuses first: _refuse)
-            raise RuntimeError("no refusal in force")
-        error = self._refusal(self._reason)
+        refusal, reason = refused
+        error = refusal(reason)
         error.__cause__ = cause
         return error
 
-    def _drain(self, cause: Exception | None = None) -> None:
+    def _drain(
+        self, refused: tuple[type[Unavailable], str], cause: Exception | None = None
+    ) -> None:
         """Answer every waiting request with the refusal in force; posted items are
         dropped (nobody waits for one, see `post`)."""
         while True:
@@ -523,4 +532,4 @@ class Writer:
             except queue.Empty:
                 return
             if isinstance(item, Writer.Request):
-                item.future.set_exception(self._unavailable(cause))
+                item.future.set_exception(self._unavailable(refused, cause))

@@ -510,7 +510,8 @@ def _opened(episode: Episode) -> Opened:
     # by the FIRING that opens it (`ShardView.apply`'s `_transition`), and every fact
     # after it is appended behind it.
     first = episode.facts[0]
-    if not isinstance(first, TransitionEntry):  # pragma: no cover (ShardView opens each so)
+    # ShardView opens each episode so; an audit that doesn't is damaged.
+    if not isinstance(first, TransitionEntry):
         raise ValueError("an episode opens with its transition")
     return {
         "lsn": first.lsn,
@@ -615,7 +616,8 @@ def blocked_by(view: ShardView, episode: Episode) -> BlockedBy | None:
         return None
     # The problem's own fact is on the timeline, at its LSN (ShardView.apply).
     [entry] = view.timeline(failing.since_lsn + 1, 1)
-    if not isinstance(entry, DeliveryFailingEntry):  # pragma: no cover (ShardView.apply puts it)
+    # ShardView.apply puts it there; an audit that doesn't is damaged.
+    if not isinstance(entry, DeliveryFailingEntry):
         raise ValueError("no delivery failing fact where its problem says")
     from_lsn = entry.fact.lsn
     delivered = {(d.version, d.lsn) for e in episode.deliveries for d in e.delivered.deliveries}

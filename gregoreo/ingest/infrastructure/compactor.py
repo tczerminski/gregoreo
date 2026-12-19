@@ -176,7 +176,7 @@ class Compactor:
         future: Future[Built]
         # Set once each is known, never read before (a step runs only after
         # maybe_start set the timer, a slice only after the build set `built`):
-        # fields with no default rather than optional ones every step rechecks.
+        # fields with no default rather than `x | None` ones every step rechecks.
         timer: threading.Timer = field(init=False)
         built: Built = field(init=False)
         at: int = 0  # the first record of `built` not written yet
