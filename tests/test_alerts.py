@@ -15,7 +15,9 @@ from typing import Any, override
 import pytest
 
 from gregoreo.facts.domain import (
+    ConfigApplied,
     Delivered,
+    DomainEvent,
     Labels,
     Receipt,
     Recorded,
@@ -38,6 +40,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from tests.faults import for_each_failure
+from tests.stores import holds
 from tests.test_snapshots import FullReplay, _fork
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
@@ -45,8 +48,9 @@ API = {"job": "api"}
 ABOVE, BELOW = 95.0, 50.0
 
 
-def cpu_high(**changes) -> Check:
-    return Check("cpu_high", API, **({"threshold": 90, "debounce": Duration(10_000)} | changes))
+def cpu_high(**changes: Any) -> Check:
+    options: dict[str, Any] = {"threshold": 90, "debounce": Duration(10_000), **changes}
+    return Check("cpu_high", API, **options)
 
 
 class Recorder:
@@ -372,15 +376,13 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured() -> None:
     notifier = Recorder()
     m = m.crash()
     with open_memory_store(m, [cpu_high()], notifier) as store:
-        config = [r for r in store._log.replay(0) if type(r.event).__name__ == "ConfigApplied"]
+        config = [r for r in store._log.replay(0) if holds(r, ConfigApplied)]
     assert len(config) == 2 and config[0].event.identities == config[1].event.identities
     assert notifier.sent == [CheckRemoved("hot", hot.version, config[1].lsn)]
     # Closed: the next start owes and writes nothing more.
     notifier = Recorder()
     with open_memory_store(m.crash(), [cpu_high()], notifier) as store:
-        assert (
-            len([r for r in store._log.replay(0) if type(r.event).__name__ == "ConfigApplied"]) == 2
-        )
+        assert len([r for r in store._log.replay(0) if holds(r, ConfigApplied)]) == 2
     assert notifier.sent == []
 
 
@@ -389,7 +391,9 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured() -> None:
 
 def test_restored_check_decides_like_the_original_at_alert_level() -> None:
     original = cpu_high(independent_by=["cluster"])
-    entries, labels, lsn = [], {}, 0
+    entries: list[Recorded[DomainEvent]] = []
+    labels: dict[SeriesId, Labels] = {}
+    lsn = 0
     hosts = {1: ("x", "a"), 2: ("x", "b"), 3: ("y", "c")}
     for sid, (cluster, host) in hosts.items():
         labels[SeriesId(sid)] = Labels.of({**API, "cluster": cluster, "host": host})
