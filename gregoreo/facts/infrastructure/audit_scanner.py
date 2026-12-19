@@ -24,23 +24,6 @@ from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 
 
-def _rank(entry: AuditEntry) -> tuple:
-    """Where an entry goes among those of its SOURCE_LSN: the fact first, then the
-    decisions in the store's delivery order: a removed check's closing, then
-    per identity its series' phase entries (by series), then its alert's
-    transitions (by group). Phase before transition because a series' edge
-    is what moves its group's alert (FIRED fires it, RESOLVED resolves it),
-    as the WAL records them (decision_codec.CanonicalOrder)."""
-    match entry:
-        case CheckRemovedEntry():
-            return (1, 0, f"{entry.check}@{entry.version}", ())
-        case PhaseEntry():
-            return (1, 1, f"{entry.check}@{entry.version}", 0, entry.series.pairs)
-        case TransitionEntry():
-            return (1, 1, f"{entry.check}@{entry.version}", 1, entry.group.pairs)
-    return (0,)
-
-
 class AuditScanner:
     """Reads AUDIT records in file order into entries, refusing what we never write.
 
@@ -66,6 +49,23 @@ class AuditScanner:
 
     def feed(self, record_lsn: int, rtype: int, payload: bytes) -> list[AuditEntry]:
         """The entries of the write this record completes, if it does."""
+
+        def _rank(entry: AuditEntry) -> tuple:
+            """Where an entry goes among those of its SOURCE_LSN: the fact first, then the
+            decisions in the store's delivery order: a removed check's closing, then
+            per identity its series' phase entries (by series), then its alert's
+            transitions (by group). Phase before transition because a series' edge
+            is what moves its group's alert (FIRED fires it, RESOLVED resolves it),
+            as the WAL records them (decision_codec.CanonicalOrder)."""
+            match entry:
+                case CheckRemovedEntry():
+                    return (1, 0, f"{entry.check}@{entry.version}", ())
+                case PhaseEntry():
+                    return (1, 1, f"{entry.check}@{entry.version}", 0, entry.series.pairs)
+                case TransitionEntry():
+                    return (1, 1, f"{entry.check}@{entry.version}", 1, entry.group.pairs)
+            return (0,)
+
         if rtype != RecordType.AUDIT:
             raise WALCorrupted(f"record of type {rtype} in the audit log")
         more, chunk = decode_audit_record(payload)

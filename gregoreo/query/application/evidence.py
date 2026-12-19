@@ -446,6 +446,18 @@ def check(view: ShardView, name: str, definitions: Definitions) -> JSON | None:
 def shard(view: ShardView) -> JSON:
     """What burns and what is broken: the checks by section, the open alerts
     (oldest first: the first is often the cause), the open problems."""
+
+    def _problem(problem: Problem) -> JSON:
+        """A problem as `/status` shows it, by `/status`'s own serializer (status_json):
+        one problem, one shape, `cause` included. Without `impact` and `remedy`,
+        which `/status` appends: those are computed from the store's state now
+        (quarantined alerts, pending notifications), which the fold does not hold
+        (see `blocked_by`); the fact, and the alerts it blocks or holds, are what the
+        audit can show. Options were deriving them from the audit (a second
+        reading of the store's pending queue, which a restart filters and a live
+        store does not: two answers for one problem) or leaving them out (this)."""
+        return problem_object(problem)
+
     sections: dict[str, list[str]] = {"live": [], "quarantined": [], "dead": []}
     for name, summary in view.checks().items():
         sections[summary.section].append(name)
@@ -458,18 +470,6 @@ def shard(view: ShardView) -> JSON:
         "problems": [_problem(problem) for problem in view.problems()],
         "pending": PENDING,
     }
-
-
-def _problem(problem: Problem) -> JSON:
-    """A problem as `/status` shows it, by `/status`'s own serializer (status_json):
-    one problem, one shape, `cause` included. Without `impact` and `remedy`,
-    which `/status` appends: those are computed from the store's state now
-    (quarantined alerts, pending notifications), which the fold does not hold
-    (see `blocked_by`); the fact, and the alerts it blocks or holds, are what the
-    audit can show. Options were deriving them from the audit (a second
-    reading of the store's pending queue, which a restart filters and a live
-    store does not: two answers for one problem) or leaving them out (this)."""
-    return problem_object(problem)
 
 
 def timeline(view: ShardView, before: int | None, limit: int) -> JSON:

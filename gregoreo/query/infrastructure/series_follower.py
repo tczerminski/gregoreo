@@ -84,33 +84,6 @@ def _end(record: Record) -> int:
     return record[0] + HEADER_SIZE + len(record[2])
 
 
-def _starts(names: Iterable[str]) -> tuple[set[int], set[int], list[int]]:
-    """The `.seg` starts, the `.col` starts and the catalog generations among
-    `names`; only names the log writes (a name of another padding is not one)."""
-    segs, cols, generations = set(), set(), []
-    for name in names:
-        digits = "".join(c for c in name if c.isdigit())
-        if not digits:
-            continue
-        number = int(digits)
-        if name == segment_name(number):
-            segs.add(number)
-        elif name == compacted_name(number):
-            cols.add(number)
-        elif name == catalog_name(number):
-            generations.append(number)
-    return segs, cols, sorted(generations)
-
-
-def _cataloged(entries: Iterable[tuple[int, object]], fresh: bool) -> Cataloged:
-    entries = list(entries)
-    return Cataloged(
-        tuple((lsn, e.series_id, e.labels) for lsn, e in entries if isinstance(e, SeriesDefined)),
-        tuple((lsn, e.series_ids) for lsn, e in entries if isinstance(e, CatalogDrop)),
-        fresh,
-    )
-
-
 @contextlib.contextmanager
 def _translated() -> Iterator[None]:
     """A cold read's failures as the chart's rule judges them (as LogSeries)."""
@@ -161,6 +134,36 @@ class LogFollower:
     def poll(self) -> Iterator[Change]:
         """The changes since the last poll, in log order; never raises for what
         the log does (a verdict waits for its second look, see the module)."""
+
+        def _starts(names: Iterable[str]) -> tuple[set[int], set[int], list[int]]:
+            """The `.seg` starts, the `.col` starts and the catalog generations among
+            `names`; only names the log writes (a name of another padding is not one)."""
+            segs, cols, generations = set(), set(), []
+            for name in names:
+                digits = "".join(c for c in name if c.isdigit())
+                if not digits:
+                    continue
+                number = int(digits)
+                if name == segment_name(number):
+                    segs.add(number)
+                elif name == compacted_name(number):
+                    cols.add(number)
+                elif name == catalog_name(number):
+                    generations.append(number)
+            return segs, cols, sorted(generations)
+
+        def _cataloged(entries: Iterable[tuple[int, object]], fresh: bool) -> Cataloged:
+            entries = list(entries)
+            return Cataloged(
+                tuple(
+                    (lsn, e.series_id, e.labels)
+                    for lsn, e in entries
+                    if isinstance(e, SeriesDefined)
+                ),
+                tuple((lsn, e.series_ids) for lsn, e in entries if isinstance(e, CatalogDrop)),
+                fresh,
+            )
+
         if self.look.look is Look.STOPPED:
             return
 

@@ -214,6 +214,11 @@ def chart_svg(
     what the server wrote, and computes nothing but where to put it. It is
     focusable (`tabindex`), so the keyboard reaches it.
     """
+
+    def _clock(at: int) -> str:
+        """HH:MM:SS of a time (UTC), from its ISO form."""
+        return iso_time(at)[11:19]
+
     # The phases: these closures, then the scale (the range and its ticks),
     # then the picture, the plot's shapes and the marks' words in the order
     # they are placed. The closures read what the scale and the picture set
@@ -577,8 +582,3 @@ Grafana's and Prometheus' convention for a unitless axis (`1.5G`, `250m`)."""
 def _plain(value: Decimal) -> str:
     """A decimal written whole: 2500, 0.95, never 2.5E+3."""
     return "0" if value == 0 else format(value.normalize(), "f")
-
-
-def _clock(at: int) -> str:
-    """HH:MM:SS of a time (UTC), from its ISO form."""
-    return iso_time(at)[11:19]

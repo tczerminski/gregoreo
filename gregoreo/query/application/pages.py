@@ -74,22 +74,6 @@ EPISODE_RUN = 3
 two read as two lines; past that, a flapping series fills the page."""
 
 
-def _definitions(definitions: JSON) -> str:
-    """Each definition, collapsed: its identity on the line that opens it (the
-    version cut, whole in the title), the JSON inside."""
-    items = []
-    for identity, entry in definitions.items():
-        items.append(
-            f'<li><details><summary title="{esc(identity_title(identity, entry))}">'
-            f"{icon('settings')}"
-            f"{esc(screen_text(identity))}</summary>{definition_html(entry)}</details></li>"
-        )
-    return (
-        f'<section id="definitions"><h2>definitions · {len(items)}</h2>'
-        f'<ul class="defs">{"".join(items)}</ul></section>'
-    )
-
-
 # The check page.
 
 
@@ -106,29 +90,6 @@ FLAP_WINDOW = 600_000
 """A series flaps when it opened FLAP_MIN episodes or more within this much
 data time (ten minutes) up to its last opening."""
 FLAP_MIN = 3
-
-
-def _last_change(episodes: list[JSON]) -> int:
-    """The data time of the series' last edge: its last opening, or its last
-    closing by a sample."""
-    ends = [e["opened"]["at"] for e in episodes]
-    ends += [e["closed"]["at"] for e in episodes if e["closed"] and e["closed"]["clock"] == "data"]
-    return max(ends)
-
-
-def _series(check: JSON) -> list[tuple[JSON, list[JSON]]]:
-    """The series the check fired for, with their episodes: those with an
-    open episode first, then by their last change, newest first, ties by
-    group key. By first opening (the order `groups` gives), a series firing
-    now sat below every quiet one that fired before it."""
-    return sorted(
-        groups(check),
-        key=lambda found: (
-            all(e["closed"] is not None for e in found[1]),
-            -_last_change(found[1]),
-            found[1][0]["group_key"],
-        ),
-    )
 
 
 def summary(check: JSON) -> str:
@@ -171,6 +132,45 @@ def check_page(
     The definitions are not paged: they grow only with this check's own
     config versions (a changed definition is a new check, ADR 0026, so a
     version per edit of its file), not with its history."""
+
+    def _last_change(episodes: list[JSON]) -> int:
+        """The data time of the series' last edge: its last opening, or its last
+        closing by a sample."""
+        ends = [e["opened"]["at"] for e in episodes]
+        ends += [
+            e["closed"]["at"] for e in episodes if e["closed"] and e["closed"]["clock"] == "data"
+        ]
+        return max(ends)
+
+    def _series() -> list[tuple[JSON, list[JSON]]]:
+        """The series the check fired for, with their episodes: those with an
+        open episode first, then by their last change, newest first, ties by
+        group key. By first opening (the order `groups` gives), a series firing
+        now sat below every quiet one that fired before it."""
+        return sorted(
+            groups(check),
+            key=lambda found: (
+                all(e["closed"] is not None for e in found[1]),
+                -_last_change(found[1]),
+                found[1][0]["group_key"],
+            ),
+        )
+
+    def _definitions() -> str:
+        """Each definition, collapsed: its identity on the line that opens it (the
+        version cut, whole in the title), the JSON inside."""
+        items = []
+        for identity, entry in check["definitions"].items():
+            items.append(
+                f'<li><details><summary title="{esc(identity_title(identity, entry))}">'
+                f"{icon('settings')}"
+                f"{esc(screen_text(identity))}</summary>{definition_html(entry)}</details></li>"
+            )
+        return (
+            f'<section id="definitions"><h2>definitions · {len(items)}</h2>'
+            f'<ul class="defs">{"".join(items)}</ul></section>'
+        )
+
     rows = {
         "series_page": len(groups(check)),
         "episodes_page": len(check["episodes"]),
@@ -197,7 +197,7 @@ def check_page(
         answer's LSN). Only the page's rows are drawn: a strip each."""
         rows = []
         axis = (reach(check)[0], check["lsn"] + 1)
-        every = _series(check)
+        every = _series()
         for group, episodes in every[(number - 1) * PAGE_ROWS : number * PAGE_ROWS]:
             state = "firing" if any(e["closed"] is None for e in episodes) else "ok"
             key = episodes[0]["group_key"]
@@ -335,7 +335,7 @@ def check_page(
         # check is doing, then what it is and what it did.
         + f"{_series_rows(shown['series_page'], href('series_page'))}"
         f"{_episodes(shown['episodes_page'], href('episodes_page'))}"
-        f"{_definitions(check['definitions'])}"
+        f"{_definitions()}"
         f'<section id="audit"><h2>facts · {rows["facts_page"]}</h2><ol class="facts">'
         + "".join(fact_row(row, fact_id(row["lsn"], row["position"]["index"])) for row in facts)
         + "</ol>"

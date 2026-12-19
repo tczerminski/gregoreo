@@ -563,14 +563,6 @@ class TenantLog:
         """Write a batch to the active segment; yields (index in batch, LSN of each
         event) once its record and the record's catalog entries are durable."""
 
-        def _append_catalog(entries: Sequence[tuple[int, bytes]]) -> None:
-            """Append one WAL record's definitions (LSN, encoded) to the current generation."""
-            assert self._catalog is not None
-            # Each record synced before the next, as with every multi-record write.
-            for payload in _definition_payloads(entries):
-                self._catalog.append(RecordType.DEFINITIONS, payload)
-            self._cataloged.update(lsn for lsn, _ in entries)
-
         for indexes, payload in pack_events(batch):
             lsn = self._write(RecordType.EVENTS, payload)
             # WAL first, then the catalog, then the caller hears of it.
@@ -583,9 +575,25 @@ class TenantLog:
             # crash in between still raises to a caller whose batch is
             # durable: at least once, as everywhere else.
             self._saw(next(reversed(self._files)), (batch[i].newest for i in indexes))
-            entries = list(_definitions(batch, indexes, lsn))
+            # (LSN, encoded definition) of each definition in the record,
+            # sliced from the bytes just written rather than encoded again:
+            # what the catalog gets is then exactly what the WAL holds.
+            # Inline, not a closure: this runs once per record written.
+            entries = []
+            for index, lsns in event_lsns(batch, indexes, lsn):
+                data, offsets = batch[index].data, batch[index].offsets
+                ends = [*offsets[1:], len(data)]
+                for start, end, event_lsn in zip(offsets, ends, lsns, strict=True):
+                    if data[start] == EntryType.DEFINITION:
+                        entries.append((event_lsn, data[start + 1 : end]))
             if entries:
-                _append_catalog(entries)
+                # The record's definitions to the current generation, each
+                # catalog record synced before the next, as with every
+                # multi-record write.
+                assert self._catalog is not None
+                for definitions in _definition_payloads(entries):
+                    self._catalog.append(RecordType.DEFINITIONS, definitions)
+                self._cataloged.update(event_lsn for event_lsn, _ in entries)
             yield from event_lsns(batch, indexes, lsn)
 
     def _saw(self, start: int, timestamps: Iterable[int | None]) -> None:
@@ -2740,22 +2748,6 @@ def _below(
     for lsn, entry in entries:
         if isinstance(entry, SeriesDefined) and entry.series_id not in gone:
             yield Recorded(lsn, entry)
-
-
-def _definitions(
-    batch: Sequence[Encoded], indexes: range, record_lsn: int
-) -> Iterator[tuple[int, bytes]]:
-    """(LSN, encoded definition) of each definition in one record of a batch.
-
-    Sliced from the bytes just written rather than encoded again: what the
-    catalog gets is then exactly what the WAL holds.
-    """
-    for index, lsns in event_lsns(batch, indexes, record_lsn):
-        data, offsets = batch[index].data, batch[index].offsets
-        ends = [*offsets[1:], len(data)]
-        for start, end, lsn in zip(offsets, ends, lsns, strict=True):
-            if data[start] == EntryType.DEFINITION:
-                yield lsn, data[start + 1 : end]
 
 
 def _decode_all(records: Iterable[tuple[int, int, bytes]]) -> Iterator[Recorded[DomainEvent]]:

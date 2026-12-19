@@ -54,31 +54,30 @@ def blocks(kinds: Sequence[str]) -> list[tuple[int, int]]:
     return out
 
 
-def _row_id(row: JSON) -> str:
-    # The timeline holds at most one fact per LSN (ShardView._page); its id is
-    # still the full one (`fact_id`), so the trim deletes what was drawn.
-    return fact_id(row["lsn"], row["position"]["index"])
-
-
-def _run(rows: Sequence[JSON]) -> str:
-    """A collapsed run, newest first: one line saying how many times delivery
-    failed and was restored, from when to when, opening to every row."""
-    failing = sum(1 for row in rows if row["kind"] == "delivery_failing")
-    first, last = rows[-1], rows[0]
-    return (
-        '<li class="run"><details><summary>'
-        f'<div class="what">{icon("bell-off", "problem")}delivery failing ↔ restored'
-        f" <b>×{failing}</b></div>"
-        f'<div class="span">{time_html(first["at"], first["clock"])}'
-        f" – {time_html(last['at'], last['clock'])}</div></summary>"
-        f'<ol class="facts">{"".join(fact_row(row, _row_id(row)) for row in rows)}</ol>'
-        "</details></li>"
-    )
-
-
 def timeline_rows(page: JSON) -> str:
     """A timeline page's rows, newest first, each with its id; runs of a
     flapping delivery collapsed (`blocks`), every row still there by id."""
+
+    def _row_id(row: JSON) -> str:
+        # The timeline holds at most one fact per LSN (ShardView._page); its id is
+        # still the full one (`fact_id`), so the trim deletes what was drawn.
+        return fact_id(row["lsn"], row["position"]["index"])
+
+    def _run(rows: Sequence[JSON]) -> str:
+        """A collapsed run, newest first: one line saying how many times delivery
+        failed and was restored, from when to when, opening to every row."""
+        failing = sum(1 for row in rows if row["kind"] == "delivery_failing")
+        first, last = rows[-1], rows[0]
+        return (
+            '<li class="run"><details><summary>'
+            f'<div class="what">{icon("bell-off", "problem")}delivery failing ↔ restored'
+            f" <b>×{failing}</b></div>"
+            f'<div class="span">{time_html(first["at"], first["clock"])}'
+            f" – {time_html(last['at'], last['clock'])}</div></summary>"
+            f'<ol class="facts">{"".join(fact_row(row, _row_id(row)) for row in rows)}</ol>'
+            "</details></li>"
+        )
+
     rows = page["facts"]
     out = []
     for start, end in blocks([row["kind"] for row in rows]):

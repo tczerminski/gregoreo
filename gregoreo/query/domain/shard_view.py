@@ -218,6 +218,27 @@ class ShardView:
 
     def apply(self, entry: AuditEntry, offset: int) -> None:
         """Fold one entry, read from the write at `offset` of audit.log."""
+
+        def _owe(notice: _Notice, episodes: list[EpisodeRecord]) -> None:
+            # Mirrors ingest's own rule (TimeSeriesStore.__init__, where it rebuilds `_pending`):
+            # a removal's closing supersedes every earlier decision of its
+            # identity, owed or not, so only the closing stays owed. Options were
+            # owing every decision still (the banner then counts notices ingest
+            # will never send: 4 where `/status` says 1) or this. O(owed), once
+            # per removal: removals come only with a config, at a start.
+            check, version, group, _ = notice
+            if group is None:
+                for superseded in [n for n in self._owed if n[:2] == (check, version)]:
+                    del self._owed[superseded]
+            self._owed[notice] = episodes
+
+        def _decision(lsn: int, notice: _Notice, episodes: list[EpisodeRecord]) -> None:
+            """A notification a decision made, telling of `episodes`: owed at once
+            while delivery fails (no delivery can come before its decision)."""
+            self._decided_in_order.append((lsn, notice, episodes))
+            if self._owed_from is not None:
+                _owe(notice, episodes)
+
         # The phases: the closures the entry's kinds call, then the entry's
         # place (its LSN, offset and index), its problem, then its kind.
 
@@ -261,7 +282,7 @@ class ShardView:
             self._removals[(entry.check, entry.version, entry.lsn)] = closed
             # One closing notice per identity, whatever it closed (none at all
             # when nothing was open), as ingest sends it.
-            self._decision(entry.lsn, (entry.check, entry.version, None, entry.lsn), closed)
+            _decision(entry.lsn, (entry.check, entry.version, None, entry.lsn), closed)
 
         # `from_lsn` is passed: `fact` is rebound in the match below.
         def _start_owing(from_lsn: int) -> None:
@@ -274,7 +295,7 @@ class ShardView:
             for _, (check, version, group, lsn), episodes in self._decided_in_order[start:]:
                 # A Delivery names (check, version, group, LSN), in that order.
                 if (check, version, group, lsn) not in told:
-                    self._owe((check, version, group, lsn), episodes)
+                    _owe((check, version, group, lsn), episodes)
 
         # Entries of one write share its offset; their index tells them apart.
         self._index = self._index + 1 if offset == self._offset else 0
@@ -343,7 +364,7 @@ class ShardView:
                         )
                     episode.facts.append(self._held(entry))
                     self._decisions[(name, entry.version, group, entry.lsn)] = episode
-                    self._decision(entry.lsn, (name, entry.version, group, entry.lsn), [episode])
+                    _decision(entry.lsn, (name, entry.version, group, entry.lsn), [episode])
 
                 _transition()
             case CheckRemovedEntry():
@@ -483,26 +504,6 @@ class ShardView:
             # lists (docs/adr/0028): it changes no check, its CheckRemovedEntry
             # does, so the config itself is the shard's.
             self._place(entry)
-
-    def _decision(self, lsn: int, notice: _Notice, episodes: list[EpisodeRecord]) -> None:
-        """A notification a decision made, telling of `episodes`: owed at once
-        while delivery fails (no delivery can come before its decision)."""
-        self._decided_in_order.append((lsn, notice, episodes))
-        if self._owed_from is not None:
-            self._owe(notice, episodes)
-
-    def _owe(self, notice: _Notice, episodes: list[EpisodeRecord]) -> None:
-        # Mirrors ingest's own rule (TimeSeriesStore.__init__, where it rebuilds `_pending`):
-        # a removal's closing supersedes every earlier decision of its
-        # identity, owed or not, so only the closing stays owed. Options were
-        # owing every decision still (the banner then counts notices ingest
-        # will never send: 4 where `/status` says 1) or this. O(owed), once
-        # per removal: removals come only with a config, at a start.
-        check, version, group, _ = notice
-        if group is None:
-            for superseded in [n for n in self._owed if n[:2] == (check, version)]:
-                del self._owed[superseded]
-        self._owed[notice] = episodes
 
     def _decided(
         self, check: str, version: str, group: Labels | None, lsn: int

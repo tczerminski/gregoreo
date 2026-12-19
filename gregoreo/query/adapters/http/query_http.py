@@ -201,32 +201,6 @@ def _json(answer: object, status: int = 200, headers: tuple[tuple[str, str], ...
     return Reply(status, body.encode(), _JSON, headers)
 
 
-def _error(status: int, message: str, headers: tuple[tuple[str, str], ...] = ()) -> Reply:
-    return _json({"error": message}, status, headers)
-
-
-def _lsn(text: str, what: str) -> int:
-    if not _DECIMAL.fullmatch(text):
-        raise _BadRequest(f"{what} {text!r} is not an LSN (a decimal, no sign, no leading zero)")
-    return int(text)
-
-
-def _found(answer: object | None, what: str) -> Reply:
-    return _error(404, f"the audit holds no {what} (yet)") if answer is None else _json(answer)
-
-
-def _html(text: str, status: int = 200) -> Reply:
-    return Reply(status, text.encode(), _HTML, _PAGE_HEADERS)
-
-
-def _page(live: LiveShard) -> Reply:
-    """The status page, rendered at the position its stream then starts from."""
-    model, reader, position = live.snapshot(
-        lambda view: page_model(view, live.definition, live.newest())
-    )
-    return _html(status_page(model, reader, event_id(position), ASSETS))
-
-
 _PAGES = ("series_page", "episodes_page", "facts_page")
 """The check page's paged lists, by their parameters (pages.py, `check_page`)."""
 _PAGE = re.compile(r"[1-9][0-9]*")
@@ -237,6 +211,48 @@ def respond(
 ) -> Reply | Stream:
     """The answer to `method target` (and the stream's `Last-Event-ID`): never
     raises for any target, see the module docstring for the refusals."""
+
+    def _error(status: int, message: str, headers: tuple[tuple[str, str], ...] = ()) -> Reply:
+        return _json({"error": message}, status, headers)
+
+    def _html(text: str, status: int = 200) -> Reply:
+        return Reply(status, text.encode(), _HTML, _PAGE_HEADERS)
+
+    def _lsn(text: str, what: str) -> int:
+        if not _DECIMAL.fullmatch(text):
+            raise _BadRequest(
+                f"{what} {text!r} is not an LSN (a decimal, no sign, no leading zero)"
+            )
+        return int(text)
+
+    def _found(answer: object | None, what: str) -> Reply:
+        return _error(404, f"the audit holds no {what} (yet)") if answer is None else _json(answer)
+
+    def _page() -> Reply:
+        """The status page, rendered at the position its stream then starts from."""
+        model, reader, position = live.snapshot(
+            lambda view: page_model(view, live.definition, live.newest())
+        )
+        return _html(status_page(model, reader, event_id(position), ASSETS))
+
+    def _after() -> Position | None:
+        """Where a stream starts. The header wins: it is what the browser sends on its
+        own reconnect, past the page's `after`. An unreadable header gets a reset
+        (UNKNOWN): the client holds something this process can't place, where a
+        malformed `after` is the page's bug, a 400."""
+        param, header = params.get("after"), last_event_id
+        if header:
+            position = parse_event_id(header)
+            return UNKNOWN if position is None else position
+        if param is None:
+            return None
+        if param == "":
+            return START  # the id of an empty view: before the first entry
+        position = parse_event_id(param)
+        if position is None:
+            raise _BadRequest(f"after {param!r} is not an event id (offset-index)")
+        return position
+
     # The phases: the route's helpers (closures over `live` and the parsed
     # `params`), then the target parsed, then routed.
 
@@ -371,7 +387,7 @@ def respond(
         match segments:
             case [""]:
                 _only()
-                return _page(live)
+                return _page()
             case ["checks", name]:
                 _only(*_PAGES)
                 return _check_page(name)
@@ -423,28 +439,10 @@ def respond(
                 return _found(live.series(name, key, lsn), f"episode {name}/{key}/{lsn}")
             case ["events"]:
                 _only("after")
-                return Stream(_after(params.get("after"), last_event_id))
+                return Stream(_after())
         return _error(404, "no such route")
     except _BadRequest as refusal:
         return _error(400, str(refusal))
-
-
-def _after(param: str | None, header: str | None) -> Position | None:
-    """Where a stream starts. The header wins: it is what the browser sends on its
-    own reconnect, past the page's `after`. An unreadable header gets a reset
-    (UNKNOWN): the client holds something this process can't place, where a
-    malformed `after` is the page's bug, a 400."""
-    if header:
-        position = parse_event_id(header)
-        return UNKNOWN if position is None else position
-    if param is None:
-        return None
-    if param == "":
-        return START  # the id of an empty view: before the first entry
-    position = parse_event_id(param)
-    if position is None:
-        raise _BadRequest(f"after {param!r} is not an event id (offset-index)")
-    return position
 
 
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")

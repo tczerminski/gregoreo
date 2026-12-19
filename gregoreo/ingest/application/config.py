@@ -73,6 +73,47 @@ class Config:
 
 def load_config(directory: str | Path) -> Config:
 
+    def _duration(value: object) -> int:
+        """`<int><ms|s|m|h|d>` as milliseconds."""
+        if isinstance(value, str):
+            for unit in sorted(_UNITS_MS, key=len, reverse=True):  # "ms" before "s"
+                number = value.removesuffix(unit)
+                if (
+                    number != value
+                    and number.isascii()
+                    and number.isdigit()
+                    and len(number) <= _DIGITS_MAX  # before int(): see _DIGITS_MAX
+                    and int(number) > 0
+                ):
+                    return int(number) * _UNITS_MS[unit]
+        raise ValueError(f"{tenant}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
+
+    def _ha(value: object) -> HAConfig:
+        """The `ha` object: each key optional, with HAConfig's default (docs/adr/0035).
+
+        An object only, `null` refused: with no `ha` key HA is off. Options were
+        `null` as a second way to say "off" (two spellings of one setting, where
+        `{}` and `null` differ by HA being on or off, an easy slip in review) or
+        one spelling (this).
+        """
+        if not isinstance(value, dict):
+            raise ValueError(f"{tenant}: 'ha' must be an object")
+        unknown = sorted(set(value) - {"cluster_label", "replica_label", "failover_timeout"})
+        if unknown:
+            raise ValueError(f"{tenant}: unknown key {', '.join(map(repr, unknown))} in 'ha'")
+        fields: dict[str, object] = {}
+        for key in ("cluster_label", "replica_label"):
+            if key in value:
+                if not isinstance(value[key], str):
+                    raise ValueError(f"{tenant}: 'ha.{key}' must be a string")
+                fields[key] = value[key]
+        if "failover_timeout" in value:
+            fields["failover_timeout_ms"] = _duration(value["failover_timeout"])
+        try:
+            return HAConfig(**fields)  # type: ignore[arg-type]
+        except ValueError as e:  # HAConfig's own rules: names that differ, not __name__
+            raise ValueError(f"{tenant}: 'ha': {e}") from None
+
     def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
         unknown = sorted(set(values) - allowed)
         if unknown:
@@ -98,14 +139,14 @@ def load_config(directory: str | Path) -> Config:
     tenant = directory / "tenant.json"
     values = _read_object(tenant) if tenant.exists() else {}
     _only(values, {"retention", "max_disk_bytes", "segment_size", "future_margin", "ha"}, tenant)
-    ttl = _duration(values["retention"], tenant) if "retention" in values else DEFAULT_TTL_MS
+    ttl = _duration(values["retention"]) if "retention" in values else DEFAULT_TTL_MS
     # A duration like the TTL, and positive like it: a margin of 0 would
     # refuse a sample stamped a millisecond ahead of this host's clock, i.e.
     # any clock skew between the sender and us (docs/adr/0029). Options were
     # allowing 0 ("trust only our clock", which no sender can meet) or a
     # bare number of ms (unlike every other duration here); neither.
     future_margin = (
-        _duration(values["future_margin"], tenant)
+        _duration(values["future_margin"])
         if "future_margin" in values
         else DEFAULT_FUTURE_MARGIN_MS
     )
@@ -184,35 +225,8 @@ def load_config(directory: str | Path) -> Config:
             )
         names[check.name] = path
         checks.append(check)
-    ha = _ha(values["ha"], tenant) if "ha" in values else None
+    ha = _ha(values["ha"]) if "ha" in values else None
     return Config(Retention(ttl, max_disk, future_margin), segment_size, tuple(checks), ha)
-
-
-def _ha(value: object, path: Path) -> HAConfig:
-    """The `ha` object: each key optional, with HAConfig's default (docs/adr/0035).
-
-    An object only, `null` refused: with no `ha` key HA is off. Options were
-    `null` as a second way to say "off" (two spellings of one setting, where
-    `{}` and `null` differ by HA being on or off, an easy slip in review) or
-    one spelling (this).
-    """
-    if not isinstance(value, dict):
-        raise ValueError(f"{path}: 'ha' must be an object")
-    unknown = sorted(set(value) - {"cluster_label", "replica_label", "failover_timeout"})
-    if unknown:
-        raise ValueError(f"{path}: unknown key {', '.join(map(repr, unknown))} in 'ha'")
-    fields: dict[str, object] = {}
-    for key in ("cluster_label", "replica_label"):
-        if key in value:
-            if not isinstance(value[key], str):
-                raise ValueError(f"{path}: 'ha.{key}' must be a string")
-            fields[key] = value[key]
-    if "failover_timeout" in value:
-        fields["failover_timeout_ms"] = _duration(value["failover_timeout"], path)
-    try:
-        return HAConfig(**fields)  # type: ignore[arg-type]
-    except ValueError as e:  # HAConfig's own rules: names that differ, not __name__
-        raise ValueError(f"{path}: 'ha': {e}") from None
 
 
 def _is_int(value: object) -> TypeIs[int]:
@@ -222,22 +236,6 @@ def _is_int(value: object) -> TypeIs[int]:
     # (narrows only where the answer is True, not after `if not _is_int`)
     # or `# type: ignore` at every use (hides real type errors too).
     return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _duration(value: object, path: Path) -> int:
-    """`<int><ms|s|m|h|d>` as milliseconds."""
-    if isinstance(value, str):
-        for unit in sorted(_UNITS_MS, key=len, reverse=True):  # "ms" before "s"
-            number = value.removesuffix(unit)
-            if (
-                number != value
-                and number.isascii()
-                and number.isdigit()
-                and len(number) <= _DIGITS_MAX  # before int(): see _DIGITS_MAX
-                and int(number) > 0
-            ):
-                return int(number) * _UNITS_MS[unit]
-    raise ValueError(f"{path}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
 
 
 # Why one strict grammar for a check's durations, `<int><ms|s|m|h>`.

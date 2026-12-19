@@ -239,6 +239,10 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
     """The entry of `kind` at SOURCE_LSN `lsn` that `encode_body` wrote; WALCorrupted
     for anything else."""
 
+    def _end(pos: int) -> None:
+        if pos != len(body):
+            raise WALCorrupted("trailing bytes in audit entry")
+
     def _decode_transition() -> TransitionEntry:
         check, pos = _decode_str(body, 0)
         version, pos = _decode_str(body, pos)
@@ -263,7 +267,7 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             note, pos = _decode_str(body, pos + _REASON.size)
             series, pos = decode_labels(body, pos)
             drop = DropCause(_CODE_REASON[code], note, series)
-        _end(body, pos)
+        _end(pos)
         return TransitionEntry(
             lsn,
             check,
@@ -288,7 +292,7 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
         for _ in range(count):
             one, pos = decode_labels(body, pos)
             labels.append(one)
-        _end(body, pos)
+        _end(pos)
         return OperatorDropEntry(lsn, at, note, tuple(labels))
 
     try:
@@ -300,7 +304,7 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             case AuditKind.CHECK_REMOVED:
                 check, pos = _decode_str(body, 0)
                 version, pos = _decode_str(body, pos)
-                _end(body, pos)
+                _end(pos)
                 entry = CheckRemovedEntry(lsn, check, version)
             case AuditKind.CONFIG_APPLIED:
                 entry = ConfigEntry(lsn, decode_config(body))
@@ -321,7 +325,7 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 change, pos = decode_ha_leader_changed(body, 0)
                 labels, pos = decode_labels(body, pos)
                 (value,) = _unpack(_VALUE, body, pos)
-                _end(body, pos + _VALUE.size)
+                _end(pos + _VALUE.size)
                 entry = HALeaderEntry(lsn, change, DecidingSample(labels, value))
             case AuditKind.HA_CONFIG_APPLIED:
                 entry = HAConfigEntry(lsn, decode_ha_config_applied(body))
@@ -338,11 +342,6 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
         # themselves): bytes that break them are not what we wrote.
         raise WALCorrupted(f"audit entry at LSN {lsn} not as we write them: {error}") from None
     return entry
-
-
-def _end(body: bytes, pos: int) -> None:
-    if pos != len(body):
-        raise WALCorrupted("trailing bytes in audit entry")
 
 
 def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple:

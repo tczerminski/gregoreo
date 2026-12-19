@@ -89,23 +89,6 @@ _COUNT_MAX = MAX_SAMPLES
 _WINDOWED = frozenset({SeriesPhase.PENDING, SeriesPhase.RESOLVING})
 
 
-def _held(debounce: Debounce | None, since: int, count: int, now: int) -> bool:
-    """Whether a window that started at `since` and holds `count` samples (the
-    one at `now` included) has waited out `debounce`.
-
-    None (no wait) holds at once, so the windowed phase is skipped without a
-    special case in the machine. Samples counts the window's first sample
-    as 1, so Samples(1) holds at once too: the same as no debounce.
-    """
-    match debounce:
-        case None:
-            return True
-        case Duration(ms):
-            return now - since >= ms
-        case _:  # Samples; the last case is a wildcard so the match always ends in a case
-            return count >= debounce.n
-
-
 class Check(SeriesCheck[SeriesState]):
     """Fires once the value has stayed above `threshold` for `debounce`,
     and resolves once it has stayed at or below it for `resolve_debounce`.
@@ -387,6 +370,23 @@ class Check(SeriesCheck[SeriesState]):
         then: SeriesPhase,
     ) -> SeriesState:
         """Stay in a windowed phase until the window has waited out `debounce`, then move on."""
-        if _held(debounce, since, count, now):
+
+        def _held() -> bool:
+            """Whether a window that started at `since` and holds `count` samples (the
+            one at `now` included) has waited out `debounce`.
+
+            None (no wait) holds at once, so the windowed phase is skipped without a
+            special case in the machine. Samples counts the window's first sample
+            as 1, so Samples(1) holds at once too: the same as no debounce.
+            """
+            match debounce:
+                case None:
+                    return True
+                case Duration(ms):
+                    return now - since >= ms
+                case _:  # Samples; the last case is a wildcard so the match always ends in a case
+                    return count >= debounce.n
+
+        if _held():
             return SeriesState(then, last_seen=now)
         return SeriesState(phase, since, count, now)

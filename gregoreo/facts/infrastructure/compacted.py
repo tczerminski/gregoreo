@@ -946,12 +946,6 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
     return Skimmed(events)
 
 
-def _run(records: Sequence[tuple[int, int, bytes]], at: int, rtype: int) -> int:
-    while at < len(records) and records[at][1] == rtype:
-        at += 1
-    return at
-
-
 def expand(col: Iterable[tuple[int, int, bytes]]) -> Iterator[tuple[int, int, bytes]]:
     """The segment's records (lsn, type, payload) a `.col` holds, byte for byte.
 
@@ -1101,6 +1095,12 @@ def _layout(records: list[tuple[int, int, bytes]]) -> _Layout:
     stream: complete, every record at its offset, the physical hash, the
     header and the segment header agreeing, the sections in their order,
     and COL_END pointing at the whole index."""
+
+    def _run(at: int, rtype: int) -> int:
+        while at < len(records) and records[at][1] == rtype:
+            at += 1
+        return at
+
     if not is_complete(records):
         raise WALCorrupted("a .col without its end: unfinished")
     offset, physical = 0, hashlib.sha256()
@@ -1127,7 +1127,7 @@ def _layout(records: list[tuple[int, int, bytes]]) -> _Layout:
         raise WALCorrupted("the .col's header is not its segment's")
     runs, at = [], head_end
     for rtype in (RecordType.COL_BLOCK, *_STREAMS):
-        stop = _run(records, at, rtype)
+        stop = _run(at, rtype)
         runs.append(records[at:stop])
         at = stop
     if at != len(records) - 1:

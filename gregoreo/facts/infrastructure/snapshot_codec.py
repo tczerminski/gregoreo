@@ -272,6 +272,13 @@ def encode(snapshot: Snapshot) -> list[bytes]:
 
 def decode(payloads: Sequence[bytes]) -> Snapshot:
     """The snapshot `encode` wrote; WALCorrupted for anything else."""
+
+    def _state(code: int):
+        try:
+            return CODE_STATE[code]
+        except KeyError:
+            raise WALCorrupted(f"unknown state {code}") from None
+
     for payload in payloads[:-1]:
         if len(payload) != MAX_PAYLOAD_SIZE:
             raise WALCorrupted("snapshot payload cut where the encoder never cuts")
@@ -507,13 +514,6 @@ class _Reader:
         # at the first item that isn't there, having allocated nothing.
         (count,) = self.unpack(_COUNT)
         return [read() for _ in range(count)]
-
-
-def _state(code: int):
-    try:
-        return CODE_STATE[code]
-    except KeyError:
-        raise WALCorrupted(f"unknown state {code}") from None
 
 
 def decode_manifest(data: bytes) -> tuple[ManifestEntry, ...]:

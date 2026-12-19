@@ -129,6 +129,16 @@ def listing(answer: dict) -> str:
 def episode(answer: dict) -> str:
     """One episode's evidence, a line per field, then its facts and deliveries."""
 
+    def _decision(side: dict) -> str:
+        """How an episode opened or closed: LSN, time, and what decided."""
+        text = f"LSN {side['lsn']}, {_time(side['at'], side['clock'])}, by {side['cause']}"
+        samples = (f"{series_text(Labels.of(s['labels']))} = {s['value']}" for s in side["inputs"])
+        if side["inputs"]:
+            text += " " + ", ".join(samples)
+        if (drop := side.get("drop")) is not None:
+            text += f" ({drop['reason']}: {_inline(drop['note'])})"
+        return text
+
     def _field(name: str, value: str) -> str:
         return f"{name:<11} {value}"
 
@@ -245,17 +255,6 @@ def changed_line(row: dict) -> str:
     elif change["note"] is not None:
         line += "  " + change["note"]
     return line
-
-
-def _decision(side: dict) -> str:
-    """How an episode opened or closed: LSN, time, and what decided."""
-    text = f"LSN {side['lsn']}, {_time(side['at'], side['clock'])}, by {side['cause']}"
-    samples = (f"{series_text(Labels.of(s['labels']))} = {s['value']}" for s in side["inputs"])
-    if side["inputs"]:
-        text += " " + ", ".join(samples)
-    if (drop := side.get("drop")) is not None:
-        text += f" ({drop['reason']}: {_inline(drop['note'])})"
-    return text
 
 
 def _state(closed: dict | None) -> str:

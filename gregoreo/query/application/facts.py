@@ -118,11 +118,21 @@ def fact(entry: AuditEntry, position: Position | None = None, role: str | None =
     kind is a new row type here (and its test), or a name in that set.
     """
 
+    def _transition() -> JSON:
+        return {
+            "identity": identity(entry.check, entry.version),
+            "from": entry.from_state.value,
+            "to": entry.to_state.value,
+            "cause": cause_of(entry),
+            "inputs": inputs(entry),
+            "drop": drop_object(entry.drop),
+        }
+
     def _fields() -> tuple[int | None, str | None, JSON]:
         """(at, clock, the kind's own fields) of one entry."""
         match entry:
             case TransitionEntry():
-                return entry.timestamp, transition_clock(entry), _transition(entry)
+                return entry.timestamp, transition_clock(entry), _transition()
             case CheckRemovedEntry():
                 fields = {
                     "identity": identity(entry.check, entry.version),
@@ -263,17 +273,6 @@ def transition_clock(entry: TransitionEntry) -> str:
     # time (the sample's, the series' newest); a drop's closing with the
     # drop's own wall time (SeriesCheck.apply), since no sample decided it.
     return "wall" if entry.drop is not None else "data"
-
-
-def _transition(entry: TransitionEntry) -> JSON:
-    return {
-        "identity": identity(entry.check, entry.version),
-        "from": entry.from_state.value,
-        "to": entry.to_state.value,
-        "cause": cause_of(entry),
-        "inputs": inputs(entry),
-        "drop": drop_object(entry.drop),
-    }
 
 
 def inputs(entry: TransitionEntry) -> list[JSON]:
