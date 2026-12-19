@@ -41,7 +41,8 @@ drifted apart:
 2. **Rename the code to the glossary's terms (chosen).** One commit per
    rename, after the moves of ADR 0065, so git still sees every moved
    file as a rename. No stored byte changes, because no class name is
-   stored and the state codes are explicit tables.
+   stored except an error's type name in `ErrorValue` (see Consequences)
+   and the state codes are explicit tables.
 
 ## Decision
 
@@ -110,14 +111,18 @@ drifted apart:
 ## Consequences
 
 - No stored byte changes: the state codes are explicit tables, and no
-  class name is stored. Snapshots, the WAL, the audit and the HTTP
-  answers read and write the same bytes before and after.
-- One string follows a class name by construction: an error recorded in
-  a fact (`ErrorValue.type`, in `CheckQuarantined` or `DeliveryFailing`)
-  holds its exception's type name, so a `WALCorrupted` recorded after the
-  acronym rename reads `WALCorrupted`, and one recorded before reads
-  `WalCorrupted`. No code reads that string back as a key: it is shown,
-  never matched, and no data directory is deployed (ADR 0042).
+  class name is stored except an error's type name in `ErrorValue`.
+  Snapshots, the WAL, the audit and the HTTP answers read and write the
+  same bytes before and after.
+- That one exception follows a class name by construction: an error
+  recorded in a fact (`ErrorValue.type`, in `CheckQuarantined` or
+  `DeliveryFailing`) holds its exception's type name. It is matched
+  once, against `DecisionMismatch` (`ingest/application/deciding.py`,
+  `inert`), which keeps its name; everywhere else it is only shown. A
+  renamed exception would record its new name from then on, and none of
+  the renamed classes can reach these facts in practice: `WALCorrupted`
+  is raised by the WAL reader, which neither a check's `apply` nor a
+  notifier calls. No data directory is deployed (ADR 0042).
 - The config's `"type": "threshold"` stays until checks are submitted as
   facts (ADR 0064), which drops `type` along with the next definition
   format.

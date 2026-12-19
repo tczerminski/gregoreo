@@ -77,6 +77,27 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** ADR [0006](../../../docs/adr/0006-at-least-once-delivery.md),
   [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md).
 
+## Replay
+
+### Renaming `DecisionMismatch` would change how an old log replays
+
+- **You might expect:** an exception's class name to be code only, free
+  to rename like any other identifier.
+- **What happens:** a quarantine's fact (`CheckQuarantined`) records its
+  error as a value, `ErrorValue`, whose `type` is the exception's class
+  name. Replay matches that string once: a recorded decision at the
+  quarantine's own sample stays live only when the quarantine's error is
+  not `DecisionMismatch.__name__` (`inert`). Rename the class, and a log
+  written before the rename holds the old name, so its mismatch
+  quarantines replay as if they were apply failures.
+- **Why:** a fact holds values, never exception objects (they are read
+  back by other processes); the class name is the error's value. ADR
+  [0066](../../../docs/adr/0066-names-in-the-code-are-the-glossarys-terms.md)
+  renames classes and keeps `DecisionMismatch` as it is.
+- **Where:** [`application/deciding.py`](../application/deciding.py)
+  (`inert`), `ErrorValue` in
+  [`facts/domain/events.py`](../../facts/domain/events.py).
+
 ## Compaction
 
 ### A damaged `.seg` older than the hot tail holds up compaction, not the start
