@@ -177,27 +177,41 @@ def _segment_compacted(audited: Audited, event: SegmentCompacted) -> SegmentComp
 # a type added later without an encoder here fails that test, and the write
 # (encode_entry), rather than being left out (docs/adr/0031).
 #
-# The event goes to its encoder as Any: a dict can't tie a key's type to its
-# value's parameter. The pairs are this table's, each written once; options
-# were an isinstance check in every encoder (a second statement of the same
-# pairing, at run time) or a match in encode_entry (a third list of the
-# types, beside this one and DATA_EVENTS).
-AUDITED: dict[type, Callable[[Audited, Any], AuditEntry]] = {
-    AlertTransition: _transition,
-    SeriesPhaseChanged: phase_entry,
-    AlertChanged: alert_entry,
-    CheckRemoved: _check_removed,
-    ConfigApplied: _config,
-    SeriesDropped: _dropped,
-    RetentionForced: _retention,
-    SegmentCompacted: _segment_compacted,
-    Delivered: _delivered,
-    HALeaderChanged: _ha_leader,
-    HAConfigApplied: _ha_config,
-    CheckQuarantined: _check_quarantined,
-    DeliveryFailing: _delivery_failing,
-    DeliveryRestored: _delivery_restored,
-}
+# The event goes to its encoder as Any, in one place: a dict can't tie a
+# key's type to its value's parameter. So each row is made by `_row`, which
+# ties them where the row is written: an encoder written against another
+# row's event fails the type gate (tests/test_audit_table_gate.py swaps
+# pairs and expects mypy to refuse each). Options were a table typed
+# `Callable[[Audited, Any], ...]` per row (two swapped encoders type-check;
+# only a test of the bytes could tell), an isinstance check in every encoder
+# (a second statement of the same pairing, at run time), or a match in
+# encode_entry (a third list of the types, beside this one and DATA_EVENTS).
+type _Encoder = Callable[[Audited, Any], AuditEntry]
+
+
+def _row[E](kind: type[E], encode: Callable[[Audited, E], AuditEntry]) -> tuple[type, _Encoder]:
+    """One row of AUDITED: `encode` is checked against `kind` here, then erased."""
+    return kind, encode
+
+
+AUDITED: dict[type, _Encoder] = dict(
+    [
+        _row(AlertTransition, _transition),
+        _row(SeriesPhaseChanged, phase_entry),
+        _row(AlertChanged, alert_entry),
+        _row(CheckRemoved, _check_removed),
+        _row(ConfigApplied, _config),
+        _row(SeriesDropped, _dropped),
+        _row(RetentionForced, _retention),
+        _row(SegmentCompacted, _segment_compacted),
+        _row(Delivered, _delivered),
+        _row(HALeaderChanged, _ha_leader),
+        _row(HAConfigApplied, _ha_config),
+        _row(CheckQuarantined, _check_quarantined),
+        _row(DeliveryFailing, _delivery_failing),
+        _row(DeliveryRestored, _delivery_restored),
+    ]
+)
 
 __all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditLog"]
 
