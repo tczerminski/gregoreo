@@ -182,6 +182,58 @@ def episode_strip(
     def at(value: float) -> str:
         return share(value, width)
 
+    def _short(identity: str | None) -> str:
+        """name@version as @version, cut to 8: the band's text; the title has it whole."""
+        if identity is None:
+            return "none"
+        _, _, version = identity.rpartition("@")
+        return f"@{version[:8]}"
+
+    # `y` is passed, not read from the enclosing scope: the strip moves it down
+    # lane by lane after the bands, and a band is drawn at the version lane's.
+    # `of` is the strip's width, which the band's own `width` shadows here.
+    def _version_band(band: Span, y: float, of: int) -> tuple[str, str]:
+        """A version's band, for the stretched plot, and its word (and its chip),
+        at the page's size (`episode_strip`). A band whose definition was not
+        recorded is hatched, so it is drawn whole at the page's size (svg_parts.py,
+        "A hatch keeps its angle")."""
+        identity = band.kind
+        known = evidence["definitions"].get(identity, {}).get("definition") is not None
+        index = (
+            list(evidence["definitions"]).index(identity)
+            if identity in evidence["definitions"]
+            else 0
+        )
+        x0, x1 = x(band.start), x(band.end)
+        width = max(x1 - x0, 1.0)
+        word = _short(identity) if known else f"{_short(identity)} definition not recorded"
+        text = word if label_fits(word, width) else ("@" if known else "?")
+        fill = NEUTRAL_HUES[index % len(NEUTRAL_HUES)] if known else "url(#hatch-unknown)"
+        note = "" if known else " · definition not recorded"
+        title = (
+            f"{identity}{note} · {band.title} · data clock,"
+            f" {iso_time(band.start)} to {iso_time(band.end)}"
+        )
+        chip = ""
+        ink = BACKGROUND
+        if not known:
+            ink = TEXT
+            chip = (
+                f'<rect x="{share(x0 + 1, of)}" y="{px(y + 2)}" width="{px(len(text) * 7 + 4)}"'
+                f' height="{LANE - 4}" fill="{BACKGROUND}"/>'
+            )
+        place = px if known else (lambda value: share(value, of))
+        drawn = (
+            f'<g class="band"><title>{esc(title)}</title>'
+            f'<rect x="{place(x0)}" y="{px(y)}" width="{place(width)}" height="{LANE}"'
+            f' fill="{fill}"/></g>'
+        )
+        said = (
+            f'{chip}<text x="{share(x0 + 3, of)}" y="{px(y + LANE / 2 + 4)}" fill="{ink}">'
+            f"{esc(text)}</text>"
+        )
+        return (drawn, said) if known else ("", drawn + said)
+
     lane = (LANE + GAP + 12) if versions else 0
     height = 2 * LANE + 3 * GAP + lane
     # As the chart (svg_parts.py, "A picture at the page's size"): the bands and
@@ -202,7 +254,7 @@ def episode_strip(
     ]
     y = GAP
     for band in version_spans(evidence, facts, end) if versions else ():
-        drawn, said = _version_band(band, x, y, evidence, width)
+        drawn, said = _version_band(band, y, width)
         plot.append(drawn)
         parts.append(said)
     for t, row in facts if versions else ():
@@ -283,14 +335,6 @@ def episode_strip(
     return "".join(parts)
 
 
-def _short(identity: str | None) -> str:
-    """name@version as @version, cut to 8: the band's text; the title has it whole."""
-    if identity is None:
-        return "none"
-    _, _, version = identity.rpartition("@")
-    return f"@{version[:8]}"
-
-
 def version_spans(evidence: dict, facts: list[tuple[int, dict]], end: int) -> list[Span]:
     """One band per identity held, from the opening (or the change to it) to
     the next change (or the closing, or the end)."""
@@ -313,50 +357,37 @@ def version_spans(evidence: dict, facts: list[tuple[int, dict]], end: int) -> li
     return spans
 
 
-def _version_band(band: Span, x, y: float, evidence: dict, of: int) -> tuple[str, str]:
-    """A version's band, for the stretched plot, and its word (and its chip),
-    at the page's size (`episode_strip`). A band whose definition was not
-    recorded is hatched, so it is drawn whole at the page's size (svg_parts.py,
-    "A hatch keeps its angle")."""
-    identity = band.kind
-    known = evidence["definitions"].get(identity, {}).get("definition") is not None
-    index = (
-        list(evidence["definitions"]).index(identity) if identity in evidence["definitions"] else 0
-    )
-    x0, x1 = x(band.start), x(band.end)
-    width = max(x1 - x0, 1.0)
-    word = _short(identity) if known else f"{_short(identity)} definition not recorded"
-    text = word if label_fits(word, width) else ("@" if known else "?")
-    fill = NEUTRAL_HUES[index % len(NEUTRAL_HUES)] if known else "url(#hatch-unknown)"
-    note = "" if known else " · definition not recorded"
-    title = (
-        f"{identity}{note} · {band.title} · data clock,"
-        f" {iso_time(band.start)} to {iso_time(band.end)}"
-    )
-    chip = ""
-    ink = BACKGROUND
-    if not known:
-        ink = TEXT
-        chip = (
-            f'<rect x="{share(x0 + 1, of)}" y="{px(y + 2)}" width="{px(len(text) * 7 + 4)}"'
-            f' height="{LANE - 4}" fill="{BACKGROUND}"/>'
-        )
-    place = px if known else (lambda value: share(value, of))
-    drawn = (
-        f'<g class="band"><title>{esc(title)}</title>'
-        f'<rect x="{place(x0)}" y="{px(y)}" width="{place(width)}" height="{LANE}"'
-        f' fill="{fill}"/></g>'
-    )
-    said = (
-        f'{chip}<text x="{share(x0 + 3, of)}" y="{px(y + LANE / 2 + 4)}" fill="{ink}">'
-        f"{esc(text)}</text>"
-    )
-    return (drawn, said) if known else ("", drawn + said)
-
-
 def state_spans(evidence: dict, facts: list[tuple[int, dict]], start: int, end: int) -> list[Span]:
     """What the decisions made the alert, segment by segment, quarantined laid
     over the time a quarantine held it."""
+
+    def _quarantined_span() -> Span:
+        since, row = next((t, row) for t, row in facts if row["lsn"] == held["fact"])
+        until = end
+        if held["until"] is not None:
+            until = next((t for t, r in facts if r["lsn"] == held["until"]), end)
+        title = (
+            f"quarantined (LSN {held['fact']}, {when(row['at'], row['clock'])}),"
+            f" nothing decides from LSN {held['failed_lsn']}"
+            + ("" if held["until"] is None else f" until LSN {held['until']}")
+            + " (derived)"
+        )
+        return Span(since, max(until, since), "quarantined", title)
+
+    def _overlay(over: Span) -> list[Span]:
+        """`spans` with `over` laid on top: cut where it covers them."""
+        out: list[Span] = []
+        for span in spans:
+            if span.end <= over.start or span.start >= over.end:
+                out.append(span)
+                continue
+            if span.start < over.start:
+                out.append(Span(span.start, over.start, span.kind, span.title))
+            if span.end > over.end:
+                out.append(Span(over.end, span.end, span.kind, span.title))
+        out.append(over)
+        return sorted(out, key=lambda s: (s.start, s.end))
+
     marks: list[tuple[int, str, str]] = []  # (time, state, title)
     transitions = [(t, row) for t, row in facts if row["kind"] == "transition"]
     closed = evidence["closed"]
@@ -391,36 +422,7 @@ def state_spans(evidence: dict, facts: list[tuple[int, dict]], start: int, end: 
     held = evidence["quarantined_since"]
     if held is None:
         return spans
-    return _overlay(spans, _quarantined_span(evidence, facts, held, end))
-
-
-def _quarantined_span(evidence: dict, facts: list[tuple[int, dict]], held: dict, end: int) -> Span:
-    since, row = next((t, row) for t, row in facts if row["lsn"] == held["fact"])
-    until = end
-    if held["until"] is not None:
-        until = next((t for t, r in facts if r["lsn"] == held["until"]), end)
-    title = (
-        f"quarantined (LSN {held['fact']}, {when(row['at'], row['clock'])}),"
-        f" nothing decides from LSN {held['failed_lsn']}"
-        + ("" if held["until"] is None else f" until LSN {held['until']}")
-        + " (derived)"
-    )
-    return Span(since, max(until, since), "quarantined", title)
-
-
-def _overlay(spans: list[Span], over: Span) -> list[Span]:
-    """`spans` with `over` laid on top: cut where it covers them."""
-    out: list[Span] = []
-    for span in spans:
-        if span.end <= over.start or span.start >= over.end:
-            out.append(span)
-            continue
-        if span.start < over.start:
-            out.append(Span(span.start, over.start, span.kind, span.title))
-        if span.end > over.end:
-            out.append(Span(over.end, span.end, span.kind, span.title))
-    out.append(over)
-    return sorted(out, key=lambda s: (s.start, s.end))
+    return _overlay(_quarantined_span())
 
 
 def events(
@@ -485,6 +487,35 @@ def history_spans(check: dict, episodes: list[dict] | None = None) -> tuple[list
     `episodes` (all the check's, by default; one group's for its lane) was
     open, else ok where a config ran it, else dead. And the axis' [lo, hi),
     the same for every lane."""
+
+    def _quarantines():
+        """(from, to, title) of each quarantine of the check: to the first later
+        config of the check that no longer runs its identity, to now while the
+        check is quarantined, or (closed by a config naming other checks only)
+        an instant at its fact."""
+        configs = [row for row in check["facts"] if row["kind"] == "config_applied"]
+        for row in check["facts"]:
+            if row["kind"] != "check_quarantined":
+                continue
+            ended = next(
+                (
+                    c["lsn"]
+                    for c in configs
+                    if c["lsn"] > row["lsn"] and row["identity"] not in c["identities"]
+                ),
+                None,
+            )
+            if ended is None:
+                ended = hi if check["section"] == "quarantined" else row["lsn"] + 1
+            title = (
+                f"quarantined: {row['identity']} at LSN {row['lsn']}"
+                f" ({when(row['at'], row['clock'])}): {row['error']}"
+            )
+            yield row["lsn"], ended, title
+
+    def _group_text(group: dict) -> str:
+        return ",".join(f"{k}={v}" for k, v in group.items()) or "(no group)"
+
     chosen = check["episodes"] if episodes is None else episodes
     hi = check["lsn"] + 1
     lsns = [p["from"] for p in check["periods"]]
@@ -495,7 +526,7 @@ def history_spans(check: dict, episodes: list[dict] | None = None) -> tuple[list
         (e["opened"]["lsn"], hi if e["closed"] is None else e["closed"]["lsn"], e["group"])
         for e in chosen
     ]
-    held_by = list(_quarantines(check, hi))
+    held_by = list(_quarantines())
     live = [(p["from"], hi if p["to"] is None else p["to"]) for p in check["periods"]]
     edges = {lo, hi}
     for a, b, _ in firing + held_by:
@@ -520,36 +551,6 @@ def history_spans(check: dict, episodes: list[dict] | None = None) -> tuple[list
         title = f"{what} · LSN {a} to {b - 1} · audit order (an LSN axis has no clock)"
         spans.append(Span(a, b, kind, title, what))
     return spans, lo, hi
-
-
-def _quarantines(check: dict, hi: int):
-    """(from, to, title) of each quarantine of the check: to the first later
-    config of the check that no longer runs its identity, to now while the
-    check is quarantined, or (closed by a config naming other checks only)
-    an instant at its fact."""
-    configs = [row for row in check["facts"] if row["kind"] == "config_applied"]
-    for row in check["facts"]:
-        if row["kind"] != "check_quarantined":
-            continue
-        ended = next(
-            (
-                c["lsn"]
-                for c in configs
-                if c["lsn"] > row["lsn"] and row["identity"] not in c["identities"]
-            ),
-            None,
-        )
-        if ended is None:
-            ended = hi if check["section"] == "quarantined" else row["lsn"] + 1
-        title = (
-            f"quarantined: {row['identity']} at LSN {row['lsn']}"
-            f" ({when(row['at'], row['clock'])}): {row['error']}"
-        )
-        yield row["lsn"], ended, title
-
-
-def _group_text(group: dict) -> str:
-    return ",".join(f"{k}={v}" for k, v in group.items()) or "(no group)"
 
 
 def groups(check: dict) -> list[tuple[dict, list[dict]]]:

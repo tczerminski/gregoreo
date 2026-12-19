@@ -307,14 +307,6 @@ def checks_section(rows: Sequence[JSON]) -> str:
 # The open alerts.
 
 
-def _value_text(opened: JSON, threshold: float | None) -> str:
-    """Why it opened: each deciding value against its threshold when recorded."""
-    values = [str(sample["value"]) for sample in opened["inputs"]]
-    if threshold is not None:
-        values = [f"{value} > {threshold:g}" for value in values]
-    return "; ".join(values) or opened["cause"]
-
-
 def told_html(notified: bool) -> str:
     """Whether anyone was told: sent ✓, or not sent ✗. The mark once: a check
     icon beside the ✓ read as "✓ ✓"."""
@@ -333,6 +325,14 @@ def open_alerts(alerts: Sequence[JSON], newest: int | None = None) -> str:
     stands by the check, not in the alert's state cell); its value against
     its threshold; since when, and how long it has fired up to `newest`;
     and whether anyone was told."""
+
+    def _value_text(opened: JSON, threshold: float | None) -> str:
+        """Why it opened: each deciding value against its threshold when recorded."""
+        values = [str(sample["value"]) for sample in opened["inputs"]]
+        if threshold is not None:
+            values = [f"{value} > {threshold:g}" for value in values]
+        return "; ".join(values) or opened["cause"]
+
     rows = []
     for alert in alerts:
         opened = alert["opened"]
@@ -407,12 +407,6 @@ def _oob(fragment: str) -> str:
     return f'{name} hx-swap-oob="true" {rest}'
 
 
-def _on_timeline(view: ShardView, entry: AuditEntry, position: tuple[int, int]) -> bool:
-    # The timeline holds at most one entry per LSN (ShardView._page): the one
-    # just below LSN + 1 is this entry exactly when it is on it.
-    return view.timeline_positions(entry.lsn + 1, 1) == [position]
-
-
 _RUN_KIND = {DeliveryFailingEntry: "delivery_failing", DeliveryRestoredEntry: "delivery_restored"}
 
 
@@ -465,48 +459,6 @@ def _timeline_delta(view: ShardView, new: list[str]) -> list[str]:
     return parts
 
 
-def _board(view: ShardView, definition: Definition, newest: int | None) -> list[str]:
-    """The board's sections, rendered from the view as it is: the banners and
-    their count, the checks, the open alerts."""
-    model = board_model(view, definition, newest)
-    return [
-        _oob(problems_section(model)),
-        _oob(problem_count(model["shard"])),
-        _oob(checks_section(model["checks"])),
-        _oob(open_alerts(model["alerts"], model["newest"])),
-    ]
-
-
-def _fact_episodes(entry: AuditEntry) -> list[tuple[str, Labels | None]]:
-    """The episodes a fact is of, each as its check and its group: a
-    decision's, a failing delivery's, each (check, group) a round delivered
-    to, once, in the round's order. A fact of every episode of a check has
-    no group (None): a removal, which closes them all, a quarantine, which
-    freezes them all, and a delivery of a removed check's closing. None for
-    a config (it changes the checks it names by way of their decisions and
-    removals, each a fact of its own) or a fact of no check (drops, HA,
-    compaction)."""
-    match entry:
-        case TransitionEntry():
-            return [(entry.check, entry.group)]
-        case CheckRemovedEntry():
-            return [(entry.check, None)]
-        case CheckQuarantinedEntry():
-            return [(check_name(entry.fact.identity), None)]
-        case DeliveryFailingEntry():
-            return [(entry.fact.check, entry.fact.group)]
-        case DeliveredEntry():
-            return list(dict.fromkeys((d.check, d.group) for d in entry.delivered.deliveries))
-    return []
-
-
-def _fact_marker(check: str, group: Labels | None) -> str:
-    """A fact's marker in a delta: its check, and its episode's group key when
-    it is one episode's (`data-fact-group`)."""
-    key = "" if group is None else f' data-fact-group="{esc(group_key(group))}"'
-    return f'<i hidden data-fact-check="{esc(check)}"{key}></i>'
-
-
 def delta_fragments(
     view: ShardView,
     rows: Sequence[tuple[tuple[int, int], AuditEntry]],
@@ -518,11 +470,56 @@ def delta_fragments(
     from `view` as it is, the new timeline rows, newest first, prepended,
     and the episode of each fact in `rows` that has one (`data-fact-check`,
     `data-fact-group`: `_fact_marker`)."""
+
+    def _on_timeline(entry: AuditEntry, position: tuple[int, int]) -> bool:
+        # The timeline holds at most one entry per LSN (ShardView._page): the one
+        # just below LSN + 1 is this entry exactly when it is on it.
+        return view.timeline_positions(entry.lsn + 1, 1) == [position]
+
+    def _board() -> list[str]:
+        """The board's sections, rendered from the view as it is: the banners and
+        their count, the checks, the open alerts."""
+        model = board_model(view, definition, newest)
+        return [
+            _oob(problems_section(model)),
+            _oob(problem_count(model["shard"])),
+            _oob(checks_section(model["checks"])),
+            _oob(open_alerts(model["alerts"], model["newest"])),
+        ]
+
+    def _fact_episodes(entry: AuditEntry) -> list[tuple[str, Labels | None]]:
+        """The episodes a fact is of, each as its check and its group: a
+        decision's, a failing delivery's, each (check, group) a round delivered
+        to, once, in the round's order. A fact of every episode of a check has
+        no group (None): a removal, which closes them all, a quarantine, which
+        freezes them all, and a delivery of a removed check's closing. None for
+        a config (it changes the checks it names by way of their decisions and
+        removals, each a fact of its own) or a fact of no check (drops, HA,
+        compaction)."""
+        match entry:
+            case TransitionEntry():
+                return [(entry.check, entry.group)]
+            case CheckRemovedEntry():
+                return [(entry.check, None)]
+            case CheckQuarantinedEntry():
+                return [(check_name(entry.fact.identity), None)]
+            case DeliveryFailingEntry():
+                return [(entry.fact.check, entry.fact.group)]
+            case DeliveredEntry():
+                return list(dict.fromkeys((d.check, d.group) for d in entry.delivered.deliveries))
+        return []
+
+    def _fact_marker(check: str, group: Labels | None) -> str:
+        """A fact's marker in a delta: its check, and its episode's group key when
+        it is one episode's (`data-fact-group`)."""
+        key = "" if group is None else f' data-fact-group="{esc(group_key(group))}"'
+        return f'<i hidden data-fact-check="{esc(check)}"{key}></i>'
+
     parts = [_oob(lsn_fragment(view.lsn))]
     new = [
         fact_row(fact(entry, Position(*position)), fact_id(entry.lsn, position[1]))
         for position, entry in reversed(rows)
-        if _on_timeline(view, entry, position)
+        if _on_timeline(entry, position)
     ]
     # New timeline rows while a problem is open re-render the banners too:
     # they can push a failing delivery's row off the live list, and its
@@ -531,7 +528,7 @@ def delta_fragments(
     # would have to know the problems) or this: a board render per timeline
     # fact during a problem, a rare pair.
     if any(isinstance(entry, _BOARD) for _, entry in rows) or (new and view.problems()):
-        parts += _board(view, definition, newest)
+        parts += _board()
     if new:
         parts += _timeline_delta(view, new)
     # Each fact's episode (its check, and its group key when it is one

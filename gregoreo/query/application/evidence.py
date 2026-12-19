@@ -116,6 +116,21 @@ def evidence(
 ) -> JSON | None:
     """The episode (check, group_key, opening_lsn) explained; None when the view
     holds no such episode. See the module docstring for the shape."""
+
+    def _identities() -> list[str]:
+        """Every identity the episode names, in the order it first does: those that
+        decided (transitions, removals) and those a config moved it to."""
+        found: dict[str, None] = {}
+        for entry in episode.facts:
+            if isinstance(entry, TransitionEntry | CheckRemovedEntry):
+                found.setdefault(identity_of(entry.check, entry.version))
+            elif isinstance(entry, ConfigEntry) and (to := _moved_to(episode, entry)) is not None:
+                found.setdefault(to)
+        return list(found)
+
+    def _role(entry: AuditEntry) -> str:
+        return "context" if isinstance(entry, HALeaderEntry) else "cause"
+
     episode = view.episode(check, group_key, opening_lsn)
     if episode is None:
         return None
@@ -131,7 +146,7 @@ def evidence(
         "check": episode.check,
         "version": episode.version,
         "identity": identity_of(episode.check, episode.version),
-        "definitions": _definitions(_identities(episode), definitions),
+        "definitions": _definitions(_identities(), definitions),
         "group": labels_object(episode.group),
         "group_key": episode.group_key,
         "opened": _opened(episode),
@@ -145,18 +160,6 @@ def evidence(
         ],
         "pending": PENDING,
     }
-
-
-def _identities(episode: Episode) -> list[str]:
-    """Every identity the episode names, in the order it first does: those that
-    decided (transitions, removals) and those a config moved it to."""
-    found: dict[str, None] = {}
-    for entry in episode.facts:
-        if isinstance(entry, TransitionEntry | CheckRemovedEntry):
-            found.setdefault(identity_of(entry.check, entry.version))
-        elif isinstance(entry, ConfigEntry) and (to := _moved_to(episode, entry)) is not None:
-            found.setdefault(to)
-    return list(found)
 
 
 def _definitions(identities: Iterable[str], definitions: Definitions) -> JSON:
@@ -303,10 +306,6 @@ def _closed(episode: Episode) -> JSON | None:
         "inputs": samples,
         "drop": drop,
     }
-
-
-def _role(entry: AuditEntry) -> str:
-    return "context" if isinstance(entry, HALeaderEntry) else "cause"
 
 
 def _delivery(entry: DeliveredEntry, position: Position) -> JSON:

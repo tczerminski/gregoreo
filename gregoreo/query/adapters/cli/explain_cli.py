@@ -45,6 +45,32 @@ def parse_group(text: str) -> tuple[str, Labels | None]:
     refusing quotes and braces in a value, which only a half-typed brace
     form would put there.
     """
+
+    def _bare() -> list[tuple[str, str]]:
+        pairs = []
+        for part in text.split(","):
+            if "=" not in part:
+                raise ValueError(f"{part!r} is not name=value")
+            name, _, value = part.partition("=")
+            if not _NAME.fullmatch(name):
+                raise ValueError(f"{name!r} is not a label name")
+            if any(c in value for c in '"{}'):
+                raise ValueError(f'a bare value has no quotes or braces; write {{{name}="..."}}')
+            pairs.append((name, value))
+        return pairs
+
+    def _braced() -> list[tuple[str, str]]:
+        if not text.endswith("}") or len(text) < 2:
+            raise ValueError('expected name="value" pairs between { and }')
+        body, pos, pairs = text[1:-1], 0, []
+        while body[pos:].strip():
+            match = _PAIR.match(body, pos)
+            if match is None:
+                raise ValueError('expected name="value" pairs between { and }')
+            pairs.append((match[1], re.sub(r"\\(.)", _unescape, match[2], flags=re.DOTALL)))
+            pos = match.end()
+        return pairs
+
     if "=" not in text and not text.startswith("{"):
         if not _GROUP_KEY.fullmatch(text):
             raise ValueError(
@@ -53,7 +79,7 @@ def parse_group(text: str) -> tuple[str, Labels | None]:
             )
         return text, None
     try:
-        pairs = _braced(text) if text.startswith("{") else _bare(text)
+        pairs = _braced() if text.startswith("{") else _bare()
     except ValueError as error:
         raise ValueError(f"--group {text!r} is not a label set: {error}") from None
     seen: dict[str, str] = {}
@@ -68,33 +94,6 @@ def parse_group(text: str) -> tuple[str, Labels | None]:
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PAIR = re.compile(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\Z)', re.DOTALL)
 _ESCAPES = {"\\": "\\", '"': '"', "n": "\n"}
-
-
-def _bare(text: str) -> list[tuple[str, str]]:
-    pairs = []
-    for part in text.split(","):
-        if "=" not in part:
-            raise ValueError(f"{part!r} is not name=value")
-        name, _, value = part.partition("=")
-        if not _NAME.fullmatch(name):
-            raise ValueError(f"{name!r} is not a label name")
-        if any(c in value for c in '"{}'):
-            raise ValueError(f'a bare value has no quotes or braces; write {{{name}="..."}}')
-        pairs.append((name, value))
-    return pairs
-
-
-def _braced(text: str) -> list[tuple[str, str]]:
-    if not text.endswith("}") or len(text) < 2:
-        raise ValueError('expected name="value" pairs between { and }')
-    body, pos, pairs = text[1:-1], 0, []
-    while body[pos:].strip():
-        match = _PAIR.match(body, pos)
-        if match is None:
-            raise ValueError('expected name="value" pairs between { and }')
-        pairs.append((match[1], re.sub(r"\\(.)", _unescape, match[2], flags=re.DOTALL)))
-        pos = match.end()
-    return pairs
 
 
 def _unescape(match: re.Match[str]) -> str:
@@ -130,6 +129,19 @@ def listing(answer: dict) -> str:
 
 def episode(answer: dict) -> str:
     """One episode's evidence, a line per field, then its facts and deliveries."""
+
+    def _field(name: str, value: str) -> str:
+        return f"{name:<11} {value}"
+
+    def _definition_text(entry: dict) -> str:
+        return entry["note"] if entry["definition"] is None else _inline(entry["definition"])
+
+    def _under(identity: str) -> str:
+        return _field("", f"under {identity}: {_definition_text(definitions[identity])}")
+
+    def _derived(claim: dict) -> str:
+        return f" (derived from the fact at LSN {claim['fact']})"
+
     opened, closed = answer["opened"], answer["closed"]
     alert = f"{answer['check']}{_group(answer['group'])}"
     lines = [
@@ -141,12 +153,12 @@ def episode(answer: dict) -> str:
     definitions = answer["definitions"]
     # Each decision with the definition that made it, right under it.
     lines.append(_field("opened", _decision(opened)))
-    lines.append(_under(opened["identity"], definitions))
+    lines.append(_under(opened["identity"]))
     if closed is None:
         lines.append(_field("closed", "not yet"))
     else:
         lines.append(_field("closed", _decision(closed)))
-        lines.append(_under(closed["identity"], definitions))
+        lines.append(_under(closed["identity"]))
     if (held := answer["quarantined_since"]) is not None:
         if held["until"] is None:
             text = f"since LSN {held['failed_lsn']}"
@@ -208,6 +220,10 @@ def changed_line(row: dict) -> str:
     `absent` for a key one definition doesn't have. Rows above it read under
     its `from`; the removal it made, its sub-line below it, names `from`;
     rows after that read under its `to`."""
+
+    def _side(difference: dict, side: str) -> str:
+        return "absent" if difference["absent"] == side else _inline(difference[side])
+
     change = row["change"]
     if change["to"] is None:
         step = f"config removed {change['from']}"
@@ -222,10 +238,6 @@ def changed_line(row: dict) -> str:
     elif change["note"] is not None:
         line += "  " + change["note"]
     return line
-
-
-def _side(difference: dict, side: str) -> str:
-    return "absent" if difference["absent"] == side else _inline(difference[side])
 
 
 def _fact_line(row: dict) -> str:
@@ -245,18 +257,6 @@ def _decision(side: dict) -> str:
     return text
 
 
-def _under(identity: str, definitions: dict) -> str:
-    return _field("", f"under {identity}: {_definition_text(definitions[identity])}")
-
-
-def _definition_text(entry: dict) -> str:
-    return entry["note"] if entry["definition"] is None else _inline(entry["definition"])
-
-
-def _derived(claim: dict) -> str:
-    return f" (derived from the fact at LSN {claim['fact']})"
-
-
 def _state(closed: dict | None) -> str:
     return "open" if closed is None else f"closed at LSN {closed['lsn']} by {closed['cause']}"
 
@@ -264,10 +264,6 @@ def _state(closed: dict | None) -> str:
 def _group(group: dict) -> str:
     """The group's labels as Prometheus writes a series without a name: {k="v"}."""
     return series_text(Labels.of(group))
-
-
-def _field(name: str, value: str) -> str:
-    return f"{name:<11} {value}"
 
 
 def _time(at: int | None, clock: str | None) -> str:

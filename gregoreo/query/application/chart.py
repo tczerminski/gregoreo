@@ -230,15 +230,6 @@ _MOVING = object()
 _UNREAD = object()
 
 
-def _layout_now(log: SeriesLog) -> Layout | object | None:
-    try:
-        return log.layout()
-    except LogMoved:
-        return _MOVING
-    except LogRefused:
-        return None
-
-
 def series_window(
     log: SeriesLog,
     series: Labels | Selector,
@@ -261,6 +252,15 @@ def series_window(
     pass instead of the first. Options were verify's order (two local reads
     per chart) or this (one, and three per failure).
     """
+
+    def _layout_now() -> Layout | object | None:
+        try:
+            return log.layout()
+        except LogMoved:
+            return _MOVING
+        except LogRefused:
+            return None
+
     selector = series if isinstance(series, Selector) else Selector(series)
     before: Layout | object | None = _UNREAD
     failure: Exception | None = None
@@ -269,7 +269,7 @@ def series_window(
             found = log.read(selector, as_of_lsn, start, end)
         except (LogMoved, LogRefused) as error:
             failure = error
-            after = _layout_now(log)
+            after = _layout_now()
             missed = isinstance(error, LogMoved)
             # Read again, as verify does, when: there was no layout before this
             # pass; a file went while the layout was read; or the layout
@@ -292,7 +292,7 @@ def series_window(
             return _answer(selector, start, end, note=note)
         if not found.gone:
             return _answer(selector, start, end, found=found, as_of_lsn=as_of_lsn)
-        after = _layout_now(log)
+        after = _layout_now()
         first = min(found.gone)
         if after is _MOVING:
             # A deletion in progress as the log was read again: no answer yet.
@@ -318,6 +318,24 @@ def _answer(
 ) -> JSON:
     """The answer's one shape: every key, always. `series` is the series charted:
     the one a selector selected, else exact labels as asked, else null."""
+
+    def _unselected(count: int) -> str:
+        """Why a selection charts nothing: no series, or several in one group."""
+        named = json.dumps(labels_object(selector.labels))
+        if selector.group is not None and count:
+            group = json.dumps(labels_object(selector.group))
+            return (
+                f"the group {group} has {count} series of the check's matcher {named}, "
+                "and no fact says which one decided"
+            )
+        at = "" if as_of_lsn is None else f" is defined at LSN {as_of_lsn}"
+        if selector.group is None:
+            return f"no series {named}{at} in the retained log"
+        group = json.dumps(labels_object(selector.group))
+        return (
+            f"no series of the check's matcher {named} in the group {group}{at} in the retained log"
+        )
+
     points: list[list[object]] = []
     beyond = False
     series = None
@@ -331,7 +349,7 @@ def _answer(
             note = found.note
         else:
             assert selector is not None
-            note = _unselected(selector, len(found.matches), as_of_lsn)
+            note = _unselected(len(found.matches))
     return {
         "series": series,
         "start": start,
@@ -340,22 +358,6 @@ def _answer(
         "beyond_retention": beyond,
         "note": note,
     }
-
-
-def _unselected(selector: Selector, count: int, as_of_lsn: int | None) -> str:
-    """Why a selection charts nothing: no series, or several in one group."""
-    named = json.dumps(labels_object(selector.labels))
-    if selector.group is not None and count:
-        group = json.dumps(labels_object(selector.group))
-        return (
-            f"the group {group} has {count} series of the check's matcher {named}, "
-            "and no fact says which one decided"
-        )
-    at = "" if as_of_lsn is None else f" is defined at LSN {as_of_lsn}"
-    if selector.group is None:
-        return f"no series {named}{at} in the retained log"
-    group = json.dumps(labels_object(selector.group))
-    return f"no series of the check's matcher {named} in the group {group}{at} in the retained log"
 
 
 # The window and the series, from the evidence.

@@ -99,36 +99,6 @@ def listed_from(view: ShardView) -> int:
     return min((entry.lsn for entry in view.timeline(None, PAGE_ROWS)), default=0)
 
 
-def _fact_place(view: ShardView, problem: Problem) -> tuple[str, int]:
-    """Where a problem's opening fact is, which its banner links to: the page
-    that holds it ("" for the status page itself) and its place in its audit
-    write (`fact_id`'s index). The index is not always 0: a quarantine is its
-    own WAL record but shares the audit write of the batch that raised it,
-    after that batch's transitions.
-
-    A quarantine's fact is among its check's own facts, on its check's page.
-    A failing delivery's is on the timeline, and the status page lists only
-    the timeline's newest PAGE_ROWS: after more newer facts than that (an
-    operator retiring hosts while the notifier is down), the row is gone
-    from it, and a link to it lands nowhere. There, the banner names the
-    timeline's own page from the fact down (`/timeline?before=`), which
-    holds it however long the timeline grows. Options were keeping the
-    fact on the status page while its problem is open (a row out of order,
-    and the live trim and an older page would each have to know of it, or
-    a duplicate id) or a link to the stream's fragment (no page: no style,
-    no way back)."""
-    if problem.kind == "delivery_failing":
-        [(_, index)] = view.timeline_positions(problem.since_lsn + 1, 1)
-        return timeline_place(problem.since_lsn, listed_from(view), ""), index
-    name = problem.subject.rpartition("@")[0]
-    places = zip(view.check_facts(name), view.check_positions(name), strict=True)
-    return check_href(name), next(
-        place.index
-        for entry, place in places
-        if isinstance(entry, CheckQuarantinedEntry) and entry.lsn == problem.id
-    )
-
-
 def board_model(
     view: ShardView, definition: Definition = unknown, newest: int | None = None
 ) -> JSON:
@@ -139,6 +109,36 @@ def board_model(
     links), the notifications owed, the checks' rows, and `newest`, the
     newest sample time the log holds (where an open alert's firing ends;
     None: not said)."""
+
+    def _fact_place(problem: Problem) -> tuple[str, int]:
+        """Where a problem's opening fact is, which its banner links to: the page
+        that holds it ("" for the status page itself) and its place in its audit
+        write (`fact_id`'s index). The index is not always 0: a quarantine is its
+        own WAL record but shares the audit write of the batch that raised it,
+        after that batch's transitions.
+
+        A quarantine's fact is among its check's own facts, on its check's page.
+        A failing delivery's is on the timeline, and the status page lists only
+        the timeline's newest PAGE_ROWS: after more newer facts than that (an
+        operator retiring hosts while the notifier is down), the row is gone
+        from it, and a link to it lands nowhere. There, the banner names the
+        timeline's own page from the fact down (`/timeline?before=`), which
+        holds it however long the timeline grows. Options were keeping the
+        fact on the status page while its problem is open (a row out of order,
+        and the live trim and an older page would each have to know of it, or
+        a duplicate id) or a link to the stream's fragment (no page: no style,
+        no way back)."""
+        if problem.kind == "delivery_failing":
+            [(_, index)] = view.timeline_positions(problem.since_lsn + 1, 1)
+            return timeline_place(problem.since_lsn, listed_from(view), ""), index
+        name = problem.subject.rpartition("@")[0]
+        places = zip(view.check_facts(name), view.check_positions(name), strict=True)
+        return check_href(name), next(
+            place.index
+            for entry, place in places
+            if isinstance(entry, CheckQuarantinedEntry) and entry.lsn == problem.id
+        )
+
     answer = shard(view)
     alerts = board_alerts(view, answer, definition)
     return {
@@ -146,7 +146,7 @@ def board_model(
         "shard": answer,
         "alerts": alerts,
         "problems": [
-            (row, problem, *_fact_place(view, problem))
+            (row, problem, *_fact_place(problem))
             for row, problem in zip(answer["problems"], view.problems(), strict=True)
         ],
         "owed": view.owed(),

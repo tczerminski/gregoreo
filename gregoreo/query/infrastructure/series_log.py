@@ -81,6 +81,67 @@ class LogSeries:
     def _read(
         self, log: TenantLog, selector: Selector, as_of_lsn: int | None, start: int, end: int
     ) -> SeriesPass:
+        def _points() -> tuple[tuple[tuple[int, float], ...], int | None]:
+            """The series' points in the window, and what retention deleted of it.
+
+            Only the segments the log retains (its manifest, then the active one):
+            a segment whose RetentionForced was read is deleted for the chart too,
+            though its file may wait for the delete (a crash between the two,
+            which the next start completes). So the points never hold a sample
+            at or before `lost_up_to`: every retained segment's samples of the
+            series are newer than its newest one before the oldest retained
+            segment, and the answer is never both "this was deleted" and a
+            point of it. Options were reading every file there (what this did:
+            such a segment's samples shown, and beyond_retention said of them)
+            or the facts (this).
+
+            Oldest first, a segment below the hot tail read through
+            `segment_series` (a `.col` by its index), unless its newest sample
+            is older than the window, and none after the first whose snapshot
+            says the series' newest time before it is at or past the window's
+            end: all its samples there and later are newer. Exact, from a fact
+            each segment carries; the snapshot is read only of segments the
+            window could reach.
+            """
+            retained = _retained(log)
+            newest = {e.start: e.newest_timestamp for e in log.manifest()}
+            replayed = set(log.replay_starts())
+            oldest = retained[0][0]
+            snapshots: dict[int, Snapshot] = {}
+
+            def snapshot(segment: int) -> Snapshot:
+                if segment not in snapshots:
+                    snapshots[segment] = log.snapshot_of(segment)
+                return snapshots[segment]
+
+            # What retention deleted of this series: its newest sample time before
+            # the oldest retained segment, which that segment's snapshot holds
+            # (last_timestamps, kept for the out-of-order guard after its samples
+            # left). None when no segment was ever deleted (the oldest is the
+            # log's first, at 0) or the series had no sample before. Options
+            # were the oldest segment's start in time (no segment records its
+            # oldest sample time) or the newest time of the deleted segments
+            # (gone with them, and of every series, not this one's) or this,
+            # exact for the series charted.
+            lost_up_to = None
+            if oldest > 0:
+                lost_up_to = snapshot(oldest).last_timestamps.get(series_id)
+            points: list[tuple[int, float]] = []
+            for segment, _ in retained:
+                if segment in replayed:
+                    continue
+                seen = newest[segment]
+                if seen is None or seen < start:
+                    continue
+                before = snapshot(segment).last_timestamps.get(series_id)
+                if before is not None and before >= end:
+                    break
+                points += [
+                    (t, v) for _, t, v in log.segment_series(segment, [series_id], start, end)
+                ]
+            points += [(t, v) for lsn, sid, t, v in hot if sid == series_id and lsn >= oldest]
+            return tuple(points), lost_up_to
+
         replay = log.recover()[1]
         # The catalog first (open as soon as `recover` returns): which series
         # the selector may mean, so the drain below keeps their samples.
@@ -118,75 +179,7 @@ class LogSeries:
         if len(matches) != 1:
             return SeriesPass(tuple(labels for _, labels in matches), (), None, self._ended(log))
         [(series_id, labels)] = matches
-        return SeriesPass(
-            (labels,), *self._points(log, series_id, hot, start, end), self._ended(log)
-        )
-
-    def _points(
-        self,
-        log: TenantLog,
-        series_id: int,
-        hot: list[tuple[int, int, int, float]],
-        start: int,
-        end: int,
-    ) -> tuple[tuple[tuple[int, float], ...], int | None]:
-        """The series' points in the window, and what retention deleted of it.
-
-        Only the segments the log retains (its manifest, then the active one):
-        a segment whose RetentionForced was read is deleted for the chart too,
-        though its file may wait for the delete (a crash between the two,
-        which the next start completes). So the points never hold a sample
-        at or before `lost_up_to`: every retained segment's samples of the
-        series are newer than its newest one before the oldest retained
-        segment, and the answer is never both "this was deleted" and a
-        point of it. Options were reading every file there (what this did:
-        such a segment's samples shown, and beyond_retention said of them)
-        or the facts (this).
-
-        Oldest first, a segment below the hot tail read through
-        `segment_series` (a `.col` by its index), unless its newest sample
-        is older than the window, and none after the first whose snapshot
-        says the series' newest time before it is at or past the window's
-        end: all its samples there and later are newer. Exact, from a fact
-        each segment carries; the snapshot is read only of segments the
-        window could reach.
-        """
-        retained = _retained(log)
-        newest = {e.start: e.newest_timestamp for e in log.manifest()}
-        replayed = set(log.replay_starts())
-        oldest = retained[0][0]
-        snapshots: dict[int, Snapshot] = {}
-
-        def snapshot(segment: int) -> Snapshot:
-            if segment not in snapshots:
-                snapshots[segment] = log.snapshot_of(segment)
-            return snapshots[segment]
-
-        # What retention deleted of this series: its newest sample time before
-        # the oldest retained segment, which that segment's snapshot holds
-        # (last_timestamps, kept for the out-of-order guard after its samples
-        # left). None when no segment was ever deleted (the oldest is the
-        # log's first, at 0) or the series had no sample before. Options
-        # were the oldest segment's start in time (no segment records its
-        # oldest sample time) or the newest time of the deleted segments
-        # (gone with them, and of every series, not this one's) or this,
-        # exact for the series charted.
-        lost_up_to = None
-        if oldest > 0:
-            lost_up_to = snapshot(oldest).last_timestamps.get(series_id)
-        points: list[tuple[int, float]] = []
-        for segment, _ in retained:
-            if segment in replayed:
-                continue
-            seen = newest[segment]
-            if seen is None or seen < start:
-                continue
-            before = snapshot(segment).last_timestamps.get(series_id)
-            if before is not None and before >= end:
-                break
-            points += [(t, v) for _, t, v in log.segment_series(segment, [series_id], start, end)]
-        points += [(t, v) for lsn, sid, t, v in hot if sid == series_id and lsn >= oldest]
-        return tuple(points), lost_up_to
+        return SeriesPass((labels,), *_points(), self._ended(log))
 
     def _ended(self, log: TenantLog) -> dict[int, bool]:
         """The segments this pass opened whose file is gone now: start to whether

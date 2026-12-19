@@ -135,6 +135,13 @@ _DEBOUNCES = {"samples": Samples, "ms": Duration}
 def machine(definition: dict | None) -> Check | None:
     """The check a recorded threshold definition describes, None for anything
     else (no definition, another type)."""
+
+    def _debounce(described: dict | None):
+        if described is None:
+            return None
+        [(key, value)] = described.items()
+        return _DEBOUNCES[key](value)
+
     if definition is None or definition.get("type") != "threshold":
         return None
     return Check(
@@ -147,25 +154,18 @@ def machine(definition: dict | None) -> Check | None:
     )
 
 
-def _debounce(described: dict | None):
-    if described is None:
-        return None
-    [(key, value)] = described.items()
-    return _DEBOUNCES[key](value)
-
-
-def _words(described: dict) -> str:
-    [(key, value)] = described.items()
-    # A duration in milliseconds, as recorded: `30000ms` is a check file's
-    # words too, and exact (a unit chosen by divisibility would be one more
-    # rule to get wrong).
-    return str(value) if key == "samples" else f"{value}ms"
-
-
 def spec_parts(definition: dict) -> list[str]:
     """The check in a check file's words, a part per setting: the docs'
     `check:` row (`threshold 0.9`, `debounce 3`, `resolve_debounce 2`,
     `max_gap 30000ms`)."""
+
+    def _words(described: dict) -> str:
+        [(key, value)] = described.items()
+        # A duration in milliseconds, as recorded: `30000ms` is a check file's
+        # words too, and exact (a unit chosen by divisibility would be one more
+        # rule to get wrong).
+        return str(value) if key == "samples" else f"{value}ms"
+
     parts = [f"threshold {float(definition['threshold'])!r}"]
     parts += [
         f"{key} {_words(definition[key])}"
@@ -181,24 +181,24 @@ def _value(raw: object) -> float:
     return float(raw)  # type: ignore[arg-type]
 
 
-def _column(check: Check, before, state, t: int, raw: object) -> JSON:
-    """One sample's column: the state after it and what it notified."""
-    value = _value(raw)
-    was, now = before.firing, state.firing
-    return {
-        "t": t,
-        "value": raw if isinstance(raw, str) else repr(value),
-        "above": value > check.threshold,
-        "count": str(state.count) if state.count else ".",
-        "phase": PHASES[state.phase],
-        "notify": "●" if now and not was else "○" if was and not now else ".",
-    }
-
-
 def fold(check: Check, points: list, first: int, phase: SeriesPhase) -> list[JSON]:
     """The check folded over `points[first:]` (the chart's [t, value]), from a
     state in `phase` with no window: a column per sample, as
     `SeriesCheck.apply` and the docs' engine make them."""
+
+    def _column(before, state, t: int, raw: object) -> JSON:
+        """One sample's column: the state after it and what it notified."""
+        value = _value(raw)
+        was, now = before.firing, state.firing
+        return {
+            "t": t,
+            "value": raw if isinstance(raw, str) else repr(value),
+            "above": value > check.threshold,
+            "count": str(state.count) if state.count else ".",
+            "phase": PHASES[state.phase],
+            "notify": "●" if now and not was else "○" if was and not now else ".",
+        }
+
     state = SeriesState(phase)
     out = []
     for t, raw in points[first:]:
@@ -206,21 +206,8 @@ def fold(check: Check, points: list, first: int, phase: SeriesPhase) -> list[JSO
         before = state
         if not math.isnan(value):
             state = check.evaluate(state, Sample(t, value))
-        out.append(_column(check, before, state, t, raw))
+        out.append(_column(before, state, t, raw))
     return out
-
-
-def _start(check: Check, points: list, at: int, above: bool) -> int:
-    """The index of the last sample before data time `at` with a finite value on
-    the `above` side of the threshold: where the fold's state is known (the
-    module docstring). 0 when there is none: the chart's first sample, in
-    the phase the series had when its data began (OK)."""
-    found = [
-        i
-        for i, (t, raw) in enumerate(points)
-        if t < at and not math.isnan(_value(raw)) and (_value(raw) > check.threshold) == above
-    ]
-    return found[-1] if found else 0
 
 
 def window(columns: list[JSON], edge: int, most: int) -> tuple[list[int], int]:
@@ -271,6 +258,19 @@ def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]])
     seeding the fold from the facts (the module docstring: they hold the
     edges, not the count in between).
     """
+
+    def _start(at: int, above: bool) -> int:
+        """The index of the last sample before data time `at` with a finite value on
+        the `above` side of the threshold: where the fold's state is known (the
+        module docstring). 0 when there is none: the chart's first sample, in
+        the phase the series had when its data began (OK)."""
+        found = [
+            i
+            for i, (t, raw) in enumerate(points)
+            if t < at and not math.isnan(_value(raw)) and (_value(raw) > check.threshold) == above
+        ]
+        return found[-1] if found else 0
+
     opened, closed = evidence["opened"], evidence["closed"]
     definition = evidence["definitions"].get(opened["identity"], {}).get("definition")
     check = machine(definition)
@@ -295,7 +295,7 @@ def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]])
     # by side where the screen holds both (shard.css, `.columns`).
     out, drawn = [], []
     for name, at, side, phase, after in edges:
-        columns = fold(check, points, _start(check, points, at, side), phase)
+        columns = fold(check, points, _start(at, side), phase)
         # The first sample's own decision (the module docstring).
         first = columns[0]
         first["notify"] = ("●" if first["above"] else "○") if first["t"] in decisions else "."

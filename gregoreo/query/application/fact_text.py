@@ -69,17 +69,16 @@ def _then(parts: list[str], separator: str, more: list[str]) -> list[str]:
     return [*parts[:-1], parts[-1] + separator, *more]
 
 
-def _inputs(samples: list[dict]) -> list[str]:
-    said = [f"{series_text(s['labels'])} = {s['value']}" for s in samples]
-    return [part + ";" for part in said[:-1]] + said[-1:]
-
-
 def _transition(row: dict) -> list[str]:
+    def _inputs() -> list[str]:
+        said = [f"{series_text(s['labels'])} = {s['value']}" for s in row["inputs"]]
+        return [part + ";" for part in said[:-1]] + said[-1:]
+
     # The identity a part of its own: a version cut short on screen may read
     # as a word ("a2aa…"), and beside the decision's words, as a sentence.
     parts = [row["identity"], f"{row['from']} → {row['to']} ({row['cause']})"]
     if row["inputs"]:
-        parts = _then(parts, ":", _inputs(row["inputs"]))
+        parts = _then(parts, ":", _inputs())
     if row["drop"] is not None:
         drop = row["drop"]
         dropped = f"{series_text(drop['series'])} dropped ({drop['reason']}: {drop['note']})"

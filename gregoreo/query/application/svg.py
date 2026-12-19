@@ -17,7 +17,6 @@ from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.chart_text import (
     LEAST_SCALE,
     WORD_ADVANCE,
-    Box,
     axis_ticks,
     stands_clear,
     text_box,
@@ -126,6 +125,16 @@ def decimate(
     `points` are time-ordered and finite (the chart splits a series at NaN
     and the infinities before it decimates, chart_svg).
     """
+
+    def _m4(bucket: list[tuple[int, float]]) -> list[tuple[int, float]]:
+        if len(bucket) <= 4:
+            return bucket
+        low = min(range(len(bucket)), key=lambda i: bucket[i][1])
+        high = max(range(len(bucket)), key=lambda i: bucket[i][1])
+        kept = {0, low, high, len(bucket) - 1}
+        kept |= {i for i, (t, _) in enumerate(bucket) if t in keep}
+        return [bucket[i] for i in sorted(kept)]
+
     if columns <= 0 or not points:
         return []
     lo = points[0][0] if start is None else start
@@ -137,21 +146,11 @@ def decimate(
     for point in points:
         column = min(max((point[0] - lo) * columns // span, 0), columns - 1)
         if column != current:
-            kept += _m4(bucket, keep)
+            kept += _m4(bucket)
             bucket, current = [], column
         bucket.append(point)
-    kept += _m4(bucket, keep)
+    kept += _m4(bucket)
     return kept
-
-
-def _m4(bucket: list[tuple[int, float]], keep: Collection[int]) -> list[tuple[int, float]]:
-    if len(bucket) <= 4:
-        return bucket
-    low = min(range(len(bucket)), key=lambda i: bucket[i][1])
-    high = max(range(len(bucket)), key=lambda i: bucket[i][1])
-    kept = {0, low, high, len(bucket) - 1}
-    kept |= {i for i, (t, _) in enumerate(bucket) if t in keep}
-    return [bucket[i] for i in sorted(kept)]
 
 
 # The chart.
@@ -215,6 +214,75 @@ def chart_svg(
     what the server wrote, and computes nothing but where to put it. It is
     focusable (`tabindex`), so the keyboard reaches it.
     """
+
+    def _labels_text(labels: dict) -> str:
+        name = labels.get("__name__", "")
+        rest = ",".join(f'{k}="{v}"' for k, v in labels.items() if k != "__name__")
+        return f"{name}{{{rest}}}"
+
+    # `at` is passed, x(last): the enclosing `at` is the function that places a word.
+    def _no_samples(at: float) -> str:
+        """Where an open episode's series has no more samples: a muted label at its
+        last one, and a hatched band from there to the plot's right edge.
+
+        Why: an open episode's chart runs to the log's newest sample (chart.py,
+        `chart_window`), and a series that went quiet before it ends mid-chart.
+        A bare line that stops reads as "the value dropped off" or as a
+        drawing bug; a flat line carried to the edge would invent samples.
+        Options were cutting the window at the series' own last sample (the
+        alert is still open after it: the window would hide how long) or this.
+
+        Both at the page's size (`chart_svg`): the label, a word, and the band,
+        a hatch (svg_parts.py, "A hatch keeps its angle"), its x and width
+        shares of the chart's. The label is centred on the last sample at the
+        plot's foot, slid along (`dx`, px) as far as it must to stand over the
+        plot at the least scale; at a wider one the plot widens about it, so it
+        stays over it. So it is clear of the y ticks (left of the plot) and the
+        axis' times (under it), the only texts placed before it, and is added
+        to `placed`. Ending at the last sample, near the left edge of a phone's
+        chart, it ran over the y ticks; a phone's chart at 288 px holds its
+        180 px at the last sample no other way.
+        """
+        gap = f"{esc(ident)}-gap"
+        # Said in UTC here, and again in the reader's zone by static/zone.js
+        # (`data-said`, as an axis tick): a time of day with no zone is read in
+        # whatever zone the reader assumes, and this one said UTC on a page in
+        # local time. The room is its widest form, a zone's label of 9
+        # characters (`UTC+14:00`). Where its day is not the page's, the script
+        # says the day too, on a line above (`last sample 2024-12-12` over
+        # `10:47:30 UTC+14:00 data`): on one line, 46 characters, it is 304 px,
+        # wider than a 320 px phone's plot (251 px); each of the two lines is
+        # within this room, and the line above is reserved too. Options were
+        # dropping the time from the label (it is the one place the chart says
+        # where its series stopped) or this.
+        said = f"last sample {_clock(last)} data"
+        room = f"last sample {_clock(last)} UTC+00:00 data"
+        half = len(room) * WORD_ADVANCE / 2
+        least, most = (GUTTER - at) * LEAST_SCALE + half, (right - at) * LEAST_SCALE - half
+        dx = round(max(least, min(0.0, most)), 1)
+        y = bottom - 6
+        placed.append(text_box(at, dx, "middle", room, y))
+        # The day's line, 1.2em of the chart's 11 px above (static/zone.js).
+        placed.append(text_box(at, dx, "middle", f"last sample {iso_time(last)[:10]}", y - 13.2))
+        return (
+            f"<defs>{hatch(gap, MUTED)}</defs>"
+            f'<rect data-no-samples="" x="{share(at, width)}" y="{px(top)}"'
+            f' width="{share(right - at, width)}" height="{px(bottom - top)}" fill="url(#{gap})"'
+            f' fill-opacity="0.25">'
+            f"<title>no samples after {esc(iso_time(last))} (data clock)</title></rect>"
+            f'<text data-last-sample="" data-said="{last}" x="{share(at, width)}" dx="{px(dx)}"'
+            f' y="{px(y)}"'
+            f' fill="{MUTED}" text-anchor="middle">{esc(said)}</text>'
+        )
+
+    def _chart_title() -> str:
+        series = window.get("series")
+        named = "no series" if series is None else _labels_text(series)
+        count = len(window["points"])
+        gaps = f", {skipped} not finite (gaps)" if skipped else ""
+        span = f"[{iso_time(window['start'])}, {iso_time(window['end'])})"
+        return f"{named}: {count} samples in data time {span}{gaps}"
+
     start, end = window["start"], window["end"]
     runs, skipped = finite_runs(window["points"])
     values = [v for run in runs for _, v in run]
@@ -282,7 +350,7 @@ def chart_svg(
         placed.append(text_box(left - 3, 0, "end", tick, y_at + 4))
     last = runs[-1][-1][0] if runs else None
     if open_end and last is not None and last < end - 1:
-        marks.append(_no_samples(ident, last, x(last), right, top, bottom, width, placed))
+        marks.append(_no_samples(x(last)))
     for t0, t1, value, title in thresholds:
         x1 = x(min(t1, end))
         plot.append(
@@ -387,7 +455,7 @@ def chart_svg(
         f'<svg class="chart" width="100%" height="{height}" data-start="{start}"'
         f' data-end="{end}" data-layout-width="{width}" tabindex="0" role="img"'
         f' aria-labelledby="{esc(ident)}-title" font-size="11">'
-        f'<title id="{esc(ident)}-title">{esc(_chart_title(window, skipped))}</title>'
+        f'<title id="{esc(ident)}-title">{esc(_chart_title())}</title>'
         + stretched(width, height, "".join(plot))
         + "".join(marks)
         + "</svg>"
@@ -428,70 +496,6 @@ def plot_x(t: int, start: int, end: int, width: int) -> float:
     [start, end)."""
     left, right = plot_edges(width)
     return left + (t - start) * (right - left) / max(end - start, 1)
-
-
-def _no_samples(
-    ident: str,
-    last: int,
-    at: float,
-    right: float,
-    top: float,
-    bottom: float,
-    width: int,
-    placed: list[Box],
-) -> str:
-    """Where an open episode's series has no more samples: a muted label at its
-    last one, and a hatched band from there to the plot's right edge.
-
-    Why: an open episode's chart runs to the log's newest sample (chart.py,
-    `chart_window`), and a series that went quiet before it ends mid-chart.
-    A bare line that stops reads as "the value dropped off" or as a
-    drawing bug; a flat line carried to the edge would invent samples.
-    Options were cutting the window at the series' own last sample (the
-    alert is still open after it: the window would hide how long) or this.
-
-    Both at the page's size (`chart_svg`): the label, a word, and the band,
-    a hatch (svg_parts.py, "A hatch keeps its angle"), its x and width
-    shares of the chart's. The label is centred on the last sample at the
-    plot's foot, slid along (`dx`, px) as far as it must to stand over the
-    plot at the least scale; at a wider one the plot widens about it, so it
-    stays over it. So it is clear of the y ticks (left of the plot) and the
-    axis' times (under it), the only texts placed before it, and is added
-    to `placed`. Ending at the last sample, near the left edge of a phone's
-    chart, it ran over the y ticks; a phone's chart at 288 px holds its
-    180 px at the last sample no other way.
-    """
-    gap = f"{esc(ident)}-gap"
-    # Said in UTC here, and again in the reader's zone by static/zone.js
-    # (`data-said`, as an axis tick): a time of day with no zone is read in
-    # whatever zone the reader assumes, and this one said UTC on a page in
-    # local time. The room is its widest form, a zone's label of 9
-    # characters (`UTC+14:00`). Where its day is not the page's, the script
-    # says the day too, on a line above (`last sample 2024-12-12` over
-    # `10:47:30 UTC+14:00 data`): on one line, 46 characters, it is 304 px,
-    # wider than a 320 px phone's plot (251 px); each of the two lines is
-    # within this room, and the line above is reserved too. Options were
-    # dropping the time from the label (it is the one place the chart says
-    # where its series stopped) or this.
-    said = f"last sample {_clock(last)} data"
-    room = f"last sample {_clock(last)} UTC+00:00 data"
-    half = len(room) * WORD_ADVANCE / 2
-    least, most = (GUTTER - at) * LEAST_SCALE + half, (right - at) * LEAST_SCALE - half
-    dx = round(max(least, min(0.0, most)), 1)
-    y = bottom - 6
-    placed.append(text_box(at, dx, "middle", room, y))
-    # The day's line, 1.2em of the chart's 11 px above (static/zone.js).
-    placed.append(text_box(at, dx, "middle", f"last sample {iso_time(last)[:10]}", y - 13.2))
-    return (
-        f"<defs>{hatch(gap, MUTED)}</defs>"
-        f'<rect data-no-samples="" x="{share(at, width)}" y="{px(top)}"'
-        f' width="{share(right - at, width)}" height="{px(bottom - top)}" fill="url(#{gap})"'
-        f' fill-opacity="0.25">'
-        f"<title>no samples after {esc(iso_time(last))} (data clock)</title></rect>"
-        f'<text data-last-sample="" data-said="{last}" x="{share(at, width)}" dx="{px(dx)}"'
-        f' y="{px(y)}"'
-        f' fill="{MUTED}" text-anchor="middle">{esc(said)}</text>'
-    )
 
 
 def round_ticks(low: float, high: float, wanted: int = 4) -> list[tuple[Decimal, str]]:
@@ -573,18 +577,3 @@ def _forms(values: list[Decimal]):
 def _clock(at: int) -> str:
     """HH:MM:SS of a time (UTC), from its ISO form."""
     return iso_time(at)[11:19]
-
-
-def _chart_title(window: dict, skipped: int) -> str:
-    series = window.get("series")
-    named = "no series" if series is None else _labels_text(series)
-    count = len(window["points"])
-    gaps = f", {skipped} not finite (gaps)" if skipped else ""
-    span = f"[{iso_time(window['start'])}, {iso_time(window['end'])})"
-    return f"{named}: {count} samples in data time {span}{gaps}"
-
-
-def _labels_text(labels: dict) -> str:
-    name = labels.get("__name__", "")
-    rest = ",".join(f'{k}="{v}"' for k, v in labels.items() if k != "__name__")
-    return f"{name}{{{rest}}}"

@@ -118,9 +118,22 @@ class State:
         return state
 
     def apply(self, change: Change) -> None:
+        def _roll() -> None:
+            """A new active segment: the newest closed one before it leaves the hot
+            tail, its samples into the LRU as they are (a read of its file would
+            give the same), its definitions to the catalog, which holds them."""
+            self.manifest = {entry.start: entry for entry in manifest}
+            if len(self.hot) == 2:
+                old = next(iter(self.hot))
+                series = self.hot.pop(old).series
+                if old in self.manifest:
+                    self.insert(old, Cold(series, size=sum(map(columns_bytes, series.values()))))
+            self.hot[start] = _Hot()
+            self.active = start
+
         match change:
             case Rolled(start, manifest):
-                self._roll(start, manifest)
+                _roll()
             case Cataloged(definitions, drops, fresh):
                 if fresh:
                     self.catalog_definitions, self.catalog_drops = [], []
@@ -129,19 +142,6 @@ class State:
             case _:
                 assert isinstance(change, Recorded)
                 self._record(change.lsn, change.event)
-
-    def _roll(self, start: int, manifest: tuple[ManifestEntry, ...]) -> None:
-        """A new active segment: the newest closed one before it leaves the hot
-        tail, its samples into the LRU as they are (a read of its file would
-        give the same), its definitions to the catalog, which holds them."""
-        self.manifest = {entry.start: entry for entry in manifest}
-        if len(self.hot) == 2:
-            old = next(iter(self.hot))
-            series = self.hot.pop(old).series
-            if old in self.manifest:
-                self.insert(old, Cold(series, size=sum(map(columns_bytes, series.values()))))
-        self.hot[start] = _Hot()
-        self.active = start
 
     def _record(self, lsn: int, event: DomainEvent) -> None:
         assert self.active is not None

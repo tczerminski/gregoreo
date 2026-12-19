@@ -300,9 +300,26 @@ class SeriesCache:
             points += found[0]
             if found[1] is not None and found[1] >= end:
                 break
+
+        def _last_timestamps() -> Mapping[int, int]:
+            """The oldest retained segment's snapshot's newest time per series: read
+            once per oldest segment (a retention changes it), then from memory."""
+            with self._lock:
+                if state.lost is not None and state.lost[0] == oldest:
+                    return state.lost[1]
+
+            def load() -> Mapping[int, int]:
+                found = self._feed.last_timestamps(oldest, oldest_compacted)
+                with self._lock:
+                    if self._state is state:
+                        state.lost = (oldest, found)
+                return found
+
+            return self._flights.once((state, oldest, "head"), load)
+
         lost_up_to = None
         if oldest > 0:
-            lost_up_to = self._last_timestamps(state, oldest, oldest_compacted).get(series_id)
+            lost_up_to = _last_timestamps().get(series_id)
         # A held series answers what is held, with why it may end short: a page
         # is a snapshot, and a chart drawn in the doubt stays on screen.
         note = None
@@ -420,19 +437,3 @@ class SeriesCache:
 
         self._grow(state, segment, entry, add)
         return columns
-
-    def _last_timestamps(self, state: State, oldest: int, compacted: bool) -> Mapping[int, int]:
-        """The oldest retained segment's snapshot's newest time per series: read
-        once per oldest segment (a retention changes it), then from memory."""
-        with self._lock:
-            if state.lost is not None and state.lost[0] == oldest:
-                return state.lost[1]
-
-        def load() -> Mapping[int, int]:
-            found = self._feed.last_timestamps(oldest, compacted)
-            with self._lock:
-                if self._state is state:
-                    state.lost = (oldest, found)
-            return found
-
-        return self._flights.once((state, oldest, "head"), load)

@@ -155,28 +155,6 @@ def _changed_inside(evidence: JSON, start: int, end: int) -> bool:
     )
 
 
-def _strips(evidence: JSON, start: int, end: int) -> str:
-    """The time strip under each layout of the chart, on its plot's edges: the
-    wide one under the wide chart, the phone's (its text 11 px on a phone)
-    under the phone's."""
-    versions = _changed_inside(evidence, start, end)
-    # The hatches once, in an SVG of their own that both layouts use: each
-    # strip writing its own gave the page every hatch's id twice, and one
-    # layout's is `display: none`, where a browser may not resolve a pattern.
-    wide, narrow = (
-        episode_strip(evidence, start, end, w, versions=versions, ident=ident, hatches=False)
-        for w, ident in ((CHART_WIDTH, "strip-wide"), (PHONE_WIDTH, "strip-narrow"))
-    )
-    # No legend: each segment and each event icon names itself, in its own
-    # title (its tooltip and its accessible name). A legend under the strip
-    # said again what those titles say, and pushed the page down by two
-    # rows; the cost: an icon's meaning is read by pointing at it.
-    return (
-        f'<section id="strip"><svg class="hatches" width="0" height="0" aria-hidden="true">'
-        f'{defs()}</svg><div class="wide">{wide}</div><div class="narrow">{narrow}</div></section>'
-    )
-
-
 def episode_page(
     evidence: JSON,
     chart: JSON,
@@ -212,6 +190,29 @@ def episode_page(
     rendered per page and per follower) or no sign at all (an open page
     goes stale without a word). A closed episode's facts are all in: its
     page opens no stream."""
+
+    def _strips() -> str:
+        """The time strip under each layout of the chart, on its plot's edges: the
+        wide one under the wide chart, the phone's (its text 11 px on a phone)
+        under the phone's."""
+        versions = _changed_inside(evidence, start, end)
+        # The hatches once, in an SVG of their own that both layouts use: each
+        # strip writing its own gave the page every hatch's id twice, and one
+        # layout's is `display: none`, where a browser may not resolve a pattern.
+        wide, narrow = (
+            episode_strip(evidence, start, end, w, versions=versions, ident=ident, hatches=False)
+            for w, ident in ((CHART_WIDTH, "strip-wide"), (PHONE_WIDTH, "strip-narrow"))
+        )
+        # No legend: each segment and each event icon names itself, in its own
+        # title (its tooltip and its accessible name). A legend under the strip
+        # said again what those titles say, and pushed the page down by two
+        # rows; the cost: an icon's meaning is read by pointing at it.
+        return (
+            f'<section id="strip"><svg class="hatches" width="0" height="0" aria-hidden="true">'
+            f'{defs()}</svg><div class="wide">{wide}</div>'
+            f'<div class="narrow">{narrow}</div></section>'
+        )
+
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
     # The path is the heading: status, the check, the group, then the h1,
     # which names the episode by its opening and its state. The check is
@@ -270,7 +271,7 @@ def episode_page(
         f"{why(evidence, href)}"
         f"{status(evidence, href, newest)}{who_knows(evidence, href)}</div>"
         f"{_charts(evidence, chart, start, end)}"
-        f"{_strips(evidence, start, end)}"
+        f"{_strips()}"
         # The marble diagrams stay full width, between the chart and the two
         # columns; under them, what happened beside what it was checked by.
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
