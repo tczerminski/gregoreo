@@ -69,7 +69,14 @@ def rows(doc) -> list[tuple[int, int]]:
     found = doc.by_id("timeline-rows").all(
         lambda n: n.tag == "li" and FACT_ID.fullmatch(n.attrs.get("id", ""))
     )
-    return [tuple(int(g) for g in FACT_ID.fullmatch(n.attrs["id"]).groups()) for n in found]
+    return [_fact_id(n.attrs["id"]) for n in found]
+
+
+def _fact_id(text: str) -> tuple[int, int]:
+    """A fact row's id, `f-<lsn>-<index>`, as (LSN, index)."""
+    found = FACT_ID.fullmatch(text)
+    assert found is not None, text
+    return int(found[1]), int(found[2])
 
 
 @pytest.mark.parametrize("where", ["past the newest", "inside", "at a drop", "near the oldest"])
@@ -99,7 +106,7 @@ def test_each_row_id_is_its_lsn_and_its_place_in_its_write(dropped) -> None:
     assert len(set(ids)) == len(ids)
     for row in doc.by_id("timeline-rows").all(lambda n: n.tag == "li" and "id" in n.attrs):
         said = re.match(r"LSN (\d+)", row.attrs.get("title", ""))
-        assert said and int(said[1]) == int(FACT_ID.fullmatch(row.attrs["id"])[1]), row.attrs
+        assert said and int(said[1]) == _fact_id(row.attrs["id"])[0], row.attrs
 
 
 def test_the_older_facts_button_shows_while_older_facts_remain(dropped) -> None:

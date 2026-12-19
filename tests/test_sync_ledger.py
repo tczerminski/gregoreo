@@ -70,7 +70,7 @@ def data(tmp_path: Path) -> Path:
     return directory
 
 
-def _taken(ledger: list[Any]) -> list:
+def _taken(ledger: list[Any]) -> list[Any]:
     """The ledger so far, emptied: the next operation's calls start from nothing."""
     taken = list(ledger)
     ledger.clear()
@@ -154,7 +154,7 @@ def _torn(data: Path) -> int:
     with DiskMedium(data, base_of) as medium:
         wal = _recovered(medium.open(FIRST, 0))
         wal.append(1, b"acknowledged")
-        end = wal.end
+        end: int = wal.end
         wal.close()
     with open(data / FIRST, "ab") as file:
         file.write(encode_record(end, 1, b"never acknowledged")[:-3])

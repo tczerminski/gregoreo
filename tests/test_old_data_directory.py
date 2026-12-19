@@ -39,7 +39,7 @@ from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
-from tests.stores import open_disk_store
+from tests.stores import open_disk_store, whole_records
 
 FIXTURE = Path(__file__).parent / "fixtures" / "snapshot-v5"
 CPU = {"__name__": "cpu"}
@@ -100,12 +100,12 @@ def test_the_audit_header_carries_its_format_version() -> None:
     # own: what a reader of the audit alone refuses an unknown format by.
     from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
-    assert isinstance(AUDIT_FORMAT_VERSION, int) and AUDIT_FORMAT_VERSION >= 1
+    assert AUDIT_FORMAT_VERSION >= 1
     assert encode_audit_header(snap.LOG_A) == struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A
     m = MemoryMedium()
     with snap._open(m, []) as s:
         s.append(CPU, 1, 1.0)
-    first = m._files[AUDIT].entries[0]
+    first = whole_records(m, AUDIT)[0]
     assert first[1:] == (
         RecordType.AUDIT_HEADER,
         struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A,
