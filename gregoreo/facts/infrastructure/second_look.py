@@ -22,8 +22,8 @@ taken away) is a doubt for ever, named and retried, not a stop.
 Why a change is believed at once: another log id, a shrink, bytes changed
 where the follower read; the writer never does that to what it wrote.
 
-Options were two Optionals per follower (as before: the copies drifted, one
-could hold a doubt and a problem at once) or this: states as an Enum, every
+Options were two `| None` values per follower, a doubt and a problem (as before:
+the copies drifted, one could hold both at once) or this: states as an Enum, every
 edge in `TRANSITIONS`, a judge from STOPPED refused.
 """
 

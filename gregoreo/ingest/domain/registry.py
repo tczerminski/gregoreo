@@ -436,6 +436,6 @@ class RecordBatch:
                 self._next_id = series_id  # it was the last one handed out
             # `_undo` only ever holds the two shapes above or None, so the
             # match never falls through; coverage counts that as a branch.
-            case None:  # pragma: no branch
+            case None:  # pragma: no branch (the two shapes and None are every case)
                 raise RuntimeError("nothing to undo")
         self._undo = None

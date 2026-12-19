@@ -2375,7 +2375,9 @@ class TimeSeriesStore:
             # first, ignores what it doesn't know: it guards nothing here.)
             # So the match never falls through, which coverage counts as a
             # branch never taken.
-            case ConfigApplied() | RetentionForced():  # pragma: no branch
+            case (
+                ConfigApplied() | RetentionForced()
+            ):  # pragma: no branch (the fourteen kinds are every event)
                 # To every projection: rare (once per config change, once
                 # per forced deletion), and facts an audit projection may want.
                 # A config closes the quarantine of an identity it drops.
