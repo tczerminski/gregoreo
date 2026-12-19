@@ -116,16 +116,6 @@ NOT_CREATED = "the log is not created yet"
 _NO_SAMPLES: Columns = (array("Q"), array("d"))
 
 
-def _window(columns: Columns | None, start: int, end: int) -> tuple[list, int | None]:
-    """The samples with start <= timestamp < end, and the newest sample's time
-    (None for none): two bisects, and a copy of what is between them."""
-    if columns is None or not columns[0]:
-        return [], None
-    ts, values = columns
-    i, j = bisect_left(ts, start), bisect_left(ts, end)
-    return list(zip(ts[i:j], values[i:j], strict=True)), ts[-1]
-
-
 class SeriesCache:
     """The `SeriesLog` port, from memory: see the module docstring.
 
@@ -253,6 +243,16 @@ class SeriesCache:
         `lost_up_to`: the oldest retained segment's snapshot's newest time of
         the series, when a segment was ever deleted (its start is not 0).
         """
+
+        def _window(columns: Columns | None) -> tuple[list, int | None]:
+            """The samples in the window, start <= timestamp < end, and the newest sample's time
+            (None for none): two bisects, and a copy of what is between them."""
+            if columns is None or not columns[0]:
+                return [], None
+            ts, values = columns
+            i, j = bisect_left(ts, start), bisect_left(ts, end)
+            return list(zip(ts[i:j], values[i:j], strict=True)), ts[-1]
+
         with self._lock:
             state, active = self._check()
             doubt = self._doubt
@@ -288,15 +288,62 @@ class SeriesCache:
                 if newest is None or newest < start:
                     continue
                 in_hot = state.hot.get(segment)
-                found = (
-                    None if in_hot is None else _window(in_hot.series.get(series_id), start, end)
-                )
+                found = None if in_hot is None else _window(in_hot.series.get(series_id))
                 plan.append((segment, compacted, found))
             oldest, oldest_compacted, _ = retained[0]
+
+        # The segment is passed: the loop below rebinds `segment` and `compacted`.
+        def _cold_window(segment: int, compacted: bool) -> tuple[list, int | None]:
+            """A cold segment's samples of the series in the window, and its newest
+            time of the series: from the LRU, or read through the feed and kept.
+
+            An entry in the LRU answers whatever form the manifest says now: a
+            `.seg` decoded before its compaction holds the same samples as the
+            `.col` after it. Not decoded yet, by the manifest's form."""
+            entry = self._entry(state, segment, compacted, series_id)
+            if entry.series is not None:
+                with self._lock:
+                    columns = entry.series.get(series_id)
+                if columns is None and not entry.whole:
+                    columns = self._flights.once(
+                        (state, segment, series_id),
+                        lambda: self._series(state, segment, entry, series_id),
+                    )
+                return _window(columns)
+            assert entry.blocks is not None
+            blocks = entry.blocks.get(series_id, ())
+            window_points: list = []
+            for block in blocks:
+                if block.max_ts < start or block.min_ts >= end:
+                    continue
+                place = (block.offset, block.within)
+                with self._lock:
+                    columns = entry.decoded.get(place)
+                if columns is None:
+                    columns = self._flights.once(
+                        (state, segment, place), lambda b=block: _block(segment, entry, b)
+                    )
+                window_points += _window(columns)[0]
+            return window_points, blocks[-1].max_ts if blocks else None
+
+        def _block(segment: int, entry: Cold, block: Block) -> Columns:
+            with self._lock:  # looked up again as the leader, as `_series` does
+                found = entry.decoded.get((block.offset, block.within))
+            if found is not None:
+                return found
+            columns = self._feed.block(segment, block)
+
+            def add() -> int:
+                entry.decoded[(block.offset, block.within)] = columns
+                return columns_bytes(columns)
+
+            self._grow(state, segment, entry, add)
+            return columns
+
         points: list[tuple[int, float]] = []
         for segment, compacted, found in plan:
             if found is None:
-                found = self._cold_window(state, segment, compacted, series_id, start, end)
+                found = _cold_window(segment, compacted)
             points += found[0]
             if found[1] is not None and found[1] >= end:
                 break
@@ -357,41 +404,6 @@ class SeriesCache:
 
         return self._flights.once((state, segment, None), load)
 
-    def _cold_window(
-        self, state: State, segment: int, compacted: bool, series_id: int, start: int, end: int
-    ) -> tuple[list, int | None]:
-        """A cold segment's samples of the series in the window, and its newest
-        time of the series: from the LRU, or read through the feed and kept.
-
-        An entry in the LRU answers whatever form the manifest says now: a
-        `.seg` decoded before its compaction holds the same samples as the
-        `.col` after it. Not decoded yet, by the manifest's form."""
-        entry = self._entry(state, segment, compacted, series_id)
-        if entry.series is not None:
-            with self._lock:
-                columns = entry.series.get(series_id)
-            if columns is None and not entry.whole:
-                columns = self._flights.once(
-                    (state, segment, series_id),
-                    lambda: self._series(state, segment, entry, series_id),
-                )
-            return _window(columns, start, end)
-        assert entry.blocks is not None
-        blocks = entry.blocks.get(series_id, ())
-        points: list = []
-        for block in blocks:
-            if block.max_ts < start or block.min_ts >= end:
-                continue
-            place = (block.offset, block.within)
-            with self._lock:
-                columns = entry.decoded.get(place)
-            if columns is None:
-                columns = self._flights.once(
-                    (state, segment, place), lambda b=block: self._block(state, segment, entry, b)
-                )
-            points += _window(columns, start, end)[0]
-        return points, blocks[-1].max_ts if blocks else None
-
     def _grow(self, state: State, segment: int, entry: Cold, add: Callable[[], int]) -> None:
         """Add to an entry still in the LRU (`add` returns the bytes it added)."""
 
@@ -419,20 +431,6 @@ class SeriesCache:
         def add() -> int:
             assert entry.series is not None
             entry.series[series_id] = columns
-            return columns_bytes(columns)
-
-        self._grow(state, segment, entry, add)
-        return columns
-
-    def _block(self, state: State, segment: int, entry: Cold, block: Block) -> Columns:
-        with self._lock:  # looked up again as the leader, as `_series` does
-            found = entry.decoded.get((block.offset, block.within))
-        if found is not None:
-            return found
-        columns = self._feed.block(segment, block)
-
-        def add() -> int:
-            entry.decoded[(block.offset, block.within)] = columns
             return columns_bytes(columns)
 
         self._grow(state, segment, entry, add)
