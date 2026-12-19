@@ -11,12 +11,16 @@ shrinks a module lowers its ceiling by a one-line change in the same
 commit, so the space freed is not quietly filled again.
 
 The ceilings:
-- `store.py`: 2490 lines: 2453, 60 below the 2513 it had before a batch's
+- `store.py`: 2527 lines: 2453, 60 below the 2513 it had before a batch's
   admission moved to `gregoreo/ingest/application/admission.py`, then 11
   more when its single-use helpers were folded into their callers as
   closures (ADR 0066, held by tests/test_code_style.py), then 26 more when
   the strict type check reached it: explicit refusals where a value could
-  be absent, and annotations;
+  be absent, and annotations; 2 for its pragmas' reasons; then 35 when the
+  log port's encoding was typed (the port split into `Log` and
+  `EventLog[Encoded]`, the `_admit` closure that binds the encoding, and
+  the why-comments of it and of the checks held by id). Its split follows
+  the TLA+ spec;
 - `tenant_log.py`: 2841: the 2819 it had, then 9 more from the same folds
   and 13 from the same typing. The growth is indentation (a folded line
   wraps), refusals and annotations, no new behaviour; the ceilings still
@@ -44,8 +48,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SPLIT_DUE = {
     # Each with its growth from folding single-use helpers into closures
     # (indentation) and from the strict type check (refusals, annotations,
-    # the reasons of its pragmas): no new behaviour.
-    "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2,
+    # the reasons of its pragmas, the log port's encoding): no new behaviour.
+    "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35,
     "gregoreo/facts/infrastructure/tenant_log.py": 2819 + 9 + 13,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
     # The one kind of check, its base class folded in, and its series'
