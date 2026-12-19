@@ -290,7 +290,7 @@ its extended variables, the debounces and `max_gap` its guards, and the
 [`checks/check.py`](../gregoreo/facts/domain/checks/check.py),
 [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
-**Check batch (`CheckBatch`, `SeriesCheck.batch()`).** What a check will
+**Check batch (`CheckBatch`, `Check.batch()`).** What a check will
 decide for a batch's samples, known before they are durable, with the
 check left as it was. It keeps an overlay of only what the batch touched
 (the states of its series, their groups' firing counts, the series it
@@ -298,7 +298,7 @@ defined); reads fall through to the check, and discarding the batch
 discards the overlay. `decide` returns the *tentative decisions* of one
 sample, `define` adds a series defined earlier in the batch, and `undo`
 takes back the last unit (one `decide`, with its `define`), once. It
-decides through the check's one pure step (`SeriesCheck._decide`), the
+decides through the check's one pure step (`Check._decide`), the
 same step `apply` uses. The registry's `RecordBatch` is its precedent.
 → [`checks/batch.py`](../gregoreo/facts/domain/checks/batch.py)
 
@@ -610,7 +610,7 @@ DecidingProjection)`): a projection with a name, a version and an
 identity, which records decisions in outboxes (`drain`, `decided`),
 decides a batch before it is durable (`batch`) and says where its alerts
 stand (`alerts`). Every *check* is one; test doubles that decide without
-being a `SeriesCheck` are one too. Not a term of its own beside *check*:
+being a `Check` are one too. Not a term of its own beside *check*:
 the protocol's name, kept apart from `Check`, the one kind of check.
 → [`checks/base.py`](../gregoreo/facts/domain/checks/base.py)
 
@@ -620,7 +620,7 @@ time the transition's own. A readable copy of a cited fact (the
 *trigger*) in the one *cause* vocabulary. → `facts/domain/audit.py`,
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Decision (`Decision`, `SeriesCheck.decided()`).** What a check decided,
+**Decision (`Decision`, `Check.decided()`).** What a check decided,
 as a domain event: a *series phase change* or an *alert change*
 (`type Decision = SeriesPhaseChanged | AlertChanged`). `decided()` drains
 them in the order they were made (per sample, the phase change and then

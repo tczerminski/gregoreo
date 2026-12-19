@@ -339,7 +339,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         )
         # One encoding per decision, so decoding stays exact: a flag is 0 or 1,
         # no value is 0.0, and a value is never NaN (a NaN sample is no sample,
-        # it decides nothing: SeriesCheck.apply).
+        # it decides nothing: Check.apply).
         if has_value > 1:
             raise WALCorrupted("bad value flag in a pending alert")
         if not has_value and r.data[r.pos - len(_ZERO) : r.pos] != _ZERO:  # VALUE ends _ALERT

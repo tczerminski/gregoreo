@@ -43,7 +43,7 @@ class Delivery:
     # Not the causing series: a delivery is about the alert, and the
     # decision it delivered is in the log (rebuilt by replay) with its cause.
     check: str
-    version: str  # which definition of the check decided (SeriesCheck.version)
+    version: str  # which definition of the check decided (Check.version)
     group: Labels | None
     lsn: int
     state: Alert.State

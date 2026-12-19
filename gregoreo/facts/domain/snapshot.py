@@ -63,7 +63,7 @@ class Snapshot:
     (an AlertTransition does), because after retention the definitions they refer
     to may be gone from the log.
 
-    `checks`: per identity (`name@version`), the bytes of SeriesCheck.snapshot.
+    `checks`: per identity (`name@version`), the bytes of Check.snapshot.
     `pending`: decisions made but not yet delivered, in the order they were
     made. `delivered`: the highest LSN up to which every notification went out
     (-1 for none), as in Delivered.up_to. `last_timestamps`: the newest sample

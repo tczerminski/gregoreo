@@ -15,20 +15,20 @@ what the batch touched (chosen): the states of the series it sampled, the
 firing counts of their groups and the series it defined. Reads fall
 through to the check; writes stay here; discarding the batch discards
 them. Both paths decide through the check's one pure step
-(`SeriesCheck._decide`), so a tentative decision is the applied one.
+(`Check._decide`), so a tentative decision is the applied one.
 """
 
 from typing import TYPE_CHECKING, Any
 
 from gregoreo.facts.domain.checks.decisions import Decision
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.series import Sample, SeriesId
 
 if TYPE_CHECKING:
-    # Only for annotations: base.py builds a CheckBatch, so a runtime
-    # import of base here would be a cycle.
-    from gregoreo.facts.domain.checks.base import SeriesCheck
-    from gregoreo.facts.domain.checks.check import SeriesState
+    # Only for annotations: check.py builds a CheckBatch, so a runtime
+    # import of check here would be a cycle.
+    from gregoreo.facts.domain.checks.check import Check
 
 # A key the overlay did not hold before a write, so undo deletes it.
 _ABSENT = object()
@@ -42,7 +42,7 @@ class CheckBatch:
     unit, for a sample the log then refuses; once, as RecordBatch.undo.
     """
 
-    def __init__(self, check: SeriesCheck) -> None:
+    def __init__(self, check: Check) -> None:
         self._check = check
         self._states: dict[SeriesId, SeriesState.Variant] = {}
         self._firing: dict[Labels, int] = {}
@@ -69,7 +69,7 @@ class CheckBatch:
             elif series_id in check._states:
                 before = check._states[series_id]
             else:
-                before = check.initial()  # defined in this batch
+                before = SeriesState.OK()  # defined in this batch
             firing = self._firing.get(group, check._firing.get(group, 0))
             after, firing, decisions = check._decide(series_id, group, before, firing, sample)
             self._put(self._states, series_id, after)

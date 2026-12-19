@@ -40,7 +40,7 @@ def open_tenant_store(
     ingest/application/delivery.py).
 
     A `Config`'s checks are stateful (each check keeps its series' states,
-    `SeriesCheck._states`, and its alerts): a store replays the log into
+    `Check._states`, and its alerts): a store replays the log into
     them. Each store needs a fresh `Config` from `load_config`; one shared
     by two stores, or reused across a restart, mixes their states.
 

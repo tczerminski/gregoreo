@@ -28,7 +28,7 @@ author thinks, and the error is only found when an incident isn't alerted.
 Every error names the file, so a repo with 500 checks points at the culprit.
 
 A check's identity does not come from the file text but from the built
-check (SeriesCheck.version), so reformatting a file is not a new version.
+check (Check.version), so reformatting a file is not a new version.
 """
 
 import json
@@ -323,7 +323,7 @@ def _anything(value: object) -> bool:
 
 def _is_label_names(value: object) -> bool:
     # A list of strings; a label listed twice is refused by the check itself
-    # (SeriesCheck), with a message saying so rather than "wrong type".
+    # (Check), with a message saying so rather than "wrong type".
     return isinstance(value, list) and all(isinstance(name, str) for name in value)
 
 

@@ -1,24 +1,29 @@
+import hashlib
+import json
+import math
 import struct
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import ClassVar, Literal, NotRequired, TypedDict, final, override
+from typing import Literal, NotRequired, TypedDict, final
 
 from gregoreo.facts.domain.checks.base import (
+    Alert,
+    AlertTransition,
     Cause,
     MalformedState,
-    SeriesCheck,
-    finite_threshold,
 )
+from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
-from gregoreo.facts.domain.checks.decisions import SeriesPhaseChanged
-from gregoreo.facts.domain.checks.phases import (
-    CODE_PHASE,
-    PHASE_CODE,
-    PhaseEdge,
-    SeriesPhase,
-    Window,
-    edge_of,
+from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.phases import PhaseEdge, SeriesPhase, Window, edge_of
+from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.events import (
+    DomainEvent,
+    Recorded,
+    SampleAppended,
+    SeriesDefined,
+    SeriesDropped,
 )
+from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.series import Sample, SeriesId
 
 # Why a number for what `evaluate` decides, kept in the definition: a
@@ -34,103 +39,31 @@ from gregoreo.facts.domain.series import Sample, SeriesId
 EVALUATION_SEMANTICS = 1
 
 
-class SeriesState:
-    """One series' place in the automaton: one variant per phase, each
-    carrying only its own data.
-
-    A namespace, not a base class: a check's state is the union `Variant`.
-    Options were one class with optional fields (`since` None and `count` 0
-    outside a window, a rule tying them together, and a check of it wherever
-    a window was read) or a variant per phase (chosen): the window exists
-    exactly where its phase has one, so a reader of a PENDING or RESOLVING
-    state needs no check that it is there, and the type checker refuses
-    reading one off OK or FIRING (AGENTS.md: never a lifecycle as optional
-    fields). `phase` and `firing` are class constants of each variant, so
-    `state.phase` and `state.firing` read the same on all four.
-
-    The window of a PENDING or RESOLVING phase is the data time of its first
-    sample and how many samples it holds, the latest included (`Window`).
-    Both are kept whatever the debounce measures. Options were keeping only
-    the one the check's debounce needs (`since` for Duration, `count` for
-    Samples), or both. Both: a phase has one state shape whatever the
-    definition says, so the state codec needs no definition to read a
-    state, and a state never has to be migrated because the debounce form
-    of a check changed. The price is 4 bytes per series in a snapshot.
-
-    `last_seen` is the series' previous sample, for the gap rule. It is
-    optional only in OK, the one state a series starts in before any sample;
-    every other phase is entered by a sample.
-
-    `firing` is whether the series fires, as its alert sees it: in FIRING,
-    and in RESOLVING, which is still firing until its window closes. It is
-    the phase's to say, not stored. A series used to have a three-valued
-    outward state (ok, pending, firing), but nothing asked it anything but
-    "firing?", so only that is kept; PENDING is asked of the phase itself.
-    """
-
-    @dataclass(frozen=True, slots=True)
-    class OK:
-        last_seen: int | None = None
-        phase: ClassVar[SeriesPhase] = SeriesPhase.OK
-        firing: ClassVar[bool] = False
-
-    @dataclass(frozen=True, slots=True)
-    class Pending:
-        window: Window
-        last_seen: int
-        phase: ClassVar[SeriesPhase] = SeriesPhase.PENDING
-        firing: ClassVar[bool] = False
-
-    @dataclass(frozen=True, slots=True)
-    class Firing:
-        last_seen: int
-        phase: ClassVar[SeriesPhase] = SeriesPhase.FIRING
-        firing: ClassVar[bool] = True
-
-    @dataclass(frozen=True, slots=True)
-    class Resolving:
-        window: Window
-        last_seen: int
-        phase: ClassVar[SeriesPhase] = SeriesPhase.RESOLVING
-        firing: ClassVar[bool] = True
-
-    type Variant = SeriesState.OK | SeriesState.Pending | SeriesState.Firing | SeriesState.Resolving
-
-
-def _window(state: SeriesState.Variant) -> Window | None:
-    """The window `state` holds: PENDING's and RESOLVING's, none in OK or FIRING."""
-    match state:
-        case SeriesState.Pending(window) | SeriesState.Resolving(window):
-            return window
-        case SeriesState.OK() | SeriesState.Firing():
-            return None
-
-
-# PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN. None is a flag byte
-# with a zero value, not a sentinel number: every u64 is a real timestamp, 0
-# too. COUNT sits right after SINCE because the two are one value, the
-# window: the decoder checks them together (a start without samples, or
-# samples without a start, is refused), and a reader of the bytes sees them
-# side by side. Options were COUNT at the end (appended fields read as
-# optional extras, which this one isn't) or a flag of its own (redundant:
-# HAS_SINCE already says whether there is a window).
-_STATE = struct.Struct("<BBQIBQ")
 # The most samples a window counts, the largest u32 COUNT holds. A Samples(n)
 # window never passes n (it fires at n), but a Duration window keeps counting
 # for as long as the value holds, so its count saturates here instead of
 # overflowing COUNT. The ceiling is debounce.MAX_SAMPLES, which Samples and
 # the config loader use too; the trade-off is written there.
 _COUNT_MAX = MAX_SAMPLES
-# The phases that wait out a debounce, and so the only ones with a window.
-_WINDOWED = frozenset({SeriesPhase.PENDING, SeriesPhase.RESOLVING})
+
+# A series' state inside a check snapshot: SERIES_ID|LENGTH, then LENGTH
+# bytes of SeriesState.encode. Preceded by a u32 count.
+_COUNT = struct.Struct("<I")
+_SERIES_STATE = struct.Struct("<QI")
 
 
-class Check(SeriesCheck):
+class Check:
     """Fires once the value has stayed above `threshold` for `debounce`,
     and resolves once it has stayed at or below it for `resolve_debounce`.
 
     The phase machine, its diagram and its one transition table are in
     `phases.py`.
+
+    One class, the one kind of check (docs/adr/0043): no base class for
+    kinds. A base with abstract `initial`, `evaluate` and a state codec was
+    kept while kinds were pluggable; with one kind it was a seam nothing
+    used, so its code is here and the state codec is the state's own
+    (`SeriesState.encode`, `SeriesState.decode`).
 
     With no debounce (`None`) the windowed phase is skipped (OK -> FIRING, FIRING -> OK).
 
@@ -146,8 +79,26 @@ class Check(SeriesCheck):
     value did during the silence, so it can't count towards a debounce. A gap
     never changes the phase by itself; noticing that data stopped arriving
     altogether is a job for a wall-clock based system alert. A NaN sample is
-    no sample (SeriesCheck.apply drops it before `evaluate`): it neither
-    counts in a window nor breaks one.
+    no sample (`apply` drops it before `evaluate`): it neither counts in a
+    window nor breaks one.
+
+    Two levels (gregoreo/facts/docs/checks.md, docs/adr/0028). Evaluation is per series:
+    state, the for/resolve clocks and warm-up are facts about one series'
+    history; a state shared by the series would add up samples of different
+    series into a duration no series held. The alert is per group of
+    `independent_by` values (by default one per check): FIRING when its
+    first series fires, OK when its last firing series stops. Series joining
+    or leaving a firing alert decide nothing.
+
+    Why alerts here, in the write path, and not grouped at send time as
+    Alertmanager does: options were (a) per-series decisions as the logged
+    facts and a grouping step before the notifier, which would leave the
+    alert, the thing receivers act on, a derived view with no LSN, decided
+    again differently by whoever groups with other timing; (b) this: the
+    check decides the alert, so every alert decision has the LSN of the
+    sample that caused it, is replayed exactly, and deduplicates by key.
+    The price: grouping is part of a check's definition (a new
+    `independent_by` is a new identity), not a routing setting.
     """
 
     # A check's state as the pages and the HTTP answers name it. One alias
@@ -192,14 +143,64 @@ class Check(SeriesCheck):
     ) -> None:
         if max_gap is not None and max_gap <= 0:
             raise ValueError("max_gap must be positive")
-        super().__init__(name, matcher, independent_by)
-        self.threshold = finite_threshold(threshold)
+        if isinstance(independent_by, str):
+            # A str is a Sequence[str] of letters: "cluster" would group by
+            # labels c, l, u, ... and quietly mean something else.
+            raise ValueError("independent_by must be a list of label names")
+        # Checked as objects: a config is JSON, and anything may stand where a
+        # label name should.
+        given: tuple[object, ...] = tuple(independent_by)
+        if not all(isinstance(n, str) and n for n in given):
+            raise ValueError("independent_by must list non-empty label names")
+        names = tuple(n for n in given if isinstance(n, str))  # all of them: checked above
+        if duplicates := sorted({n for n in names if names.count(n) > 1}):
+            raise ValueError(f"independent_by lists a label twice: {', '.join(duplicates)}")
+        self.name = name
+        self._matcher = frozenset(matcher.items())
+        # Sorted: the order labels are listed in doesn't change the grouping,
+        # so it mustn't change the version either.
+        self._independent_by = tuple(sorted(names))
+        self._labels: dict[SeriesId, Labels] = {}
+        self._states: dict[SeriesId, SeriesState.Variant] = {}
+        self._groups: dict[SeriesId, Labels] = {}
+        # Group -> how many of its series are FIRING; the alert is FIRING
+        # while that is above 0. Derived from the series' states, so a
+        # snapshot needs no section for it: restore() counts again. Options
+        # were storing each alert's state (a second copy that must agree
+        # with the series', in every snapshot) or this.
+        self._firing: dict[Labels, int] = {}
+        self._outbox: list[AlertTransition] = []
+        # The decisions as the log records them, drained by `decided()`. A
+        # second outbox, not the first one widened: `drain()` feeds the
+        # notifier and its callers expect transitions only; the two are
+        # taken by different consumers at different times.
+        self._decided: list[Decision] = []
+        # NaN or an infinity is refused: every comparison with NaN is false,
+        # so a NaN threshold never fires, and an infinite one never (inf) or on
+        # every sample (-inf), a check that can't mean what it says. Config
+        # refuses them already (json.loads reads NaN and Infinity); checked
+        # here too, as a check built in code is no less configured.
+        if not math.isfinite(threshold):
+            raise ValueError(f"threshold must be a finite number, not {threshold}")
+        self.threshold = threshold
         self.debounce = debounce
         self.resolve_debounce = resolve_debounce
         self.max_gap = max_gap
 
-    @override
+    @property
+    def independent_by(self) -> tuple[str, ...]:
+        return self._independent_by
+
+    def group(self, labels: Labels) -> Labels:
+        """The alert a series with these labels belongs to: its `independent_by`
+        labels, a missing one as "" (Prometheus treats both alike)."""
+        values = dict(labels.pairs)
+        return Labels(tuple((name, values.get(name, "")) for name in self._independent_by))
+
     def definition(self) -> Check.Definition:
+        """Every parameter that changes what the check decides, JSON-ready.
+        Whatever is left out here could change without the version changing."""
+
         def _describe(
             debounce: Debounce | None,
         ) -> Check.DurationObject | Check.SamplesObject | None:
@@ -220,7 +221,7 @@ class Check(SeriesCheck):
         definition: Check.Definition = {
             "type": "threshold",
             # The running release's, fixed when the check is built (or first
-            # asked): a version is computed once per check (SeriesCheck.version).
+            # asked): a version is computed once per check (`version`).
             "semantics": EVALUATION_SEMANTICS,
             "name": self.name,
             "matcher": dict(self._matcher),
@@ -236,71 +237,37 @@ class Check(SeriesCheck):
             definition["independent_by"] = list(self.independent_by)
         return definition
 
-    @override
-    def initial(self) -> SeriesState.Variant:
-        return SeriesState.OK()
+    _version: str | None = None  # `version`'s, set at the first read
 
-    @override
-    @staticmethod
-    def encode_state(state: SeriesState.Variant) -> bytes:
-        window, last_seen = _window(state), state.last_seen
-        return _STATE.pack(
-            PHASE_CODE[state.phase],
-            window is not None,
-            0 if window is None else window.since,
-            0 if window is None else window.count,
-            last_seen is not None,
-            last_seen or 0,
-        )
+    @property
+    def version(self) -> str:
+        # Why a hash of the built check's parameters, options were: (a) a
+        # hash of the config file text, which changes with whitespace, key
+        # order or 0.9 vs 0.90 though nothing was decided differently, and
+        # misses checks built in code; (b) a number someone bumps by hand,
+        # which is forgotten exactly when it matters; (c) this. Sorted keys
+        # and fixed separators make the JSON canonical; 16 hex chars (64
+        # bits) is plenty to tell versions of one named check apart.
+        #
+        # Cached: the definition is fixed when the check is built (its name,
+        # matcher and parameters; the evaluation-semantics number belongs to
+        # the release, constant within a process), so the version is too.
+        # Computed per read it cost a json.dumps and a SHA-256, about 4 µs,
+        # and the write path read it about 3K + 2R times per sample (K checks
+        # configured, R routed). A check that could change after it is built
+        # would need this computed again, or its old version kept. At the
+        # first read, not in __init__: a subclass's definition() may read
+        # attributes it sets after calling Check's __init__. Not
+        # functools.cached_property: checks import only pure modules, and an
+        # attribute does the same.
+        if self._version is None:
+            canonical = json.dumps(self.definition(), sort_keys=True, separators=(",", ":"))
+            self._version = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return self._version
 
-    @override
-    @staticmethod
-    def decode_state(data: bytes) -> SeriesState.Variant:
-        if len(data) != _STATE.size:
-            raise MalformedState("threshold state has the wrong size")
-        code, has_since, since, count, has_last, last_seen = _STATE.unpack(data)
-        if code not in CODE_PHASE:
-            raise MalformedState(f"unknown threshold phase {code}")
-        # A flag is 0 or 1, and a missing value is 0: one encoding per state.
-        if (
-            has_since > 1
-            or has_last > 1
-            or (not has_since and since)
-            or (not has_last and last_seen)
-        ):
-            raise MalformedState("bad optional field in threshold state")
-        # A window has a start and at least one sample; no window has neither.
-        # Either mix is a state evaluate never makes: a restart from it would
-        # fire or resolve on a count nobody counted.
-        if bool(has_since) != (count > 0):
-            raise MalformedState("threshold state's count and since disagree")
-        # And a window belongs to a waiting phase: PENDING and RESOLVING have
-        # one, OK and FIRING never. A PENDING state without a window would
-        # decode, then crash the next sample under a Duration debounce
-        # (now - None); an OK state with one is a second encoding of OK.
-        # Options were letting evaluate repair such a state (it would hide a
-        # bad snapshot instead of refusing it, and the repair is a guess) or
-        # refusing it here (chosen): one encoding per state, as for the flags.
-        phase = CODE_PHASE[code]
-        if bool(has_since) != (phase in _WINDOWED):
-            raise MalformedState(f"threshold state's window does not fit phase {phase.name}")
-        # Only OK is a state before any sample: every other phase is entered
-        # by one, so it has a last sample. Without it the gap rule would
-        # measure from nothing; evaluate never makes such a state, so it is
-        # refused, not repaired, like the window above.
-        if phase is SeriesPhase.OK:
-            return SeriesState.OK(last_seen if has_last else None)
-        if not has_last:
-            raise MalformedState(f"threshold state in phase {phase.name} has no last sample")
-        # The checks above hold the window to its phase: here PENDING and
-        # RESOLVING have one, FIRING none.
-        match phase:
-            case SeriesPhase.PENDING:
-                return SeriesState.Pending(Window(since, count), last_seen)
-            case SeriesPhase.FIRING:
-                return SeriesState.Firing(last_seen)
-            case SeriesPhase.RESOLVING:
-                return SeriesState.Resolving(Window(since, count), last_seen)
+    @property
+    def identity(self) -> str:
+        return f"{self.name}@{self.version}"
 
     @staticmethod
     def edge(before: SeriesState.Variant, after: SeriesState.Variant) -> PhaseEdge | None:
@@ -311,14 +278,13 @@ class Check(SeriesCheck):
         up is no fact; the next phase change carries the window. Every other
         pair is the table's to name or to refuse (phases.edge_of).
         """
-        before_window, after_window = _window(before), _window(after)
+        before_window, after_window = SeriesState.window_of(before), SeriesState.window_of(after)
         if before.phase is after.phase and (
             None if before_window is None else before_window.since
         ) == (None if after_window is None else after_window.since):
             return None
         return edge_of(before.phase, after.phase)
 
-    @override
     def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         after = self._step(current, sample)
         # The table, not this match, says which moves exist. Options were
@@ -329,29 +295,15 @@ class Check(SeriesCheck):
         self.edge(current, after)
         return after
 
-    @override
     def phase_change(
         self,
         series_id: SeriesId,
         before: SeriesState.Variant,
-        after: SeriesState.Variant | None,
-        sample: Sample | None,
+        after: SeriesState.Variant,
+        sample: Sample,
     ) -> SeriesPhaseChanged | None:
-        if after is None:
-            # Dropped: every series not in OK ends its lifecycle, with the
-            # window it had open (none out of FIRING).
-            if before.phase is SeriesPhase.OK:
-                return None
-            return SeriesPhaseChanged(
-                self.name,
-                self.version,
-                series_id,
-                before.phase,
-                SeriesPhase.OK,
-                _window(before),
-                Cause.SERIES_DROPPED,
-            )
-        assert sample is not None  # a sample moved it: `after` is that sample's state
+        """The lifecycle edge `sample` made a series take (`after` its state), or None.
+        A drop's edge is decided in `apply`."""
         edge = self.edge(before, after)
         if edge is None:
             return None
@@ -371,7 +323,7 @@ class Check(SeriesCheck):
             # there, and SeriesPhaseChanged refuses an edge without its own.
             match edge:
                 case PhaseEdge.PENDING_CANCELLED | PhaseEdge.RESOLVING_CANCELLED:
-                    return _window(before)
+                    return SeriesState.window_of(before)
                 case PhaseEdge.FIRED | PhaseEdge.RESOLVED:
                     match before:
                         case SeriesState.Pending() | SeriesState.Resolving():
@@ -387,11 +339,254 @@ class Check(SeriesCheck):
                     | PhaseEdge.WINDOW_RESTARTED
                     | PhaseEdge.DROPPED
                 ):
-                    return _window(after)
+                    return SeriesState.window_of(after)
 
         return SeriesPhaseChanged(
             self.name, self.version, series_id, before.phase, after.phase, _window_of()
         )
+
+    def observes(self, labels: Labels) -> bool:
+        """Whether this check tracks a series with these labels (see Observer)."""
+        # The one place a check's selection is defined: apply uses it to start
+        # tracking a series, and the store uses it to route samples. Both
+        # asking the same method is what makes routing unable to change a
+        # decision. Matching is exact label equality only (no regex, no
+        # negation): enough for every rule so far, and cheap to evaluate.
+        return self._matcher <= set(labels.pairs)
+
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
+        match entry.event:
+            case SeriesDefined(series_id, labels) if self.observes(labels):
+                self._labels[series_id] = labels
+                self._states[series_id] = SeriesState.OK()
+                self._groups[series_id] = group = self.group(labels)
+                self._firing.setdefault(group, 0)
+            case SampleAppended(series_id, sample) if series_id in self._states:
+                # Still checked, although the store routes only tracked series
+                # here: a check must give the same answer when fed the whole
+                # log by anyone (a test, a tool), routing is only an optimization.
+                group = self._groups[series_id]
+                after, firing, decisions = self._decide(
+                    series_id, group, self._states[series_id], self._firing[group], sample
+                )
+                self._states[series_id], self._firing[group] = after, firing
+                self._decided.extend(decisions)
+                if decisions and isinstance(alert := decisions[-1], AlertChanged):
+                    # What the notifier gets is built from the decision, so
+                    # the two can't disagree on the check, group or states.
+                    self._outbox.append(
+                        AlertTransition(
+                            alert.check,
+                            alert.version,
+                            alert.group,
+                            alert.from_state,
+                            alert.to_state,
+                            entry.lsn,
+                            sample.timestamp,
+                            alert.series_id,
+                            self._labels[series_id],
+                            sample.value,
+                            Cause.SAMPLE,
+                        )
+                    )
+            case SeriesDropped(series_ids, _, _, at):
+                # Ascending ID order (series_ids is sorted), so one drop's
+                # closings come in a fixed order on every path: live, replay,
+                # restart. Options for who closes a group were the first
+                # series dropped or the last; the group's count reaching 0 is
+                # the same rule a sample uses ("the last firing series out").
+                #
+                # The order closings are emitted in here is not the order
+                # they go out in: the store sorts every decision by (LSN,
+                # closings first, identity, group) before delivery (delivery_order
+                # in ingest/application/delivery.py), as it must for decisions of
+                # several checks at one LSN anyway. Options were emitting by
+                # group here too (a second order to keep in step with the
+                # store's) or leaving delivery order to the one place that
+                # owns it (this); ID order here only makes the outbox, and
+                # so a test that drains it, deterministic.
+                touched = set()
+                for series_id in series_ids:
+                    if series_id not in self._states:
+                        continue  # not tracked here: none of this check's business
+                    labels = self._labels.pop(series_id)
+                    state = self._states.pop(series_id)
+                    group = self._groups.pop(series_id)
+                    # Each dropped series ends its lifecycle, in ID order. No
+                    # AlertChanged: the drop's alert closing below stays a
+                    # derived AlertTransition (the drop is the fact).
+                    # Every series not in OK ends its lifecycle, with the
+                    # window it had open (none out of FIRING).
+                    if state.phase is not SeriesPhase.OK:
+                        self._decided.append(
+                            SeriesPhaseChanged(
+                                self.name,
+                                self.version,
+                                series_id,
+                                state.phase,
+                                SeriesPhase.OK,
+                                SeriesState.window_of(state),
+                                Cause.SERIES_DROPPED,
+                            )
+                        )
+                    if state.firing:
+                        self._firing[group] -= 1
+                        if self._firing[group] == 0:
+                            self._outbox.append(
+                                AlertTransition(
+                                    self.name,
+                                    self.version,
+                                    group,
+                                    Alert.State.FIRING,
+                                    Alert.State.OK,
+                                    entry.lsn,
+                                    at,
+                                    series_id,
+                                    labels,
+                                    None,
+                                    Cause.SERIES_DROPPED,
+                                )
+                            )
+                    touched.add(group)
+                # A group with no series left has no alert to keep. Looked at
+                # once per drop, after the loop: checking per series would
+                # scan every group each time, O(N^2) for a big drop.
+                alive = set(self._groups.values())
+                for group in touched - alive:
+                    del self._firing[group]
+            case _:
+                # Anything else (series this check doesn't track, event types it
+                # doesn't know) is none of its business.
+                pass
+
+    def _decide(
+        self,
+        series_id: SeriesId,
+        group: Labels,
+        before: SeriesState.Variant,
+        firing: int,
+        sample: Sample,
+    ) -> tuple[SeriesState.Variant, int, list[Decision]]:
+        """One sample's step: (state, group's firing count, sample) -> (state,
+        firing count, decisions). Pure: it reads only its arguments and the
+        definition, and changes nothing.
+
+        The one place a sample is decided. `apply` stores what it returns;
+        a CheckBatch keeps it in its overlay. Options were a second copy of
+        this logic in the batch (two places that could drift) or this step
+        both call (chosen), so a tentative decision is the applied one.
+        """
+        if math.isnan(sample.value):
+            # NaN says nothing about any threshold: the same as no sample.
+            # Prometheus uses NaN as a staleness marker, and treating it as
+            # "below" would resolve alerts on no data.
+            return before, firing, []
+        after = self.evaluate(before, sample)
+        # The phase change first, then the alert change it caused: one
+        # canonical order, so a replay decides the same list.
+        change = self.phase_change(series_id, before, after, sample)
+        decisions: list[Decision] = [change] if change else []
+        was, now = before.firing, after.firing
+        if was is now:
+            return after, firing, decisions  # OK <-> PENDING, or still firing
+        # Only the first series in and the last one out move the alert.
+        if firing == (0 if now else 1):
+            decisions.append(
+                AlertChanged(
+                    self.name,
+                    self.version,
+                    group,
+                    series_id,
+                    Alert.State.FIRING if was else Alert.State.OK,
+                    Alert.State.FIRING if now else Alert.State.OK,
+                )
+            )
+        return after, firing + (1 if now else -1), decisions
+
+    def batch(self) -> CheckBatch:
+        """Decides a batch's samples before they are durable, without
+        changing this check (see CheckBatch)."""
+        return CheckBatch(self)
+
+    def drain(self) -> list[AlertTransition]:
+        decided, self._outbox = self._outbox, []
+        return decided
+
+    def decided(self) -> list[Decision]:
+        """The decisions since the last call, in the order they were made."""
+        decided, self._decided = self._decided, []
+        return decided
+
+    def alerts(self) -> list[Alert]:
+        shown: dict[Labels, Alert] = {}
+        for series_id in sorted(self._states):
+            group = self._groups[series_id]
+            firing = self._firing[group] > 0
+            # A firing alert is shown by a firing series, not by any of its group.
+            shows = not firing or self._states[series_id].firing
+            if group in shown or not shows:
+                continue
+            state = Alert.State.FIRING if firing else Alert.State.OK
+            shown[group] = Alert(group, state, series_id, self._labels[series_id])
+        return [shown[group] for group in sorted(shown, key=lambda g: g.pairs)]
+
+    def snapshot(self) -> bytes:
+        """Every tracked series and its state, for `restore`. Labels are not
+        included: the registry has them, and a snapshot stores them once."""
+        parts = [_COUNT.pack(len(self._states))]
+        for series_id, state in sorted(self._states.items()):
+            encoded = SeriesState.encode(state)
+            parts.append(_SERIES_STATE.pack(series_id, len(encoded)))
+            parts.append(encoded)
+        return b"".join(parts)
+
+    def restore(self, data: bytes, labels: Mapping[SeriesId, Labels]) -> None:
+        """Track exactly the series of `data`, in the states it holds.
+
+        `labels` gives each series' labels (the registry, rebuilt first). The
+        outbox is left alone: pending decisions are the store's to restore.
+        All or nothing: a bad `data` leaves the check as it was.
+        """
+        try:
+            (count,) = _COUNT.unpack_from(data)
+        except struct.error:
+            raise MalformedState("truncated check snapshot") from None
+        pos, states, tracked = _COUNT.size, {}, {}
+        previous = -1
+        for _ in range(count):
+            try:
+                series_id, length = _SERIES_STATE.unpack_from(data, pos)
+            except struct.error:
+                raise MalformedState("truncated check snapshot") from None
+            pos += _SERIES_STATE.size
+            if series_id <= previous:
+                raise MalformedState("check snapshot series not ascending")
+            previous = series_id
+            if pos + length > len(data):
+                raise MalformedState("truncated check snapshot")
+            sid = SeriesId(series_id)
+            try:
+                tracked[sid] = labels[sid]
+            except KeyError:
+                raise MalformedState(
+                    f"check snapshot names series {series_id} with no labels"
+                ) from None
+            states[sid] = SeriesState.decode(data[pos : pos + length])
+            pos += length
+        if pos != len(data):
+            raise MalformedState("trailing bytes in check snapshot")
+        self._labels, self._states = tracked, states
+        self._groups = {sid: self.group(series_labels) for sid, series_labels in tracked.items()}
+        self._firing = dict.fromkeys(self._groups.values(), 0)
+        for sid, state in states.items():
+            if state.firing:
+                self._firing[self._groups[sid]] += 1
+
+    def state(self, series_id: SeriesId) -> SeriesState.Variant | None:
+        return self._states.get(series_id)
+
+    def states(self) -> dict[SeriesId, SeriesState.Variant]:
+        return dict(self._states)
 
     def _continued(
         self, current: SeriesState.Pending | SeriesState.Resolving, now: int

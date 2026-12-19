@@ -158,7 +158,7 @@ class Selector:
     labels are equal, a label the series lacks reading as "" (Check.group).
 
     Why a check's selection and not equality with matcher plus group: a
-    check matches by subset (SeriesCheck.matches), so the series a
+    check matches by subset (Check.observes), so the series a
     config-opened alert is about usually carries labels neither names (job,
     instance). Options were exact labels (a "no series" note for a series
     that exists) or this, the check's own rule.

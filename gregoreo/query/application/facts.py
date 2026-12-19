@@ -500,7 +500,7 @@ def fact(entry: AuditEntry, position: Position, role: str | None = None) -> Fact
 def transition_clock(entry: TransitionEntry) -> Clock:
     # A sample's decision and a config's announcement are stamped in data
     # time (the sample's, the series' newest); a drop's closing with the
-    # drop's own wall time (SeriesCheck.apply), since no sample decided it.
+    # drop's own wall time (Check.apply), since no sample decided it.
     return "wall" if entry.drop is not None else "data"
 
 

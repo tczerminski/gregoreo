@@ -7,12 +7,12 @@ from gregoreo.facts.domain.checks.base import (
     DecidingProjection,
     MalformedState,
     Notification,
-    SeriesCheck,
 )
-from gregoreo.facts.domain.checks.check import Check, SeriesState
+from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
 from gregoreo.facts.domain.checks.decisions import Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import SeriesPhase
+from gregoreo.facts.domain.checks.series_state import SeriesState
 
 __all__ = [
     "MAX_SAMPLES",
@@ -29,7 +29,6 @@ __all__ = [
     "MalformedState",
     "Notification",
     "Samples",
-    "SeriesCheck",
     "SeriesPhase",
     "SeriesPhaseChanged",
     "SeriesState",

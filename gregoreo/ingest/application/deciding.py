@@ -86,9 +86,7 @@ class Deciding:
         self._silent: set[int] = set()
         self._raised: dict[SampleAppended, list[tuple[DecidingProjection, Exception]]] = {}
         # The last unit's definition, sample and the batches that decided it: undo's.
-        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = (
-            None
-        )
+        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = None
 
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
         """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,

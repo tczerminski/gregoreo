@@ -34,7 +34,7 @@ check's `max_gap` breaks the input line (`_stream`).
 The rows are the check's own machine, not a picture of it: `fold` runs the
 check's `evaluate` (facts/domain/checks/check.py), built from the recorded
 definition, over the chart's samples, exactly as the check folded them
-(a NaN is no sample: SeriesCheck.apply drops it). A test holds them equal
+(a NaN is no sample: Check.apply drops it). A test holds them equal
 to the docs' marble engine over the series' every sample. The fold starts
 where the machine's state is known without its history: at the last
 sample at or below the threshold before an opening (between two episodes
@@ -61,9 +61,10 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import NotRequired, TypedDict
 
-from gregoreo.facts.domain.checks.check import Check, SeriesState
+from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.checks.debounce import Debounce, Duration, Samples
 from gregoreo.facts.domain.checks.phases import SeriesPhase
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.status_json import iso_time
 from gregoreo.query.application.chart import Point
@@ -202,7 +203,7 @@ def _value(raw: Number) -> float:
 def fold(check: Check, points: Sequence[Point], first: int, phase: SeriesPhase) -> list[Column]:
     """The check folded over `points[first:]` (the chart's [t, value]), from a
     state in `phase` with no window: a column per sample, as
-    `SeriesCheck.apply` and the docs' engine make them."""
+    `Check.apply` and the docs' engine make them."""
 
     def _column(
         before: SeriesState.Variant, state: SeriesState.Variant, t: int, raw: Number

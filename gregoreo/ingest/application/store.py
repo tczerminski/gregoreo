@@ -35,11 +35,11 @@ from gregoreo.facts.domain.checks import (
     AlertChanged,
     AlertTransition,
     Cause,
+    Check,
     CheckRemoved,
     DecidingProjection,
     MalformedState,
     Notification,
-    SeriesCheck,
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.events import holds
@@ -364,7 +364,7 @@ class TimeSeriesStore:
         configured order of projections and checks to put them back in."""
 
         snapshot: Snapshot
-        checks: list[SeriesCheck]
+        checks: list[Check]
         projections: list[Projection]
         all_checks: list[DecidingProjection]
 
@@ -602,7 +602,7 @@ class TimeSeriesStore:
             restored."""
             if snapshot is None:
                 return None
-            # Only a SeriesCheck has a codec (snapshot/restore). Options for
+            # Only a Check has a codec (snapshot/restore). Options for
             # other deciding projections were a codec method on the
             # DecidingProjection protocol (every check, test doubles too, would
             # need one) or this: one without a codec gets no section and warms
@@ -636,7 +636,7 @@ class TimeSeriesStore:
             taken = [
                 c
                 for c in self._checks
-                if isinstance(c, SeriesCheck)
+                if isinstance(c, Check)
                 and c.identity in snapshot.checks
                 and c.identity not in before
                 and c.identity not in removed
@@ -847,7 +847,7 @@ class TimeSeriesStore:
                     continue
                 # Every alert of the check, which has a series in each group it
                 # still decides for (a dropped series leaves its group only after
-                # closing the alert, SeriesCheck.apply, so none known open is
+                # closing the alert, Check.apply, so none known open is
                 # left out).
                 for alert in check.alerts():
                     # Known from Delivered and earlier closings, its own decisions
@@ -1457,7 +1457,7 @@ class TimeSeriesStore:
             # entries a closing covers it no longer holds (see OpenAlerts).
             return Snapshot(
                 lsn,
-                {c.identity: c.snapshot() for c in self._checks if isinstance(c, SeriesCheck)},
+                {c.identity: c.snapshot() for c in self._checks if isinstance(c, Check)},
                 (*self._resend, *self._pending),
                 self._delivered,
                 self._open.snapshot(),
@@ -2312,7 +2312,7 @@ class TimeSeriesStore:
                 # TTL sweep), an audit projection may want it, and the
                 # routes were the series' only list of observers, so going
                 # by them would be the same set at best. Checks act on it
-                # (SeriesCheck.apply): a group's last firing series closes
+                # (Check.apply): a group's last firing series closes
                 # its alert.
                 for series_id in series_ids:
                     del self._routes[series_id]

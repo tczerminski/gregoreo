@@ -302,7 +302,7 @@ root [gotchas](../../../docs/gotchas.md).
   process. Hashing the definition at every read (a JSON dump and a
   SHA-256, about 4 µs) was done about 3K + 2R times per sample, K checks
   configured and R routed.
-- **Where:** `SeriesCheck.version` in `gregoreo/facts/domain/checks/base.py`,
+- **Where:** `Check.version` in `gregoreo/facts/domain/checks/check.py`,
   `tests/test_evaluation_semantics.py`.
 
 ## Storage
