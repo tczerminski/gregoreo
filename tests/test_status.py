@@ -30,7 +30,7 @@ from gregoreo.facts.domain import (
     QuarantineCause,
     SampleAppended,
 )
-from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks import Check, Notification
 from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.ingest import open_memory_store
@@ -280,7 +280,7 @@ class BuggyCheck(Check):
 class Notifier:
     def __init__(self) -> None:
         self.down = False
-        self.sent = []
+        self.sent: list[Notification] = []
 
     def notify(self, notification):
         if self.down:
@@ -336,6 +336,7 @@ def test_durable_lsn_is_the_newest_applied_and_never_moves_back() -> None:
     [first] = store.append_batch([_sample("a", 1, 0.1)]).lsns
     assert store.status_view().durable_lsn == first
     [second] = store.append_batch([_sample("a", 2, 0.2)]).lsns
+    assert second is not None
     assert store.status_view().durable_lsn == second > first
     store.close()
     again = _store(medium.crash(), [BuggyCheck()], Notifier())
@@ -348,6 +349,7 @@ def test_a_restart_from_a_snapshot_with_nothing_after_it_is_at_the_snapshot() ->
     medium = MemoryMedium()
     store = open_memory_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
     [lsn] = store.append_batch([_sample("a", 1, 0.1)]).lsns  # then rolls: a snapshot past it
+    assert lsn is not None
     [segment] = [s for s in store._log.segments() if s.start > lsn]
     store.close()
     again = open_memory_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
@@ -359,10 +361,12 @@ def test_a_roll_is_durable_live_as_after_a_restart() -> None:
     # synced at the new segment's start, so the live store says durable_lsn
     # is there, as a store restarted now does (_restore), and tells the
     # writer (on_durable), so /status publishes the same.
-    medium, told = MemoryMedium(), []
+    medium = MemoryMedium()
+    told: list[int] = []
     store = open_memory_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
     store.on_durable(told.append)
     [lsn] = store.append_batch([_sample("a", 1, 0.1)]).lsns  # then rolls
+    assert lsn is not None
     [segment] = [s for s in store._log.segments() if s.start > lsn]
     assert store.status_view().durable_lsn == segment.start
     assert told[-1] == segment.start
@@ -425,7 +429,8 @@ def _head(url: str, path: str) -> tuple[int, dict[str, Any], bytes]:
 def _post(url: str, body: str) -> int:
     req = urllib.request.Request(url + PATH, data=body.encode(), method="POST")
     with urllib.request.urlopen(req, timeout=WAIT) as r:
-        return r.status
+        code: int = r.status
+        return code
 
 
 def _events(medium: MemoryMedium) -> list[Any]:
@@ -574,4 +579,5 @@ def test_the_store_says_a_batch_is_durable_before_its_round() -> None:
     [lsn] = store.append_batch([_sample("a", 1, 1.0)]).lsns  # fires: one notify
     # Durable through the sample's decisions, which follow it in its record.
     [(call, [durable])] = told
+    assert lsn is not None
     assert call == "notify" and durable > lsn
