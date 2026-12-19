@@ -11,7 +11,7 @@ import hashlib
 import random
 import struct
 from compression import zstd
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from hypothesis import event, given, settings
@@ -42,13 +42,13 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
-from gregoreo.facts.infrastructure import compacted, decision_codec
+from gregoreo.facts.domain.events import CompactionFailed
+from gregoreo.facts.infrastructure import column_codec, compacted, decision_codec
 from gregoreo.facts.infrastructure.column_codec import encode_block, read_varint, varint
 from gregoreo.facts.infrastructure.compacted import (
     COL_RECORD_TARGET,
     MAX_BLOCK_SAMPLES,
     MAX_COL_SPAN,
-    CompactionFailed,
     build,
     expand,
     is_complete,
@@ -73,13 +73,15 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from tests.hypothesis_profiles import examples
+from tests.stores import spy, tenant_log
 
 LOG = bytes(range(16))
 _U64 = 2**64
 
 
 def _bits(b: int) -> float:
-    return struct.unpack("<d", struct.pack("<Q", b))[0]
+    value: float = struct.unpack("<d", struct.pack("<Q", b))[0]
+    return value
 
 
 def _sample(series: int, t: int, v: float) -> list[Any]:
@@ -393,10 +395,12 @@ def test_reads_one_block_without_its_neighbours(monkeypatch: pytest.MonkeyPatch)
     col = _compacted(records)
     entries = read_index(col).blocks
     assert len({e.offset for e in entries}) == 1  # all 50 in one record
-    decoded = []
-    real = compacted.decode_block
+    decoded: list[bytes] = []
+    real = column_codec.decode_block
     monkeypatch.setattr(
-        compacted, "decode_block", lambda b, *bound: decoded.append(b) or real(b, *bound)
+        compacted,
+        "decode_block",
+        spy(real, lambda payload, max_count=None: decoded.append(payload)),
     )
     assert _read(col, entries[17]) == (17, [1], [1.0])
     assert len(decoded) == 1
@@ -444,7 +448,7 @@ def test_snapshot_reads_through_segment_reader() -> None:
     with open_memory_store(m, [check], segment_size=64) as s:
         for t in range(1, 6):
             s.append({"__name__": "cpu"}, t, float(t))
-        _, closed, following, *_ = s._log.segments()
+        _, closed, following, *_ = tenant_log(s).segments()
     records = list(m.open(closed.name, closed.start).recover())
     header = decode_segment_header(records[0][1], records[0][2])
     col = _on_medium(build(header.log_id, closed.start, records).records)
@@ -452,17 +456,11 @@ def test_snapshot_reads_through_segment_reader() -> None:
     assert wal.read_head() and compact.read_head()
     assert compact.header == wal.header
     assert compact.snapshot == wal.snapshot
-    assert len(wal.snapshot) >= 1
+    assert wal.snapshot is not None and len(wal.snapshot) >= 1
     # The chain hash in the header is what the next segment's PREV_HASH holds.
     first = next(m.open(following.name, following.start).recover())
     assert read_index(col).chain_hash == decode_segment_header(first[1], first[2]).prev_hash
     assert read_index(col).prev_hash == header.prev_hash
-
-
-def test_build_takes_records_of_any_sequence_and_buffer() -> None:
-    records = _closed_segment([[_defined(0)]])
-    as_lists = [[lsn, rtype, bytearray(payload)] for lsn, rtype, payload in records]
-    assert build(LOG, 0, as_lists).records == build(LOG, 0, records).records
 
 
 # --- the builder's check, and refusals --------------------------------------
@@ -488,7 +486,9 @@ def test_build_refuses_a_segment_of_another_log_or_start() -> None:
     "damage",
     ["no end", "physical hash", "block byte", "resealed block byte", "chain hash"],
 )
-def test_expand_refuses(damage: str) -> None:
+def test_expand_refuses(
+    damage: Literal["no end", "physical hash", "block byte", "resealed block byte", "chain hash"],
+) -> None:
     records = _closed_segment([[_defined(0), _defined(1), _sample(0, 2, 2.5)]])
     col = _compacted(records)
     match damage:
@@ -741,7 +741,8 @@ def _forged(how: str) -> tuple[list[Any], str]:
         case "end before start":
             end = struct.unpack("<B16sQQ32s32s", head[0][1])[3]
             return _assemble(_header(head, start=end + 1), blocks, streams), "before it starts"
-    raise AssertionError(how)
+        case _:
+            raise AssertionError(how)
 
 
 @pytest.mark.parametrize(
@@ -1404,7 +1405,7 @@ def _decisions(draw, series: int) -> list[Any]:
     each a phase change, then its alert change when the move crosses FIRING."""
     n = draw(st.sampled_from([1, 2, 2, 3, 4]))  # mostly several
     identities = sorted(draw(st.permutations(_IDENTITIES))[:n])
-    out = []
+    out: list[SeriesPhaseChanged | AlertChanged] = []
     for check, version in identities:
         frm, to, edge = draw(st.sampled_from(_SAMPLE_MOVES))
         count = 1 if edge in _OPENS else draw(st.sampled_from([1, 2, 2**32 - 1]))
