@@ -347,7 +347,7 @@ class _BytesHarness:
         return self._path.stat().st_size
 
 
-class _WalHarness(_BytesHarness):
+class _WALHarness(_BytesHarness):
     """A bare WriteAheadLog file, base 0 (the single-file mode is removed, ADR 0039)."""
 
     base = 0
@@ -411,7 +411,7 @@ class _DiskHarness(_BytesHarness):
         self._medium.close()
 
 
-_HARNESSES = {"memory": _MemoryHarness, "wal": _WalHarness, "disk": _DiskHarness}
+_HARNESSES = {"memory": _MemoryHarness, "wal": _WALHarness, "disk": _DiskHarness}
 
 
 @pytest.fixture(params=list(_HARNESSES))

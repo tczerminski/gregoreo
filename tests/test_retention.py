@@ -91,7 +91,7 @@ def _placed(value, place: dict[int, int]):
     return (type(value).__name__, tuple(changes.items()))
 
 
-class _LsnRecorder:
+class _LSNRecorder:
     """A plain projection: every event it is fed, with its LSN."""
 
     def __init__(self) -> None:
@@ -150,7 +150,7 @@ def test_retention_does_not_change_any_decision(seed):
     for m, retention in ((a, None), (b, Retention(ttl_ms=10))):
         clock = Clock()
         notifier = snap.Notifier(seed, rate=0.1)
-        recorder = _LsnRecorder()
+        recorder = _LSNRecorder()
         projections = [*snap._per_host(), recorder]
         with _store(m, clock, retention, projections, notifier, segment_size=512) as s:
             for batch in snap._workload(seed):
