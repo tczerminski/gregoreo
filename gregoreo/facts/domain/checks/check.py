@@ -1,6 +1,7 @@
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from gregoreo.facts.domain.checks.base import (
     Cause,
@@ -145,6 +146,11 @@ class Check(SeriesCheck[SeriesState]):
     no sample (SeriesCheck.apply drops it before `evaluate`): it neither
     counts in a window nor breaks one.
     """
+
+    # A check's state as the pages and the HTTP answers name it. One alias
+    # nested here, not a module-level alias in the read model: the state
+    # is the check's, and facts is where both processes may import it from.
+    type State = Literal["live", "quarantined", "dead"]
 
     def __init__(
         self,

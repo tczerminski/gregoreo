@@ -307,7 +307,7 @@ trees, refusals and step tables are the *conformance cases* both must
 pass. A draft: its open issues are its Appendix A.
 → [ADR 0057](adr/0057-the-check-language-standard.md)
 
-**Check state (`Section`; `live`, `quarantined`, `dead`, `removed`).** The
+**Check state (`Check.State`; `live`, `quarantined`, `dead`; `removed` for a dropped version).** The
 state of a check as the pages show it: `live` (a config runs it),
 `quarantined` (a *quarantine* holds its identity: nothing decides for it),
 `dead` (a *dead check*), and `removed` for a version a config dropped
@@ -316,7 +316,7 @@ with a `quarantined` marker beside its check's name, never beside the
 alert's state: the quarantine is the check's state, not the alert's. `quarantined` is filled yellow, the palette's
 quarantine-only colour; `removed` and `dead` are muted. The check page's
 badge says `quarantined`, `dead`, `firing` with its count, or `ok`.
-→ `query/domain/shard_view.py` (`Section`), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
+→ `facts/domain/checks/check.py` (`Check.State`), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 
 **Check type.** The rule a check follows, the `"type"` of a check's JSON
 file. There is one: `threshold` (`Check`). A type defines its

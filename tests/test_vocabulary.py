@@ -48,12 +48,12 @@ import pytest
 
 from gregoreo.facts.domain.checks import SeriesPhase
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.check import Check
 from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import respond
 from gregoreo.query.adapters.http.static_files import DIRECTORY
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.domain.episodes import ClosedBy
-from gregoreo.query.domain.shard_view import Section
 from tests.board_tools import Node, badges, css_blocks, one, tree
 from tests.explain_store import WALL, A, B, Receipts, hot, tenant, warm
 from tests.marble import _PHASES as MARBLE_PHASES
@@ -69,7 +69,7 @@ PHASES = frozenset(p.value for p in SeriesPhase)
 ALERT_STATES = frozenset(s.value for s in Alert.State)
 """ADR 0028: an alert is ok or firing, never pending."""
 EPISODE_CLOSED = "closed"
-CHECK_AXIS = frozenset(get_args(Section.__value__)) | {"removed"}
+CHECK_AXIS = frozenset(get_args(Check.State.__value__)) | {"removed"}
 """The check's sections in the view, and a removed version (`CheckRemoved`)."""
 ALLOWED = PHASES | ALERT_STATES | {EPISODE_CLOSED} | CHECK_AXIS
 """Every value a badge, a state class or a strip segment may carry."""

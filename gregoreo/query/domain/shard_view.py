@@ -58,7 +58,6 @@ make a long episode quadratic.
 from bisect import bisect_left
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
 
 from gregoreo.facts.domain.audit import (
     AuditEntry,
@@ -73,6 +72,7 @@ from gregoreo.facts.domain.audit import (
     TransitionEntry,
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
+from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.delivery import Delivered, Delivery
 from gregoreo.facts.domain.events import Recorded
 from gregoreo.facts.domain.labels import Labels
@@ -90,8 +90,6 @@ from gregoreo.query.domain.episodes import (
 # from here, where the view is.
 __all__ = ["CheckSummary", "ClosedBy", "Episode", "Position", "ShardView", "group_key"]
 
-type Section = Literal["live", "quarantined", "dead"]
-
 
 @dataclass(frozen=True, slots=True)
 class CheckSummary:
@@ -104,7 +102,7 @@ class CheckSummary:
     """
 
     name: str
-    section: Section
+    section: Check.State
     identities: tuple[str, ...]
     live_identity: str | None
     periods: tuple[tuple[int, int | None], ...]
@@ -514,7 +512,7 @@ class ShardView:
         # an identity no config lists (a subscribed check's) is open until the
         # next config, and the name must not read as healthy meanwhile.
         if any(self._problems.failed_lsn(i) is not None for i in check.identities):
-            section: Section = "quarantined"
+            section: Check.State = "quarantined"
         elif check.live is not None:
             section = "live"
         else:
