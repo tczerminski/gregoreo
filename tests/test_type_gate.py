@@ -4,8 +4,7 @@ and `# pragma: no branch` in gregoreo/, listed.
 
 The gate runs mypy at its strictest; an ignore or a cast is a place it is
 told not to look. Each one needs a why-comment and an entry here, added by
-the test author with its reason, so none slips in unread. The list starts
-empty.
+the test author with its reason, so none slips in unread.
 """
 
 import ast
@@ -80,9 +79,46 @@ def _sources() -> dict[str, str]:
     }
 
 
+# The ignores the type checker is told, each where a test does on purpose
+# what the types rule out, and each with its why-comment at the line. All in
+# tests/: gregoreo/ and bench/ have none, and no file has a cast.
+IGNORES = [
+    # A value of the wrong type, passed on purpose: the run-time refusal of
+    # what the annotations already rule out is what the test checks.
+    "tests/test_audit_log.py:150 ignore[arg-type]",  # an event with no encoder
+    "tests/test_composition.py:110 ignore[arg-type]",  # not a notification
+    "tests/test_composition.py:198 ignore[arg-type]",  # a notifier of None
+    "tests/test_corpus.py:256 ignore[arg-type]",  # a label value not a str
+    "tests/test_corpus.py:264 ignore[arg-type]",  # a float for a value's bits
+    "tests/test_corpus.py:294 ignore[arg-type]",  # meta not a dict of str
+    "tests/test_decisions.py:362 ignore[arg-type]",  # a series phase as an alert state
+    "tests/test_evidence.py:753 ignore[arg-type]",  # not a ClosedBy
+    "tests/test_identity.py:491 ignore[arg-type]",  # a series phase as an alert state
+    # A write to a frozen or read-only value: refused at run time too.
+    "tests/test_decisions.py:373 ignore[misc]",
+    "tests/test_decisions.py:375 ignore[misc]",
+    "tests/test_event_log.py:557 ignore[misc]",
+    "tests/test_phases.py:170 ignore[misc]",
+    "tests/test_second_look.py:150 ignore[misc]",
+    "tests/test_status.py:344 ignore[index]",
+    # Hostile values: a `__name__` or `__str__` that is no plain str, which
+    # their own types rule out; the error value must survive each.
+    "tests/test_event_log.py:586 ignore[override]",
+    "tests/test_event_log.py:593 ignore[override]",
+    "tests/test_event_log.py:608 ignore[override]",
+    "tests/test_event_log.py:615 ignore[override]",
+    "tests/test_event_log.py:628 ignore[return-value]",
+    # Stand-ins a type cannot describe.
+    "tests/containers/conftest.py:549 ignore[misc]",  # a subclass of a class made at run time
+    "tests/test_compactor.py:1312 ignore[call-overload]",  # a proxy in a store's place
+    "tests/test_stack.py:216 ignore[assignment]",  # psutil's Process, whose tuples can't be built
+    "tests/test_writer.py:899 ignore[return-value]",  # a duck BatchResult, which is frozen
+]
+
+
 def test_no_type_check_is_switched_off_unlisted() -> None:
     found = exceptions(_sources())
-    assert found == [], f"{len(found)} ignores and casts:\n" + "\n".join(found)
+    assert found == sorted(IGNORES), f"{len(found)} ignores and casts:\n" + "\n".join(found)
 
 
 # The lines and branches coverage does not see: each is unreachable in a

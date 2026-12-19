@@ -341,7 +341,7 @@ def test_the_view_counts_quarantined_alerts_and_pending() -> None:
     assert (view.pending, view.oldest_pending_lsn) == (1, owed)
     assert view.durable_lsn == view.as_of_lsn == view.problems[-1].since_lsn
     with pytest.raises(TypeError):
-        view.quarantined_alerts[check.identity] = 0  # type: ignore[index]
+        view.quarantined_alerts[check.identity] = 0  # type: ignore[index]  # read-only at run time too
 
 
 def test_durable_lsn_is_the_newest_applied_and_never_moves_back() -> None:

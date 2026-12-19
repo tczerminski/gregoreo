@@ -283,9 +283,11 @@ class KeepingLog(TenantLog):
         self._ready()
         if start != (compactable := self.compactable()):
             raise ValueError(f"segment {start} is not the compactable one ({compactable})")
-        # No file: TenantLog's write path is replaced below, and its seal
-        # reads only the hash and the end kept here.
-        self._compaction = TenantLog.Compaction(start, None)  # type: ignore[arg-type]
+        # A file no one writes, on a medium of its own: TenantLog's write path
+        # is replaced below, and its seal reads only the hash and the end kept
+        # here; retire, abort and close, overridden, never touch it.
+        unwritten = MemoryMedium().open(f"unwritten-{start}", start)
+        self._compaction = TenantLog.Compaction(start, unwritten)
         self._col_sizes[start] = 0
 
     @override

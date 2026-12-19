@@ -750,7 +750,7 @@ def test_causes_are_one_closed_vocabulary() -> None:
     closings = {by: cause_of_closing(by) for by in get_args(ClosedBy.__value__)}
     assert closings == {"sample": "sample", "drop": "series_dropped", "removed": "removed"}
     with pytest.raises(KeyError):
-        cause_of_closing("config")  # type: ignore[arg-type]
+        cause_of_closing("config")  # type: ignore[arg-type]  # not a ClosedBy: refused
 
 
 def test_every_audit_entry_kind_is_a_fact_row_or_named_as_none() -> None:

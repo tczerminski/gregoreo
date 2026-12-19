@@ -554,7 +554,7 @@ def test_an_error_value_is_the_type_name_and_the_message_cut_to_512() -> None:
 def test_an_error_value_is_a_frozen_slotted_value() -> None:
     error = ErrorValue("T", "m")
     with pytest.raises(dataclasses.FrozenInstanceError):
-        error.message = "other"  # type: ignore[misc]
+        error.message = "other"  # type: ignore[misc]  # frozen: refused at run time too
     assert not hasattr(error, "__dict__")
 
 
@@ -578,6 +578,8 @@ def test_an_error_value_is_made_from_any_exception() -> None:
     assert ErrorValue.of(Unprintable()) == ErrorValue("Unprintable", "<unprintable Unprintable>")
 
 
+# Hostile metaclasses: a `__name__` that raises, or is no plain str, which
+# `type.__name__`'s own type rules out (the ignores); `of` must survive each.
 class _RaisingName(type):
     @override
     @property

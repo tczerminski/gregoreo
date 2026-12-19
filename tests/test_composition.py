@@ -106,6 +106,7 @@ def test_the_store_does_not_close_the_medium(tmp_path: Path) -> None:
 
 def test_refusing_raises_notifier_unavailable() -> None:
     with pytest.raises(NotifierUnavailable, match="no notifier is configured"):
+        # Not a notification: Refusing refuses whatever it is given.
         Refusing().notify(Delivered(0))  # type: ignore[arg-type]
 
 

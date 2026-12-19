@@ -147,7 +147,7 @@ def test_a_judgement_is_a_new_state() -> None:
     after = judge(state, IO, "here", "EIO")
     assert state == SecondLook(F) and after is not state
     with pytest.raises(AttributeError):
-        after.look = F  # type: ignore[misc]
+        after.look = F  # type: ignore[misc]  # frozen: refused at run time too
 
 
 # Both followers are this machine: their state is a SecondLook, judged once per poll.

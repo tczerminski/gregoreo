@@ -146,6 +146,7 @@ def test_an_event_type_without_an_encoder_is_refused_not_skipped() -> None:
         pass
 
     with pytest.raises(TypeError, match="no audit encoder"):
+        # Not a domain event: the refusal of a type with no encoder is under test.
         encode_entry(Audited(0, Escalated()))  # type: ignore[arg-type]
 
 
