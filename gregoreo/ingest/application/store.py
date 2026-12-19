@@ -364,7 +364,7 @@ class TimeSeriesStore:
         configured order of projections and checks to put them back in."""
 
         snapshot: Snapshot
-        checks: list[SeriesCheck[Any]]
+        checks: list[SeriesCheck]
         projections: list[Projection]
         all_checks: list[DecidingProjection]
 

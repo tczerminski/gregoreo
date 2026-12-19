@@ -125,7 +125,7 @@ _COUNT_MAX = MAX_SAMPLES
 _WINDOWED = frozenset({SeriesPhase.PENDING, SeriesPhase.RESOLVING})
 
 
-class Check(SeriesCheck[SeriesState.Variant]):
+class Check(SeriesCheck):
     """Fires once the value has stayed above `threshold` for `debounce`,
     and resolves once it has stayed at or below it for `resolve_debounce`.
 

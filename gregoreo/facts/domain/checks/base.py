@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
@@ -23,9 +23,8 @@ from gregoreo.facts.domain.projection import Projection
 from gregoreo.facts.domain.series import Sample, SeriesId
 
 if TYPE_CHECKING:
-    # Only for the bound of SeriesCheck's type parameter, which is evaluated
-    # lazily (PEP 695): check.py subclasses SeriesCheck, so a runtime
-    # import here would be a cycle.
+    # Only for annotations, which are evaluated lazily (PEP 649): check.py
+    # subclasses SeriesCheck, so a runtime import here would be a cycle.
     from gregoreo.facts.domain.checks.check import SeriesState
 
 __all__ = [
@@ -237,7 +236,7 @@ class DecidingProjection(Projection, Protocol):
         to take after each record it applies: a second outbox, see SeriesCheck)."""
         ...
 
-    def batch(self) -> CheckBatch[Any]:
+    def batch(self) -> CheckBatch:
         """A batch's decisions before its samples are durable, the check left as
         it was: `define`, `decide`, `undo` (see CheckBatch)."""
         ...
@@ -247,7 +246,7 @@ class DecidingProjection(Projection, Protocol):
         ...
 
 
-class SeriesCheck[S: SeriesState.Variant](ABC):
+class SeriesCheck(ABC):
     """A check that judges every matching series on its own, and alerts per group.
 
     Takes care of everything a check type has in common: which series it
@@ -295,7 +294,7 @@ class SeriesCheck[S: SeriesState.Variant](ABC):
         # so it mustn't change the version either.
         self._independent_by = tuple(sorted(names))
         self._labels: dict[SeriesId, Labels] = {}
-        self._states: dict[SeriesId, S] = {}
+        self._states: dict[SeriesId, SeriesState.Variant] = {}
         self._groups: dict[SeriesId, Labels] = {}
         # Group -> how many of its series are FIRING; the alert is FIRING
         # while that is above 0. Derived from the series' states, so a
@@ -362,7 +361,7 @@ class SeriesCheck[S: SeriesState.Variant](ABC):
         return f"{self.name}@{self.version}"
 
     @abstractmethod
-    def initial(self) -> S: ...
+    def initial(self) -> SeriesState.Variant: ...
 
     # Why explicit codecs per check type, not pickle: options were (a)
     # pickle, which ties the stored bytes to the class layout (rename a
@@ -375,19 +374,19 @@ class SeriesCheck[S: SeriesState.Variant](ABC):
     # MalformedState, so a decoded state re-encodes to the same bytes.
     @staticmethod
     @abstractmethod
-    def encode_state(state: S) -> bytes: ...
+    def encode_state(state: SeriesState.Variant) -> bytes: ...
 
     @staticmethod
     @abstractmethod
-    def decode_state(data: bytes) -> S:
+    def decode_state(data: bytes) -> SeriesState.Variant:
         """The state `encode_state` wrote; MalformedState for anything else."""
         ...
 
     @abstractmethod
-    def evaluate(self, current: S, sample: Sample) -> S: ...
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant: ...
 
     def phase_change(
-        self, series_id: SeriesId, before: S, after: S | None, sample: Sample | None
+        self, series_id: SeriesId, before: SeriesState.Variant, after: SeriesState.Variant | None, sample: Sample | None
     ) -> SeriesPhaseChanged | None:
         """The lifecycle edge a sample (`after` its state) or a drop (`after`
         and `sample` None) made a series take, or None.
@@ -504,8 +503,8 @@ class SeriesCheck[S: SeriesState.Variant](ABC):
                 pass
 
     def _decide(
-        self, series_id: SeriesId, group: Labels, before: S, firing: int, sample: Sample
-    ) -> tuple[S, int, list[Decision]]:
+        self, series_id: SeriesId, group: Labels, before: SeriesState.Variant, firing: int, sample: Sample
+    ) -> tuple[SeriesState.Variant, int, list[Decision]]:
         """One sample's step: (state, group's firing count, sample) -> (state,
         firing count, decisions). Pure: it reads only its arguments and the
         definition, and changes nothing.
@@ -542,7 +541,7 @@ class SeriesCheck[S: SeriesState.Variant](ABC):
             )
         return after, firing + (1 if now else -1), decisions
 
-    def batch(self) -> CheckBatch[S]:
+    def batch(self) -> CheckBatch:
         """Decides a batch's samples before they are durable, without
         changing this check (see CheckBatch)."""
         return CheckBatch(self)
@@ -621,8 +620,8 @@ class SeriesCheck[S: SeriesState.Variant](ABC):
             if state.firing:
                 self._firing[self._groups[sid]] += 1
 
-    def state(self, series_id: SeriesId) -> S | None:
+    def state(self, series_id: SeriesId) -> SeriesState.Variant | None:
         return self._states.get(series_id)
 
-    def states(self) -> dict[SeriesId, S]:
+    def states(self) -> dict[SeriesId, SeriesState.Variant]:
         return dict(self._states)

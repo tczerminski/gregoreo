@@ -16,7 +16,7 @@ The store keeps the wiring; what a decision is in the audit (`fact`,
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, TypeGuard, TypeIs
+from typing import Protocol, TypeGuard, TypeIs
 
 from gregoreo.facts.domain import (
     Labels,
@@ -81,12 +81,12 @@ class Deciding:
         # `checks`' (a route holds plain projections too).
         self._checks, self._ids, self._applied = checks, ids, applied
         self._routes = routes
-        self._batches: dict[int, CheckBatch[Any]] = {}  # by id(check), made at its first sample
+        self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
         self._silent: set[int] = set()
         self._raised: dict[SampleAppended, list[tuple[DecidingProjection, Exception]]] = {}
         # The last unit's definition, sample and the batches that decided it: undo's.
-        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch[Any]]] | None = (
+        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = (
             None
         )
 
@@ -104,7 +104,7 @@ class Deciding:
                 and projection.identity in self._applied
             )
 
-        def _batch(check: DecidingProjection) -> CheckBatch[Any]:
+        def _batch(check: DecidingProjection) -> CheckBatch:
             if (batch := self._batches.get(id(check))) is None:
                 batch = self._batches[id(check)] = check.batch()
             return batch

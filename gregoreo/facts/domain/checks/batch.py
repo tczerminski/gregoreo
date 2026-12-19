@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 _ABSENT = object()
 
 
-class CheckBatch[S: SeriesState.Variant]:
+class CheckBatch:
     """A check's decisions for one batch, on an overlay of what it touched.
 
     A unit is one `decide`, with the `define` right before it when its
@@ -42,9 +42,9 @@ class CheckBatch[S: SeriesState.Variant]:
     unit, for a sample the log then refuses; once, as RecordBatch.undo.
     """
 
-    def __init__(self, check: SeriesCheck[S]) -> None:
+    def __init__(self, check: SeriesCheck) -> None:
         self._check = check
-        self._states: dict[SeriesId, S] = {}
+        self._states: dict[SeriesId, SeriesState.Variant] = {}
         self._firing: dict[Labels, int] = {}
         self._groups: dict[SeriesId, Labels] = {}  # series defined in this batch
         # The writes of the unit being built and of the last one decided:
