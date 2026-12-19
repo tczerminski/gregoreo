@@ -77,101 +77,96 @@ def series_text(labels: LabelsObject) -> str:
     return f"{name}{{{rest}}}"
 
 
-def _then(parts: list[str], separator: str, more: list[str]) -> list[str]:
-    """`parts` with `separator` ending its last part, then `more`."""
-    return [*parts[:-1], parts[-1] + separator, *more]
-
-
-def _transition(row: TransitionRow) -> list[str]:
-    def _inputs() -> list[str]:
-        said = [f"{series_text(s['labels'])} = {s['value']}" for s in row["inputs"]]
-        return [part + ";" for part in said[:-1]] + said[-1:]
-
-    # The identity a part of its own: a version cut short on screen may read
-    # as a word ("a2aa…"), and beside the decision's words, as a sentence.
-    parts = [row["identity"], f"{row['from']} → {row['to']} ({row['cause']})"]
-    if row["inputs"]:
-        parts = _then(parts, ":", _inputs())
-    if row["drop"] is not None:
-        drop = row["drop"]
-        dropped = f"{series_text(drop['series'])} dropped ({drop['reason']}: {drop['note']})"
-        parts = _then(parts, ":", [dropped])
-    return parts
-
-
-def _config(row: ConfigAppliedRow | EpisodeConfigRow) -> list[str]:
-    # Each identity a part of its own: a list of them is not a phrase, and a
-    # version cut short on screen may read as a word ("a2aa…").
-    runs = [identity + "," for identity in row["identities"][:-1]] + row["identities"][-1:]
-    parts = ["config applied:", "runs", *(runs or ["nothing"])]
-    if "change" in row:
-        change = row["change"]
-        parts = _then(parts, ";", [f"change {change['from']} → {change['to'] or 'none'}"])
-        for diff in change["difference"] or ():
-            said = f"{diff['key']}: {diff['before']} → {diff['after']}"
-            if diff["absent"] is not None:
-                said += f" (absent {diff['absent']})"
-            parts = _then(parts, ";", [said])
-        if change["note"] is not None:
-            parts = _then(parts, ";", [change["note"]])
-    return parts
-
-
-def _delivered(row: DeliveredRow) -> list[str]:
-    said = [
-        f"{d['state']} {d['identity']} to {d['recipient']} via {d['channel']}"
-        f" {d['target']} (decision LSN {d['decision_lsn']}, ref {d['reference']})"
-        for d in row["deliveries"]
-    ]
-    listed = [part + ";" for part in said[:-1]] + said[-1:]
-    return [f"delivered up to LSN {row['up_to']}:", *(listed or ["to nobody"])]
-
-
-def _delivery(row: DeliveryRow) -> str:
-    """One delivery of an episode (evidence.py's `deliveries`, given the kind
-    "delivery" by the page): where it went, and how often."""
-    text = (
-        f"{row['state']} {row['identity']} to {row['recipient']} via {row['channel']}"
-        f" {row['target']} (decision LSN {row['decision_lsn']}, ref {row['reference']})"
-    )
-    if row["also_at"]:
-        text += f", sent {1 + len(row['also_at'])} times"
-    return text
-
-
-def _quarantined(row: CheckQuarantinedRow) -> list[str]:
-    parts = [f"quarantined {row['identity']} from LSN {row['failed_lsn']}:", str(row["error"])]
-    failure = row["failure"]
-    if failure is not None:
-        parts = _then(parts, ";", [f"on {series_text(failure['labels'])} = {failure['value']}"])
-    return parts
-
-
-def _failing(row: DeliveryFailingRow) -> list[str]:
-    notification = row["notification"]
-    return [
-        f"delivery failing at {notification['identity']} decision LSN {notification['lsn']}:",
-        str(row["error"]),
-    ]
-
-
-def _ha_config(row: HAConfigAppliedRow) -> list[str]:
-    policy = row["config"]
-    if policy is None:
-        return ["HA config:", "off"]
-    return [
-        "HA config:",
-        f"cluster label {policy['cluster_label']}, replica label {policy['replica_label']},"
-        f" failover after {policy['failover_timeout_ms']} ms",
-    ]
-
-
 def parts(row: Row) -> list[str]:
     """What the fact says, in parts: a part ends at the fact's own separator
     (`:` or `;`), never at one inside a value, so a page can set each part
     apart (page_parts.py, `screen_parts`) and still give every fact of a kind
     the same structure, whatever its values say. One case per kind, matched
     on `kind`: the type checker proves every kind has its words."""
+
+    # One closure per kind with more than a phrase to say. Each takes the row
+    # as its case narrowed it: the narrowing of `row` in `_said` doesn't reach
+    # a closure, so the narrowed row is passed.
+    def _then(parts: list[str], separator: str, more: list[str]) -> list[str]:
+        """`parts` with `separator` ending its last part, then `more`."""
+        return [*parts[:-1], parts[-1] + separator, *more]
+
+    def _transition(row: TransitionRow) -> list[str]:
+        def _inputs() -> list[str]:
+            said = [f"{series_text(s['labels'])} = {s['value']}" for s in row["inputs"]]
+            return [part + ";" for part in said[:-1]] + said[-1:]
+
+        # The identity a part of its own: a version cut short on screen may read
+        # as a word ("a2aa…"), and beside the decision's words, as a sentence.
+        parts = [row["identity"], f"{row['from']} → {row['to']} ({row['cause']})"]
+        if row["inputs"]:
+            parts = _then(parts, ":", _inputs())
+        if row["drop"] is not None:
+            drop = row["drop"]
+            dropped = f"{series_text(drop['series'])} dropped ({drop['reason']}: {drop['note']})"
+            parts = _then(parts, ":", [dropped])
+        return parts
+
+    def _config(row: ConfigAppliedRow | EpisodeConfigRow) -> list[str]:
+        # Each identity a part of its own: a list of them is not a phrase, and a
+        # version cut short on screen may read as a word ("a2aa…").
+        runs = [identity + "," for identity in row["identities"][:-1]] + row["identities"][-1:]
+        parts = ["config applied:", "runs", *(runs or ["nothing"])]
+        if "change" in row:
+            change = row["change"]
+            parts = _then(parts, ";", [f"change {change['from']} → {change['to'] or 'none'}"])
+            for diff in change["difference"] or ():
+                said = f"{diff['key']}: {diff['before']} → {diff['after']}"
+                if diff["absent"] is not None:
+                    said += f" (absent {diff['absent']})"
+                parts = _then(parts, ";", [said])
+            if change["note"] is not None:
+                parts = _then(parts, ";", [change["note"]])
+        return parts
+
+    def _delivered(row: DeliveredRow) -> list[str]:
+        said = [
+            f"{d['state']} {d['identity']} to {d['recipient']} via {d['channel']}"
+            f" {d['target']} (decision LSN {d['decision_lsn']}, ref {d['reference']})"
+            for d in row["deliveries"]
+        ]
+        listed = [part + ";" for part in said[:-1]] + said[-1:]
+        return [f"delivered up to LSN {row['up_to']}:", *(listed or ["to nobody"])]
+
+    def _delivery(row: DeliveryRow) -> str:
+        """One delivery of an episode (evidence.py's `deliveries`, given the kind
+        "delivery" by the page): where it went, and how often."""
+        text = (
+            f"{row['state']} {row['identity']} to {row['recipient']} via {row['channel']}"
+            f" {row['target']} (decision LSN {row['decision_lsn']}, ref {row['reference']})"
+        )
+        if row["also_at"]:
+            text += f", sent {1 + len(row['also_at'])} times"
+        return text
+
+    def _quarantined(row: CheckQuarantinedRow) -> list[str]:
+        parts = [f"quarantined {row['identity']} from LSN {row['failed_lsn']}:", str(row["error"])]
+        failure = row["failure"]
+        if failure is not None:
+            parts = _then(parts, ";", [f"on {series_text(failure['labels'])} = {failure['value']}"])
+        return parts
+
+    def _failing(row: DeliveryFailingRow) -> list[str]:
+        notification = row["notification"]
+        return [
+            f"delivery failing at {notification['identity']} decision LSN {notification['lsn']}:",
+            str(row["error"]),
+        ]
+
+    def _ha_config(row: HAConfigAppliedRow) -> list[str]:
+        policy = row["config"]
+        if policy is None:
+            return ["HA config:", "off"]
+        return [
+            "HA config:",
+            f"cluster label {policy['cluster_label']}, replica label {policy['replica_label']},"
+            f" failover after {policy['failover_timeout_ms']} ms",
+        ]
 
     def _said() -> str | list[str]:
         match row["kind"]:
