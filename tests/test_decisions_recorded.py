@@ -16,7 +16,6 @@ import os
 import random
 import shutil
 import struct
-from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, TypeIs, override
@@ -801,7 +800,7 @@ class _Plain:
 class _Watching(_Plain):
     """An Observer: it says which series it tracks."""
 
-    def observes(self, labels: Sequence[str]) -> bool:
+    def observes(self, labels: Labels) -> bool:
         return True
 
 
@@ -1271,7 +1270,7 @@ class Seen:
 
 
 class SeenByObserver(Seen):
-    def observes(self, labels: Sequence[str]) -> bool:
+    def observes(self, labels: Labels) -> bool:
         return True
 
 

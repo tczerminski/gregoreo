@@ -620,7 +620,7 @@ def test_quarantined_check_has_no_section_and_warms_up() -> None:
 class _DecidesNothing:
     """A check's batch (CheckBatch's three calls) for a check that decides nothing."""
 
-    def define(self, series_id, labels: Sequence[str]) -> None:
+    def define(self, series_id, labels: Labels) -> None:
         pass
 
     def decide(self, series_id, sample) -> list[Any]:

@@ -4,7 +4,6 @@ import dataclasses
 import random
 import struct
 import zlib
-from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -290,7 +289,7 @@ def _transition(
     sid,
     lsn,
     to,
-    labels: Sequence[str] | None = None,
+    labels: Labels | None = None,
     value: float | None = 1.5,
     cause=Cause.SAMPLE,
 ):

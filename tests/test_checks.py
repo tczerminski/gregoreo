@@ -1,6 +1,5 @@
 import dataclasses
 import math
-from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -473,7 +472,7 @@ def _drop(lsn: int, at: int, *ids: int) -> Recorded:
     )
 
 
-def _firing(check, log: Log, ids_and_labels: Sequence[str]) -> None:
+def _firing(check, log: Log, ids_and_labels: list[tuple[int, dict[str, str]]]) -> None:
     """Define each series and feed it a sample above the threshold (no debounce)."""
     for series_id, labels in ids_and_labels:
         check.apply(log.define(series_id, **labels))
