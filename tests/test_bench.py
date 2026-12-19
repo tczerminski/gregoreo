@@ -48,6 +48,7 @@ def test_storm_crosses_half_of_the_series_in_one_scrape() -> None:
     storm = [a for a in workload.anomalies if a.kind == "storm"]
     assert len(storm) == 50
     assert {a.start for a in storm} == {workload.storm_start}
+    assert workload.storm_start is not None
     assert workload.storm_start % 15 != 0, "the storm must not start on a poll tick"
 
 
@@ -68,10 +69,12 @@ def test_poll_latency_is_tick_time_minus_anomaly_start_plus_that_ticks_cost() ->
     [poll] = run_poll(workload, "memory", ks=(1,), intervals=(15,))
 
     [detection] = poll.detections()
-    assert detection.fired.timestamp == 15
+    fired = detection.fired
+    assert fired is not None
+    assert fired.timestamp == 15
     assert detection.data_delay_s == 8
     tick_cost = dict((t, ev) for t, _, ev in poll.timeline)[15]
-    assert detection.fired.processing_ns == tick_cost > 0
+    assert fired.processing_ns == tick_cost > 0
     assert detection.latency_ns == 8 * 1_000_000_000 + tick_cost
 
 
@@ -80,9 +83,11 @@ def test_push_latency_is_the_cost_of_the_append_that_fired() -> None:
     push = run_push(workload, "memory", k=1)
 
     [detection] = push.detections()
-    assert detection.fired.timestamp == 7
+    fired = detection.fired
+    assert fired is not None
+    assert fired.timestamp == 7
     assert detection.data_delay_s == 0
-    assert detection.latency_ns == detection.fired.processing_ns > 0
+    assert detection.latency_ns == fired.processing_ns > 0
 
 
 def test_an_anomaly_between_two_ticks_is_missed_by_poll_but_not_by_push() -> None:
@@ -101,9 +106,14 @@ def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(
     import gregoreo.facts.infrastructure.wal as wal_module
 
     workload = Workload.generate("steady", n=50, duration=60, seed=3)
-    syncs = []
+    syncs: list[str] = []
     original = wal_module.sync
-    monkeypatch.setattr(wal_module, "sync", lambda fd: (syncs.append(fd_path(fd)), original(fd)))
+
+    def syncing(fd: int) -> None:
+        syncs.append(fd_path(fd))
+        original(fd)
+
+    monkeypatch.setattr(wal_module, "sync", syncing)
     batched = run_push(workload, "wal-batch", k=2)
     [poll] = run_poll(workload, "wal-batch", (2,), (1,))
     memory = run_push(workload, "memory", k=2)
@@ -121,7 +131,7 @@ def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(
     segment = [p for p in syncs if p.endswith(".seg")]
     assert len(segment) == 2 * workload.duration + delivering + 1 + 2 * 5
     latencies = [d.latency_ns for d in batched.detections() if d.fired]
-    assert latencies and all(lat >= 0 for lat in latencies)
+    assert latencies and all(lat is not None and lat >= 0 for lat in latencies)
 
 
 def test_wal_mode_measures_its_syncs() -> None:
