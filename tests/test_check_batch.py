@@ -17,6 +17,7 @@ undone, as for a sample the log refuses, and the twin never sees it.
 """
 
 import math
+from collections.abc import Callable, Iterable
 from typing import Any, Literal
 
 import pytest
@@ -118,8 +119,12 @@ def _count(decisions: list[Any]) -> None:
 # --- decide equals apply -----------------------------------------------------
 
 
+type _Op = tuple[Literal["define"], int] | tuple[Literal["sample"], int, int, float, bool]
+type _History = tuple[dict[str, Any], int, set[int], list[_Op], list[_Op]]
+
+
 @st.composite
-def histories(draw):
+def histories(draw: st.DrawFn) -> _History:
     """(check parameters, series before the batch, samples before it, the batch's ops)."""
     params = {
         "debounce": draw(st.sampled_from(FORMS)),
@@ -131,7 +136,7 @@ def histories(draw):
     before = draw(st.integers(1, 4))  # series defined before the batch: 1..before
     unobserved = draw(st.sets(st.integers(1, 6), max_size=2))
     # ("define", series) or ("sample", series, time step, value, undone).
-    ops: list[tuple[Literal["define"], int] | tuple[Literal["sample"], int, int, float, bool]] = []
+    ops: list[_Op] = []
     defined = before
     for _ in range(draw(st.integers(1, 40))):
         kind = draw(st.sampled_from(["sample", "sample", "run", "dip", "gap", "define"]))
@@ -166,13 +171,15 @@ def histories(draw):
     return params, before, unobserved, ops[:split], ops[split:]
 
 
-def _undo(draw) -> bool:
+def _undo(draw: st.DrawFn) -> bool:
     """Rarely: the unit is undone, as the store does for a sample the log refuses."""
     undone: bool = draw(st.sampled_from([False] * 7 + [True]))
     return undone
 
 
-def _play(ops, clock: dict[int, int], emit) -> None:
+def _play(
+    ops: Iterable[_Op], clock: dict[int, int], emit: Callable[[int, Sample | None, bool], None]
+) -> None:
     """Turns ops into events: a definition, or a sample at its series' next
     time, and whether its unit is undone."""
     for op in ops:
@@ -191,7 +198,7 @@ def _play(ops, clock: dict[int, int], emit) -> None:
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
 )
 @given(histories())
-def test_decide_equals_apply(history) -> None:
+def test_decide_equals_apply(history: _History) -> None:
     params, before, unobserved, past, batched = history
     t = Twins(**params)
     clock: dict[int, int] = {}
@@ -199,7 +206,7 @@ def test_decide_equals_apply(history) -> None:
         clock[n] = 0
         t.history(SeriesDefined(SeriesId(n), _labels(n, n not in unobserved)))
 
-    def into_history(n, sample, _undo) -> None:
+    def into_history(n: int, sample: Sample | None, _undo: bool) -> None:
         if sample is None:
             t.history(SeriesDefined(SeriesId(n), _labels(n, n not in unobserved)))
         else:
@@ -217,7 +224,7 @@ def test_decide_equals_apply(history) -> None:
     # already applied that definition.
     defined_last = False
 
-    def into_batch(n, sample, undo) -> None:
+    def into_batch(n: int, sample: Sample | None, undo: bool) -> None:
         nonlocal defined_last
         series_id = SeriesId(n)
         if sample is None:
@@ -251,7 +258,7 @@ def test_decide_equals_apply(history) -> None:
 # --- The batch changes nothing ------------------------------------------------
 
 
-def _busy(params=None) -> Twins:
+def _busy(params: dict[str, Any] | None = None) -> Twins:
     """Series in every phase: 1 PENDING, 2 FIRING, 3 RESOLVING, 4 OK, in groups x and y."""
     t = Twins(**(params or {"debounce": Samples(3), "resolve_debounce": Samples(2)}))
     for n in (1, 2, 3, 4):

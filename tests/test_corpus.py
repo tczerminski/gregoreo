@@ -8,7 +8,6 @@ it to "no other exception", as for the WAL decoders (docs/adr/0024).
 import contextlib
 import hashlib
 import json
-from collections.abc import Collection
 from compression import zstd
 from pathlib import Path
 
@@ -160,12 +159,12 @@ for _ in range(200):
 _UP = {"labels": {"__name__": "up"}, "t": [1, 2], "v": ["3ff0000000000000"] * 2}
 
 
-def _frame(*lines, newline: bool = True) -> bytes:
+def _frame(*lines: object, newline: bool = True) -> bytes:
     text = "\n".join(line if isinstance(line, str) else json.dumps(line) for line in lines)
     return zstd.compress((text + ("\n" if newline else "")).encode())
 
 
-def _series(**changes) -> dict[str, Collection[object]]:
+def _series(**changes: object) -> dict[str, object]:
     return {**_UP, **changes}
 
 
@@ -288,10 +287,11 @@ def test_the_writer_refuses_what_the_reader_refuses(tmp_path: Path) -> None:
     ],
 )
 def test_the_writer_refuses_a_meta_the_reader_would_refuse(
-    tmp_path: Path, meta, message: str
+    tmp_path: Path, meta: object, message: str
 ) -> None:
     with pytest.raises(CorpusError, match=message):
-        write_corpus(tmp_path / "c", Corpus(meta, ()))
+        # Not always a dict of str: the writer's refusal of it is under test.
+        write_corpus(tmp_path / "c", Corpus(meta, ()))  # type: ignore[arg-type]
     assert not (tmp_path / "c").exists()
 
 
@@ -322,9 +322,9 @@ _labels = st.dictionaries(st.text(max_size=8), st.text(max_size=8), max_size=4)
 
 
 @st.composite
-def _corpora(draw):
+def _corpora(draw: st.DrawFn) -> Corpus:
     label_maps = draw(st.lists(_labels, max_size=4, unique_by=lambda m: tuple(sorted(m.items()))))
-    series = []
+    series: list[CorpusSeries] = []
     for labels in sorted(label_maps, key=lambda m: tuple(sorted(m.items()))):
         timestamps = draw(
             st.lists(st.integers(-(1 << 63), (1 << 63) - 1), min_size=1, max_size=20, unique=True)
@@ -340,7 +340,7 @@ def _corpora(draw):
 
 
 @given(_corpora())
-def test_any_corpus_round_trips(tmp_path_factory: pytest.TempPathFactory, corpus) -> None:
+def test_any_corpus_round_trips(tmp_path_factory: pytest.TempPathFactory, corpus: Corpus) -> None:
     path = tmp_path_factory.mktemp("corpus") / "c"
     write_corpus(path, corpus)
     back = read_corpus(path)
@@ -360,7 +360,7 @@ def test_the_reader_refuses_garbage_with_corpus_error_only(
 
 @given(_corpora(), st.data())
 def test_a_damaged_valid_corpus_is_a_corpus_or_corpus_error(
-    tmp_path_factory: pytest.TempPathFactory, corpus, data: st.DataObject
+    tmp_path_factory: pytest.TempPathFactory, corpus: Corpus, data: st.DataObject
 ) -> None:
     # Bytes near valid are the likely inputs; garbage rarely gets past the
     # first line. Damage the plain text (flip, cut, insert) and re-frame it.
@@ -382,7 +382,7 @@ def test_a_damaged_valid_corpus_is_a_corpus_or_corpus_error(
 
 @given(_corpora(), st.data())
 def test_a_corrupted_frame_is_a_corpus_or_corpus_error(
-    tmp_path_factory: pytest.TempPathFactory, corpus, data: st.DataObject
+    tmp_path_factory: pytest.TempPathFactory, corpus: Corpus, data: st.DataObject
 ) -> None:
     # The disk-corruption case: bytes of the compressed frame itself change,
     # which reaches the zstd error paths the plain-text damage cannot.

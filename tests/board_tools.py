@@ -12,7 +12,7 @@ parse (this), after which a rule reads like the sentence it pins.
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any, override
@@ -51,7 +51,7 @@ class Node:
             if isinstance(child, Node):
                 yield from child.walk()
 
-    def all(self, predicate) -> list[Node]:
+    def all(self, predicate: Callable[[Node], object]) -> list[Node]:
         return [node for node in self.walk() if predicate(node)]
 
     def having(self, name: str, value: str | None = None) -> list[Node]:
@@ -76,7 +76,7 @@ class Node:
             yield node
             node = node.parent
 
-    def inside(self, predicate) -> bool:
+    def inside(self, predicate: Callable[[Node], object]) -> bool:
         return any(predicate(node) for node in self.ancestors())
 
     def text(self) -> str:
@@ -106,18 +106,18 @@ class _Builder(HTMLParser):
         self.at = self.root
 
     @override
-    def handle_starttag(self, tag: str, attrs) -> None:
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         node = Node(tag, {k: v or "" for k, v in attrs}, parent=self.at)
         self.at.children.append(node)
         if tag not in VOID:
             self.at = node
 
     @override
-    def handle_startendtag(self, tag, attrs) -> None:
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.at.children.append(Node(tag, {k: v or "" for k, v in attrs}, parent=self.at))
 
     @override
-    def handle_endtag(self, tag) -> None:
+    def handle_endtag(self, tag: str) -> None:
         node: Node | None = self.at
         while node is not None and node.tag != tag:
             node = node.parent
@@ -125,7 +125,7 @@ class _Builder(HTMLParser):
         self.at = node.parent or self.root
 
     @override
-    def handle_data(self, data) -> None:
+    def handle_data(self, data: str) -> None:
         self.at.children.append(data)
 
 
@@ -444,6 +444,6 @@ def one[T](found: list[T], what: str) -> T:
     return found[0]
 
 
-def pretty(value) -> str:
+def pretty(value: object) -> str:
     """JSON for a failure message: pretty, as the docs write it."""
     return json.dumps(value, indent=2, ensure_ascii=False)

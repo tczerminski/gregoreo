@@ -25,6 +25,7 @@ capability.
 import io
 import os
 import tarfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import docker
@@ -56,7 +57,7 @@ def _context() -> io.BytesIO:
 
 
 @pytest.fixture(scope="session")
-def client():
+def client() -> Iterator[docker.DockerClient]:
     """The container runtime's client, or a skip (a failure with GREGOREO_IT_REQUIRE_RUNTIME=1)."""
     try:
         client = docker.from_env()
@@ -71,7 +72,7 @@ def client():
 
 
 @pytest.fixture(scope="session")
-def image(client) -> str:
+def image(client: docker.DockerClient) -> str:
     """Built once per session; the runtime's layer cache makes a rebuild a no-op."""
     try:
         client.images.build(
@@ -87,7 +88,9 @@ def image(client) -> str:
     return IMAGE
 
 
-def _driver(client, image: str, mutant: str | None = None, command: str = "run") -> tuple[int, str]:
+def _driver(
+    client: docker.DockerClient, image: str, mutant: str | None = None, command: str = "run"
+) -> tuple[int, str]:
     """Run the driver's `command` in a container: its exit code and its output."""
     container = client.containers.run(
         image,
@@ -106,13 +109,15 @@ def _driver(client, image: str, mutant: str | None = None, command: str = "run")
         container.remove(force=True)
 
 
-def test_power_cut_at_random_points_recovers(client, image: str) -> None:
+def test_power_cut_at_random_points_recovers(client: docker.DockerClient, image: str) -> None:
     code, output = _driver(client, image)
     assert code == 0, output
     assert "PASSED" in output, output
 
 
-def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(client, image: str) -> None:
+def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(
+    client: docker.DockerClient, image: str
+) -> None:
     """The cut drops batches acknowledged and never synced, and gregoreo notices.
 
     Either catch proves it: the acknowledgement rule finds an acknowledged
@@ -136,7 +141,9 @@ def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(client, image: str
     assert "acknowledged batch" in output or "audit leads the log" in output, output
 
 
-def test_a_cut_torn_tail_and_the_next_append_survive_power_cuts(client, image: str) -> None:
+def test_a_cut_torn_tail_and_the_next_append_survive_power_cuts(
+    client: docker.DockerClient, image: str
+) -> None:
     """A size change survives a power cut both ways (driver.py, `shrink`).
 
     A shrink: a torn tail a restart truncated is still cut after the power
@@ -148,7 +155,9 @@ def test_a_cut_torn_tail_and_the_next_append_survive_power_cuts(client, image: s
     assert "PASSED" in output, output
 
 
-def test_lazyfs_catches_a_truncate_that_is_not_synced(client, image: str) -> None:
+def test_lazyfs_catches_a_truncate_that_is_not_synced(
+    client: docker.DockerClient, image: str
+) -> None:
     """Without the sync after the truncate, the cut brings the torn tail back.
 
     Proves that LazyFS drops an unsynced size change, so the test above
