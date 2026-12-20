@@ -268,11 +268,6 @@ def _ms(value: float) -> str:
     return f"{value * 1000:.3g} µs"
 
 
-def _log_ms_axis(ax: Axes) -> None:
-    ax.set_yscale("log")
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _ms(v)))
-
-
 # ---------------------------------------------------------------- the charts
 
 
@@ -299,9 +294,8 @@ def _marker(ax: Axes, x: float, y: float, colour: str, marker: str = "o", size: 
 
 
 def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
-    # Push alone: poll reports a data-time delay, not a latency, and at a 1 s
-    # interval that delay is 0, which a log axis cannot draw. Poll's delay is
-    # in the key table.
+    # Push alone: poll reports a data-time delay, not a latency; it is in the
+    # key table.
     steady = select(rows, scenario="steady", mode="memory", model="push")
     if not steady:
         return None
@@ -320,8 +314,10 @@ def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str]
     fig, ax = _frame(fmt, title, subtitle, meta, LOWER_BOUND)
     xs = [r["n"] for r in pushes]
     labels = []
+    values = []
     for q, style, name in (("p50", "-", "median"), ("p99", "--", "p99")):
         ys = [r[f"latency_{q}_ms"] for r in pushes]
+        values += ys
         ax.plot(xs, ys, style, color=C.push, lw=2, marker="o", ms=8, mec=C.surface, mew=1.5,
                 zorder=2)  # fmt: skip
         labels.append(Label(xs[-1], ys[-1], f"push, {name}: {_ms(ys[-1])}", C.push))
@@ -329,8 +325,15 @@ def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str]
     ax.set_xticks(xs, [f"{x:,}" for x in xs])
     ax.minorticks_off()
     ax.set_xlabel("series N (log scale)")
-    _log_ms_axis(ax)
-    ax.set_ylabel("push detection latency (log scale)")
+    # Linear from 0, not log: push alone lies inside one decade (53 to 85 µs
+    # in a quick run), where a log axis has no power of ten to tick, and its
+    # 20 µs run-to-run noise would fill the height as a trend. The top is
+    # the first tick at or above the highest value, so the axis is labelled
+    # at both ends.
+    top = max(values)
+    ax.set_ylim(0, min(t for t in ax.yaxis.get_major_locator().tick_values(0, top) if t >= top))
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _ms(v)))
+    ax.set_ylabel("push detection latency")
     ax.set_xlim(xs[0] * 0.7, xs[-1] * 1.3)
     _place(fig, ax, fmt, labels)
     return fig, title
