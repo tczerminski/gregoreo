@@ -140,6 +140,17 @@ FLOAT_MAX = 2**1024 - 2**971
         "1E400",
         "1.7976931348623159e308",
     ],
+    ids=[
+        "10**400",
+        "-10**400",
+        "float max + 1",
+        "-(float max + 1)",
+        "2**1024",
+        "1e400",
+        "-1e400",
+        "1E400",
+        "a float literal past float max",
+    ],
 )
 def test_a_threshold_too_large_for_a_float_is_refused_naming_the_file(
     tmp_path: Path, written: str
@@ -162,6 +173,7 @@ def test_a_threshold_too_large_for_a_float_is_refused_naming_the_file(
         (str(10**308), 10**308),
         (str(-(10**308)), -(10**308)),
     ],
+    ids=["float max", "-float max", "float max as a float literal", "10**308", "-10**308"],
 )
 def test_a_threshold_up_to_the_largest_float_loads(
     tmp_path: Path, written: str, threshold: float

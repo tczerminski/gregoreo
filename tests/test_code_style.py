@@ -167,33 +167,22 @@ def _scan(
             last = names[place]
         at.setdefault((*place, last), set()).add(target)
 
-    def local_base(named: ast.expr, node: ast.ClassDef, inside: tuple[ast.AST, ...]) -> set[str]:
-        """The class a base of `node` names where mypy resolves none: a bare
-        name of a class defined in an enclosing function (`def f(): class A:
-        ...; class B(A): ...`), for which mypy exports no reference (it does
-        for `A.State` there, and for any base outside a function). As Python
-        finds it: the nearest enclosing function whose own scope (not a
-        nested function's or class's) defines a class of that name before
-        `node`, the last such one. An empty set if none: the base then
-        stays unfollowed, and an override through it is flagged, loud."""
-        if not isinstance(named, ast.Name):
-            return set()
+    def local_base(named: ast.expr, inside: tuple[ast.AST, ...]) -> set[str]:
+        """The class a base names where mypy resolves none: a bare name of a
+        class defined in an enclosing function (`def f(): class A: ...;
+        class B(A): ...`), for which mypy exports no reference (it does for
+        `A.State` there, and for any base outside a function). The nearest
+        enclosing function whose body holds a class of that name, as Python
+        looks a name up; an empty set if none, the base then unfollowed and
+        an override through it flagged, loud."""
         for function in reversed(inside):
-            found_here = None
-            todo = list(ast.iter_child_nodes(function))
-            while todo:
-                child = todo.pop()
-                if isinstance(child, ast.ClassDef):
-                    if (
-                        child.name == named.id
-                        and child.lineno < node.lineno
-                        and (found_here is None or child.lineno > found_here.lineno)
-                    ):
-                        found_here = child
-                elif not isinstance(child, (*functions, ast.Lambda)):
-                    todo += ast.iter_child_nodes(child)
-            if found_here is not None:
-                return {found["classes"][_class_key(path, found_here)]}
+            for statement in getattr(function, "body", []):
+                if (
+                    isinstance(statement, ast.ClassDef)
+                    and isinstance(named, ast.Name)
+                    and statement.name == named.id
+                ):
+                    return {found["classes"][_class_key(path, statement)]}
         return set()
 
     def visit(
@@ -244,7 +233,7 @@ def _scan(
                 if isinstance(named, ast.Name | ast.Attribute):
                     last = named.id if isinstance(named, ast.Name) else named.attr
                     place = (named.lineno, named.col_offset, last)
-                    bases |= at.get(place) or local_base(named, node, inside)
+                    bases |= at.get(place) or local_base(named, inside)
             for child in node.body:
                 if isinstance(child, functions):
                     found["methods"].setdefault(child.name, set()).add(_class_key(path, node))

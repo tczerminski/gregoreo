@@ -148,16 +148,16 @@ def classify(
         if not isinstance(named, ast.Name):
             return None
         # A class of the body the class is defined in first (a sibling),
-        # then of each enclosing block and function, outward (a class's body
-        # is no scope for what is nested in it, so only the nearest body may
-        # be a class's), then an import, then the module's own.
-        name, scope, nearest = None, parents[node], True
+        # then of each enclosing body outward, then an import, then the
+        # module's own. An outer class's body is searched too, where Python
+        # would not look (a NameError at import, which the type gate refuses
+        # first), so no valid program is answered otherwise.
+        name, scope = None, parents[node]
         while name is None and not isinstance(scope, ast.Module):
-            if nearest or not isinstance(scope, ast.ClassDef):
-                for sibling in getattr(scope, "body", []):
-                    if isinstance(sibling, ast.ClassDef) and sibling.name == named.id:
-                        name = class_of[sibling]
-            scope, nearest = parents[scope], False
+            for sibling in getattr(scope, "body", []):
+                if isinstance(sibling, ast.ClassDef) and sibling.name == named.id:
+                    name = class_of[sibling]
+            scope = parents[scope]
         if name is None:
             if named.id in imports[path]:
                 name = followed(imports[path][named.id])
@@ -570,6 +570,41 @@ def test_a_function_s_class_and_its_subclass_there_are_one_tree() -> None:
     )
     assert violations({"m.py": nested}) == ([], [])
     assert classify({"m.py": nested}, {})[1:] == ([], [])
+
+
+def test_a_local_base_is_the_nearest_enclosing_function_s_class() -> None:
+    # Two enclosing functions each define a class A: B(A) in the inner one
+    # derives from the inner A, as Python looks the name up, so the inner
+    # A's helper is overridden and the outer A's, called by its own `run`
+    # alone, is a helper used by one function.
+    shadowed = (
+        "def f():\n"
+        "    class A:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 0\n"
+        "\n"
+        "    def g():\n"
+        "        class A:\n"
+        "            def run(self):\n"
+        "                return self._h()\n"
+        "\n"
+        "            def _h(self):\n"
+        "                return 1\n"
+        "\n"
+        "        class B(A):\n"
+        "            def _h(self):\n"
+        "                return 2\n"
+        "\n"
+        "        return B\n"
+        "\n"
+        "    return A, g\n"
+    )
+    found = ["m.py:6 f.A._h (only caller: f.A.run)"]
+    assert violations({"m.py": shadowed}) == (found, [])
+    assert classify({"m.py": shadowed}, {})[1:] == (found, [])
 
 
 def test_an_inner_class_of_a_function_s_class_is_named_by_its_own_line() -> None:
