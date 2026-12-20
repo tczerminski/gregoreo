@@ -14,7 +14,7 @@ classes of `tests/` are read for the methods they override (see "Exempt").
   candidate (`mypy --export-ref-info`: each expression's fully qualified
   target), anywhere in `gregoreo/`: `a._h` for a module function, `a.C._h`
   for a method, or the same method reached through a subclass of C
-  (`a.D._h`, by simple name). An import is no reference, its uses are. An
+  (`a.D._h`, C and D named in full). An import is no reference, its uses are. An
   annotation holds none: mypy resolves no function there. An attribute
   mypy cannot resolve (an `Any` or untyped receiver) reaches nothing, and
   is listed as unresolved, which the package's test refuses: no
@@ -29,8 +29,10 @@ classes of `tests/` are read for the methods they override (see "Exempt").
   remove it.
 - **Exempt by rule, never by name:** a decorated candidate (any decorator);
   an override: a method another class of its tree defines too (a base or
-  a subclass, by simple name, through any depth), never a same-named
-  method of an unrelated class, and never a module function; a method a class in `tests/`
+  a subclass, through any depth, each class named in full as mypy resolves
+  its bases: two unrelated classes of one simple name, two inner `State`s,
+  are two trees), never a same-named method of an unrelated class, and
+  never a module function; a method a class in `tests/`
   overrides, directly or through other test classes, its bases matched by
   simple name (a seam a test hooks into, not a single-use helper); a
   candidate referenced from more than one function, from module or class
@@ -53,6 +55,7 @@ import ast
 import builtins
 import functools
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -72,6 +75,8 @@ class _Candidate:
     # The functions the candidate's module or class body lies inside (a
     # class defined in a function): empty for a module's or a top class's.
     inside: tuple[ast.AST, ...]
+    # Its class, named in full (`_qualified`); None for a module function.
+    owner: str | None
 
 
 @dataclass(frozen=True)
@@ -158,13 +163,20 @@ def _scan(
         at.setdefault((*place, last), set()).add(target)
 
     def visit(
-        node: ast.AST, prefix: str, inside: tuple[ast.AST, ...], loose: bool, defining: bool
+        node: ast.AST,
+        prefix: str,
+        inside: tuple[ast.AST, ...],
+        loose: bool,
+        defining: bool,
+        owner: str | None,
     ) -> None:
-        """`defining`: the node is a direct child of a module or class body."""
+        """`defining`: the node is a direct child of a module or class body;
+        `owner`: the class whose body it is in, named in full, if any."""
         if isinstance(node, functions):
             found["names"][node] = prefix + node.name
             if defining and _is_candidate(node.name):
-                found["candidates"].append(_Candidate(path, node, prefix + node.name, inside))
+                candidate = _Candidate(path, node, prefix + node.name, inside, owner)
+                found["candidates"].append(candidate)
             args = node.args
             arguments = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
             outside: list[ast.AST] = [
@@ -175,25 +187,36 @@ def _scan(
                 *([node.returns] if node.returns is not None else []),
             ]
             for child in outside:
-                visit(child, prefix, inside, True, False)
+                visit(child, prefix, inside, True, False, None)
             for child in node.body:
-                visit(child, prefix + node.name + ".", (*inside, node), loose, False)
+                visit(child, prefix + node.name + ".", (*inside, node), loose, False, None)
             return
         if isinstance(node, ast.ClassDef):
-            found["classes"][_class_key(path, node)] = node.name
+            # Named as mypy names it, so a base mypy resolves is this name:
+            # a class in a class is `m.A.State`, one in a function `m.Handler`
+            # (mypy's `m.Handler@26`, its line dropped by `_qualified`).
+            qualified = f"{owner}.{node.name}" if owner else f"{_module(path)}.{node.name}"
+            found["classes"][_class_key(path, node)] = qualified
+            bases = found["bases"].setdefault(qualified, set())
+            for written in node.bases:
+                named = written.value if isinstance(written, ast.Subscript) else written
+                if isinstance(named, ast.Name | ast.Attribute):
+                    last = named.id if isinstance(named, ast.Name) else named.attr
+                    place = (named.lineno, named.col_offset, last)
+                    bases |= {_qualified(target) for target in at.get(place, ())}
             for child in node.body:
                 if isinstance(child, functions):
                     found["methods"].setdefault(child.name, set()).add(_class_key(path, node))
             for child in (*node.decorator_list, *node.bases, *node.keywords):
-                visit(child, prefix, inside, loose, False)
+                visit(child, prefix, inside, loose, False, owner)
             for child in node.body:
-                visit(child, prefix + node.name + ".", inside, loose, True)
+                visit(child, prefix + node.name + ".", inside, loose, True, qualified)
             return
         if isinstance(node, ast.AnnAssign):
-            visit(node.annotation, prefix, inside, True, False)
+            visit(node.annotation, prefix, inside, True, False, owner)
             for part in (node.target, node.value):
                 if part is not None:
-                    visit(part, prefix, inside, loose, False)
+                    visit(part, prefix, inside, loose, False, owner)
             return
         if isinstance(node, (ast.Name, ast.Attribute)):
             name = node.id if isinstance(node, ast.Name) else node.attr
@@ -207,10 +230,16 @@ def _scan(
             elif isinstance(node, ast.Attribute) and _is_candidate(name):
                 found["unresolved"].append((path, node))
         for child in ast.iter_child_nodes(node):
-            visit(child, prefix, inside, loose, False)
+            visit(child, prefix, inside, loose, False, owner)
 
     for child in tree.body:
-        visit(child, "", (), False, True)
+        visit(child, "", (), False, True, None)
+
+
+def _qualified(target: str) -> str:
+    """A class's name as mypy gives it, without the line it adds to one defined
+    in a function: `m.Handler@26.Inner` -> `m.Handler.Inner`."""
+    return re.sub(r"@\d+", "", target)
 
 
 def _class_key(path: str, node: ast.ClassDef) -> tuple[str, int, int]:
@@ -273,8 +302,9 @@ def _resolves(base: ast.expr, classes: set[str], imported: set[str]) -> bool:
 def unresolved_bases(sources: dict[str, str], hooks: dict[str, str]) -> list[str]:
     """Each class in `hooks` (tests/) that defines a private method while a base
     of it is neither a class of `sources` or `hooks` nor a name its module
-    imports (or a builtin): the guard finds overrides by the bases' simple
-    names, so a base held in a parameter, an alias or a call would hide one.
+    imports (or a builtin): the guard finds a test class's overrides by its
+    bases' simple names, so a base held in a parameter, an alias or a call
+    would hide one.
     Sorted, one line each: `path:line Class (base: text)`."""
     classes = {
         node.name
@@ -316,6 +346,7 @@ def _found(sources: dict[str, str]) -> dict[str, Any]:
         "unresolved": [],
         "methods": {},
         "classes": {},
+        "bases": {},
         "names": {},
     }
     for path, source in items:
@@ -338,65 +369,52 @@ def violations(
     # mypy names an inherited method by the class it is reached through:
     # `self.m()` in a subclass is `...Subclass.m`, though its base class
     # defines it. So a method's references are those through its class or
-    # any subclass, by simple name (two classes of one name are one: more
-    # references, never fewer).
+    # any subclass, each named in full, its bases as mypy resolved them.
+    bases_of: dict[str, set[str]] = found["bases"]
     subclasses: dict[str, set[str]] = {}
-    for source in sources.values():
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.ClassDef):
-                for base in filter(None, map(_base_name, node.bases)):
-                    subclasses.setdefault(base, set()).add(node.name)
+    for name, bases in bases_of.items():
+        for base in bases:
+            subclasses.setdefault(base, set()).add(name)
 
-    def through(owner: str) -> set[str]:
+    def closure(owner: str, links: dict[str, set[str]]) -> set[str]:
+        """`owner` and every class `links` lead to from it, through any depth."""
         seen, todo = set(), [owner]
         while todo:
             if (name := todo.pop()) not in seen:
                 seen.add(name)
-                todo += subclasses.get(name, ())
+                todo += links.get(name, ())
         return seen
 
-    bases_of: dict[str, set[str]] = {}
-    for base, derived in subclasses.items():
-        for name in derived:
-            bases_of.setdefault(name, set()).add(base)
-
     def an_override(owner: str, method: str) -> bool:
-        """Whether another class of `owner`'s tree (its bases and subclasses, by
-        simple name) defines `method` too: an override, or the method one
-        overrides. Inheritance, never the name alone: an unrelated class's
-        method of the same name overrides nothing."""
-        related, todo = through(owner), list(bases_of.get(owner, ()))
-        while todo:
-            if (name := todo.pop()) not in related:
-                related.add(name)
-                todo += bases_of.get(name, ())
+        """Whether another class of `owner`'s tree (its bases and subclasses,
+        named in full) defines `method` too: an override, or the method one
+        overrides. Inheritance, never a name: an unrelated class's method of
+        the same name overrides nothing, whatever the class is called."""
+        related = closure(owner, subclasses) | closure(owner, bases_of)
         keys = found["methods"].get(method, ())
         return sum(found["classes"][key] in related for key in keys) > 1
 
-    def reaching(candidate: _Candidate, owner: str | None) -> list[_Reference]:
-        if owner is None:
+    def reaching(candidate: _Candidate) -> list[_Reference]:
+        if candidate.owner is None:
             return by_target.get(f"{_module(candidate.path)}.{candidate.node.name}", [])
-        classes = through(owner)
-        return [
-            reference
-            for target, references in by_target.items()
-            if target.rsplit(".", 2)[-1] == candidate.node.name
-            # A class defined in a function is named with its line there:
-            # `a.Handler@26._read_body`.
-            and target.rsplit(".", 2)[-2].split("@")[0] in classes
-            for reference in references
-        ]
+        classes = closure(candidate.owner, subclasses)
+        found_by = []
+        for target, references in by_target.items():
+            through, _, name = target.rpartition(".")
+            if name == candidate.node.name and _qualified(through) in classes:
+                found_by += references
+        return found_by
 
     one, unused = [], []
     for candidate in found["candidates"]:
         node = candidate.node
-        owner = candidate.qualname.split(".")[-2] if "." in candidate.qualname else None
+        owner = candidate.owner
         if node.decorator_list or (owner is not None and an_override(owner, node.name)):
             continue
         # A method a test class overrides is a hook: its class by simple name.
-        if (owner, node.name) in overridden:
+        if owner is not None and (owner.rsplit(".", 1)[-1], node.name) in overridden:
             continue
-        references = reaching(candidate, owner)
+        references = reaching(candidate)
         # Recursion: a reference inside the candidate itself is no caller.
         callers = [r for r in references if all(f is not node for f in r.inside)]
         where = f"{candidate.path}:{node.lineno} {candidate.qualname}"

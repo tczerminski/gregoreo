@@ -5,7 +5,14 @@ construction, and a pin of the closures the write path defines per call.
 
 The second checker walks up from each reference through a parent map, where
 the guard walks down a recursive visit carrying its context: a shared bug
-would have to be written twice, in two shapes.
+would have to be written twice, in two shapes. It resolves names without
+mypy: a class's bases from the module's own classes and imports, followed
+through re-exports, and `self._x` or `cls._x` to the methods of the class
+whose method holds it and of that class's bases. Any other receiver
+(`other._x`) it matches by name, where the guard has mypy's target: a
+same-named method of an unrelated class reached that way makes it answer
+"another module" or "two callers" where the guard says "one caller", which
+the agreement test makes loud.
 """
 
 import ast
@@ -67,42 +74,104 @@ def classify(
             node = parents[node]
         return ".".join(reversed(names))
 
-    # The classes of the sources: each one's bases by simple name, and the
-    # classes (by simple name, once per class) that define each method name.
-    based_on: dict[str, set[str]] = {}
-    defined_in: dict[str, list[str]] = {}
-    for tree in trees.values():
+    # The classes of the sources, each named in full (`m.A.State`; one in a
+    # function by its module and its class chain, as the guard names it):
+    # each one's bases, resolved here from the module's own names and its
+    # imports (never mypy's), and the classes that define each method name.
+    def dotted(path: str) -> str:
+        return path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+    modules = {dotted(path): path for path in trees}
+    class_of: dict[ast.ClassDef, str] = {}
+    class_path: dict[ast.ClassDef, str] = {}
+    for path, tree in trees.items():
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
-                for written in node.bases:
-                    named = written.value if isinstance(written, ast.Subscript) else written
-                    if isinstance(named, ast.Attribute | ast.Name):
-                        based_on.setdefault(node.name, set()).add(
-                            named.attr if isinstance(named, ast.Attribute) else named.id
-                        )
-                for c in {c.name for c in node.body if isinstance(c, _FUNCTIONS)}:
-                    defined_in.setdefault(c, []).append(node.name)
+                chained, scope = [node.name], parents[node]
+                while isinstance(scope, ast.ClassDef):
+                    chained.append(scope.name)
+                    scope = parents[scope]
+                class_of[node] = ".".join([dotted(path), *reversed(chained)])
+                class_path[node] = path
+    known = set(class_of.values())
+
+    def imported(tree: ast.Module) -> dict[str, str]:
+        """Each name the module binds by an import, to what it names in full."""
+        bound: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module is not None:
+                bound |= {a.asname or a.name: f"{node.module}.{a.name}" for a in node.names}
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    bound[a.asname or a.name.split(".")[0]] = (
+                        a.name if a.asname else a.name.split(".")[0]
+                    )
+        return bound
+
+    imports = {path: imported(tree) for path, tree in trees.items()}
+
+    def followed(name: str) -> str:
+        """`name` through the re-exports of the modules it passes (`pkg.X`
+        imported into `pkg/__init__.py` from `pkg.mod`): the class it is."""
+        seen = set()
+        while name not in known and name not in seen:
+            seen.add(name)
+            module, _, last = name.rpartition(".")
+            if module not in modules or last not in imports[modules[module]]:
+                break
+            name = imports[modules[module]][last]
+        return name
+
+    def resolved(path: str, node: ast.ClassDef, written: ast.expr) -> str | None:
+        """A base as the class it names in full; None if this scan can't say."""
+        named = written.value if isinstance(written, ast.Subscript) else written
+        if isinstance(named, ast.Name):
+            # A class of the same body first (a sibling inner class), then
+            # an import, then the module's own.
+            scope = parents[node]
+            for sibling in getattr(scope, "body", []):
+                if isinstance(sibling, ast.ClassDef) and sibling.name == named.id:
+                    return class_of[sibling]
+            if named.id in imports[path]:
+                return followed(imports[path][named.id])
+            return f"{dotted(path)}.{named.id}"
+        if (
+            isinstance(named, ast.Attribute)
+            and isinstance(named.value, ast.Name)
+            and named.value.id in imports[path]
+        ):
+            return followed(f"{imports[path][named.value.id]}.{named.attr}")
+        return None
+
+    based_on: dict[str, set[str]] = {}
+    defined_in: dict[str, list[str]] = {}
+    for node, qualified in class_of.items():
+        for written in node.bases:
+            if (base_class := resolved(class_path[node], node, written)) is not None:
+                based_on.setdefault(qualified, set()).add(base_class)
+        for c in {c.name for c in node.body if isinstance(c, _FUNCTIONS)}:
+            defined_in.setdefault(c, []).append(qualified)
     derived: dict[str, set[str]] = {}
     for subclass, bases_of in based_on.items():
         for named_base in bases_of:
             derived.setdefault(named_base, set()).add(subclass)
 
-    def family(owner: str) -> set[str]:
-        """`owner`, its ancestors and its descendants, by simple name."""
+    def reached(owner: str, links: dict[str, set[str]]) -> set[str]:
+        """`owner` and the classes `links` lead to from it, through any depth."""
         found = {owner}
-        for links in (based_on, derived):
-            todo = list(links.get(owner, ()))
-            while todo:
-                if (linked := todo.pop()) not in found:
-                    found.add(linked)
-                    todo += links.get(linked, ())
+        todo = list(links.get(owner, ()))
+        while todo:
+            if (linked := todo.pop()) not in found:
+                found.add(linked)
+                todo += links.get(linked, ())
         return found
 
     def an_override(owner: str, method: str) -> bool:
-        """Whether another class of `owner`'s family defines `method` too: an
-        override or the method it overrides. A same-named method of an
-        unrelated class is neither."""
-        related = family(owner)
+        """Whether another class of `owner`'s family (its ancestors and its
+        descendants, named in full) defines `method` too: an override or the
+        method it overrides. A same-named method of an unrelated class is
+        neither, whatever the class is called."""
+        related = reached(owner, based_on) | reached(owner, derived)
         return sum(name in related for name in defined_in.get(method, ())) > 1
 
     # Test classes: their bases by simple name, followed through each other.
@@ -159,12 +228,24 @@ def classify(
 
     receivers = {path: module_names(tree) for path, tree in trees.items()}
 
-    def reaches(ref_path: str, ref: ast.AST, path: str, method: bool) -> bool:
+    def reaches(ref_path: str, ref: ast.AST, path: str, owner: str | None) -> bool:
+        """Whether `ref` may name the candidate of `path` (its class `owner`,
+        None for a module function)."""
+        method = owner is not None
         if isinstance(ref, ast.Name):
             return ref_path == path  # elsewhere: that module's own name
         if isinstance(ref, ast.Attribute) and isinstance(ref.value, ast.Name):
             if ref.value.id in ("self", "cls"):
-                return method
+                # The class whose method holds it: the candidate's class or
+                # one derived from it, so it inherits the candidate.
+                enclosing = parents.get(ref)
+                while enclosing is not None and not isinstance(enclosing, ast.ClassDef):
+                    enclosing = parents.get(enclosing)
+                return (
+                    owner is not None
+                    and enclosing is not None
+                    and class_of[enclosing] in reached(owner, derived)
+                )
             if ref.value.id in receivers[ref_path]:
                 return not method and receivers[ref_path][ref.value.id] == path
         return True
@@ -190,12 +271,12 @@ def classify(
                 continue
             if not node.name.startswith("_") or node.name.startswith("__"):
                 continue
-            method = isinstance(parent, ast.ClassDef)
+            owner = class_of[parent] if isinstance(parent, ast.ClassDef) else None
             where = f"{path}:{node.lineno} {qualname(node)}"
             if node.decorator_list:
                 why["decorated"] += 1
                 continue
-            if isinstance(parent, ast.ClassDef) and an_override(parent.name, node.name):
+            if owner is not None and an_override(owner, node.name):
                 why["an override"] += 1
                 continue
             if isinstance(parent, ast.ClassDef) and hooked(parent.name, node.name):
@@ -206,7 +287,7 @@ def classify(
             # module or class level), or a function that calls it.
             outers: set[str | ast.FunctionDef | ast.AsyncFunctionDef] = set()
             for ref_path, ref in references.get(node.name, []):
-                if not reaches(ref_path, ref, path, method):
+                if not reaches(ref_path, ref, path, owner):
                     continue
                 functions, loose = chain(ref)
                 if any(f is node for f in functions):
@@ -235,10 +316,10 @@ def classify(
 
 
 def test_the_guard_agrees_with_a_second_checker_on_the_package() -> None:
-    # The second checker matches by name and receiver, the guard by mypy's
-    # resolved targets. Where a name collides (`self._run` beside another
-    # module's `_run`), only the guard tells them apart; once every helper
-    # is folded, no such collision hides one, and the two agree exactly.
+    # The second checker resolves names from the source, the guard by mypy's
+    # resolved targets. Where a name collides through a receiver other than
+    # `self` or `cls`, only the guard tells them apart; once every helper is
+    # folded, no such collision hides one, and the two agree exactly.
     sources, hooks = _package(), _package("tests")
     _, one, unused = classify(sources, hooks)
     assert violations(sources, hooks) == (one, unused)
@@ -311,10 +392,10 @@ def test_the_exemptions_are_counted() -> None:
     assert why == {
         "decorated": 4,
         "overridden by a test class": 9,
-        "another module": 17,
+        "another module": 3,
         "loose": 2,
         "module or class level": 19,
-        "two callers": 119,
+        "two callers": 133,
     }, dict(why)
 
 
