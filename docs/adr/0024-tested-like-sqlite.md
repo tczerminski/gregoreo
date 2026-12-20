@@ -228,9 +228,9 @@ hours, against the job's 3-hour limit. No whole night was run, so the 5
 hours are that estimate, not a measurement. At mutmut's default of one
 child per CPU, the run was killed for memory on a VM with 3.7 GiB while
 generating the mutants; with two children (`--max-children 2`) the
-generation and the traced run of the fast gate finished; the traced run alone took about
-17 minutes, and the generation another minute. The decision rests on the three reasons above, not on these
-numbers.
+generation and the traced run of the fast gate finished; the traced run
+alone took about 17 minutes, and the generation another minute. The
+decision rests on the three reasons above, not on these numbers.
 
 Hand-written mutants stay, by the test author and by reviewers. What would
 reopen this: a mutation tool that mutates nested classes and closures under
