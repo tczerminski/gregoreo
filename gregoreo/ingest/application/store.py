@@ -367,7 +367,8 @@ class TimeSeriesStore:
     @dataclass(frozen=True)
     class Held:
         """Checks sitting out of replay until the snapshot is restored, and the
-        configured order of projections and checks to put them back in."""
+        configured order of the projections to put them back in (the checks
+        are the projections' deciding subset)."""
 
         snapshot: Snapshot
         checks: list[Check]

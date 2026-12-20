@@ -565,6 +565,21 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   2026-12-13); an operator's drop is wall time by nature.
 - **Where:** `transition_clock` in `gregoreo/query/application/facts.py`, ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
 
+### A retention of the active segment stops the fold
+
+- **You might expect:** a fact the fold cannot use to be skipped, like a
+  drop for a segment it never saw.
+- **What happens:** a `RetentionForced` that names the active segment is
+  refused with `retention of the active segment <start>`, before the series
+  state changes at all.
+- **Why:** retention deletes only closed segments, and `ingest`'s log
+  refuses any other, so such a feed is broken. Folded, the hot tail's other
+  segment would become the active one and the next sample would land in a
+  closed segment; an illegal transition is refused, never remapped.
+- **Where:** `State.apply` in `gregoreo/query/application/series_state.py`;
+  `test_a_retention_of_the_active_segment_is_refused_and_changes_nothing`
+  in `tests/test_series_cache_rules.py`.
+
 ### Every refused request line gets a status line, HTTP/0.9's shape included
 
 - **You might expect:** a refusal of a request line shaped like HTTP/0.9

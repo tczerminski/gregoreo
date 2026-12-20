@@ -312,18 +312,28 @@ answers "one caller". The package's answer is the same from both (a test
 holds them equal), and the scenario tests pin each checker's answer to
 the same-named-classes shapes separately.
 
-A class's full name is its whole scope. A class defined in a function is
-named by the guard as mypy names it, `m.Handler@26` (its line kept: the
-line is what tells it from another `Handler`), and by the second checker
+A class's full name is its whole scope. A class anywhere under a function
+is named by the guard as mypy names it, `m.Handler@26` (its line kept: the
+line is what tells it from another `Handler`), and so is an inner class of
+such a class, `m.S@27`, not through its owner; the second checker names it
 by the functions and classes it is defined in, `m.f.Handler`. Named by
 module and simple name alone, two `Handler`s of two functions of one
 module (an HTTP adapter's per-factory handler is the shape) exempted each
-other's helpers in both checkers. The second checker also follows a base
-written as an inner class of the module's own class (`class B(A.State)`)
-and an import under another name (`from a import _h as h` is a use of
-`_h`). A base held in a variable (`Base = C`, `class D(Base)`) is followed
-by neither: both flag the true override as a helper, a loud failure
-rather than a silent exemption.
+other's helpers in both checkers. Two classes of one name in one function
+cannot occur: the type gate refuses them (mypy: name already defined).
+
+Where mypy exports no reference for a base, a bare name of a class of an
+enclosing function, the guard reads it from the source: the class of that
+name in the nearest enclosing function's body, outward. So a true override
+between two local classes is one tree in both checkers. The second checker
+follows a dotted base of any length (`a.A.State`, `A.B.State`, and
+`x.A.State` through `import a as x`): its first name is looked up in the
+class's own body, then each enclosing body outward, then the imports, then
+the module. It also takes an import under another name as a use of the
+imported name (`from a import _h as h` is a use of `_h`). A base held in a
+variable (`Base = C`, `class D(Base)`) or made by a call is followed by
+neither: both flag the true override as a helper, a loud failure rather
+than a silent exemption.
 
 ## Amended 2026-12-20: no table of check types
 
