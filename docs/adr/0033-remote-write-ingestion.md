@@ -1,6 +1,6 @@
 # 33. Remote write ingestion: Prometheus remote write 1.0, decoded by hand
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-20: the decoder reads seven fields
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
@@ -487,3 +487,12 @@ said so; where it differs, what changed.
     delivered could change after the fact: a notification sent for a
     state the data no longer shows, and a decision whose causing sample
     is no longer the one that decides it.
+
+## Amended 2026-12-20: seven fields, not six
+
+Option 1 above says `protobuf` reads every field of every message "to use
+six of them". The decoder reads seven: `timeseries` (1) of
+`WriteRequest`; `labels` (1) and `samples` (2) of `TimeSeries`; `name` (1)
+and `value` (2) of `Label`; `value` (1) and `timestamp` (2) of `Sample`.
+It also counts an eighth, `histograms` (4) of `TimeSeries`, without
+decoding it. The argument stands: a few fields out of every message's.

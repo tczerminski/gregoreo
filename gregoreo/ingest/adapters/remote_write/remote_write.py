@@ -21,7 +21,8 @@ lists them as not supported).
 
 Why hand-written, and not the `protobuf` package:
 - It is a runtime dependency the project does not have, and its full runtime
-  would read every field of every message to use six of them.
+  would read every field of every message to use seven of them (and count
+  an eighth, the histograms).
 - The format is small: four wire types, and we need three of them to read.
 - `protobuf` stays as a dev-only reference: the tests build the same messages
   with it, serialize, and compare (the oracle, like cramjam for snappy).
