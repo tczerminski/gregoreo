@@ -306,7 +306,11 @@ class _Boundaries:
     measured by removing it). The test's
     own seam on the store's rolls and deletions, through the medium it is
     given, never a private method of the store; the mutants below subclass
-    it to put a bug in at the same place."""
+    it to put a bug in at the same place.
+
+    `boundary()` runs inside the log's own write (before a RetentionForced
+    is appended, or a segment created), so its observer reads the store
+    re-entrantly and must never write to it."""
 
     def __init__(self, medium: Medium, boundary: Callable[[], None]) -> None:
         self.medium, self._boundary = medium, boundary
