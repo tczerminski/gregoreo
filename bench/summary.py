@@ -139,25 +139,13 @@ def _caveats(
         "before it are in `queue_p50_ms` / `queue_p99_ms` in results.csv."
     )
 
-    polls = [r for r in main if r["model"] == "poll" and r["eval_ms"]]
-    if polls:
-        share = sum(r["query_ms"] for r in polls) / sum(r["eval_ms"] for r in polls)
-        out.append(
-            f"- **Poll's query.** `TimeSeriesStore.latest` answers from an inverted label "
-            f"index (the intersection of each matcher pair's series); over all poll runs it is "
-            f"{share:.0%} of evaluation time. Each check queries on its own, as a rule in a "
-            "rule group does, and there is no query cache across checks."
-        )
-
-    spikes = [r for r in main if r["scenario"] == "spike"]
+    spikes = [r for r in main if r["scenario"] == "spike" and r["model"] == "push"]
     if spikes:
         worst = max(spikes, key=lambda r: r["peak_utilization_1s"])
         out.append(
-            "- **The spike measures series creation.** `SeriesRegistry.record` picks a new "
-            "series id with `max()` over all ids, which is O(N) per new series, so the spike's "
-            f"first second costs up to {worst['peak_utilization_1s']:.3g} busy s "
-            f"({worst['mode']}, N={worst['n']:,}) for push and poll alike. That is a store "
-            "cost, not a check cost; it was not changed here."
+            "- **The spike measures series creation.** The spike's first second costs up to "
+            f"{worst['peak_utilization_1s']:.3g} busy s ({worst['mode']}, N={worst['n']:,}) "
+            "for push. That is a store cost, not a check cost."
         )
         out.append(
             "- **Poll keeps evaluating series that stopped.** After the spike, its extra "
@@ -203,9 +191,9 @@ def _caveats(
         cases = ", ".join(f"{m} N={n:,} every {i} s: {t} tick(s)" for m, n, i, t in few)
         out.append(
             "- **Short runs have few ticks.** Data time shrinks with N, so some polls tick "
-            f"only a few times ({cases}). Their utilization is a fair average; their latency "
-            "and miss statistics are not, and the latency and miss charts use the N with "
-            "the longest run instead."
+            f"only a few times ({cases}). Their latency and miss statistics are not a fair "
+            "average, and the latency and miss charts use the N with the longest run "
+            "instead."
         )
 
     storms = sorted({(r["mode"], r["n"], r["duration_s"]) for r in main
@@ -226,9 +214,9 @@ def _caveats(
     out += [
         "- **One run per configuration.** Except the repeated configuration in Noise, every "
         "number is a single run; read small differences against the noise table.",
-        "- **Push and poll pay different write costs.** Poll's write pass has no checks; each "
-        "poll interval is a separate evaluator over that same pass, timed on its own, and its "
-        "utilization is the shared write time plus its own evaluation time.",
+        "- **Poll reports no cost.** Poll's write pass has no checks; each poll interval is a "
+        "separate evaluator over that same pass, timed on its own only for its detection "
+        "latency. Its write time is the no-check baseline of push's evaluation cost.",
     ]
     return out
 

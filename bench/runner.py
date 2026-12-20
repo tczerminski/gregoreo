@@ -106,7 +106,6 @@ class RunResult:
     sync_ns: int = 0  # part of write_ns spent in sync calls (wal mode)
     eval_ns: int = 0  # poll: wall time of all ticks
     eval_cpu_ns: int = 0
-    query_ns: int = 0  # poll: part of eval_ns spent in store.latest
     fired: list[Fired] = field(default_factory=list)
     resolved: list[tuple[int, int]] = field(default_factory=list)  # (series, t) back to OK
     transitions: list[tuple[int, int, str, str]] = field(default_factory=list)
@@ -300,8 +299,8 @@ def run_poll(
     """One write pass with no checks; one evaluator, with its own K checks, per (K, interval).
 
     Evaluators are timed one by one: each stands for a separate rule
-    evaluator reading the same database, and its utilization is the shared
-    write cost plus its own evaluation cost.
+    evaluator reading the same database, and its tick time is part of its
+    detection latency.
     """
     pairs = [(k, interval) for k in ks for interval in intervals]
     results = [RunResult(workload, mode, k, "poll", interval) for k, interval in pairs]
@@ -354,6 +353,4 @@ def run_poll(
                         if tr.check == REFERENCE_CHECK:
                             _note(result, tr, t, spent, None)
                 result.timeline.append((t, w1 - w0, spent))
-        for result, evaluator in zip(results, evaluators, strict=True):
-            result.query_ns = evaluator.query_ns
     return results

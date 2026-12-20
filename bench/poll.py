@@ -1,6 +1,5 @@
 """A Prometheus-like polling evaluator over the same check state machine."""
 
-import time
 from collections.abc import Sequence
 
 from bench.rules import Rule
@@ -23,7 +22,6 @@ class PollingEvaluator:
         self.store = store
         self.rules = list(rules)
         self.interval = interval
-        self.query_ns = 0  # wall time spent in store.latest, the rest is evaluation
         self._known: list[set[SeriesId]] = [set() for _ in self.rules]
         self._seq = -1
 
@@ -34,10 +32,7 @@ class PollingEvaluator:
         out: list[AlertTransition] = []
         for rule, known in zip(self.rules, self._known, strict=True):
             check = rule.check
-            q0 = time.perf_counter_ns()
-            rows = self.store.latest(rule.matcher)
-            self.query_ns += time.perf_counter_ns() - q0
-            for series_id, labels, sample in rows:
+            for series_id, labels, sample in self.store.latest(rule.matcher):
                 if series_id not in known:
                     known.add(series_id)
                     check.apply(Recorded(self._next(), SeriesDefined(series_id, labels)))

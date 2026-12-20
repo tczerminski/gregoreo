@@ -62,10 +62,10 @@ FULL = Preset(
     noise_repeats=3,
     caps=(
         "Data time shrinks with N (memory: N=100 600 s, N=1000 180 s, N=10000 60 s): "
-        "N=10000 x K=100 costs about 1 s of CPU per second of data for push and "
-        "2.5 s for the three pollers.",
-        "With 60 s of data, N=10000 sees a single 60 s poll tick: its utilization is "
-        "right on average, its latency and miss statistics come from smaller N.",
+        "the benchmark spends about 3.5 s of CPU per second of data on N=10000 x "
+        "K=100, push and the three pollers together.",
+        "With 60 s of data, N=10000 sees a single 60 s poll tick: its latency and miss "
+        "statistics come from smaller N.",
         "WAL mode runs only N=100 (120 s of data): one sync per sample makes "
         "N=1000 already slower than real time on a laptop SSD.",
         "Spike (10x series for 30 s) runs up to N=1000 in memory mode (N=10000 "

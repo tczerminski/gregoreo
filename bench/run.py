@@ -26,7 +26,7 @@ COLUMNS = [
     "latency_p50_ms", "latency_p99_ms", "latency_max_ms",
     "data_delay_p50_s", "processing_p50_ms", "processing_p99_ms",
     "queue_p50_ms", "queue_p99_ms",
-    "write_ms", "sync_ms", "eval_ms", "query_ms", "write_cpu_ms", "eval_cpu_ms",
+    "write_ms", "sync_ms", "eval_ms", "write_cpu_ms", "eval_cpu_ms",
     "utilization", "peak_utilization_1s", "write_us_per_sample", "eval_us_per_sample",
     "transitions", "checks_per_series", "by_duration",
 ]  # fmt: skip
@@ -60,6 +60,12 @@ def row(result: RunResult, repeat: int) -> dict[str, Any]:
     delays = [s for d in hits if (s := d.data_delay_s) is not None]
     processing = [f.processing_ns for _, f in fired]
     queues = [f.queue_ns for _, f in fired if f.queue_ns is not None]
+    # The in-process poll is a model of when a poller looks, not of what it
+    # costs (a function call into the same process; the real poller's cost is
+    # `python -m bench stack`). So a poll row reports outcomes and data-time
+    # delay, and no utilization; its write time stays, as the no-check
+    # baseline push's evaluation cost is measured against.
+    push = result.model == "push"
     peak = max(((wr + ev) / 1e9 for _, wr, ev in result.timeline), default=0.0)
     return {
         "scenario": w.scenario, "mode": result.mode, "n": w.n, "k": result.k,
@@ -79,9 +85,10 @@ def row(result: RunResult, repeat: int) -> dict[str, Any]:
         "queue_p50_ms": _ms(percentile(queues, 0.5)),
         "queue_p99_ms": _ms(percentile(queues, 0.99)),
         "write_ms": _ms(result.write_ns), "sync_ms": _ms(result.sync_ns),
-        "eval_ms": _ms(result.eval_ns), "query_ms": _ms(result.query_ns),
+        "eval_ms": _ms(result.eval_ns),
         "write_cpu_ms": _ms(result.write_cpu_ns), "eval_cpu_ms": _ms(result.eval_cpu_ns),
-        "utilization": result.utilization, "peak_utilization_1s": peak,
+        "utilization": result.utilization if push else None,
+        "peak_utilization_1s": peak if push else None,
         "write_us_per_sample": result.write_ns / w.samples / 1e3,
         "eval_us_per_sample": None,  # filled in by attach_eval_cost
         "transitions": len(result.transitions),
@@ -103,10 +110,9 @@ def _by_duration(detections: list[Detection]) -> dict[str, list[int]]:
 
 
 def attach_eval_cost(rows: list[dict[str, Any]]) -> None:
-    """Evaluation cost per ingested sample.
+    """Push's evaluation cost per ingested sample; poll's is not reported.
 
-    poll: its evaluation wall time / samples ingested.
-    push: evaluation happens inside append, so it is the push write time minus
+    Evaluation happens inside append, so it is the push write time minus
     the no-check write time of the poll pass over the same data (a difference
     of two measurements: compare it with the noise figures in SUMMARY.md).
     In wal mode that difference is far below the run-to-run noise of the
@@ -115,7 +121,6 @@ def attach_eval_cost(rows: list[dict[str, Any]]) -> None:
     baseline: dict[tuple[Any, ...], list[float]] = {}
     for r in rows:
         if r["model"] == "poll":
-            r["eval_us_per_sample"] = r["eval_ms"] * 1e3 / r["samples"]
             key = (r["scenario"], r["mode"], r["n"], r["repeat"])
             baseline.setdefault(key, []).append(r["write_us_per_sample"])
     for r in rows:
