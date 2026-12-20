@@ -113,7 +113,9 @@ class Deciding:
                 case SeriesDefined(series_id):
                     defined = series_id
                     self._defined[series_id] = [
-                        c for c in self._by_id.values() if wants(c, labels) and c.identity in self._applied
+                        c
+                        for c in self._by_id.values()
+                        if wants(c, labels) and c.identity in self._applied
                     ]
                 case SampleAppended(series_id, sample):
                     appended = event
