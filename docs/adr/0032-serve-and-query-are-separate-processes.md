@@ -223,17 +223,18 @@ of the hot tail on disk for a sample at or below its series' newest time
 or a digest of each request. Decided 2026-12-13 (the memory budget, at
 least 8 to 16 GB for `ingest`): the hot tail in memory costs about 3.2
 times the hot tail's two segments on disk (410 MiB against 128 MiB; 6.4
-times one 64 MiB segment; about 6.5 GiB at 1 GiB segments), which GiB
+times one 64 MiB segment; about 6.4 GiB at 1 GiB segments), which GiB
 segments cannot afford, so the samples stay on disk. Still open, to be
-decided on data in the writer's own project, between two forms. (B) A
+decided on data in the writer's own project, between two forms. The first, a
 bounded window per series (each series' last k samples, about 256 MB per
 million series at k = 16, rebuilt from the on-disk hot tail at a start),
-where a resend older than the window is refused as late. (C) A digest of
+where a resend older than the window is refused as late. The second, a digest of
 each request kept in an LRU and stored in the batch's WAL record, so a
 resend is recognised without decoding it; it works only if senders resend
 identical bytes, which the real-sender containers must show first. The
-read of the hot tail on disk is not chosen: it puts a read on the write
-path.
+read of the hot tail on disk is not among the two forms still considered. Reason:
+it puts a read on the write path, for every resend, where a window or a digest
+answers from memory.
 Once the samples leave memory, the largest remaining item is the labels. A Rust version
 could keep only a 16-byte hash of the labels to `series_id` in memory, with
 the labels on disk in the definitions index, read back only to rule out a

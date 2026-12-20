@@ -239,16 +239,16 @@ per configuration), `timeline.csv` (per second, spike and storm),
 `meta.json` (commit, sync method, Python, OS, CPU, preset, seed, caps),
 `charts/` (SVG and 2x PNG, plus 16:9 slide variants) and `SUMMARY.md`.
 
-Data time is virtual: nothing sleeps, and latency is data-time delay plus
-the measured processing time. `validate` checks that against a real-time
-run; it also shows that a process sleeping between scrapes processes
+Data time is virtual: nothing sleeps, and push's latency is data-time delay
+plus the measured processing time; poll's rows give the data-time delay alone.
+`validate` checks that against a real-time run; it also shows that a process sleeping between scrapes processes
 several times slower than the busy loop, so push's microsecond latencies
 are lower bounds. Read the caveats in `SUMMARY.md` before quoting a number.
 
 ### The whole stack against VictoriaMetrics + vmalert
 
 Poll above runs in gregoreo's own process, so it models *when* a poller
-looks (latency, misses), not what polling costs. For cost, `stack` runs the
+looks (outcomes and data-time delay), not what polling costs. For cost, `stack` runs the
 real competitor: VictoriaMetrics and vmalert as native processes (pinned,
 checksum-verified binaries, downloaded to `bench/.tools/` on first use),
 against gregoreo as its own process. Both are fed the same scrapes the way
