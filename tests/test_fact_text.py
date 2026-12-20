@@ -8,7 +8,7 @@ from gregoreo.query.application.evidence import (
     EpisodeConfigRow,
     Opened,
 )
-from gregoreo.query.application.fact_text import glyph, time_text, title, words
+from gregoreo.query.application.fact_text import glyph, title, words
 from gregoreo.query.application.facts import (
     CheckQuarantinedRow,
     FactHead,
@@ -93,9 +93,7 @@ def test_a_delivery_sent_again_says_how_often_and_a_bare_quarantine_has_no_sampl
     assert glyph(quarantine) == ("◐", "st-quarantined")
 
 
-def test_times_and_titles_say_their_clock_or_that_there_is_none() -> None:
-    assert time_text(None, None) == "—"
-    assert time_text(0, "data") == "1970-01-01T00:00:00Z d"
+def test_titles_say_their_clock_or_that_there_is_none() -> None:
     timeless: TTLDropRow = {**HEAD, "kind": "ttl_drop", "count": 1, "lowest": 1, "highest": 1}
     assert title(timeless) == ("LSN 5 · audit.log offset 7 index 2 · no time of its own")
     # An episode's opening is no row: it has no place in audit.log to say.

@@ -74,7 +74,6 @@ from gregoreo.query.application.evidence import (
 )
 from gregoreo.query.application.explorer import AuditSource, Explorer
 from gregoreo.query.application.facts import (
-    CAUSES,
     Change,
     cause_of,
     cause_of_closing,
@@ -116,6 +115,12 @@ from tests.explain_store import (
 from tests.hypothesis_profiles import examples
 from tests.page_tools import EVERY_KIND
 from tests.stores import audit_writes, open_disk_store
+
+CAUSES = ("sample", "config", "series_dropped", "removed")
+"""The one vocabulary of `cause` in an answer's facts and decisions: what
+decided a transition (Cause) and what closed an episode (ClosedBy), mapped
+into one set. Written out here, not imported: the expected words are the
+test's, never gregoreo's own output."""
 
 
 @contextmanager
@@ -740,7 +745,6 @@ def test_an_infinite_input_is_a_string(data: Path) -> None:
 def test_causes_are_one_closed_vocabulary() -> None:
     """What decided a transition (Cause) and what closed an episode (ClosedBy)
     map into one set, and nothing else is ever said."""
-    assert CAUSES == ("sample", "config", "series_dropped", "removed")
     # From the types, not a copy of them: a new Cause or ClosedBy fails here
     # until it is mapped into CAUSES.
     for cause in Cause:
@@ -748,6 +752,8 @@ def test_causes_are_one_closed_vocabulary() -> None:
     assert cause_of(removed(1)) == "removed"
     closings = {by: cause_of_closing(by) for by in get_args(ClosedBy.__value__)}
     assert closings == {"sample": "sample", "drop": "series_dropped", "removed": "removed"}
+    said = {cause.value for cause in Cause} | {"removed"} | set(closings.values())
+    assert said == set(CAUSES)  # every word said, and nothing else
     with pytest.raises(KeyError):
         cause_of_closing("config")  # type: ignore[arg-type]  # not a ClosedBy: refused
 

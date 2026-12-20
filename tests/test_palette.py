@@ -1,13 +1,15 @@
 """The palette is one coherent set, not a list of hex values: one source, one
 name per meaning, derived in OKLCH, and every pair used legible.
 
-- **One source.** The Python palette (query/application/svg_parts.py) holds every
-  token; shard.css's `:root` carries the same names (`LINK` is `--link`)
-  with the same values. The stylesheet stays a static file (the CSP allows
-  this server's files only), so equality is held by this test, not by
-  generating the CSS. A name means one thing: `LINE` in Python and `--line`
-  in the stylesheet were two colours, and two names for one value
-  (`PROBLEM` and `ORANGE`) are a synonym.
+- **One set.** shard.css's `:root` holds every token. Each one the Python
+  palette (query/application/svg_parts.py) draws with too is there under
+  the same name (`TEXT` is `--text`) with the same value; the tokens only
+  the stylesheet uses (the links', the banners' tints) are the stylesheet's
+  alone, as nothing in Python reads them. The stylesheet stays a static
+  file (the CSP allows this server's files only), so equality is held by
+  this test, not by generating the CSS. A name means one thing: `LINE` in
+  Python and `--line` in the stylesheet were two colours, and two names for
+  one value (`PROBLEM` and `ORANGE`) are a synonym.
 - **OKLCH.** Lightness, chroma and hue as perceived (Björn Ottosson, "A
   perceptual color space for image processing", 2020,
   https://bottosson.github.io/posts/oklab/): the neutrals are one hue on a
@@ -98,13 +100,10 @@ def link_colour() -> str:
     return css_palette()[name]
 
 
-def test_the_stylesheets_tokens_are_the_python_palettes_one_to_one() -> None:
+def test_each_python_token_is_the_stylesheets_of_its_name() -> None:
     python = {css_name(name): value for name, value in python_palette().items()}
     css = css_palette()
-    assert set(python) == set(css), {
-        "only in Python": sorted(set(python) - set(css)),
-        "only in shard.css": sorted(set(css) - set(python)),
-    }
+    assert set(python) <= set(css), {"only in Python": sorted(set(python) - set(css))}
     differing = {n: (python[n], css[n]) for n in python if python[n] != css[n]}
     assert differing == {}, differing
 
@@ -112,7 +111,7 @@ def test_the_stylesheets_tokens_are_the_python_palettes_one_to_one() -> None:
 def test_no_two_tokens_name_one_colour() -> None:
     """A value with two names is a synonym; the glossary allows none."""
     by_value: dict[str, list[str]] = {}
-    for name, value in python_palette().items():
+    for name, value in css_palette().items():
         by_value.setdefault(value, []).append(name)
     assert {v: n for v, n in by_value.items() if len(n) > 1} == {}
 
