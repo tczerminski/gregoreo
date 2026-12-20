@@ -84,12 +84,14 @@ CROSSING = {
 }
 
 
-def encode(event: Decision, back: int) -> bytes:
+def encode(event: Decision, back: int | None) -> bytes:
     """The decision's entry without its TYPE byte (the log writes TYPE and
     dispatches on it, as for its other entries). ValueError for what the
     log can't hold: a decision no sample caused, a BACK outside 1..0xFFFF, a
     string over 0xFFFF bytes, a SINCE or COUNT out of its field's range."""
-    if not 1 <= back <= _MAX_BACK:
+    # None: no sample before it in the record (CanonicalOrder refuses that
+    # first, so the log never gets here with one).
+    if back is None or not 1 <= back <= _MAX_BACK:
         raise ValueError(f"BACK {back} is outside 1..{_MAX_BACK}")
     try:
         match event:
@@ -135,6 +137,7 @@ def decode(etype: int, payload: bytes, pos: int) -> tuple[Decision, int, int]:
     # The domain types check the rest, the transition table first: a pair
     # not in it, a window it does not allow, an alert move other than
     # OK <-> FIRING. Their ValueError here means bytes nobody wrote.
+    event: Decision
     try:
         if phase:
             _, _, frm, to, since, count = fields
@@ -212,29 +215,31 @@ class CanonicalOrder:
                 self._sample, self._last = (at, series_id), None
                 return None
             case SeriesPhaseChanged() | AlertChanged():
+                # Defined here, not above the match: only a decision pays for
+                # the closures, never a sample (one per sample, at sample rate).
+                def _fail(reason: str) -> NoReturn:
+                    raise self._refuse(reason)
+
+                def _check_order() -> None:
+                    identity, last = f"{event.check}@{event.version}", self._last
+                    if isinstance(event, SeriesPhaseChanged):
+                        if last is not None and identity <= f"{last.check}@{last.version}":
+                            _fail("decision identities not ascending")
+                    elif not (
+                        isinstance(last, SeriesPhaseChanged)
+                        and f"{last.check}@{last.version}" == identity
+                        and CROSSING.get(last.edge) == (event.from_state, event.to_state)
+                    ):
+                        _fail("an alert change not after its phase change crossing FIRING")
+
                 if self._sample is None:
-                    self._fail("a decision not directly after its sample")
+                    _fail("a decision not directly after its sample")
                 sample_at, series_id = self._sample
                 if event.series_id != series_id:
-                    self._fail("a decision of another series than its sample")
-                self._check_order(event)
+                    _fail("a decision of another series than its sample")
+                _check_order()
                 self._last = event
                 return at - sample_at
             case _:
                 self._sample = self._last = None
                 return None
-
-    def _check_order(self, event: Decision) -> None:
-        identity, last = f"{event.check}@{event.version}", self._last
-        if isinstance(event, SeriesPhaseChanged):
-            if last is not None and identity <= f"{last.check}@{last.version}":
-                self._fail("decision identities not ascending")
-        elif not (
-            isinstance(last, SeriesPhaseChanged)
-            and f"{last.check}@{last.version}" == identity
-            and CROSSING.get(last.edge) == (event.from_state, event.to_state)
-        ):
-            self._fail("an alert change not after its phase change crossing FIRING")
-
-    def _fail(self, reason: str) -> NoReturn:
-        raise self._refuse(reason)

@@ -45,8 +45,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import BrokenExecutor, Executor, Future, ProcessPoolExecutor
-from dataclasses import dataclass
-from functools import partial
+from dataclasses import dataclass, field
 
 from gregoreo.facts.infrastructure.compacted import Built, build_from_path
 from gregoreo.facts.infrastructure.tenant_log import segment_name
@@ -89,7 +88,10 @@ RETRY_AFTER_S = 60.0
 SLICE_BYTES = 256 << 10
 
 
-def _exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)
+# Public, not a closure in spawn_pool: spawn pickles the initializer by its
+# qualified name and the child imports it from this module, so it is an entry
+# point by contract, where a closure could not be pickled at all.
+def exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)
     """The pool's initializer, in the child: end it when `ingest` ends, however it ends.
 
     A pool's worker holds its own end of the call queue, so it never sees
@@ -112,7 +114,8 @@ def _exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child 
 
     def watch() -> None:
         parent = multiprocessing.parent_process()
-        assert parent is not None
+        if parent is None:
+            raise RuntimeError("runs in a spawned child only")
         parent.join()
         os._exit(0)
 
@@ -147,19 +150,8 @@ def spawn_pool() -> ProcessPoolExecutor:
     return ProcessPoolExecutor(
         max_workers=1,
         mp_context=multiprocessing.get_context("spawn"),
-        initializer=_exit_with_parent,
+        initializer=exit_with_parent,
     )
-
-
-@dataclass(eq=False)
-class _Job:
-    """One segment's compaction, from its build's submit to its commit."""
-
-    start: int
-    future: Future[Built]
-    timer: threading.Timer | None = None
-    built: Built | None = None
-    at: int = 0  # the first record of `built` not written yet
 
 
 class Compactor:
@@ -175,6 +167,19 @@ class Compactor:
     Event). `clock` is for the retry delay, `timer` for the timeout: both
     injected by tests that need them deterministic.
     """
+
+    @dataclass(eq=False)
+    class Job:
+        """One segment's compaction, from its build's submit to its commit."""
+
+        start: int
+        future: Future[Built]
+        # Set once each is known, never read before (a step runs only after
+        # maybe_start set the timer, a slice only after the build set `built`):
+        # fields with no default rather than `x | None` ones every step rechecks.
+        timer: threading.Timer = field(init=False)
+        built: Built = field(init=False)
+        at: int = 0  # the first record of `built` not written yet
 
     def __init__(
         self,
@@ -205,7 +210,7 @@ class Compactor:
         # Made at the first job, not here: a store with nothing to compact
         # (a fresh tenant, every test without compaction) starts no process.
         self._executor: Executor | None = None
-        self._job: _Job | None = None
+        self._job: Compactor.Job | None = None
         self._retry_at = float("-inf")
         self._closed = False
 
@@ -222,11 +227,146 @@ class Compactor:
         retry waits for the first trigger after its delay: a tenant that went
         idle retries when it writes again (gregoreo/ingest/docs/gotchas.md).
         """
+
         if self._job is not None or self._closed or self._clock() < self._retry_at:
             return
         start = self._store.compactable()
         if start is None:
             return
+
+        # A job's steps, each a closure posted to the writer thread in turn,
+        # defined once there is a job to run (most calls return above):
+        # the timeout (_expired) or the build's answer (_built), each slice,
+        # the commit; any of them may give the job up (_given_up). Each is
+        # posted through _step, which is passed `job`, as each step is: an
+        # item compares the job it was made for with the current one.
+        def _step(job: Compactor.Job, step: Callable[[Compactor.Job], None]) -> Callable[[], None]:
+            """`step(job)` as a writer item, which does nothing once `job` is not the
+            current job any more (given up, timed out, or closed): its late items,
+            a killed build's answer for one, are dropped here, in one place."""
+
+            def run() -> None:
+                if job is self._job:
+                    step(job)
+
+            return run
+
+        def _expired(job: Compactor.Job) -> None:
+            """The timeout's item: kill the build and give up, unless it answered already."""
+            if job.future.done():
+                # The build finished as the timer fired: its answer is posted (or
+                # about to be, the callback runs right after the result is set),
+                # and wins.
+                return
+            # The pool is killed, not asked: a hung child answers nothing, and
+            # killing it is the only way to get its worker back. A fresh pool
+            # is made at the next job.
+            self._discard_executor()
+            _given_up(job.start, f"ran past its timeout of {self._timeout_s}s; its child killed")
+
+        def _built(job: Compactor.Job) -> None:
+            """The build's answer: open the job and queue its first slice, or give up."""
+            job.timer.cancel()
+            try:
+                built = job.future.result()
+            except BaseException as error:
+                # BaseException, not Exception: what a build's future holds is the
+                # child's to raise (a KeyboardInterrupt from a Ctrl-C that
+                # reached it, a SystemExit), never the writer's, and nothing a
+                # build does may end the writer thread. BrokenProcessPool (the
+                # child died: killed, out of memory, a crash) leaves the pool
+                # unusable, so it is replaced; any other error (WALCorrupted,
+                # CompactionFailed, a file retention deleted) came from the build
+                # itself, in a sound pool.
+                if isinstance(error, BrokenExecutor):
+                    self._discard_executor()
+                _given_up(job.start, f"failed in its build ({error!r})")
+                return
+            if not self._store.compaction_begin(job.start):
+                _given_up(job.start, "was cancelled: its segment is no longer compactable")
+                return
+            job.built = built
+            self._post(_step(job, _slice))
+
+        def _slice(job: Compactor.Job) -> None:
+            """Append the next slice: as many records as fit in `slice_bytes`, at least one.
+
+            At least one, so a record larger than the slice (up to 64 KiB plus
+            its header) is still written, alone. Then the next slice or the
+            commit, posted: a batch that waits is written first."""
+            records = job.built.records
+            end, size = job.at, 0
+            while end < len(records):
+                size += HEADER_SIZE + len(records[end][1])
+                if end > job.at and size > self._slice_bytes:
+                    break
+                end += 1
+            if not self._store.compaction_write(job.start, records[job.at : end]):
+                _given_up(job.start, "was cancelled: retention deleted its segment")
+                return
+            job.at = end
+            self._post(_step(job, _slice if end < len(records) else _commit))
+
+        def _commit(job: Compactor.Job) -> None:
+            if not self._store.compaction_commit(job.start, job.built.physical_hash):
+                # Retention deleted the segment, or the `.col` did not seal: not
+                # to the builder's hash, or its header's chain hash is not the
+                # one the manifest lists (the `.seg` the child read is not the
+                # segment). The store aborted the job then: `.col` deleted,
+                # `.seg` kept.
+                _given_up(job.start, "was cancelled at its commit")
+                return
+            self._job = None
+            self.maybe_start()
+
+        def _given_up(start: int, why: str) -> None:
+            """Drop the job: a WARNING, the retry delay if the same segment is next, then
+            the next trigger.
+
+            A WARNING, never a fail-stop: the `.seg` is as it was before the job
+            (the job wrote only its `.col`), and the WAL has nothing of the job
+            but, maybe, a partial `.col` the store already deleted (a cancelled
+            job's) or the next recovery will. As it was is not always valid: a
+            `.seg` older than the hot tail that a local start never read may be
+            the damage the build failed on, which then repeats at every retry
+            until retention deletes the segment; `gregoreo verify` names it
+            (gregoreo/ingest/docs/gotchas.md, "A damaged `.seg` older than the hot
+            tail holds up compaction, not the start").
+            Options were an ERROR (nothing is lost, and nobody must act unless
+            it repeats; a monitor can count these lines) or silence (a segment
+            that never compacts would go unnoticed: the disk it costs is the
+            point of compaction).
+
+            The delay is for the segment that failed: it keeps one that fails
+            every time from a hot loop of builds. When retention deleted it
+            meanwhile (a cancelled job, or a build that found its file gone),
+            the next compactable segment is another one, with nothing against
+            it, and starts now. Options were the delay after every job given
+            up (what this did first: a LazyFS run with a 2 s TTL, where a
+            spawned child's first start outlived its segment, then compacted
+            nothing for a minute while retention deleted the backlog) or this.
+            """
+            retry = self._store.compactable() == start
+            if retry:
+                count, size = self._store.compaction_backlog()
+                outcome = (
+                    f"the segment stays WAL, retried in {self._retry_after_s}s; "
+                    f"the backlog it holds up, itself included: {count} segments "
+                    f"({size} bytes) not compacted"
+                )
+            else:
+                outcome = "the segment is gone (retention), the next one starts"
+            logger.warning("compaction of segment %d %s; %s", start, why, outcome)
+            self._job = None
+            if retry:
+                self._retry_at = self._clock() + self._retry_after_s
+            # Posted, not called: a retry with no delay (retry_after_s 0, which
+            # tests use) of a build that fails at once would otherwise recurse
+            # here until RecursionError, which the writer takes for a log
+            # failure. As an item, each try is one writer step, with batches
+            # between, on a flat stack.
+            self._post(self.maybe_start)
+
         try:
             if self._executor is None:
                 self._executor = self._executor_factory()
@@ -239,21 +379,21 @@ class Compactor:
             # WAL is untouched: a failed build, not a failed log, and the
             # pool is suspect, so it goes.
             self._discard_executor()
-            self._given_up(start, f"could not start its build ({error!r})")
+            _given_up(start, f"could not start its build ({error!r})")
             return
-        job = _Job(start, future)
+        job = Compactor.Job(start, future)
         self._job = job
         # The timeout's watchdog: a timer thread that, when it fires, only
         # posts; the writer then decides (see _expired). Options were a
         # thread blocked in future.result(timeout) per job (the same thread,
         # less plainly) or killing the pool from the timer's thread (state
         # touched off the writer thread, raced by the build's own answer).
-        job.timer = self._timer(self._timeout_s, self._post, (self._step(job, self._expired),))
+        job.timer = self._timer(self._timeout_s, self._post, (_step(job, _expired),))
         job.timer.daemon = True
         job.timer.start()
         # From the pool's thread (or here, if the future is done already):
         # only a post, so the answer is handled on the writer thread.
-        future.add_done_callback(lambda _: self._post(self._step(job, self._built)))
+        future.add_done_callback(lambda _: self._post(_step(job, _built)))
 
     def close(self) -> None:
         """Stop starting jobs, and end the child: after the writer stopped.
@@ -264,142 +404,9 @@ class Compactor:
         its process: `ingest` must not wait minutes for it to exit."""
         self._closed = True
         if self._job is not None:
-            assert self._job.timer is not None
             self._job.timer.cancel()
             self._job = None
         self._discard_executor()
-
-    # --- the steps, on the writer thread --------------------------------------------
-
-    def _step(self, job: _Job, step: Callable[[_Job], None]) -> Callable[[], None]:
-        """`step(job)` as a writer item, which does nothing once `job` is not the
-        current job any more (given up, timed out, or closed): its late items,
-        a killed build's answer for one, are dropped here, in one place."""
-
-        def run() -> None:
-            if job is self._job:
-                step(job)
-
-        return run
-
-    def _built(self, job: _Job) -> None:
-        """The build's answer: open the job and queue its first slice, or give up."""
-        assert job.timer is not None
-        job.timer.cancel()
-        try:
-            built = job.future.result()
-        except BaseException as error:
-            # BaseException, not Exception: what a build's future holds is the
-            # child's to raise (a KeyboardInterrupt from a Ctrl-C that
-            # reached it, a SystemExit), never the writer's, and nothing a
-            # build does may end the writer thread. BrokenProcessPool (the
-            # child died: killed, out of memory, a crash) leaves the pool
-            # unusable, so it is replaced; any other error (WALCorrupted,
-            # CompactionFailed, a file retention deleted) came from the build
-            # itself, in a sound pool.
-            if isinstance(error, BrokenExecutor):
-                self._discard_executor()
-            self._given_up(job.start, f"failed in its build ({error!r})")
-            return
-        if not self._store.compaction_begin(job.start):
-            self._given_up(job.start, "was cancelled: its segment is no longer compactable")
-            return
-        job.built = built
-        self._post(self._step(job, self._slice))
-
-    def _slice(self, job: _Job) -> None:
-        """Append the next slice: as many records as fit in `slice_bytes`, at least one.
-
-        At least one, so a record larger than the slice (up to 64 KiB plus
-        its header) is still written, alone. Then the next slice or the
-        commit, posted: a batch that waits is written first."""
-        assert job.built is not None
-        records = job.built.records
-        end, size = job.at, 0
-        while end < len(records):
-            size += HEADER_SIZE + len(records[end][1])
-            if end > job.at and size > self._slice_bytes:
-                break
-            end += 1
-        if not self._store.compaction_write(job.start, records[job.at : end]):
-            self._given_up(job.start, "was cancelled: retention deleted its segment")
-            return
-        job.at = end
-        self._post(self._step(job, self._slice if end < len(records) else self._commit))
-
-    def _commit(self, job: _Job) -> None:
-        assert job.built is not None
-        if not self._store.compaction_commit(job.start, job.built.physical_hash):
-            # Retention deleted the segment, or the `.col` did not seal: not
-            # to the builder's hash, or its header's chain hash is not the
-            # one the manifest lists (the `.seg` the child read is not the
-            # segment). The store aborted the job then: `.col` deleted,
-            # `.seg` kept.
-            self._given_up(job.start, "was cancelled at its commit")
-            return
-        self._job = None
-        self.maybe_start()
-
-    def _expired(self, job: _Job) -> None:
-        """The timeout's item: kill the build and give up, unless it answered already."""
-        if job.future.done():
-            # The build finished as the timer fired: its answer is posted (or
-            # about to be, the callback runs right after the result is set),
-            # and wins.
-            return
-        # The pool is killed, not asked: a hung child answers nothing, and
-        # killing it is the only way to get its worker back. A fresh pool
-        # is made at the next job.
-        self._discard_executor()
-        self._given_up(job.start, f"ran past its timeout of {self._timeout_s}s; its child killed")
-
-    def _given_up(self, start: int, why: str) -> None:
-        """Drop the job: a WARNING, the retry delay if the same segment is next, then
-        the next trigger.
-
-        A WARNING, never a fail-stop: the `.seg` is as it was before the job
-        (the job wrote only its `.col`), and the WAL has nothing of the job
-        but, maybe, a partial `.col` the store already deleted (a cancelled
-        job's) or the next recovery will. As it was is not always valid: a
-        `.seg` older than the hot tail that a local start never read may be
-        the damage the build failed on, which then repeats at every retry
-        until retention deletes the segment; `gregoreo verify` names it
-        (gregoreo/ingest/docs/gotchas.md, "A damaged `.seg` older than the hot
-        tail holds up compaction, not the start").
-        Options were an ERROR (nothing is lost, and nobody must act unless
-        it repeats; a monitor can count these lines) or silence (a segment
-        that never compacts would go unnoticed: the disk it costs is the
-        point of compaction).
-
-        The delay is for the segment that failed: it keeps one that fails
-        every time from a hot loop of builds. When retention deleted it
-        meanwhile (a cancelled job, or a build that found its file gone),
-        the next compactable segment is another one, with nothing against
-        it, and starts now. Options were the delay after every job given
-        up (what this did first: a LazyFS run with a 2 s TTL, where a
-        spawned child's first start outlived its segment, then compacted
-        nothing for a minute while retention deleted the backlog) or this.
-        """
-        retry = self._store.compactable() == start
-        if retry:
-            count, size = self._store.compaction_backlog()
-            outcome = (
-                f"the segment stays WAL, retried in {self._retry_after_s}s; "
-                f"the backlog it holds up, itself included: {count} segments "
-                f"({size} bytes) not compacted"
-            )
-        else:
-            outcome = "the segment is gone (retention), the next one starts"
-        logger.warning("compaction of segment %d %s; %s", start, why, outcome)
-        self._job = None
-        if retry:
-            self._retry_at = self._clock() + self._retry_after_s
-        # Posted, not called: a retry with no delay (retry_after_s 0, which
-        # tests use) of a build that fails at once would otherwise recurse
-        # here until RecursionError, which the writer takes for a log
-        # failure. As an item, each try is one writer step, with batches
-        # between, on a flat stack.
-        self._post(self.maybe_start)
 
     def _discard_executor(self) -> None:
         """Drop the pool, killing its worker if it is a process: never waits for it."""
@@ -413,7 +420,9 @@ class Compactor:
             executor.shutdown(wait=False, cancel_futures=True)
 
 
-def disk_compactor(store: TimeSeriesStore, data: str | os.PathLike) -> Callable[[Post], Compactor]:
+def disk_compactor(
+    store: TimeSeriesStore, data: str | os.PathLike[str]
+) -> Callable[[Post], Compactor]:
     """`ingest`'s Compactor for a store on a DiskMedium in `data`, given the writer's post.
 
     The builder reads `<data>/wal/<start>.seg`, the file the medium wrote,
@@ -421,11 +430,10 @@ def disk_compactor(store: TimeSeriesStore, data: str | os.PathLike) -> Callable[
     on sharing this one's working directory."""
     root = os.path.abspath(data)
 
+    def _path_in(start: int) -> str:
+        return os.path.join(root, segment_name(start))
+
     def make(post: Post) -> Compactor:
-        return Compactor(store, post, segment_path=partial(_path_in, root), log_id=store.log_id)
+        return Compactor(store, post, segment_path=_path_in, log_id=store.log_id)
 
     return make
-
-
-def _path_in(root: str, start: int) -> str:
-    return os.path.join(root, segment_name(start))

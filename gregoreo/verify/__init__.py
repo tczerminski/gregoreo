@@ -2,6 +2,7 @@ import copy
 from dataclasses import dataclass
 
 from gregoreo.facts.domain.checks import MalformedState
+from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.facts.infrastructure.layout_read import read_layout
 from gregoreo.facts.infrastructure.medium import Medium
@@ -117,8 +118,32 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     went, and a file no manifest entry or fact needs only when a local start
     would accept the directory without it.
     """
+
+    def _forms(gone: dict[int, tuple[str, bool]]) -> dict[int, bool]:
+        """A pass's `gone` (start to name and form) as `went` takes it: start to
+        whether the pass read the segment's `.col`. `went` (facts/domain/layout.py)
+        is the one copy of the rule, which an alert's chart holds its reads to
+        as well."""
+        return {start: read_col for start, (_, read_col) in gone.items()}
+
+    def _layout() -> Layout | object | None:
+        """The log as a local start reads it now (`Layout`, read_layout); `_MOVING`
+        if a file went while it read; None if it refuses the log.
+
+        A local read (the hot tail, every older segment checked by name, form
+        and size), not a full one: it is what the facts in the hot tail say, and
+        it costs what a start costs, twice per pass at most.
+        """
+        try:
+            return read_layout(TenantLog(medium, read_only=True))
+        except FileNotFoundError:
+            return _MOVING
+        except WALCorrupted:
+            return None
+
     if retries < 1:
         raise ValueError(f"retries must be at least 1, not {retries}")
+
     # Nothing of the log at all: no log, and nothing acknowledged to lose. Any
     # file of the log there (its catalog, its audit log) and read-only
     # recovery decides, as a start would: a directory that lost every
@@ -127,18 +152,86 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     # exit 2, where `ingest` refused the same directory as corrupted, so a
     # wrapper tolerating 2 for tenants not created yet passed over the
     # worst loss there is) or this.
+    def _verify_pass() -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
+        """One full read under a read-only store: the report and the segments it read
+        whose file went since (TenantLog.gone), or what refused it."""
+        # Fresh checks for each pass: a check is stateful (see open_tenant_store),
+        # and a pass that failed half way has fed them. Options were asking for a
+        # config per pass (a factory in the signature, for what a copy does) or
+        # copying the given one's checks, unused until here (this).
+        checks = copy.deepcopy(config.checks) if config is not None else ()
+        log = TenantLog(medium, full_read=True, read_only=True)
+        try:
+            store = TimeSeriesStore(log, checks, read_only=True)
+            starts = log.replay_starts()
+            # Every projection here is a check (the store is given the config's
+            # checks and nothing subscribes): the filter only says so to the types.
+            quarantined = tuple(
+                f"{q.projection.identity} quarantined at LSN {q.lsn}: "
+                f"{q.error.type}: {q.error.message}"
+                for q in store.quarantined
+                if isinstance(q.projection, DecidingProjection)
+            )
+            report = VerifyReport(
+                len(starts),
+                starts[0],
+                log.replayed_to(),
+                sections_restored=config is not None,
+                quarantined=quarantined,
+            )
+            return report, log.gone()
+        except MalformedState as error:
+            # As the composition root reports it (_open): damage in a snapshot.
+            raise WALCorrupted(f"snapshot: {error}") from error
+        finally:
+            log.close()
+
     if not medium.names():
         raise LogNotCreated("no log: the medium holds none of the log's files")
-    before = _layout(medium)
+    before = _layout()
+    # The last pass's refusal, named when every pass saw the log move.
+    failure: Exception | None = None
     for _ in range(retries):
         try:
-            report, gone = _verify_pass(medium, config)
+            report, gone = _verify_pass()
         except (WALCorrupted, FileNotFoundError) as error:
             failure = error
+            after = _layout()
+            # Explained, so read again, when:
+            # - a file went while the manifest was read again (a deletion in
+            #   progress);
+            # - both reads succeeded (or only the second did) and they differ:
+            #   a fact since then deleted or retired a segment;
+            # - the pass missed a file it listed and the second read accepts the
+            #   directory as it is now: a local start would. That is a writer
+            #   deleting by its own rules without changing the manifest (a
+            #   retire whose fact was read already, an aborted compaction's
+            #   `.col`, a stale catalog generation; a restart of `ingest` during
+            #   verify deletes the last two). An operator's `rm` of a file the
+            #   manifest lists is still refused, by that second read.
+            # A second read that refuses is no evidence: the pass's refusal
+            # stands. Options for the missing file were the manifest alone (what
+            # this did: a false corruption beside every restart of `ingest`),
+            # also comparing the catalog generation (it misses the `.col` and
+            # the retire) or this, at the cost of accepting an `rm` of a file no
+            # fact or manifest entry needs, which a writer would delete anyway.
+            missed = isinstance(error, FileNotFoundError)
+            if after is _MOVING or (after is not None and (after != before or missed)):
+                # The next pass is compared with the log as it is now, not as it
+                # was before this one: a pass that then fails on a log that
+                # stood still is damage, raised by its own refusal at once, not
+                # read a third time and reported as a log that kept moving.
+                before = after
+                continue
+            if isinstance(error, FileNotFoundError):
+                raise WALCorrupted(
+                    f"{error.filename}: listed, then missing when read, and no fact says it went"
+                ) from error
+            raise error
         else:
             if not gone:
                 return report
-            after = _layout(medium)
+            after = _layout()
             first = gone[min(gone)][0]
             if after is not _MOVING:
                 if isinstance(after, Layout) and went(_forms(gone), after):
@@ -151,38 +244,6 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
             failure = WALCorrupted(f"{first}: read, then gone while the log moved")
             before = after
             continue
-        after = _layout(medium)
-        # Explained, so read again, when:
-        # - a file went while the manifest was read again (a deletion in
-        #   progress);
-        # - both reads succeeded (or only the second did) and they differ:
-        #   a fact since then deleted or retired a segment;
-        # - the pass missed a file it listed and the second read accepts the
-        #   directory as it is now: a local start would. That is a writer
-        #   deleting by its own rules without changing the manifest (a
-        #   retire whose fact was read already, an aborted compaction's
-        #   `.col`, a stale catalog generation; a restart of `ingest` during
-        #   verify deletes the last two). An operator's `rm` of a file the
-        #   manifest lists is still refused, by that second read.
-        # A second read that refuses is no evidence: the pass's refusal
-        # stands. Options for the missing file were the manifest alone (what
-        # this did: a false corruption beside every restart of `ingest`),
-        # also comparing the catalog generation (it misses the `.col` and
-        # the retire) or this, at the cost of accepting an `rm` of a file no
-        # fact or manifest entry needs, which a writer would delete anyway.
-        missed = isinstance(failure, FileNotFoundError)
-        if after is _MOVING or (after is not None and (after != before or missed)):
-            # The next pass is compared with the log as it is now, not as it
-            # was before this one: a pass that then fails on a log that
-            # stood still is damage, raised by its own refusal at once, not
-            # read a third time and reported as a log that kept moving.
-            before = after
-            continue
-        if isinstance(failure, FileNotFoundError):
-            raise WALCorrupted(
-                f"{failure.filename}: listed, then missing when read, and no fact says it went"
-            ) from failure
-        raise failure
     # With the last refusal: beside a busy `ingest` every pass may see the log
     # move, and a real damage must still be named.
     raise LogKeptMoving(
@@ -190,67 +251,9 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     )
 
 
-def _forms(gone: dict[int, tuple[str, bool]]) -> dict[int, bool]:
-    """A pass's `gone` (start to name and form) as `went` takes it: start to
-    whether the pass read the segment's `.col`. `went` (facts/domain/layout.py)
-    is the one copy of the rule, which an alert's chart holds its reads to
-    as well."""
-    return {start: read_col for start, (_, read_col) in gone.items()}
-
-
 # A local read that met a file listed and then gone: a deletion in progress,
 # never equal to any manifest.
 _MOVING = object()
-
-
-def _layout(medium: Medium) -> Layout | object | None:
-    """The log as a local start reads it now (`Layout`, read_layout); `_MOVING`
-    if a file went while it read; None if it refuses the log.
-
-    A local read (the hot tail, every older segment checked by name, form
-    and size), not a full one: it is what the facts in the hot tail say, and
-    it costs what a start costs, twice per pass at most.
-    """
-    try:
-        return read_layout(TenantLog(medium, read_only=True))
-    except FileNotFoundError:
-        return _MOVING
-    except WALCorrupted:
-        return None
-
-
-def _verify_pass(
-    medium: Medium, config: Config | None
-) -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
-    """One full read under a read-only store: the report and the segments it read
-    whose file went since (TenantLog.gone), or what refused it."""
-    # Fresh checks for each pass: a check is stateful (see open_tenant_store),
-    # and a pass that failed half way has fed them. Options were asking for a
-    # config per pass (a factory in the signature, for what a copy does) or
-    # copying the given one's checks, unused until here (this).
-    checks = copy.deepcopy(config.checks) if config is not None else ()
-    log = TenantLog(medium, full_read=True, read_only=True)
-    try:
-        store = TimeSeriesStore(log, checks, read_only=True)
-        starts = log.replay_starts()
-        quarantined = tuple(
-            f"{q.projection.identity} quarantined at LSN {q.lsn}: "  # type: ignore[attr-defined]
-            f"{q.error.type}: {q.error.message}"
-            for q in store.quarantined
-        )
-        report = VerifyReport(
-            len(starts),
-            starts[0],
-            log.replayed_to(),
-            sections_restored=config is not None,
-            quarantined=quarantined,
-        )
-        return report, log.gone()
-    except MalformedState as error:
-        # As the composition root reports it (_open): damage in a snapshot.
-        raise WALCorrupted(f"snapshot: {error}") from error
-    finally:
-        log.close()
 
 
 __all__ = [

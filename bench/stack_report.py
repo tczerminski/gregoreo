@@ -13,11 +13,15 @@ start at an arbitrary value.
 
 import csv
 import json
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
 
-from bench.charts import LIGHT, THEMED, C, _frame, _marker, _save, use
+from bench.charts import LIGHT, THEMED, C, Format, Row, _frame, _marker, _save, use
 
 # Colours come from the active theme (bench/charts.py), read at draw time:
 # VictoriaMetrics alone is the faintest step of vmalert's orange (the same
@@ -25,8 +29,8 @@ from bench.charts import LIGHT, THEMED, C, _frame, _marker, _save, use
 PROCS = {"gregoreo": ("gregoreo",), "vm": ("vm", "vmalert")}
 
 
-def load(results: Path) -> tuple[list[dict], dict]:
-    rows = []
+def load(results: Path) -> tuple[list[Row], Row]:
+    rows: list[Row] = []
     with open(results / "stack.csv") as f:
         for row in csv.DictReader(f):
             for key, value in row.items():
@@ -48,7 +52,7 @@ def load(results: Path) -> tuple[list[dict], dict]:
     return rows, meta
 
 
-def _setup(r: dict) -> str:
+def _setup(r: Row) -> str:
     if r["system"] == "gregoreo":
         return "gregoreo"
     if not r["k"]:
@@ -57,7 +61,7 @@ def _setup(r: dict) -> str:
     return f"VictoriaMetrics + vmalert every {r['interval']} s{tuned}"
 
 
-def stacks(rows: list[dict]) -> list[dict]:
+def stacks(rows: list[Row]) -> list[Row]:
     """One row per run: the whole stack's CPU (cores), RSS and disk (MiB), and its alerting part."""
     totals = []
     for r in rows:
@@ -88,7 +92,7 @@ def stacks(rows: list[dict]) -> list[dict]:
     return totals
 
 
-def _short(t: dict) -> str:
+def _short(t: Row) -> str:
     """A label short enough to sit next to a bar or a dot."""
     if t["system"] == "gregoreo":
         return "gregoreo"
@@ -97,25 +101,37 @@ def _short(t: dict) -> str:
     return f"VM + vmalert {t['interval']} s" + (", offset 1 s" if t["tuned"] else "")
 
 
-def _colour(t: dict) -> str:
-    if t["system"] == "gregoreo":
-        return C.push
-    if not t["k"]:
-        return C.poll[1]
-    if t["tuned"]:
-        return C.beyond
-    return C.poll.get(t["interval"], C.poll[60])
+def _colour(t: Row) -> str:
+    # Declared here: C is a namespace, so its colours are Any.
+    colour: str = (
+        C.push
+        if t["system"] == "gregoreo"
+        else C.poll[1]
+        if not t["k"]
+        else C.beyond
+        if t["tuned"]
+        else C.poll.get(t["interval"], C.poll[60])
+    )
+    return colour
 
 
 def _cores(v: float) -> str:
     return f"{v * 1000:.3g} millicores" if abs(v) < 1 else f"{v:.3g} cores"
 
 
-def _order(t: dict) -> tuple:
+def _order(t: Row) -> tuple[Any, ...]:
     return (t["system"] != "gregoreo", t["k"] > 0, t["interval"] or 0, t["tuned"])
 
 
-def _bars(totals, key: str, unit, title: str, subtitle: str, meta, fmt):
+def _bars(
+    totals: list[Row],
+    key: str,
+    unit: Callable[[float], str],
+    title: str,
+    subtitle: str,
+    meta: Row,
+    fmt: Format,
+) -> tuple[Figure, Axes]:
     """Horizontal bars, one group per (N, K), one bar per stack; tuned runs left out."""
     totals = [t for t in totals if not t["tuned"]]
     groups = sorted({(t["n"], t["k"]) for t in totals})
@@ -146,7 +162,7 @@ def _bars(totals, key: str, unit, title: str, subtitle: str, meta, fmt):
     return fig, ax
 
 
-def _headline(totals):
+def _headline(totals: list[Row]) -> tuple[Row, Row]:
     """The largest N with checks: gregoreo and the fastest-evaluating vmalert at the same K."""
     g = max(
         (t for t in totals if t["system"] == "gregoreo" and t["k"]), key=lambda t: (t["n"], t["k"])
@@ -159,7 +175,7 @@ def _headline(totals):
     return g, min(vms, key=lambda t: t["interval"])
 
 
-def chart_cpu(totals, meta, fmt):
+def chart_cpu(totals: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     if not any(t["k"] for t in totals):
         return None
     g, vm = _headline(totals)
@@ -179,7 +195,7 @@ def chart_cpu(totals, meta, fmt):
     return fig, title
 
 
-def chart_rss(totals, meta, fmt):
+def chart_rss(totals: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     if not any(t["k"] for t in totals):
         return None
     g, vm = _headline(totals)
@@ -197,7 +213,7 @@ def chart_rss(totals, meta, fmt):
     return fig, title
 
 
-def chart_latency(totals, meta, fmt):
+def chart_latency(totals: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     sel = [t for t in totals if t["latency_p50_s"] is not None]
     if not sel:
         return None
@@ -247,7 +263,7 @@ def _m(v: float | None) -> str:
     return "-" if v is None else f"{v * 1000:.3g}"
 
 
-def _input_path(meta: dict) -> str:
+def _input_path(meta: Row) -> str:
     """How both stacks were fed. Runs from before remote write have no `protocol`: text."""
     if meta.get("protocol", "text") == "text":
         how = "as Prometheus' text format to `/api/v1/import/prometheus`"
@@ -259,7 +275,9 @@ def _input_path(meta: dict) -> str:
     return how + (", by an HA pair of two replicas" if meta.get("ha") else "")
 
 
-def write_report(results: Path, rows, totals, meta, rendered) -> None:
+def write_report(
+    results: Path, rows: list[Row], totals: list[Row], meta: Row, rendered: list[tuple[str, str]]
+) -> None:
     lines = [
         "# gregoreo vs VictoriaMetrics + vmalert: the whole stack",
         "",
@@ -331,7 +349,7 @@ def render(results: Path) -> None:
     rows, meta = load(results)
     totals = stacks(rows)
     out = results / "charts"
-    rendered = []
+    rendered: list[tuple[str, str]] = []
     for name, draw in (
         ("stack-cpu", chart_cpu),
         ("stack-memory", chart_rss),

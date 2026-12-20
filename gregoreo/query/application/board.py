@@ -8,19 +8,62 @@ axis) are the page's claims, tested against the evidence answers; the
 HTML around them is another job (fragments.py).
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
+from typing import TypedDict
 
 from gregoreo.facts.domain.audit import CheckQuarantinedEntry
+from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.problems import Problem
-from gregoreo.query.application.evidence import blocked_by, check, quarantined_since, shard
-from gregoreo.query.application.facts import JSON
+from gregoreo.facts.domain.status_json import ProblemRow
+from gregoreo.query.application.evidence import (
+    CheckAnswer,
+    OpenAlert,
+    ShardAnswer,
+    blocked_by,
+    check_of,
+    quarantined_since,
+    shard,
+)
 from gregoreo.query.application.page_parts import PAGE_ROWS, check_href, timeline_place
 from gregoreo.query.application.row_strips import shared_axis
 from gregoreo.query.application.strips import history_spans
 from gregoreo.query.domain.shard_view import ShardView
 
-type Definition = Callable[[str], Mapping[str, object] | None]
+type Definition = Callable[[str], Check.Definition | None]
 """An identity's definition, None when not recorded (Explorer.definition)."""
+
+
+class BoardAlert(OpenAlert):
+    """An open alert as its row shows it (`board_alerts`)."""
+
+    threshold: float | None
+    notified: bool
+    quarantined: bool
+
+
+class CheckRow(TypedDict):
+    """A check as its row shows it (`check_rows`)."""
+
+    name: str
+    section: Check.State
+    answer: CheckAnswer
+    axis: tuple[int, int]
+    state: str
+    open: int
+    notified: int
+
+
+class BoardModel(TypedDict):
+    """What the board's sections show (`board_model`). Not an HTTP answer, but
+    read by the renderers as the answers are, so typed as they are (facts.py)."""
+
+    lsn: int
+    shard: ShardAnswer
+    alerts: list[BoardAlert]
+    problems: list[tuple[ProblemRow, Problem, str, int]]
+    owed: int
+    newest: int | None
+    checks: list[CheckRow]
 
 
 def unknown(identity: str) -> None:
@@ -28,15 +71,14 @@ def unknown(identity: str) -> None:
     return None
 
 
-def threshold_of(definition: Mapping[str, object] | None) -> float | None:
-    """A threshold check's threshold, None for anything else or not recorded."""
-    if definition is None or definition.get("type") != "threshold":
-        return None
-    value = definition.get("threshold")
-    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+def threshold_of(definition: Check.Definition | None) -> float | None:
+    """The check's threshold, None when its definition is not recorded. Every
+    check is a threshold check (one kind of check, ADR 0066), its definition
+    typed (`Check.Definition`), so there is no other type to tell apart."""
+    return None if definition is None else definition["threshold"]
 
 
-def board_alerts(view: ShardView, answer: JSON, definition: Definition) -> list[JSON]:
+def board_alerts(view: ShardView, answer: ShardAnswer, definition: Definition) -> list[BoardAlert]:
     """Each open alert, as the answer has it, with what its row shows: its
     identity's threshold (None when not recorded), whether its decisions
     were delivered (`notified`: no decision waits behind a delivery problem,
@@ -53,7 +95,7 @@ def board_alerts(view: ShardView, answer: JSON, definition: Definition) -> list[
     at most on a healthy shard, each walk the length of one episode. What
     would change it: a shard with thousands of open alerts, measured.
     """
-    out = []
+    out: list[BoardAlert] = []
     for alert, episode in zip(answer["open_alerts"], view.open_alerts(), strict=True):
         out.append(
             {
@@ -66,16 +108,18 @@ def board_alerts(view: ShardView, answer: JSON, definition: Definition) -> list[
     return out
 
 
-def check_rows(view: ShardView, alerts: Sequence[JSON], definition: Definition) -> list[JSON]:
+def check_rows(
+    view: ShardView, alerts: Sequence[BoardAlert], definition: Definition
+) -> list[CheckRow]:
     """Every check as a row: its section, its answer (evidence.py's `check`,
     drawn as its strip on the axis every row shares, row_strips.py's
     `shared_axis`), its state (the strip's last segment: quarantined while
     quarantined, dead when no config runs it, firing with an open alert,
     else ok), its open alerts and how many of them were notified."""
     summaries = view.checks()
-    answers = {name: check(view, name, definition) for name in summaries}
+    answers = {name: check_of(view, summary, definition) for name, summary in summaries.items()}
     axis = shared_axis(list(answers.values()))
-    rows = []
+    rows: list[CheckRow] = []
     for name, summary in summaries.items():
         answer = answers[name]
         mine = [a for a in alerts if a["check"] == name]
@@ -99,39 +143,9 @@ def listed_from(view: ShardView) -> int:
     return min((entry.lsn for entry in view.timeline(None, PAGE_ROWS)), default=0)
 
 
-def _fact_place(view: ShardView, problem: Problem) -> tuple[str, int]:
-    """Where a problem's opening fact is, which its banner links to: the page
-    that holds it ("" for the status page itself) and its place in its audit
-    write (`fact_id`'s index). The index is not always 0: a quarantine is its
-    own WAL record but shares the audit write of the batch that raised it,
-    after that batch's transitions.
-
-    A quarantine's fact is among its check's own facts, on its check's page.
-    A failing delivery's is on the timeline, and the status page lists only
-    the timeline's newest PAGE_ROWS: after more newer facts than that (an
-    operator retiring hosts while the notifier is down), the row is gone
-    from it, and a link to it lands nowhere. There, the banner names the
-    timeline's own page from the fact down (`/timeline?before=`), which
-    holds it however long the timeline grows. Options were keeping the
-    fact on the status page while its problem is open (a row out of order,
-    and the live trim and an older page would each have to know of it, or
-    a duplicate id) or a link to the stream's fragment (no page: no style,
-    no way back)."""
-    if problem.kind == "delivery_failing":
-        [(_, index)] = view.timeline_positions(problem.since_lsn + 1, 1)
-        return timeline_place(problem.since_lsn, listed_from(view), ""), index
-    name = problem.subject.rpartition("@")[0]
-    places = zip(view.check_facts(name), view.check_positions(name), strict=True)
-    return check_href(name), next(
-        place.index
-        for entry, place in places
-        if isinstance(entry, CheckQuarantinedEntry) and entry.lsn == problem.id
-    )
-
-
 def board_model(
     view: ShardView, definition: Definition = unknown, newest: int | None = None
-) -> JSON:
+) -> BoardModel:
     """What the board's sections show (all but the timeline), as of the view's
     LSN: the shard answer, the open alerts' rows, each open problem with its
     answer, its fact (for its wall time) and where that fact is, the page
@@ -139,6 +153,36 @@ def board_model(
     links), the notifications owed, the checks' rows, and `newest`, the
     newest sample time the log holds (where an open alert's firing ends;
     None: not said)."""
+
+    def _fact_place(problem: Problem) -> tuple[str, int]:
+        """Where a problem's opening fact is, which its banner links to: the page
+        that holds it ("" for the status page itself) and its place in its audit
+        write (`fact_id`'s index). The index is not always 0: a quarantine is its
+        own WAL record but shares the audit write of the batch that raised it,
+        after that batch's transitions.
+
+        A quarantine's fact is among its check's own facts, on its check's page.
+        A failing delivery's is on the timeline, and the status page lists only
+        the timeline's newest PAGE_ROWS: after more newer facts than that (an
+        operator retiring hosts while the notifier is down), the row is gone
+        from it, and a link to it lands nowhere. There, the banner names the
+        timeline's own page from the fact down (`/timeline?before=`), which
+        holds it however long the timeline grows. Options were keeping the
+        fact on the status page while its problem is open (a row out of order,
+        and the live trim and an older page would each have to know of it, or
+        a duplicate id) or a link to the stream's fragment (no page: no style,
+        no way back)."""
+        if problem.kind == "delivery_failing":
+            [(_, index)] = view.timeline_positions(problem.since_lsn + 1, 1)
+            return timeline_place(problem.since_lsn, listed_from(view), ""), index
+        name = problem.subject.rpartition("@")[0]
+        places = zip(view.check_facts(name), view.check_positions(name), strict=True)
+        return check_href(name), next(
+            place.index
+            for entry, place in places
+            if isinstance(entry, CheckQuarantinedEntry) and entry.lsn == problem.id
+        )
+
     answer = shard(view)
     alerts = board_alerts(view, answer, definition)
     return {
@@ -146,7 +190,7 @@ def board_model(
         "shard": answer,
         "alerts": alerts,
         "problems": [
-            (row, problem, *_fact_place(view, problem))
+            (row, problem, *_fact_place(problem))
             for row, problem in zip(answer["problems"], view.problems(), strict=True)
         ],
         "owed": view.owed(),

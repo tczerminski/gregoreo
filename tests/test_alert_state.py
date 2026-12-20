@@ -38,7 +38,8 @@ from gregoreo.facts.domain.checks import (
     base,
     kinds,
 )
-from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
+from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE, Notification
+from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.audit_codec import (
     decode_audit_record,
@@ -64,7 +65,7 @@ from gregoreo.facts.infrastructure.wal import (
     parse_records,
 )
 from tests.hypothesis_profiles import examples
-from tests.stores import open_disk_store
+from tests.stores import holds, open_disk_store
 
 CPU = {"__name__": "cpu"}
 HOST_A = {**CPU, "host": "a"}
@@ -77,18 +78,18 @@ OK_CODE, PENDING_CODE, FIRING_CODE = 0, 1, 2
 # --- the types ---------------------------------------------------------------
 
 
-def test_an_alert_is_ok_or_firing():
+def test_an_alert_is_ok_or_firing() -> None:
     assert [s.value for s in Alert.State] == ["ok", "firing"]
     assert [s.name for s in Alert.State] == ["OK", "FIRING"]
 
 
-def test_the_state_codes_are_explicit():
+def test_the_state_codes_are_explicit() -> None:
     assert STATE_CODE == {Alert.State.OK: OK_CODE, Alert.State.FIRING: FIRING_CODE}
     assert CODE_STATE == {OK_CODE: Alert.State.OK, FIRING_CODE: Alert.State.FIRING}
     assert PENDING_CODE not in CODE_STATE
 
 
-def test_pending_is_not_an_alert_state():
+def test_pending_is_not_an_alert_state() -> None:
     assert not hasattr(Alert.State, "PENDING")
     with pytest.raises(ValueError):
         Alert.State("pending")
@@ -99,7 +100,7 @@ def test_pending_is_not_an_alert_state():
     assert not hasattr(kinds, "STATE_CODE") and not hasattr(kinds, "CODE_STATE")
 
 
-def test_a_series_fires_exactly_in_firing_and_resolving():
+def test_a_series_fires_exactly_in_firing_and_resolving() -> None:
     expected = {
         SeriesPhase.OK: False,
         SeriesPhase.PENDING: False,
@@ -107,21 +108,34 @@ def test_a_series_fires_exactly_in_firing_and_resolving():
         SeriesPhase.RESOLVING: True,
     }
     assert set(expected) == set(SeriesPhase)  # every phase, none forgotten
-    assert {phase: SeriesState(phase).firing for phase in SeriesPhase} == expected
+    window = Window(0, 1)
+    states: list[SeriesState.Variant] = [
+        SeriesState.OK(),
+        SeriesState.Pending(window, 0),
+        SeriesState.Firing(0),
+        SeriesState.Resolving(window, 0),
+    ]
+    assert {state.phase: state.firing for state in states} == expected
 
 
-# Biased: the window's and the gap rule's edge values (None, 0, the largest
-# u64 and u32) mixed with random ones. Whether a series fires is its phase's
-# answer alone, whatever the window and the last sample hold.
-_TIMES = st.one_of(st.none(), st.sampled_from([0, 1, 2**64 - 1]), st.integers(0, 2**64 - 1))
-_COUNTS = st.one_of(st.sampled_from([0, 1, 2**32 - 1]), st.integers(0, 2**32 - 1))
+# Biased: the window's and the gap rule's edge values (0, the largest u64 and
+# u32) mixed with random ones. Whether a series fires is its phase's answer
+# alone, whatever the window and the last sample hold.
+_TIMES = st.one_of(st.sampled_from([0, 1, 2**64 - 1]), st.integers(0, 2**64 - 1))
+_COUNTS = st.one_of(st.sampled_from([1, 2**32 - 1]), st.integers(1, 2**32 - 1))
+_WINDOWS = st.builds(Window, _TIMES, _COUNTS)
+_STATES = st.one_of(
+    st.builds(SeriesState.OK, st.none() | _TIMES),
+    st.builds(SeriesState.Pending, _WINDOWS, _TIMES),
+    st.builds(SeriesState.Firing, _TIMES),
+    st.builds(SeriesState.Resolving, _WINDOWS, _TIMES),
+)
 
 
 @settings(max_examples=examples(100), deadline=None)
-@given(phase=st.sampled_from(SeriesPhase), since=_TIMES, count=_COUNTS, last_seen=_TIMES)
-def test_whether_a_series_fires_is_its_phase_alone(phase, since, count, last_seen):
-    state = SeriesState(phase, since, count, last_seen)
-    assert state.firing is (phase in (SeriesPhase.FIRING, SeriesPhase.RESOLVING))
+@given(state=_STATES)
+def test_whether_a_series_fires_is_its_phase_alone(state: SeriesState.Variant) -> None:
+    assert state.firing is (state.phase in (SeriesPhase.FIRING, SeriesPhase.RESOLVING))
 
 
 # --- a stored code 1 is refused, and the refusal changes nothing -------------
@@ -130,7 +144,7 @@ def test_whether_a_series_fires_is_its_phase_alone(phase, since, count, last_see
 class Receiving:
     """A notifier that sends everything to one person, so a delivery is recorded."""
 
-    def notify(self, notification) -> tuple[Receipt]:
+    def notify(self, notification: Notification) -> tuple[Receipt]:
         return (ONCALL,)
 
 
@@ -190,7 +204,7 @@ def _refused(directory: Path, reason: str) -> None:
     assert _tree(directory) == before
 
 
-def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path):
+def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
     def locate(lsn: int, payload: bytes) -> int:
@@ -207,16 +221,14 @@ def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path):
     _refused(directory, rf"^segment 0: unknown check state {PENDING_CODE}$")
 
 
-def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path):
+def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
     def locate(lsn: int, payload: bytes) -> int | None:
         # ALERT_CHANGED: TYPE, then BACK|SERIES_ID|FROM|TO (_ALERT_HEAD), ...
         # An entry's LSN is its TYPE byte's file offset.
         changes = [
-            e
-            for e in decode_record(lsn, RecordType.EVENTS, payload)
-            if isinstance(e.event, AlertChanged)
+            e for e in decode_record(lsn, RecordType.EVENTS, payload) if holds(e, AlertChanged)
         ]
         if not changes:
             return None
@@ -230,7 +242,7 @@ def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path):
     _refused(directory, rf"^segment 0: unknown code {PENDING_CODE} in a decision$")
 
 
-def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path):
+def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path, segment_size=1)
     [newest] = sorted(directory.glob("wal/*.seg"))[-1:]
     assert newest.name != segment_name(0), "the log did not roll"
@@ -261,7 +273,7 @@ def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path):
     _refused(directory, rf"^segment {start}: unknown state {PENDING_CODE}$")
 
 
-def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path):
+def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
     def locate(lsn: int, payload: bytes) -> int | None:
@@ -282,7 +294,7 @@ def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path):
     _refused(directory, r"^unknown state in audit entry$")
 
 
-def test_every_refusal_above_flips_a_byte_a_real_writer_wrote(tmp_path):
+def test_every_refusal_above_flips_a_byte_a_real_writer_wrote(tmp_path: Path) -> None:
     # The control: the same directories, untouched, restart.
     for directory, size in ((tmp_path / "one", 64 << 20), (tmp_path / "rolled", 1)):
         _fired(directory, size)

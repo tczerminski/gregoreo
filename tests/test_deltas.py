@@ -4,16 +4,35 @@ the live list held to PAGE_ROWS; the alert cards' comparison and delivery
 count; the header's problem count; links for any check name."""
 
 import re
+from collections.abc import Sequence
 
 import pytest
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
-from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.audit import (
+    AuditEntry,
+    CheckQuarantinedEntry,
+    CheckRemovedEntry,
+    ConfigEntry,
+    DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
+    HAConfigEntry,
+    HALeaderEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    RetentionEntry,
+    SegmentCompactedEntry,
+    TransitionEntry,
+    TTLDropEntry,
+)
+from gregoreo.facts.domain.checks import Check
 from gregoreo.query.application import fragments
-from gregoreo.query.application.evidence import timeline
+from gregoreo.query.application.evidence import shard, timeline
 from gregoreo.query.application.fragments import delta_fragments, problem_count
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.application.timeline_html import timeline_page
+from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -32,10 +51,10 @@ from tests.page_tools import apply_swaps, every_kind, shown
 from tests.test_fragments import folded, page_of, sections_in
 
 FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
-DEFINITIONS = {"cpu@v1": {"type": "threshold", "threshold": 0.9}}
+DEFINITIONS = {"cpu@v1": Check("cpu", {"__name__": "cpu"}, 0.9).definition()}
 
 
-def patched(*entries, last: int = 1):
+def patched(*entries: AuditEntry, last: int = 1) -> tuple[str, str, str]:
     """The page before the last `last` writes, patched by their delta, and a
     fresh render after them: equal when the delta re-sent what changed."""
     before = fold(*entries[: len(entries) - last])
@@ -46,7 +65,34 @@ def patched(*entries, last: int = 1):
     return shown(page), shown(page_of(view, definition=DEFINITIONS.get)), delta
 
 
-def rows_after(view, entries, kept: int):
+def _group(pattern: str, html: str) -> str:
+    """The first group of `pattern`'s match in `html`, which must hold one."""
+    found = re.search(pattern, html)
+    assert found is not None, pattern
+    return found[1]
+
+
+def rows_after(
+    view: ShardView, entries: Sequence[AuditEntry], kept: int
+) -> list[
+    tuple[
+        tuple[int, int],
+        TransitionEntry
+        | PhaseEntry
+        | CheckRemovedEntry
+        | ConfigEntry
+        | OperatorDropEntry
+        | TTLDropEntry
+        | RetentionEntry
+        | SegmentCompactedEntry
+        | DeliveredEntry
+        | HALeaderEntry
+        | HAConfigEntry
+        | CheckQuarantinedEntry
+        | DeliveryFailingEntry
+        | DeliveryRestoredEntry,
+    ]
+]:
     """The rows of every entry past the first `kept`, as the poller hands them."""
     seen: dict[int, int] = {}
     out = []
@@ -111,7 +157,9 @@ ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-co
         ),
     ],
 )
-def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(entries, sections):
+def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(
+    entries: tuple[AuditEntry, ...], sections: set[str]
+) -> None:
     # A config and its removal share an LSN: one write, sent as one delta.
     last = 2 if entries[-2].lsn == entries[-1].lsn else 1
     page, fresh, delta = patched(*entries, last=last)
@@ -120,7 +168,7 @@ def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(entries,
     assert page == fresh
 
 
-def test_a_failing_delivery_shows_as_a_banner_and_in_the_header():
+def test_a_failing_delivery_shows_as_a_banner_and_in_the_header() -> None:
     page, _, _ = patched(config(1, "cpu@v1"), firing(2), FAILING)
     found = tree(page)
     [banner] = found.by_id("problems").having("data-problem")
@@ -129,21 +177,21 @@ def test_a_failing_delivery_shows_as_a_banner_and_in_the_header():
     assert "1" in found.by_id("problem-count").text()
 
 
-def test_a_delivered_alert_is_notified_on_its_row():
+def test_a_delivered_alert_is_notified_on_its_row() -> None:
     page, _, _ = patched(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
     [row] = tree(page).by_id("open-alerts").having("data-notified")
     assert row.attrs["data-notified"] == "yes" and "✓" in row.text()
 
 
-def test_rows_of_one_delta_are_prepended_newest_first():
+def test_rows_of_one_delta_are_prepended_newest_first() -> None:
     entries = (config(1, "cpu@v1"), leader(2), leader(3), leader(4))
     page, fresh, delta = patched(*entries, last=2)
-    prepended = re.search(r'<ol hx-swap-oob="afterbegin:#timeline-rows">(.*?)</ol>', delta)[1]
+    prepended = _group(r'<ol hx-swap-oob="afterbegin:#timeline-rows">(.*?)</ol>', delta)
     assert re.findall(r'<li id="f-(\d+)-\d+"', prepended) == ["4", "3"]
     assert page == fresh
 
 
-def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_row():
+def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_row() -> None:
     rows = tree(page_of(every_kind())).by_id("open-alerts").having("data-notified")
     by_check = {
         a.attrs["href"].split("/")[2]: row
@@ -169,46 +217,46 @@ def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_
 
 
 @pytest.fixture
-def three(monkeypatch):
+def three(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fragments, "PAGE_ROWS", 3)
 
 
-def leaders(first: int, last: int):
+def leaders(first: int, last: int) -> list[HALeaderEntry]:
     return [leader(lsn) for lsn in range(first, last + 1)]
 
 
-def test_a_full_list_drops_its_oldest_row_for_each_new_one(three):
-    entries = (config(1, "cpu@v1"), *leaders(2, 6))
+def test_a_full_list_drops_its_oldest_row_for_each_new_one(three: None) -> None:
+    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 6))
     page, fresh, delta = patched(*entries, last=2)
     # 4, 3, 2 on the page; 6 and 5 come: 3 and 2 fall out.
     assert re.findall(r'<li hx-swap-oob="delete" id="f-(\d+)-\d+">', delta) == ["3", "2"]
     assert page == fresh
-    rows = re.search(r'<ol id="timeline-rows" class="facts">(.*?)</ol>', page)[1]
+    rows = _group(r'<ol id="timeline-rows" class="facts">(.*?)</ol>', page)
     assert re.findall(r'<li id="f-(\d+)-\d+"', rows) == ["6", "5", "4"]
     assert 'hx-get="/fragments/timeline?before=4"' in page
 
 
-def test_a_list_not_yet_full_deletes_nothing(three):
+def test_a_list_not_yet_full_deletes_nothing(three: None) -> None:
     _, _, delta = patched(config(1, "cpu@v1"), *leaders(2, 3), last=1)
     assert 'hx-swap-oob="delete"' not in delta and "timeline-older" not in delta
 
 
-def test_more_new_rows_than_a_page_send_the_timeline_whole(three):
-    entries = (config(1, "cpu@v1"), *leaders(2, 3), *leaders(4, 9))
+def test_more_new_rows_than_a_page_send_the_timeline_whole(three: None) -> None:
+    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 3), *leaders(4, 9))
     page, fresh, delta = patched(*entries, last=6)
     assert 'hx-swap-oob="true" id="timeline"' in delta
     assert 'hx-swap-oob="delete"' not in delta
     assert page == fresh
 
 
-def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three):
+def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three: None) -> None:
     """Loaded pages would no longer join the list once rows fall out between
     them: they go, and the button starts again below the list."""
     before = fold(config(1, "cpu@v1"), *leaders(2, 8))
     page = page_of(before)
     page = apply_swaps(page, timeline_page(timeline(before, 6, 3)))
     assert re.search(r'<ol id="timeline-older" class="facts"><li id="f-5-0"', page)
-    entries = (config(1, "cpu@v1"), *leaders(2, 9))
+    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 9))
     view, _ = folded(*entries)
     delta = delta_fragments(view, rows_after(view, entries, len(entries) - 1))
     patched_page = apply_swaps(page, delta)
@@ -219,7 +267,7 @@ def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three):
 # The cards and the header.
 
 
-def test_an_alerts_card_compares_its_value_with_its_recorded_threshold():
+def test_an_alerts_card_compares_its_value_with_its_recorded_threshold() -> None:
     view, _ = folded(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
 
     def row_text(page: str) -> str:
@@ -229,22 +277,21 @@ def test_an_alerts_card_compares_its_value_with_its_recorded_threshold():
     assert "0.97 > 0.9" in row_text(page_of(view, definition=DEFINITIONS.get))
     unknown = row_text(page_of(view))
     assert "0.97" in unknown and ">" not in unknown
-    other = page_of(view, definition={"cpu@v1": {"type": "rate", "threshold": 1}}.get)
-    assert ">" not in row_text(other)
 
 
-def test_the_header_counts_the_open_problems():
+def test_the_header_counts_the_open_problems() -> None:
     assert "1" in tree(page_of(every_kind())).by_id("problem-count").text()
-    two = tree(problem_count({"problems": [{}, {}]})).by_id("problem-count")
+    answer = shard(every_kind())
+    two = tree(problem_count(answer | {"problems": answer["problems"] * 2})).by_id("problem-count")
     assert re.search(r"\b2\b", two.text()) and two.attrs.get("href") == "#problems"
-    none = tree(problem_count({"problems": []})).by_id("problem-count")
+    none = tree(problem_count(answer | {"problems": []})).by_id("problem-count")
     assert not re.search(r"\d", none.text())
 
 
 # Links for any name.
 
 
-def test_a_link_quotes_every_part_and_routes_dot_names_by_query():
+def test_a_link_quotes_every_part_and_routes_dot_names_by_query() -> None:
     assert alert_href("a/b", "x/y", 3) == "/alerts/a%2Fb/x%2Fy/3"
     assert check_href("a/b") == "/checks/a%2Fb"
     for name in (".", ".."):
@@ -258,8 +305,8 @@ def test_a_link_quotes_every_part_and_routes_dot_names_by_query():
 # How long a closed episode lasted (the check page).
 
 
-def test_a_duration_says_its_two_coarsest_units():
-    from gregoreo.query.application.pages import duration_text
+def test_a_duration_says_its_two_coarsest_units() -> None:
+    from gregoreo.query.application.page_parts import duration_text
 
     assert duration_text(250) == "250 ms"
     assert duration_text(12_000) == "12s"

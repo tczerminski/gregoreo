@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Literal
 
-from gregoreo.facts.domain.audit import AuditEntry, DeliveredEntry
+from gregoreo.facts.domain.audit import AuditEntry, DeliveredEntry, TransitionEntry
 from gregoreo.facts.domain.labels import Labels
 
 type ClosedBy = Literal["sample", "drop", "removed"]
@@ -68,11 +68,14 @@ class Position:
     also_at: tuple[tuple[int, int], ...] = ()
 
 
-@dataclass(slots=True)
-class Held:
+# Frozen (its list still grows), so Held is covariant in its entry's type: an
+# episode's deliveries are Held[DeliveredEntry], and one is also a check's
+# fact, a Held[AuditEntry].
+@dataclass(frozen=True, slots=True)
+class Held[E: AuditEntry]:
     """An entry while it is held, with its place; `also_at` grows with repeats."""
 
-    entry: AuditEntry
+    entry: E
     offset: int
     index: int
     also_at: list[tuple[int, int]] = field(default_factory=list)
@@ -86,12 +89,14 @@ class Episode:
     """One alert, from the FIRING that opened it to what closed it, with its facts.
 
     Addressed by (check, group_key, opening_lsn): a group fires again as a new
-    episode. `version` is the identity it is held under now: the one that
+    episode. `opening` is the FIRING that opened it, set when the episode is
+    made, so no reader finds it again among `facts` (where it is the
+    first). `version` is the identity it is held under now: the one that
     opened it, or the one a version change continued it under (the change is
     a row in `facts`). `facts`: its transitions, the removal that closed or
     continued it, and the evidence of it (see gregoreo/query/domain/shard_view.py), in
     audit order. `deliveries`: each Delivery of its decisions, one per entry
-    (see `ShardView._deliver`). `positions` and `delivery_positions`, parallel
+    (see `ShardView.apply`'s `_deliver`). `positions` and `delivery_positions`, parallel
     to them, say where each is in audit.log.
     """
 
@@ -99,13 +104,25 @@ class Episode:
     version: str
     group: Labels
     group_key: str
-    opening_lsn: int
-    closing_lsn: int | None
-    closed_by: ClosedBy | None
+    opening: TransitionEntry
+    # What closed it, its LSN and its cause: one value, both or neither.
+    closing: tuple[int, ClosedBy] | None
     facts: tuple[AuditEntry, ...]
     positions: tuple[Position, ...]
     deliveries: tuple[DeliveredEntry, ...]
     delivery_positions: tuple[Position, ...]
+
+    @property
+    def opening_lsn(self) -> int:
+        return self.opening.lsn
+
+    @property
+    def closing_lsn(self) -> int | None:
+        return None if self.closing is None else self.closing[0]
+
+    @property
+    def closed_by(self) -> ClosedBy | None:
+        return None if self.closing is None else self.closing[1]
 
 
 @dataclass(slots=True)
@@ -116,12 +133,17 @@ class EpisodeRecord:
     version: str
     group: Labels
     key: str
-    opening_lsn: int
-    closing_lsn: int | None = None
-    closed_by: ClosedBy | None = None
-    facts: list[Held] = field(default_factory=list)
-    # Each holds a DeliveredEntry (ShardView._deliver).
-    deliveries: list[Held] = field(default_factory=list)
+    opening: TransitionEntry
+    # What closed it, its LSN and its cause: one value, so the two are set
+    # and cleared together (a version change reopens it).
+    closing: tuple[int, ClosedBy] | None = None
+    facts: list[Held[AuditEntry]] = field(default_factory=list)
+    # Each holds its round's entry with one delivery (`ShardView.apply`'s `_deliver`).
+    deliveries: list[Held[DeliveredEntry]] = field(default_factory=list)
+
+    @property
+    def opening_lsn(self) -> int:
+        return self.opening.lsn
 
     def answer(self) -> Episode:
         return Episode(
@@ -129,9 +151,8 @@ class EpisodeRecord:
             self.version,
             self.group,
             self.key,
-            self.opening_lsn,
-            self.closing_lsn,
-            self.closed_by,
+            self.opening,
+            self.closing,
             tuple(held.entry for held in self.facts),
             tuple(held.position() for held in self.facts),
             tuple(held.entry for held in self.deliveries),

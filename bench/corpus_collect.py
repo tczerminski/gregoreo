@@ -28,23 +28,29 @@ corpus would make the comparison quietly wrong.
 import os
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol, override
 
 import cramjam
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 from google.protobuf.message import DecodeError
 
 from bench.corpus import Corpus, CorpusError, CorpusSeries, write_corpus
+
+if TYPE_CHECKING:  # imported where a container starts: only that needs testcontainers
+    from testcontainers.core.container import DockerContainer
+
 from bench.images import NODE_EXPORTER_IMAGE, PROMETHEUS_IMAGE, VICTORIA_METRICS_IMAGE
 
 _F = descriptor_pb2.FieldDescriptorProto
 
 
-def _build_request_class():
+def _build_request_class() -> Any:
+    # Any: protobuf makes the class at run time, so its fields have no static type.
     """The official protobuf class of a WriteRequest, to decode with.
 
     Built the way bench/remote_write_client.py builds its encoder, in a pool
@@ -182,7 +188,7 @@ class Recording:
     def gaps(self) -> list[tuple[str, int, int]]:
         """(series key, from ms, to ms) where a step is over 2 x the interval."""
         limit = 2 * self.interval_s * 1000
-        found = []
+        found: list[tuple[str, int, int]] = []
         with self._lock:
             for labels in sorted(self._samples):
                 times = sorted(self._samples[labels])
@@ -280,10 +286,11 @@ def serve_recorder(recording: Recording, port: int = 0) -> tuple[ThreadingHTTPSe
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        @override
         def log_message(self, format: str, *args: object) -> None:
             pass  # a 17 hour run would log a line every second
 
-    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)  # noqa: S104 (the scraping container reaches it through the host gateway)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]
 
@@ -347,6 +354,23 @@ def _wait(url: str, what: str, deadline_s: float = 60.0) -> None:
             time.sleep(0.5)
 
 
+class Started(Protocol):
+    """A started container, as `collect` uses it."""
+
+    def mapped_port(self, exposed: int) -> int: ...
+    def wait_ready(self, exposed: int, path: str, what: str) -> None: ...
+    def status(self) -> str: ...
+    def stop_gracefully(self, timeout_s: int) -> int: ...
+    def remove(self) -> None: ...
+
+
+class Runtime(Protocol):
+    """The seam's contract: the members `collect` uses (PodmanOrDockerRuntime, or a fake)."""
+
+    def host(self) -> str: ...
+    def start(self, image: str, exposed: int, files: dict[str, bytes]) -> Started: ...
+
+
 class PodmanOrDockerRuntime:
     """The seam `collect` starts containers through: the real one, on testcontainers.
 
@@ -390,7 +414,7 @@ class PodmanOrDockerRuntime:
 class _Container:
     """One started container; the members `collect` uses (a fake has the same)."""
 
-    def __init__(self, container) -> None:
+    def __init__(self, container: DockerContainer) -> None:
         self._container = container
 
     def mapped_port(self, exposed: int) -> int:
@@ -407,7 +431,8 @@ class _Container:
     def status(self) -> str:
         wrapped = self._container.get_wrapped_container()
         wrapped.reload()
-        return wrapped.status
+        status: str = wrapped.status
+        return status
 
     def stop_gracefully(self, timeout_s: int) -> int:
         """SIGTERM, then SIGKILL after `timeout_s`; the exit code (137 if it was killed).
@@ -418,7 +443,8 @@ class _Container:
         wrapped = self._container.get_wrapped_container()
         wrapped.stop(timeout=timeout_s)
         wrapped.reload()
-        return wrapped.attrs["State"]["ExitCode"]
+        code: int = wrapped.attrs["State"]["ExitCode"]
+        return code
 
     def remove(self) -> None:
         self._container.stop()
@@ -462,9 +488,9 @@ def collect(
     interval_s: int,
     duration_s: float,
     *,
-    runtime=None,
-    sleep=time.sleep,
-    clock=time.monotonic,
+    runtime: Runtime | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> Corpus:
     """Record `duration_s` seconds of node_exporter, scraped every `interval_s`, into `out`.
 
@@ -514,9 +540,9 @@ def collect(
                 f"Prometheus exited with {code} on stop: its queue may not be flushed"
             )
     finally:
-        for container in (prometheus, exporter):
-            if container is not None:
-                container.remove()
+        for started in (prometheus, exporter):
+            if started is not None:
+                started.remove()
         server.shutdown()
         server.server_close()
     if recording.refused:

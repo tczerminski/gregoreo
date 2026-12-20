@@ -53,12 +53,27 @@ from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
+    HAConfigEntry,
+    HALeaderEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    RetentionEntry,
+    SegmentCompactedEntry,
     TransitionEntry,
+    TTLDropEntry,
 )
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.query.application.board import Definition, board_model, unknown
-from gregoreo.query.application.evidence import timeline
-from gregoreo.query.application.facts import JSON, fact
+from gregoreo.query.application.board import (
+    BoardAlert,
+    BoardModel,
+    CheckRow,
+    Definition,
+    board_model,
+    unknown,
+)
+from gregoreo.query.application.evidence import Opened, ShardAnswer, TimelineAnswer, timeline
+from gregoreo.query.application.facts import fact
+from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import (
     BARE,
     PAGE_ROWS,
@@ -134,9 +149,17 @@ _BOARD = (
 # The model: the shard answer and what the board adds to it, from a view.
 
 
+class PageModel(BoardModel):
+    """What the status page shows (`page_model`): the board's model and the
+    timeline's newest page. Read by the renderers as the answers are, so
+    typed as they are (facts.py)."""
+
+    timeline: TimelineAnswer
+
+
 def page_model(
     view: ShardView, definition: Definition = unknown, newest: int | None = None
-) -> JSON:
+) -> PageModel:
     """What the status page shows, as of the view's LSN."""
     model = board_model(view, definition, newest)
     return {**model, "timeline": timeline(view, None, PAGE_ROWS)}
@@ -149,7 +172,7 @@ def lsn_fragment(lsn: int) -> str:
     return f'<span id="lsn" title="the last audit entry folded">LSN {esc(lsn)}</span>'
 
 
-def problem_count(answer: JSON) -> str:
+def problem_count(answer: ShardAnswer) -> str:
     """The header's count of open problems, a link to them."""
     count = len(answer["problems"])
     said = "no problems" if count == 0 else f"{count} problem{'s' if count > 1 else ''}"
@@ -160,27 +183,31 @@ def problem_count(answer: JSON) -> str:
     )
 
 
-def _troubles(reader: JSON) -> list[str]:
+def _troubles(reader: Reader) -> list[str]:
+    # Each key read by its literal name, so the type checker knows its value.
     return [
-        f"{what}: {reader[key]}"
-        for key, what in (
-            ("audit_problem", "audit"),
-            ("series_problem", "series log"),
-            ("poller_failure", "poller stopped"),
+        f"{what}: {said}"
+        for what, said in (
+            ("audit", reader["audit_problem"]),
+            ("series log", reader["series_problem"]),
+            ("poller stopped", reader["poller_failure"]),
         )
-        if reader[key] is not None
+        if said is not None
     ]
 
 
-def _doubts(reader: JSON) -> list[str]:
+def _doubts(reader: Reader) -> list[str]:
     return [
-        f"{what} could not be read ({reader[key]}); retrying"
-        for key, what in (("audit_doubt", "audit.log"), ("series_doubt", "the series log"))
-        if reader[key] is not None
+        f"{what} could not be read ({said}); retrying"
+        for what, said in (
+            ("audit.log", reader["audit_doubt"]),
+            ("the series log", reader["series_doubt"]),
+        )
+        if said is not None
     ]
 
 
-def reader_status(reader: JSON) -> str:
+def reader_status(reader: Reader) -> str:
     """The header's word on how this process follows the shard: caught up,
     catching up, retrying a read that failed, or stopped (the why of either
     is the banner, `log_banner`)."""
@@ -193,7 +220,7 @@ def reader_status(reader: JSON) -> str:
     return f'<span id="reader" class="reader behind">{icon("hourglass")}catching up</span>'
 
 
-def log_banner(reader: JSON) -> str:
+def log_banner(reader: Reader) -> str:
     """Why this process stopped following the shard, as a banner beside the
     others (`#reader-problem`, after `#problems`): a log it can't read is a
     problem of the board's, not a word in its header. Empty while it reads.
@@ -225,14 +252,14 @@ def log_banner(reader: JSON) -> str:
 # The banners: one per open problem, its impact counted from the rows.
 
 
-def problems_section(model: JSON) -> str:
+def problems_section(model: BoardModel) -> str:
     """The open problems, oldest first, as banners, each with its impact: the
     notifications a failing delivery owes (the view's count, over open and
     closed episodes alike: an alert that resolved with nobody told is owed
     too), or the open alerts a quarantine holds, counted from the same rows
     `#open-alerts` lists."""
     alerts = model["alerts"]
-    banners = []
+    banners: list[str] = []
     for answer, problem, page, index in model["problems"]:
         since = time_html(problem.since_at, "wall")
         key = f' data-key="p-{esc(answer["id"])}"'
@@ -276,10 +303,10 @@ def problems_section(model: JSON) -> str:
 # The checks table.
 
 
-def checks_section(rows: Sequence[JSON]) -> str:
+def checks_section(rows: Sequence[CheckRow]) -> str:
     """A row per check: its name, its state badge (firing with its count), its
     history strip, and how many of its open alerts were notified."""
-    items = []
+    items: list[str] = []
     for row in rows:
         state, name = row["state"], row["name"]
         count = row["open"] if state == "firing" else None
@@ -307,14 +334,6 @@ def checks_section(rows: Sequence[JSON]) -> str:
 # The open alerts.
 
 
-def _value_text(opened: JSON, threshold: float | None) -> str:
-    """Why it opened: each deciding value against its threshold when recorded."""
-    values = [str(sample["value"]) for sample in opened["inputs"]]
-    if threshold is not None:
-        values = [f"{value} > {threshold:g}" for value in values]
-    return "; ".join(values) or opened["cause"]
-
-
 def told_html(notified: bool) -> str:
     """Whether anyone was told: sent ✓, or not sent ✗. The mark once: a check
     icon beside the ✓ read as "✓ ✓"."""
@@ -325,7 +344,7 @@ def told_html(notified: bool) -> str:
     )
 
 
-def open_alerts(alerts: Sequence[JSON], newest: int | None = None) -> str:
+def open_alerts(alerts: Sequence[BoardAlert], newest: int | None = None) -> str:
     """The open alerts, oldest first (the first is often the cause): each
     firing (an alert is ok or firing, never anything else), with
     quarantined beside its check's name while its check's quarantine holds
@@ -333,7 +352,15 @@ def open_alerts(alerts: Sequence[JSON], newest: int | None = None) -> str:
     stands by the check, not in the alert's state cell); its value against
     its threshold; since when, and how long it has fired up to `newest`;
     and whether anyone was told."""
-    rows = []
+
+    def _value_text(opened: Opened, threshold: float | None) -> str:
+        """Why it opened: each deciding value against its threshold when recorded."""
+        values = [str(sample["value"]) for sample in opened["inputs"]]
+        if threshold is not None:
+            values = [f"{value} > {threshold:g}" for value in values]
+        return "; ".join(values) or opened["cause"]
+
+    rows: list[str] = []
     for alert in alerts:
         opened = alert["opened"]
         href = alert_href(alert["check"], alert["group_key"], opened["lsn"])
@@ -362,7 +389,7 @@ def stream_url(position: str) -> str:
     return f"/events?after={position}"
 
 
-def status_page(model: JSON, reader: JSON, position: str, assets: Assets = BARE) -> str:
+def status_page(model: PageModel, reader: Reader, position: str, assets: Assets = BARE) -> str:
     """The status page, whole, rendered at `position` (an event id)."""
     answer = model["shard"]
     body = (
@@ -407,104 +434,7 @@ def _oob(fragment: str) -> str:
     return f'{name} hx-swap-oob="true" {rest}'
 
 
-def _on_timeline(view: ShardView, entry: AuditEntry, position: tuple[int, int]) -> bool:
-    # The timeline holds at most one entry per LSN (ShardView._page): the one
-    # just below LSN + 1 is this entry exactly when it is on it.
-    return view.timeline_positions(entry.lsn + 1, 1) == [position]
-
-
 _RUN_KIND = {DeliveryFailingEntry: "delivery_failing", DeliveryRestoredEntry: "delivery_restored"}
-
-
-def _shape(entries: Sequence[AuditEntry]) -> list[tuple[bool, tuple[int, ...]]]:
-    """The blocks a list of timeline entries renders as: (collapsed, LSNs)."""
-    kinds = [_RUN_KIND.get(type(entry), "other") for entry in entries]
-    return [
-        (end - start > 1, tuple(entry.lsn for entry in entries[start:end]))
-        for start, end in blocks(kinds)
-    ]
-
-
-def _timeline_delta(view: ShardView, new: list[str]) -> list[str]:
-    """The new rows prepended, and the rows they push past PAGE_ROWS deleted, so
-    the live list stays the newest PAGE_ROWS: the client holds exactly those
-    (the page's first render, each delta since), so which rows fall out is
-    known here, by id. Pages a reader loaded (#timeline-older) go with them:
-    once rows fall out between them and the list, they no longer join it,
-    and the button starts again below the list. Options were letting the
-    list grow (a page left open for a week holds every fact of the week) or
-    a client script trimming it (our own JS, for a count the server knows).
-
-    A collapsed run is one block of rows, so a prepend that joins a run, or a
-    trim that cuts one, would leave the page grouped otherwise than a fresh
-    render groups it. When the blocks the patch would give differ from a
-    fresh render's (compared by LSN, no HTML rendered), the whole list is
-    sent instead. Options were a run's rows kept flat in the live list
-    (the run collapsed only on a reload: the live page and the reloaded one
-    tell a flapping notifier differently) or this: the common delta stays a
-    prepend, and the rare one is a list of PAGE_ROWS rows.
-    """
-    entries = view.timeline(None, PAGE_ROWS + len(new))
-    kept = {entry.lsn for entry in entries[:PAGE_ROWS]}
-    patched = _shape(entries[: len(new)]) + [
-        block for block in _shape(entries[len(new) :]) if block[0] or block[1][0] in kept
-    ]
-    if len(new) >= PAGE_ROWS or patched != _shape(entries[:PAGE_ROWS]):
-        return [_oob(timeline_section(timeline(view, None, PAGE_ROWS)))]
-    parts = [f'<ol hx-swap-oob="afterbegin:#timeline-rows">{"".join(new)}</ol>']
-    gone = entries[PAGE_ROWS:]
-    if gone:
-        # Each by the id it was drawn with (`fact_id`): its LSN and its place.
-        places = view.timeline_positions(None, PAGE_ROWS + len(new))[PAGE_ROWS:]
-        parts += [
-            f'<li hx-swap-oob="delete" id="{fact_id(entry.lsn, index)}"></li>'
-            for entry, (_, index) in zip(gone, places, strict=True)
-        ]
-        parts.append('<ol hx-swap-oob="true" id="timeline-older" class="facts"></ol>')
-        parts.append(_oob(more_button(entries[PAGE_ROWS - 1].lsn)))
-    return parts
-
-
-def _board(view: ShardView, definition: Definition, newest: int | None) -> list[str]:
-    """The board's sections, rendered from the view as it is: the banners and
-    their count, the checks, the open alerts."""
-    model = board_model(view, definition, newest)
-    return [
-        _oob(problems_section(model)),
-        _oob(problem_count(model["shard"])),
-        _oob(checks_section(model["checks"])),
-        _oob(open_alerts(model["alerts"], model["newest"])),
-    ]
-
-
-def _fact_episodes(entry: AuditEntry) -> list[tuple[str, Labels | None]]:
-    """The episodes a fact is of, each as its check and its group: a
-    decision's, a failing delivery's, each (check, group) a round delivered
-    to, once, in the round's order. A fact of every episode of a check has
-    no group (None): a removal, which closes them all, a quarantine, which
-    freezes them all, and a delivery of a removed check's closing. None for
-    a config (it changes the checks it names by way of their decisions and
-    removals, each a fact of its own) or a fact of no check (drops, HA,
-    compaction)."""
-    match entry:
-        case TransitionEntry():
-            return [(entry.check, entry.group)]
-        case CheckRemovedEntry():
-            return [(entry.check, None)]
-        case CheckQuarantinedEntry():
-            return [(check_name(entry.fact.identity), None)]
-        case DeliveryFailingEntry():
-            return [(entry.fact.check, entry.fact.group)]
-        case DeliveredEntry():
-            return list(dict.fromkeys((d.check, d.group) for d in entry.delivered.deliveries))
-    return []
-
-
-def _fact_marker(check: str, group: Labels | None) -> str:
-    """A fact's marker in a delta: its check, and its episode's group key when
-    it is one episode's (`data-fact-group`)."""
-    key = "" if group is None else f' data-fact-group="{esc(group_key(group))}"'
-    return f'<i hidden data-fact-check="{esc(check)}"{key}></i>'
 
 
 def delta_fragments(
@@ -518,22 +448,125 @@ def delta_fragments(
     from `view` as it is, the new timeline rows, newest first, prepended,
     and the episode of each fact in `rows` that has one (`data-fact-check`,
     `data-fact-group`: `_fact_marker`)."""
+
+    def _on_timeline(entry: AuditEntry, position: tuple[int, int]) -> bool:
+        # The timeline holds at most one entry per LSN (ShardView._page): the one
+        # just below LSN + 1 is this entry exactly when it is on it.
+        return view.timeline_positions(entry.lsn + 1, 1) == [position]
+
+    def _board() -> list[str]:
+        """The board's sections, rendered from the view as it is: the banners and
+        their count, the checks, the open alerts."""
+        model = board_model(view, definition, newest)
+        return [
+            _oob(problems_section(model)),
+            _oob(problem_count(model["shard"])),
+            _oob(checks_section(model["checks"])),
+            _oob(open_alerts(model["alerts"], model["newest"])),
+        ]
+
+    def _timeline_delta() -> list[str]:
+        """The new rows prepended, and the rows they push past PAGE_ROWS deleted, so
+        the live list stays the newest PAGE_ROWS: the client holds exactly those
+        (the page's first render, each delta since), so which rows fall out is
+        known here, by id. Pages a reader loaded (#timeline-older) go with them:
+        once rows fall out between them and the list, they no longer join it,
+        and the button starts again below the list. Options were letting the
+        list grow (a page left open for a week holds every fact of the week) or
+        a client script trimming it (our own JS, for a count the server knows).
+
+        A collapsed run is one block of rows, so a prepend that joins a run, or a
+        trim that cuts one, would leave the page grouped otherwise than a fresh
+        render groups it. When the blocks the patch would give differ from a
+        fresh render's (compared by LSN, no HTML rendered), the whole list is
+        sent instead. Options were a run's rows kept flat in the live list
+        (the run collapsed only on a reload: the live page and the reloaded one
+        tell a flapping notifier differently) or this: the common delta stays a
+        prepend, and the rare one is a list of PAGE_ROWS rows.
+        """
+        entries = view.timeline(None, PAGE_ROWS + len(new))
+        kept = {entry.lsn for entry in entries[:PAGE_ROWS]}
+        patched = _shape(entries[: len(new)]) + [
+            block for block in _shape(entries[len(new) :]) if block[0] or block[1][0] in kept
+        ]
+        if len(new) >= PAGE_ROWS or patched != _shape(entries[:PAGE_ROWS]):
+            return [_oob(timeline_section(timeline(view, None, PAGE_ROWS)))]
+        patch = [f'<ol hx-swap-oob="afterbegin:#timeline-rows">{"".join(new)}</ol>']
+        gone = entries[PAGE_ROWS:]
+        if gone:
+            # Each by the id it was drawn with (`fact_id`): its LSN and its place.
+            places = view.timeline_positions(None, PAGE_ROWS + len(new))[PAGE_ROWS:]
+            patch += [
+                f'<li hx-swap-oob="delete" id="{fact_id(entry.lsn, index)}"></li>'
+                for entry, (_, index) in zip(gone, places, strict=True)
+            ]
+            patch.append('<ol hx-swap-oob="true" id="timeline-older" class="facts"></ol>')
+            patch.append(_oob(more_button(entries[PAGE_ROWS - 1].lsn)))
+        return patch
+
+    def _shape(entries: Sequence[AuditEntry]) -> list[tuple[bool, tuple[int, ...]]]:
+        """The blocks a list of timeline entries renders as: (collapsed, LSNs)."""
+        kinds = [_RUN_KIND.get(type(entry), "other") for entry in entries]
+        return [
+            (end - start > 1, tuple(entry.lsn for entry in entries[start:end]))
+            for start, end in blocks(kinds)
+        ]
+
+    def _fact_episodes(entry: AuditEntry) -> list[tuple[str, Labels | None]]:
+        """The episodes a fact is of, each as its check and its group: a
+        decision's, a failing delivery's, each (check, group) a round delivered
+        to, once, in the round's order. A fact of every episode of a check has
+        no group (None): a removal, which closes them all, a quarantine, which
+        freezes them all, and a delivery of a removed check's closing. None for
+        a config (it changes the checks it names by way of their decisions and
+        removals, each a fact of its own) or a fact of no check (drops, HA,
+        compaction)."""
+        match entry:
+            case TransitionEntry():
+                return [(entry.check, entry.group)]
+            case CheckRemovedEntry():
+                return [(entry.check, None)]
+            case CheckQuarantinedEntry():
+                return [(check_name(entry.fact.identity), None)]
+            case DeliveryFailingEntry():
+                return [(entry.fact.check, entry.fact.group)]
+            case DeliveredEntry():
+                return list(dict.fromkeys((d.check, d.group) for d in entry.delivered.deliveries))
+            case (  # pragma: no branch (every entry kind is a case)
+                ConfigEntry()
+                | DeliveryRestoredEntry()
+                | OperatorDropEntry()
+                | TTLDropEntry()
+                | RetentionEntry()
+                | SegmentCompactedEntry()
+                | HALeaderEntry()
+                | HAConfigEntry()
+                | PhaseEntry()
+            ):
+                return []
+
+    def _fact_marker(check: str, group: Labels | None) -> str:
+        """A fact's marker in a delta: its check, and its episode's group key when
+        it is one episode's (`data-fact-group`)."""
+        key = "" if group is None else f' data-fact-group="{esc(group_key(group))}"'
+        return f'<i hidden data-fact-check="{esc(check)}"{key}></i>'
+
     parts = [_oob(lsn_fragment(view.lsn))]
     new = [
         fact_row(fact(entry, Position(*position)), fact_id(entry.lsn, position[1]))
         for position, entry in reversed(rows)
-        if _on_timeline(view, entry, position)
+        if _on_timeline(entry, position)
     ]
     # New timeline rows while a problem is open re-render the banners too:
     # they can push a failing delivery's row off the live list, and its
-    # banner then links to the timeline's own page (board.py, `_fact_place`).
-    # Options were the trim telling when it cuts that very row (the trim
-    # would have to know the problems) or this: a board render per timeline
-    # fact during a problem, a rare pair.
+    # banner then links to the timeline's own page (board.py, `board_model`'s
+    # `_fact_place`). Options were the trim telling when it cuts that very
+    # row (the trim would have to know the problems) or this: a board render
+    # per timeline fact during a problem, a rare pair.
     if any(isinstance(entry, _BOARD) for _, entry in rows) or (new and view.problems()):
-        parts += _board(view, definition, newest)
+        parts += _board()
     if new:
-        parts += _timeline_delta(view, new)
+        parts += _timeline_delta()
     # Each fact's episode (its check, and its group key when it is one
     # episode's), named for an open episode's page (alert_page.py, its newer facts
     # indicator), which listens to this stream with no board to patch. A
@@ -567,7 +600,7 @@ def reset_fragments(
     )
 
 
-def reader_event(reader: JSON) -> str:
+def reader_event(reader: Reader) -> str:
     """The `reader` event: the reader state, alone (its header word and its
     banner)."""
     return _oob(reader_status(reader)) + _oob(log_banner(reader))
@@ -575,7 +608,7 @@ def reader_event(reader: JSON) -> str:
 
 def page_renderers(
     definition: Definition = unknown, newest: Callable[[], int | None] = lambda: None
-) -> dict[str, Callable]:
+) -> LiveShard.Options:
     """What `query`'s stream sends, as the page swaps it (LiveShard's renderers),
     with `definition` for the alert rows' thresholds and `newest` for how
     long they have fired (the series log's newest sample time, asked at

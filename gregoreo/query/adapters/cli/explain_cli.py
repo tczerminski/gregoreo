@@ -14,9 +14,23 @@ what every episode has (opened, closed, the derived claims, deliveries).
 import json
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
+from gregoreo.query.application.evidence import (
+    BlockedBy,
+    CheckAnswer,
+    Closed,
+    DefinitionEntry,
+    EpisodeConfigRow,
+    EpisodeDelivery,
+    EpisodeFact,
+    EvidenceAnswer,
+    Opened,
+    QuarantinedSince,
+)
+from gregoreo.query.application.facts import Difference, LabelsObject
 from gregoreo.query.domain.episodes import group_key
 
 _GROUP_KEY = re.compile(r"[0-9a-f]{16}")
@@ -45,6 +59,37 @@ def parse_group(text: str) -> tuple[str, Labels | None]:
     refusing quotes and braces in a value, which only a half-typed brace
     form would put there.
     """
+
+    def _unescape(match: re.Match[str]) -> str:
+        if match[1] not in _ESCAPES:
+            raise ValueError(f"unknown escape \\{match[1]}")
+        return _ESCAPES[match[1]]
+
+    def _bare() -> list[tuple[str, str]]:
+        pairs = []
+        for part in text.split(","):
+            if "=" not in part:
+                raise ValueError(f"{part!r} is not name=value")
+            name, _, value = part.partition("=")
+            if not _NAME.fullmatch(name):
+                raise ValueError(f"{name!r} is not a label name")
+            if any(c in value for c in '"{}'):
+                raise ValueError(f'a bare value has no quotes or braces; write {{{name}="..."}}')
+            pairs.append((name, value))
+        return pairs
+
+    def _braced() -> list[tuple[str, str]]:
+        if not text.endswith("}") or len(text) < 2:
+            raise ValueError('expected name="value" pairs between { and }')
+        body, pos, pairs = text[1:-1], 0, []
+        while body[pos:].strip():
+            match = _PAIR.match(body, pos)
+            if match is None:
+                raise ValueError('expected name="value" pairs between { and }')
+            pairs.append((match[1], re.sub(r"\\(.)", _unescape, match[2], flags=re.DOTALL)))
+            pos = match.end()
+        return pairs
+
     if "=" not in text and not text.startswith("{"):
         if not _GROUP_KEY.fullmatch(text):
             raise ValueError(
@@ -53,7 +98,7 @@ def parse_group(text: str) -> tuple[str, Labels | None]:
             )
         return text, None
     try:
-        pairs = _braced(text) if text.startswith("{") else _bare(text)
+        pairs = _braced() if text.startswith("{") else _bare()
     except ValueError as error:
         raise ValueError(f"--group {text!r} is not a label set: {error}") from None
     seen: dict[str, str] = {}
@@ -70,40 +115,7 @@ _PAIR = re.compile(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:
 _ESCAPES = {"\\": "\\", '"': '"', "n": "\n"}
 
 
-def _bare(text: str) -> list[tuple[str, str]]:
-    pairs = []
-    for part in text.split(","):
-        if "=" not in part:
-            raise ValueError(f"{part!r} is not name=value")
-        name, _, value = part.partition("=")
-        if not _NAME.fullmatch(name):
-            raise ValueError(f"{name!r} is not a label name")
-        if any(c in value for c in '"{}'):
-            raise ValueError(f'a bare value has no quotes or braces; write {{{name}="..."}}')
-        pairs.append((name, value))
-    return pairs
-
-
-def _braced(text: str) -> list[tuple[str, str]]:
-    if not text.endswith("}") or len(text) < 2:
-        raise ValueError('expected name="value" pairs between { and }')
-    body, pos, pairs = text[1:-1], 0, []
-    while body[pos:].strip():
-        match = _PAIR.match(body, pos)
-        if match is None:
-            raise ValueError('expected name="value" pairs between { and }')
-        pairs.append((match[1], re.sub(r"\\(.)", _unescape, match[2], flags=re.DOTALL)))
-        pos = match.end()
-    return pairs
-
-
-def _unescape(match: re.Match[str]) -> str:
-    if match[1] not in _ESCAPES:
-        raise ValueError(f"unknown escape \\{match[1]}")
-    return _ESCAPES[match[1]]
-
-
-def as_json(answer: dict) -> str:
+def as_json(answer: CheckAnswer | EvidenceAnswer) -> str:
     """The answer as `--json` prints it: pretty, keys in the contract's order.
 
     `allow_nan=False`: the answers carry NaN and the infinities as strings
@@ -113,7 +125,7 @@ def as_json(answer: dict) -> str:
     return json.dumps(answer, indent=2, ensure_ascii=False, allow_nan=False)
 
 
-def listing(answer: dict) -> str:
+def listing(answer: CheckAnswer) -> str:
     """A check and its episodes, newest first, one line each."""
     lines = [f"check {answer['name']} ({answer['section']}), audit read to LSN {answer['lsn']}"]
     for episode in answer["episodes"]:
@@ -128,8 +140,60 @@ def listing(answer: dict) -> str:
     return "\n".join(lines)
 
 
-def episode(answer: dict) -> str:
+def episode(answer: EvidenceAnswer) -> str:
     """One episode's evidence, a line per field, then its facts and deliveries."""
+
+    def _decision(side: Opened | Closed) -> str:
+        """How an episode opened or closed: LSN, time, and what decided."""
+        text = f"LSN {side['lsn']}, {_time(side['at'], side['clock'])}, by {side['cause']}"
+        samples = (f"{series_text(Labels.of(s['labels']))} = {s['value']}" for s in side["inputs"])
+        if side["inputs"]:
+            text += " " + ", ".join(samples)
+        if "drop" in side and (drop := side["drop"]) is not None:
+            text += f" ({drop['reason']}: {_inline(drop['note'])})"
+        return text
+
+    def _field(name: str, value: str) -> str:
+        return f"{name:<11} {value}"
+
+    def _definition_text(entry: DefinitionEntry) -> str:
+        # The note is there exactly when the definition is not (evidence.py).
+        note = entry["note"]
+        return _inline(entry["definition"]) if note is None else note
+
+    def _under(identity: str) -> str:
+        return _field("", f"under {identity}: {_definition_text(definitions[identity])}")
+
+    def _derived(claim: QuarantinedSince | BlockedBy) -> str:
+        return f" (derived from the fact at LSN {claim['fact']})"
+
+    def _row(row: EpisodeFact) -> str:
+        """A fact of an episode as a line of its chronology.
+
+        A removal is in an episode only as the effect of the config right above
+        it (ShardView.apply's case for a removal puts the two together, in the audit's
+        order), so
+        it reads as that step's indented sub-line, closing the alert under the
+        step's `from`, rather than as a row of an old identity after the change.
+        Options were moving it above the config (out of the audit's order, which
+        is the truth), a row of its own (one step read as two, the second under
+        the old identity after the change), or the sub-line (this). It keeps its
+        kind, so the JSON row it shows is named; it has no time of its own."""
+        if "change" in row:
+            return changed_line(row)
+        if row["kind"] == "check_removed":
+            return f"      closed the alert under {row['identity']} (check_removed)"
+        return _fact_line(row)
+
+    def _fact_line(row: EpisodeFact) -> str:
+        rest = " ".join(
+            f"{key}={_inline(value)}" for key, value in row.items() if key not in _HEADER
+        )
+        head = (
+            f"  LSN {row['lsn']}  {row['kind']} ({row['role']})  {_time(row['at'], row['clock'])}"
+        )
+        return f"{head}  {rest}" if rest else head
+
     opened, closed = answer["opened"], answer["closed"]
     alert = f"{answer['check']}{_group(answer['group'])}"
     lines = [
@@ -141,12 +205,12 @@ def episode(answer: dict) -> str:
     definitions = answer["definitions"]
     # Each decision with the definition that made it, right under it.
     lines.append(_field("opened", _decision(opened)))
-    lines.append(_under(opened["identity"], definitions))
+    lines.append(_under(opened["identity"]))
     if closed is None:
         lines.append(_field("closed", "not yet"))
     else:
         lines.append(_field("closed", _decision(closed)))
-        lines.append(_under(closed["identity"], definitions))
+        lines.append(_under(closed["identity"]))
     if (held := answer["quarantined_since"]) is not None:
         if held["until"] is None:
             text = f"since LSN {held['failed_lsn']}"
@@ -170,7 +234,7 @@ def episode(answer: dict) -> str:
     return "\n".join(lines)
 
 
-def delivery_line(row: dict) -> str:
+def delivery_line(row: EpisodeDelivery) -> str:
     """One delivery: when, to whom, for which decision, and its repeats."""
     reference = f" (ref {row['reference']})" if row["reference"] else ""
     line = (
@@ -184,30 +248,16 @@ def delivery_line(row: dict) -> str:
     return line
 
 
-def _row(row: dict) -> str:
-    """A fact of an episode as a line of its chronology.
-
-    A removal is in an episode only as the effect of the config right above
-    it (ShardView._removed puts the two together, in the audit's order), so
-    it reads as that step's indented sub-line, closing the alert under the
-    step's `from`, rather than as a row of an old identity after the change.
-    Options were moving it above the config (out of the audit's order, which
-    is the truth), a row of its own (one step read as two, the second under
-    the old identity after the change), or the sub-line (this). It keeps its
-    kind, so the JSON row it shows is named; it has no time of its own."""
-    if "change" in row:
-        return changed_line(row)
-    if row["kind"] == "check_removed":
-        return f"      closed the alert under {row['identity']} (check_removed)"
-    return _fact_line(row)
-
-
-def changed_line(row: dict) -> str:
+def changed_line(row: EpisodeConfigRow) -> str:
     """A config that moved the episode to another identity, or removed it: a step
     of the chronology, with what changed (or which definition isn't known),
     `absent` for a key one definition doesn't have. Rows above it read under
     its `from`; the removal it made, its sub-line below it, names `from`;
     rows after that read under its `to`."""
+
+    def _side(difference: Difference, side: Literal["before", "after"]) -> str:
+        return "absent" if difference["absent"] == side else _inline(difference[side])
+
     change = row["change"]
     if change["to"] is None:
         step = f"config removed {change['from']}"
@@ -224,50 +274,13 @@ def changed_line(row: dict) -> str:
     return line
 
 
-def _side(difference: dict, side: str) -> str:
-    return "absent" if difference["absent"] == side else _inline(difference[side])
-
-
-def _fact_line(row: dict) -> str:
-    rest = " ".join(f"{key}={_inline(value)}" for key, value in row.items() if key not in _HEADER)
-    head = f"  LSN {row['lsn']}  {row['kind']} ({row['role']})  {_time(row['at'], row['clock'])}"
-    return f"{head}  {rest}" if rest else head
-
-
-def _decision(side: dict) -> str:
-    """How an episode opened or closed: LSN, time, and what decided."""
-    text = f"LSN {side['lsn']}, {_time(side['at'], side['clock'])}, by {side['cause']}"
-    samples = (f"{series_text(Labels.of(s['labels']))} = {s['value']}" for s in side["inputs"])
-    if side["inputs"]:
-        text += " " + ", ".join(samples)
-    if (drop := side.get("drop")) is not None:
-        text += f" ({drop['reason']}: {_inline(drop['note'])})"
-    return text
-
-
-def _under(identity: str, definitions: dict) -> str:
-    return _field("", f"under {identity}: {_definition_text(definitions[identity])}")
-
-
-def _definition_text(entry: dict) -> str:
-    return entry["note"] if entry["definition"] is None else _inline(entry["definition"])
-
-
-def _derived(claim: dict) -> str:
-    return f" (derived from the fact at LSN {claim['fact']})"
-
-
-def _state(closed: dict | None) -> str:
+def _state(closed: Closed | None) -> str:
     return "open" if closed is None else f"closed at LSN {closed['lsn']} by {closed['cause']}"
 
 
-def _group(group: dict) -> str:
+def _group(group: LabelsObject) -> str:
     """The group's labels as Prometheus writes a series without a name: {k="v"}."""
     return series_text(Labels.of(group))
-
-
-def _field(name: str, value: str) -> str:
-    return f"{name:<11} {value}"
 
 
 def _time(at: int | None, clock: str | None) -> str:

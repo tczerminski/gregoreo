@@ -21,13 +21,22 @@ order, the pairing of an alert change with its phase change).
 """
 
 import struct
+from typing import Any
 
 import pytest
 from hypothesis import event, find, given, settings
 from hypothesis import strategies as st
 from hypothesis.errors import NoSuchExample
 
-from gregoreo.facts.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.facts.domain import (
+    DomainEvent,
+    Labels,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+)
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertChanged,
@@ -46,7 +55,7 @@ OK, PENDING, FIRING, RESOLVING = (
     SeriesPhase.FIRING,
     SeriesPhase.RESOLVING,
 )
-# A version as SeriesCheck makes them: 16 hex digits, so the sizes are the
+# A version as Check makes them: 16 hex digits, so the sizes are the
 # ones the layout promises, 45 + n and 33 + n + G.
 VERSION = "0123456789abcdef"
 LSN = 4096
@@ -118,12 +127,21 @@ def alert_entry(
     )
 
 
-def _fired(series=7, check="cpu_high", version=VERSION, window=None):
+def _fired(
+    series: int = 7, check: str = "cpu_high", version: str = VERSION, window: Window | None = None
+) -> SeriesPhaseChanged:
     window = Window(980, 3) if window is None else window
     return SeriesPhaseChanged(check, version, SeriesId(series), PENDING, FIRING, window)
 
 
-def _alert(series=7, check="cpu_high", version=VERSION, group=None, frm=None, to=None):
+def _alert(
+    series: int = 7,
+    check: str = "cpu_high",
+    version: str = VERSION,
+    group: Labels | None = None,
+    frm: Alert.State | None = None,
+    to: Alert.State | None = None,
+) -> AlertChanged:
     return AlertChanged(
         check,
         version,
@@ -134,7 +152,7 @@ def _alert(series=7, check="cpu_high", version=VERSION, group=None, frm=None, to
     )
 
 
-def _sample(series=7, t=1000, value=1.0):
+def _sample(series: int = 7, t: int = 1000, value: float = 1.0) -> SampleAppended:
     return SampleAppended(SeriesId(series), Sample(t, value))
 
 
@@ -145,7 +163,7 @@ def _decoded(payload: bytes) -> list[Recorded]:
 # --- layout ------------------------------------------------------------------
 
 
-def test_entry_bytes_by_hand():
+def test_entry_bytes_by_hand() -> None:
     from gregoreo.facts.infrastructure.event_log import EntryType
 
     assert (EntryType.SERIES_PHASE_CHANGED, EntryType.ALERT_CHANGED) == (3, 4)
@@ -174,7 +192,7 @@ def test_entry_bytes_by_hand():
     assert len(phase) == 45 + n
     assert len(alert) == 33 + n + g
 
-    unit = [_sample(), _fired(), _alert()]
+    unit: list[DomainEvent] = [_sample(), _fired(), _alert()]
     encoded = encode_events(unit)
     assert encoded.data == sample_entry() + phase + alert
     assert encoded.offsets == (0, 25, 78)
@@ -188,7 +206,7 @@ def test_entry_bytes_by_hand():
     ]
 
 
-def test_an_empty_group_and_an_opened_window_by_hand():
+def test_an_empty_group_and_an_opened_window_by_hand() -> None:
     # An alert change of a check with no grouping: G is the empty labels, 4
     # bytes. A sample with a definition before it: BACK counts from the
     # sample, not from the start of the unit.
@@ -199,7 +217,7 @@ def test_an_empty_group_and_an_opened_window_by_hand():
     )
     # Two checks move the one series, "c" then "d", ascending: "c" waits to
     # resolve, "d" resolves at once and closes its group's alert.
-    unit = [
+    unit: list[DomainEvent] = [
         SeriesDefined(SeriesId(9), Labels.of({"__name__": "cpu"})),
         _sample(9, 2000, 0.0),
         entered,
@@ -217,7 +235,7 @@ def test_an_empty_group_and_an_opened_window_by_hand():
     assert [r.cause for r in _decoded(expected)] == [None, None, sample_lsn, sample_lsn, sample_lsn]
 
 
-def test_the_codec_alone_writes_and_reads_an_entry_without_its_type():
+def test_the_codec_alone_writes_and_reads_an_entry_without_its_type() -> None:
     # decision_codec works on the bytes after TYPE, as the log's other entry
     # codecs do: the log writes the TYPE byte and dispatches on it.
     from gregoreo.facts.infrastructure import decision_codec
@@ -250,7 +268,9 @@ def test_the_codec_alone_writes_and_reads_an_entry_without_its_type():
         pytest.param(_fired(window=Window(1, 2**32)), 25, None, id="count past u32"),
     ],
 )
-def test_what_the_codec_cannot_write_is_refused(event_, back, match):
+def test_what_the_codec_cannot_write_is_refused(
+    event_: SeriesPhaseChanged | AlertChanged, back: int, match: str | None
+) -> None:
     from gregoreo.facts.infrastructure import decision_codec
 
     with pytest.raises(ValueError, match=match):
@@ -301,14 +321,14 @@ _D = SeriesDefined(SeriesId(8), Labels.of({"__name__": "cpu"}))
         ),
     ],
 )
-def test_encode_events_refuses_a_unit_out_of_canonical_order(unit):
+def test_encode_events_refuses_a_unit_out_of_canonical_order(unit: list[Any]) -> None:
     # The encoder never writes what the decoder refuses: one encoding per
     # fact, and a bug in the writer fails the write, not the next restart.
     with pytest.raises(ValueError):
         encode_events(unit)
 
 
-def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string():
+def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string() -> None:
     # One order for one sample's decisions, in the WAL as in the audit: by
     # `check@version` as a string. Not by the tuple (check, version): the two
     # differ for names one of which extends the other ("a" and "a-b": "-"
@@ -317,7 +337,7 @@ def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string():
     v = VERSION.encode()
     first, second = phase_entry(check=b"a-b"), phase_entry(back=SAMPLE_SIZE + 48, check=b"a")
     assert len(first) == 45 + 3
-    unit = [_sample(), _fired(check="a-b"), _fired(check="a")]
+    unit: list[DomainEvent] = [_sample(), _fired(check="a-b"), _fired(check="a")]
     assert encode_events(unit).data == sample_entry() + first + second
     assert [r.event for r in _decoded(sample_entry() + first + second)] == unit
     with pytest.raises(ValueError):
@@ -331,11 +351,11 @@ def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string():
         _decoded(tuple_order)
 
 
-def test_identities_ascend_per_sample_not_per_record():
+def test_identities_ascend_per_sample_not_per_record() -> None:
     # Two units in one record (as pack_events joins them): the second
     # sample's decisions start the order again.
-    first = [_sample(7, 1000), _fired(7, check="b")]
-    second = [_sample(8, 1001), _fired(8, check="a")]
+    first: list[DomainEvent] = [_sample(7, 1000), _fired(7, check="b")]
+    second: list[DomainEvent] = [_sample(8, 1001), _fired(8, check="a")]
     payload = encode_events(first).data + encode_events(second).data
     assert payload == (
         sample_entry(7, 1000)
@@ -382,7 +402,7 @@ _LABELS = st.dictionaries(st.text(min_size=1, max_size=3), st.text(max_size=3), 
 
 
 @st.composite
-def decisions_of(draw, series: SeriesId) -> list:
+def decisions_of(draw: st.DrawFn, series: SeriesId) -> list[Any]:
     """A sample's decisions in canonical order: identities ascending, each a
     phase change, then its alert change when the move crosses FIRING."""
     # By `check@version` as one string; a version holds no "@" (a real one
@@ -391,7 +411,7 @@ def decisions_of(draw, series: SeriesId) -> list:
         draw(st.sets(st.tuples(_TEXT, _VERSION_TEXT), max_size=3)),
         key=lambda i: f"{i[0]}@{i[1]}",
     )
-    out = []
+    out: list[SeriesPhaseChanged | AlertChanged] = []
     for check, version in identities:
         frm, to, opens = draw(st.sampled_from(LEGAL))
         since = draw(st.sampled_from([0, 1, 2**63, 2**64 - 1]) | st.integers(0, 2**64 - 1))
@@ -407,12 +427,12 @@ def decisions_of(draw, series: SeriesId) -> list:
 
 
 @st.composite
-def units(draw) -> list[list]:
+def units(draw: st.DrawFn) -> list[list[Any]]:
     """One record's units: [SeriesDefined?, SampleAppended, decisions...] each."""
     out = []
     for _ in range(draw(st.integers(1, 4))):
         series = SeriesId(draw(st.integers(1, 3)))
-        unit = []
+        unit: list[SeriesDefined | SampleAppended | SeriesPhaseChanged | AlertChanged] = []
         if draw(st.booleans()):
             unit.append(SeriesDefined(series, Labels.of({"__name__": "cpu"})))
         t = draw(st.integers(0, 2**64 - 1))
@@ -422,7 +442,7 @@ def units(draw) -> list[list]:
     return out
 
 
-def test_a_drawn_version_is_always_encodable_text():
+def test_a_drawn_version_is_always_encodable_text() -> None:
     # st.characters() alone draws lone surrogates (U+D800..U+DFFF), which no
     # UTF-8 encoder takes: Hypothesis found version="\ud800" and the round
     # trip failed on input a real check can never make. A search for one
@@ -436,7 +456,7 @@ def test_a_drawn_version_is_always_encodable_text():
 
 @settings(max_examples=examples(200), deadline=None)
 @given(units())
-def test_round_trip(record_units):
+def test_round_trip(record_units: list[list[Any]]) -> None:
     encoded = [encode_events(unit) for unit in record_units]
     payload = b"".join(e.data for e in encoded)
     recorded = _decoded(payload)
@@ -460,7 +480,7 @@ def test_round_trip(record_units):
 _CONTROL = sample_entry() + phase_entry() + alert_entry()
 
 
-def test_the_control_for_the_damaged_records_is_valid():
+def test_the_control_for_the_damaged_records_is_valid() -> None:
     assert [r.event for r in _decoded(_CONTROL)] == [_sample(), _fired(), _alert()]
 
 
@@ -543,7 +563,7 @@ _RESOLVING_CANCELLED = phase_entry(frm=P_RESOLVING, to=P_FIRING, count=2)
         ),
     ],
 )
-def test_record_refusals(control, damaged):
+def test_record_refusals(control: bytes, damaged: bytes) -> None:
     _decoded(control)  # the control decodes: the damage is what is refused
     with pytest.raises(WALCorrupted):
         _decoded(damaged)
@@ -602,7 +622,7 @@ def test_record_refusals(control, damaged):
         pytest.param(alert_entry(), alert_entry() + b"\x00", id="alert trailing byte"),
     ],
 )
-def test_entry_refusals(control, damaged):
+def test_entry_refusals(control: bytes, damaged: bytes) -> None:
     from gregoreo.facts.infrastructure.event_log import decode_entry
 
     lsn = BASE + 100
@@ -625,7 +645,7 @@ def _head_of(entry: bytes) -> bytes:
 
 
 @pytest.mark.parametrize("entry", [phase_entry(), alert_entry()], ids=["phase", "alert"])
-def test_an_entry_truncated_at_any_byte_is_refused(entry):
+def test_an_entry_truncated_at_any_byte_is_refused(entry: bytes) -> None:
     from gregoreo.facts.infrastructure.event_log import decode_entry
 
     decode_entry(BASE + 100, entry)
@@ -639,7 +659,7 @@ def test_an_entry_truncated_at_any_byte_is_refused(entry):
             _decoded(whole[: len(head) + cut])
 
 
-def test_decode_entry_refuses_what_is_not_one_non_sample_entry():
+def test_decode_entry_refuses_what_is_not_one_non_sample_entry() -> None:
     from gregoreo.facts.infrastructure.event_log import decode_entry
 
     for item in (b"", sample_entry(), phase_entry() + phase_entry(), b"\x09"):
@@ -647,14 +667,14 @@ def test_decode_entry_refuses_what_is_not_one_non_sample_entry():
             decode_entry(BASE + 100, item)
 
 
-def test_decode_entry_reads_one_alone():
+def test_decode_entry_reads_one_alone() -> None:
     # Cut out of a record the encoder wrote for a unit, each entry decodes
     # alone, at its own LSN, to what the whole record says, the cause
     # included: what a `.col` does with the non-sample entries it stores.
     from gregoreo.facts.infrastructure.event_log import decode_entry
 
     definition = SeriesDefined(SeriesId(7), Labels.of({"__name__": "cpu"}))
-    unit = [definition, _sample(), _fired(), _alert()]
+    unit: list[DomainEvent] = [definition, _sample(), _fired(), _alert()]
     encoded = encode_events(unit)
     assert encoded.data == definition_entry() + sample_entry() + phase_entry() + alert_entry()
     at = BASE + DEFINITION_SIZE  # the sample's LSN
@@ -670,7 +690,7 @@ def test_decode_entry_reads_one_alone():
 
 
 @pytest.mark.parametrize("entry", [phase_entry(), alert_entry()], ids=["phase", "alert"])
-def test_decode_entry_refuses_a_cause_before_the_log_s_start(entry):
+def test_decode_entry_refuses_a_cause_before_the_log_s_start(entry: bytes) -> None:
     # Read alone, a decision's cause is its LSN less BACK. A cause at LSN 0
     # is the log's first byte; one below it names a sample no log holds,
     # and no writer puts an entry there.

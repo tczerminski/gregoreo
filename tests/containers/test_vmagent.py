@@ -15,17 +15,21 @@ What these pin about vmagent's protocol, against the real thing (ADR 0033,
   newer one of the same series (see `test_vmagent_retries_are_idempotent`).
 """
 
+from collections.abc import Callable
+from email.message import Message
+
 import pytest
 
 from tests.containers.conftest import (
     VMAGENT_PROBING_IMAGE,
     Gregoreo,
+    Sender,
     assert_acked_are_in_the_wal,
     assert_counter_has_no_gap_and_no_repeat,
     assert_events,
     eventually,
 )
-from tests.containers.targets import COUNTER
+from tests.containers.targets import COUNTER, MetricsTarget
 
 pytestmark = pytest.mark.containers
 
@@ -48,8 +52,12 @@ def _writes(gregoreo: Gregoreo) -> list[tuple[str | None, int]]:
     ids=["zstd", "forcePromProto"],
 )
 def test_wal_counter_has_no_gap_and_no_repeat(
-    gregoreo_server, metrics_target, vmagent, flags, encoding
-):
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    vmagent: Callable[..., Sender],
+    flags: tuple[()] | tuple[str],
+    encoding: str,
+) -> None:
     gregoreo = gregoreo_server()
     # queues=1, as the README requires (ADR 0033, decided 2026-12-11): with
     # vmagent's default queues a block delayed past the next one reorders the
@@ -66,7 +74,11 @@ def test_wal_counter_has_no_gap_and_no_repeat(
     assert sender.metric(DROPPED) == 0
 
 
-def test_vmagent_stays_on_zstd(gregoreo_server, metrics_target, vmagent):
+def test_vmagent_stays_on_zstd(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    vmagent: Callable[..., Sender],
+) -> None:
     # The current vmagent (v1.116 and later) asks nothing: its first block is
     # zstd, and it keeps sending zstd for as long as it hears no 415 or 400.
     gregoreo = gregoreo_server()
@@ -82,11 +94,15 @@ def test_vmagent_stays_on_zstd(gregoreo_server, metrics_target, vmagent):
     assert_events(contents, {"ConfigApplied": 1})
 
 
-def test_vmagent_falls_back_to_remote_write(gregoreo_server, metrics_target, vmagent):
+def test_vmagent_falls_back_to_remote_write(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    vmagent: Callable[..., Sender],
+) -> None:
     # gregoreo plays a receiver that reads only Prometheus' remote write, as it
     # did before it read zstd: 415 to zstd (a test override of its answer).
     # vmagent resends as snappy, stays on it, and loses nothing.
-    def refuse_zstd(headers, path):
+    def refuse_zstd(headers: Message, path: str) -> tuple[int, bytes] | None:
         if headers.get("Content-Encoding") == "zstd":
             return 415, b"zstd is not read here\n"
         return None
@@ -106,7 +122,11 @@ def test_vmagent_falls_back_to_remote_write(gregoreo_server, metrics_target, vma
     assert sender.metric(DROPPED) == 0
 
 
-def test_probing_vmagent_is_switched_to_zstd_by_the_probe(gregoreo_server, metrics_target, vmagent):
+def test_probing_vmagent_is_switched_to_zstd_by_the_probe(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    vmagent: Callable[..., Sender],
+) -> None:
     # vmagent up to v1.115 asks first; gregoreo's 200 and `1` make it send zstd.
     gregoreo = gregoreo_server()
     vmagent(metrics_target, gregoreo, "-remoteWrite.queues=1", image=VMAGENT_PROBING_IMAGE)
@@ -121,7 +141,11 @@ def test_probing_vmagent_is_switched_to_zstd_by_the_probe(gregoreo_server, metri
     assert_events(contents, {"ConfigApplied": 1})
 
 
-def test_vmagent_retries_are_idempotent(gregoreo_server, metrics_target, vmagent):
+def test_vmagent_retries_are_idempotent(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    vmagent: Callable[..., Sender],
+) -> None:
     # One queue: what gregoreo needs of a vmagent (README, ADR 0033). With
     # several (its default is 2 per CPU), the blocks held back by the 503s
     # are retried by several workers at once, so a newer block of a series
@@ -157,8 +181,10 @@ def test_vmagent_retries_are_idempotent(gregoreo_server, metrics_target, vmagent
     ),
 )
 def test_vmagent_with_its_default_queues_loses_nothing_after_503s(
-    gregoreo_server, metrics_target, vmagent
-):
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    vmagent: Callable[..., Sender],
+) -> None:
     """The loss `-remoteWrite.queues=1` avoids, kept as an expected failure.
 
     What happens today (vmagent v1.158, default queues, 4 s of 503s): the

@@ -34,7 +34,7 @@ check's `max_gap` breaks the input line (`_stream`).
 The rows are the check's own machine, not a picture of it: `fold` runs the
 check's `evaluate` (facts/domain/checks/check.py), built from the recorded
 definition, over the chart's samples, exactly as the check folded them
-(a NaN is no sample: SeriesCheck.apply drops it). A test holds them equal
+(a NaN is no sample: Check.apply drops it). A test holds them equal
 to the docs' marble engine over the series' every sample. The fold starts
 where the machine's state is known without its history: at the last
 sample at or below the threshold before an opening (between two episodes
@@ -58,13 +58,18 @@ replay (static/chart.js) only reveals what is written here, step by step
 
 import bisect
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from typing import NotRequired, TypedDict
 
-from gregoreo.facts.domain.checks.check import Check, SeriesPhase, SeriesState
-from gregoreo.facts.domain.checks.debounce import Duration, Samples
+from gregoreo.facts.domain.checks.check import Check
+from gregoreo.facts.domain.checks.debounce import Debounce, Duration, Samples
+from gregoreo.facts.domain.checks.phases import SeriesPhase
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.status_json import iso_time
-from gregoreo.query.application.facts import JSON
+from gregoreo.query.application.chart import Point
+from gregoreo.query.application.evidence import CheckAnswer, Closed, EvidenceAnswer, Opened
+from gregoreo.query.application.facts import Number
 from gregoreo.query.application.page_parts import alert_href, icon
 from gregoreo.query.application.svg import (
     BACKGROUND,
@@ -129,101 +134,113 @@ without colour."""
 
 NOTIFY_COLOURS = {"●": RED, "○": GREEN, "✗": PROBLEM, ".": MUTED}
 
-_DEBOUNCES = {"samples": Samples, "ms": Duration}
+
+class Column(TypedDict):
+    """One sample's column of a diagram (`fold`): `lsn` and `href`, the
+    decision it links to, added once the decisions are known (`diagrams`)."""
+
+    t: int
+    value: str
+    above: bool
+    count: str
+    phase: str
+    notify: str
+    lsn: NotRequired[int | None]
+    href: NotRequired[str | None]
 
 
-def machine(definition: dict | None) -> Check | None:
-    """The check a recorded threshold definition describes, None for anything
-    else (no definition, another type)."""
-    if definition is None or definition.get("type") != "threshold":
-        return None
+def machine(definition: Check.Definition) -> Check:
+    """The check a recorded definition describes."""
+
+    def _debounce(described: Check.DurationObject | Check.SamplesObject | None) -> Debounce | None:
+        if described is None:
+            return None
+        if "ms" in described:
+            return Duration(described["ms"])
+        return Samples(described["samples"])
+
     return Check(
-        str(definition["name"]),
+        definition["name"],
         definition["matcher"],
-        float(definition["threshold"]),
-        _debounce(definition.get("debounce")),
-        _debounce(definition.get("resolve_debounce")),
-        definition.get("max_gap"),
+        definition["threshold"],
+        _debounce(definition["debounce"]),
+        _debounce(definition["resolve_debounce"]),
+        definition["max_gap"],
     )
 
 
-def _debounce(described: dict | None):
-    if described is None:
-        return None
-    [(key, value)] = described.items()
-    return _DEBOUNCES[key](value)
-
-
-def _words(described: dict) -> str:
-    [(key, value)] = described.items()
-    # A duration in milliseconds, as recorded: `30000ms` is a check file's
-    # words too, and exact (a unit chosen by divisibility would be one more
-    # rule to get wrong).
-    return str(value) if key == "samples" else f"{value}ms"
-
-
-def spec_parts(definition: dict) -> list[str]:
+def spec_parts(definition: Check.Definition) -> list[str]:
     """The check in a check file's words, a part per setting: the docs'
     `check:` row (`threshold 0.9`, `debounce 3`, `resolve_debounce 2`,
     `max_gap 30000ms`)."""
+
+    def _words(described: Check.DurationObject | Check.SamplesObject) -> str:
+        # A duration in milliseconds, as recorded: `30000ms` is a check file's
+        # words too, and exact (a unit chosen by divisibility would be one more
+        # rule to get wrong).
+        if "ms" in described:
+            return f"{described['ms']}ms"
+        return str(described["samples"])
+
     parts = [f"threshold {float(definition['threshold'])!r}"]
     parts += [
-        f"{key} {_words(definition[key])}"
-        for key in ("debounce", "resolve_debounce")
-        if definition.get(key) is not None
+        f"{key} {_words(described)}"
+        for key, described in (
+            ("debounce", definition["debounce"]),
+            ("resolve_debounce", definition["resolve_debounce"]),
+        )
+        if described is not None
     ]
-    parts += [f"max_gap {gap}ms" for gap in [definition.get("max_gap")] if gap]
+    parts += [f"max_gap {gap}ms" for gap in [definition["max_gap"]] if gap]
     return parts
 
 
-def _value(raw: object) -> float:
+def _value(raw: Number) -> float:
     """A chart point's value as a float: a number, or "NaN", "+Inf", "-Inf"."""
-    return float(raw)  # type: ignore[arg-type]
+    return float(raw)
 
 
-def _column(check: Check, before, state, t: int, raw: object) -> JSON:
-    """One sample's column: the state after it and what it notified."""
-    value = _value(raw)
-    was, now = before.firing, state.firing
-    return {
-        "t": t,
-        "value": raw if isinstance(raw, str) else repr(value),
-        "above": value > check.threshold,
-        "count": str(state.count) if state.count else ".",
-        "phase": PHASES[state.phase],
-        "notify": "●" if now and not was else "○" if was and not now else ".",
-    }
-
-
-def fold(check: Check, points: list, first: int, phase: SeriesPhase) -> list[JSON]:
+def fold(check: Check, points: Sequence[Point], first: int, phase: SeriesPhase) -> list[Column]:
     """The check folded over `points[first:]` (the chart's [t, value]), from a
     state in `phase` with no window: a column per sample, as
-    `SeriesCheck.apply` and the docs' engine make them."""
-    state = SeriesState(phase)
-    out = []
+    `Check.apply` and the docs' engine make them."""
+
+    def _column(
+        before: SeriesState.Variant, state: SeriesState.Variant, t: int, raw: Number
+    ) -> Column:
+        """One sample's column: the state after it and what it notified."""
+        value = _value(raw)
+        was, now = before.firing, state.firing
+        return {
+            "t": t,
+            "value": raw if isinstance(raw, str) else repr(value),
+            "above": value > check.threshold,
+            "count": (
+                str(state.window.count)
+                if isinstance(state, SeriesState.Pending | SeriesState.Resolving)
+                else "."
+            ),
+            "phase": PHASES[state.phase],
+            "notify": "●" if now and not was else "○" if was and not now else ".",
+        }
+
+    # FIRING is entered by a sample, so its state names one: the fold's first
+    # point stands in. Its value is never read: the gap rule measures only a
+    # running window, and out of OK or FIRING a sample opens a new one.
+    state: SeriesState.Variant = (
+        SeriesState.OK() if phase is SeriesPhase.OK else SeriesState.Firing(points[first][0])
+    )
+    out: list[Column] = []
     for t, raw in points[first:]:
         value = _value(raw)
         before = state
         if not math.isnan(value):
             state = check.evaluate(state, Sample(t, value))
-        out.append(_column(check, before, state, t, raw))
+        out.append(_column(before, state, t, raw))
     return out
 
 
-def _start(check: Check, points: list, at: int, above: bool) -> int:
-    """The index of the last sample before data time `at` with a finite value on
-    the `above` side of the threshold: where the fold's state is known (the
-    module docstring). 0 when there is none: the chart's first sample, in
-    the phase the series had when its data began (OK)."""
-    found = [
-        i
-        for i, (t, raw) in enumerate(points)
-        if t < at and not math.isnan(_value(raw)) and (_value(raw) > check.threshold) == above
-    ]
-    return found[-1] if found else 0
-
-
-def window(columns: list[JSON], edge: int, most: int) -> tuple[list[int], int]:
+def window(columns: list[Column], edge: int, most: int) -> tuple[list[int], int]:
     """The columns a diagram shows: from the fold's first (where the wait before
     the edge began) through the edge and AFTER more, at most `most`, the
     middle cut after HEAD; and how many samples the cut skips (0: none)."""
@@ -233,18 +250,20 @@ def window(columns: list[JSON], edge: int, most: int) -> tuple[list[int], int]:
     return middle[:HEAD] + middle[HEAD + cut :] + after, cut
 
 
-def decisions_of(check_answer: JSON, group_key: str) -> dict[int, tuple[int, int]]:
+def decisions_of(check_answer: CheckAnswer, group_key: str) -> dict[int, tuple[int, int]]:
     """Each decision of one group of a check, by the data time of the sample
     that decided it: its LSN and its episode's opening LSN (evidence.py's
     `check` answer). What a diagram links a decision of the episode before
     or after to: its fact is on that episode's page."""
-    found = {}
+    found: dict[int, tuple[int, int]] = {}
     for e in check_answer["episodes"]:
-        ends = [e["opened"], e["closed"]] if e["group_key"] == group_key else []
+        ends: list[Opened | Closed | None] = (
+            [e["opened"], e["closed"]] if e["group_key"] == group_key else []
+        )
         found |= {
             end["at"]: (end["lsn"], e["opened"]["lsn"])
             for end in ends
-            if end and end["clock"] == "data"
+            if end is not None and end["clock"] == "data" and end["at"] is not None
         }
     return found
 
@@ -254,7 +273,9 @@ EXPECTED = {"open": "FIRE", "resolve": "OK"}
 edge: else the diagram is not drawn (`diagrams`)."""
 
 
-def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]]) -> str:
+def diagrams(
+    evidence: EvidenceAnswer, points: Sequence[Point], known: Mapping[int, tuple[int, int]]
+) -> str:
     """The episode's marble diagrams, one per edge, each in a wide and a phone
     layout with its replay button; an empty state when the check is not a
     threshold check whose definition is recorded, or there are no samples.
@@ -271,14 +292,163 @@ def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]])
     seeding the fold from the facts (the module docstring: they hold the
     edges, not the count in between).
     """
+
+    # Found first: the closures below read the check (its threshold, its
+    # max_gap), built only from a recorded definition.
     opened, closed = evidence["opened"], evidence["closed"]
-    definition = evidence["definitions"].get(opened["identity"], {}).get("definition")
-    check = machine(definition)
-    if check is None or not points:
+    entry = evidence["definitions"].get(opened["identity"])
+    definition = None if entry is None else entry["definition"]
+    if definition is None or not points:
         return (
             '<p class="none" data-empty="">no diagram: no threshold definition recorded,'
             " or no samples</p>"
         )
+    check = machine(definition)
+
+    def _start(at: int, above: bool) -> int:
+        """The index of the last sample before data time `at` with a finite value on
+        the `above` side of the threshold: where the fold's state is known (the
+        module docstring). 0 when there is none: the chart's first sample, in
+        the phase the series had when its data began (OK)."""
+        found = [
+            i
+            for i, (t, raw) in enumerate(points)
+            if t < at and not math.isnan(_value(raw)) and (_value(raw) > check.threshold) == above
+        ]
+        return found[-1] if found else 0
+
+    # The edge's and the layout's values are passed: the loops below rebind
+    # them per diagram; `check` and `spec` are read, never rebound.
+    def _svg(
+        ident: str,
+        name: str,
+        folded: list[Column],
+        shown: list[int],
+        cut: int,
+        edge: int,
+        after: str,
+        phone: bool,
+    ) -> str:
+        """One diagram: the stream of `shown` columns of `folded` (an elided marble
+        after the HEAD-th when `cut`), the operator, the three rows."""
+        slots = len(shown) + (1 if cut else 0)
+        operator = " · ".join(spec)
+        # The wide one as wide as its columns, or its operator's text (16 + its
+        # characters at 0.6 em, the page's monospace, + 8), drawn so FONT is the
+        # page's 13 px: stretched to its container, it drew 26 to 30 px text. A
+        # phone's at least WIDTH, stretched to 343 px: its text 11 px.
+        stream_width = LABELS + slots * SLOT + 8
+        text = math.ceil(24 + len(operator) * FONT * 0.6)
+        width = max(stream_width, WIDTH) if phone else max(stream_width, text)
+        size = "100%" if phone else px(width * PAGE_TEXT / FONT)
+        x_of: dict[int, float] = {}
+        slot = 0
+        for k, i in enumerate(shown):
+            slot += 1 if cut and k == HEAD else 0
+            x_of[i] = LABELS + slot * SLOT + SLOT / 2
+            slot += 1
+        phone_attr = ' data-phone=""' if phone else ""
+        parts = [
+            f'<svg class="marbles" id="{ident}" data-edge="{name}"{phone_attr}'
+            f' data-check="{esc(", ".join(spec))}" viewBox="0 0 {width} {HEIGHT}"'
+            f' width="{size}" role="img" aria-labelledby="{ident}-title" font-size="{FONT}">',
+            f'<title id="{ident}-title">{"opening" if name == "open" else "resolving"},'
+            f" sample by sample: {esc(' · '.join(spec))}</title>",
+            f'<rect width="{width}" height="{HEIGHT}" fill="{PANEL}"/>',
+            f'<rect class="edge" x="{px(x_of[edge] - SLOT / 2)}" y="24" width="{SLOT}"'
+            f' height="{HEIGHT - 24}" fill="{BACKGROUND}"/>',
+        ]
+        for row in ("value", "count", "phase", "notify"):
+            parts.append(
+                f'<text class="row" x="4" y="{ROWS_Y[row] + 6}" fill="{MUTED}">{row}</text>'
+            )
+        parts += _stream(folded, shown, x_of, width)
+        parts.append(
+            f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{width - 16}"'
+            f' height="34" fill="{BACKGROUND}" stroke="{MUTED}"/>'
+            f'<text x="16" y="{ROWS_Y["box"] + 23}" fill="{TEXT}">{esc(operator)}</text>'
+            f'<text class="edge-label" x="{px(x_of[edge])}" y="{ROWS_Y["edge"] + 6}"'
+            f' fill="{TEXT}" text-anchor="middle">{after}</text>'
+        )
+        for k, i in enumerate(shown):
+            parts += _elided(cut, x_of[i] - SLOT, k) if cut and k == HEAD else []
+            parts.append(_marks(folded[i], k, x_of[i]))
+        parts.append("</svg>")
+        return "".join(parts)
+
+    def _stream(
+        folded: list[Column], shown: list[int], x_of: dict[int, float], width: int
+    ) -> list[str]:
+        """The input stream's line, broken between two neighbouring samples further
+        apart than the check's `max_gap`: there the machine forgot its window
+        (facts/domain/checks/check.py), and a line drawn through would say the
+        samples ran on. Neighbours with an elided stretch between them are not
+        a gap: the elided marble says what lies there."""
+        gap = check.max_gap
+        breaks = [
+            k
+            for k, (i, j) in enumerate(zip(shown, shown[1:], strict=False))
+            if gap is not None and j == i + 1 and folded[j]["t"] - folded[i]["t"] > gap
+        ]
+        starts = [LABELS] + [x_of[shown[k + 1]] - SLOT * 0.35 for k in breaks]
+        ends = [x_of[shown[k]] + SLOT * 0.35 for k in breaks] + [width - 8]
+        y = ROWS_Y["stream"]
+        return [
+            f'<line class="stream" x1="{px(a)}" y1="{y}" x2="{px(b)}" y2="{y}" stroke="{MUTED}"/>'
+            for a, b in zip(starts, ends, strict=True)
+        ]
+
+    def _elided(cut: int, x: float, step: int) -> list[str]:
+        """The marble that stands for the `cut` samples the diagram skips: revealed
+        with the column after it."""
+        return [
+            f'<g class="elided" data-elided="{cut}" data-step="{step}"><title>{cut} samples'
+            " not shown</title>"
+            f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{PANEL}" stroke="{MUTED}"/>'
+            f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{MUTED}" text-anchor="middle">'
+            f"…{cut}</text></g>"
+        ]
+
+    def _marks(column: Column, step: int, x: float) -> str:
+        """One sample's column: its value marble, its count, its phase marble and its
+        notification; a decision's links to its fact."""
+        lsn = column["lsn"]
+        fill = RED if column["above"] else MUTED
+        # On the marble, four significant digits; the whole value is in its tooltip.
+        shown = f"{_value(column['value']):.4g}"
+        tip = f"{iso_time(column['t'])} data · value {column['value']} · {WORDS[column['phase']]}"
+        tip += f" · count {column['count']}" if column["count"] != "." else ""
+        tip += f" · LSN {lsn} decision {column['notify']}" if lsn is not None else ""
+        ring, edge_colour, glyph = PHASE_LOOK[column["phase"]]
+        marks = (
+            f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{TEXT}" text-anchor="middle">'
+            f"{esc(shown)}</text>"
+            f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{fill}"'
+            f' stroke="{BACKGROUND}"/>'
+            f'<text x="{px(x)}" y="{ROWS_Y["count"] + 6}" fill="{TEXT}" text-anchor="middle">'
+            f"{esc(column['count'])}</text>"
+            f'<circle cx="{px(x)}" cy="{ROWS_Y["phase"]}" r="11" fill="{ring}"'
+            f' stroke="{edge_colour}" stroke-width="2"/>'
+            f'<text x="{px(x)}" y="{ROWS_Y["notify"] + 6}"'
+            f' fill="{NOTIFY_COLOURS[column["notify"]]}"'
+            f' text-anchor="middle">{esc(column["notify"])}</text>'
+        )
+        # A decision links to its fact: on this page, or on its neighbour
+        # episode's, where that fact is (`decisions_of`).
+        linked = (
+            f'<a href="{esc(column["href"])}#d-{lsn}">{marks}</a>' if lsn is not None else marks
+        )
+        data = "".join(
+            f' data-{key}="{esc(column[key])}"'
+            for key in ("t", "value", "count", "phase", "notify")
+        )
+        lsn_attr = f' data-lsn="{lsn}"' if lsn is not None else ""
+        return (
+            f'<g class="col" data-step="{step}"{data}{lsn_attr}><title>{esc(tip)}</title>'
+            f'{linked}<text class="glyph" x="{px(x)}" y="{ROWS_Y["phase"] + 6}" fill="{TEXT}"'
+            f' text-anchor="middle">{glyph}</text></g>'
+        )
+
     group = (evidence["check"], evidence["group_key"])
     decisions = {at: (lsn, alert_href(*group, opening)) for at, (lsn, opening) in known.items()} | {
         sample["timestamp"]: (row["lsn"], alert_href(*group, opened["lsn"]))
@@ -286,16 +456,18 @@ def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]])
         if row["kind"] == "transition"
         for sample in row["inputs"][:1]
     }
-    owed = set((evidence["blocked_by"] or {}).get("decisions", ()))
+    blocked = evidence["blocked_by"]
+    owed = set(() if blocked is None else blocked["decisions"])
     edges = [("open", opened["at"], False, SeriesPhase.OK, "firing")]
-    if closed is not None and closed["clock"] == "data":
+    if closed is not None and closed["clock"] == "data" and closed["at"] is not None:
         edges.append(("resolve", closed["at"], True, SeriesPhase.FIRING, "ok"))
-    spec = spec_parts(definition)  # type: ignore[arg-type]
+    spec = spec_parts(definition)
     # An empty state per edge not drawn, then a column per diagram drawn: side
     # by side where the screen holds both (shard.css, `.columns`).
-    out, drawn = [], []
+    out: list[str] = []
+    drawn: list[str] = []
     for name, at, side, phase, after in edges:
-        columns = fold(check, points, _start(check, points, at, side), phase)
+        columns = fold(check, points, _start(at, side), phase)
         # The first sample's own decision (the module docstring).
         first = columns[0]
         first["notify"] = ("●" if first["above"] else "○") if first["t"] in decisions else "."
@@ -319,7 +491,7 @@ def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]])
                 " after its wait</p>"
             )
             continue
-        figures = []
+        figures: list[str] = []
         for phone, most in ((False, MAX_COLUMNS), (True, PHONE_COLUMNS)):
             ident = f"marbles-{name}" + ("-phone" if phone else "")
             shown, cut = window(columns, edge, most)
@@ -327,7 +499,7 @@ def diagrams(evidence: JSON, points: list, known: Mapping[int, tuple[int, int]])
                 f'<figure class="marble {"narrow" if phone else "wide"}"><figcaption>'
                 f'<span>{said}</span><button type="button" data-replay=""'
                 f' aria-controls="{ident}">{icon("play")}replay</button></figcaption>'
-                f"{_svg(ident, name, check, columns, shown, cut, edge, after, spec, phone)}"
+                f"{_svg(ident, name, columns, shown, cut, edge, after, phone)}"
                 f"{legend([columns[i]['phase'] for i in shown])}</figure>"
             )
         drawn.append(f'<div class="column">{"".join(figures)}</div>')
@@ -356,119 +528,3 @@ ROWS_Y = {
     "notify": 244,
 }
 HEIGHT = 258
-
-
-def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> str:
-    """One diagram: the stream of `shown` columns of `folded` (an elided marble
-    after the HEAD-th when `cut`), the operator, the three rows."""
-    slots = len(shown) + (1 if cut else 0)
-    operator = " · ".join(spec)
-    # The wide one as wide as its columns, or its operator's text (16 + its
-    # characters at 0.6 em, the page's monospace, + 8), drawn so FONT is the
-    # page's 13 px: stretched to its container, it drew 26 to 30 px text. A
-    # phone's at least WIDTH, stretched to 343 px: its text 11 px.
-    stream_width = LABELS + slots * SLOT + 8
-    text = math.ceil(24 + len(operator) * FONT * 0.6)
-    width = max(stream_width, WIDTH) if phone else max(stream_width, text)
-    size = "100%" if phone else px(width * PAGE_TEXT / FONT)
-    x_of = {}
-    slot = 0
-    for k, i in enumerate(shown):
-        slot += 1 if cut and k == HEAD else 0
-        x_of[i] = LABELS + slot * SLOT + SLOT / 2
-        slot += 1
-    phone_attr = ' data-phone=""' if phone else ""
-    parts = [
-        f'<svg class="marbles" id="{ident}" data-edge="{name}"{phone_attr}'
-        f' data-check="{esc(", ".join(spec))}" viewBox="0 0 {width} {HEIGHT}"'
-        f' width="{size}" role="img" aria-labelledby="{ident}-title" font-size="{FONT}">',
-        f'<title id="{ident}-title">{"opening" if name == "open" else "resolving"},'
-        f" sample by sample: {esc(' · '.join(spec))}</title>",
-        f'<rect width="{width}" height="{HEIGHT}" fill="{PANEL}"/>',
-        f'<rect class="edge" x="{px(x_of[edge] - SLOT / 2)}" y="24" width="{SLOT}"'
-        f' height="{HEIGHT - 24}" fill="{BACKGROUND}"/>',
-    ]
-    for row in ("value", "count", "phase", "notify"):
-        parts.append(f'<text class="row" x="4" y="{ROWS_Y[row] + 6}" fill="{MUTED}">{row}</text>')
-    parts += _stream(check, folded, shown, x_of, width)
-    parts.append(
-        f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{width - 16}"'
-        f' height="34" fill="{BACKGROUND}" stroke="{MUTED}"/>'
-        f'<text x="16" y="{ROWS_Y["box"] + 23}" fill="{TEXT}">{esc(operator)}</text>'
-        f'<text class="edge-label" x="{px(x_of[edge])}" y="{ROWS_Y["edge"] + 6}"'
-        f' fill="{TEXT}" text-anchor="middle">{after}</text>'
-    )
-    for k, i in enumerate(shown):
-        parts += _elided(cut, x_of[i] - SLOT, k) if cut and k == HEAD else []
-        parts.append(_marks(folded[i], k, x_of[i]))
-    parts.append("</svg>")
-    return "".join(parts)
-
-
-def _stream(check: Check, folded, shown, x_of, width: int) -> list[str]:
-    """The input stream's line, broken between two neighbouring samples further
-    apart than the check's `max_gap`: there the machine forgot its window
-    (facts/domain/checks/check.py), and a line drawn through would say the
-    samples ran on. Neighbours with an elided stretch between them are not
-    a gap: the elided marble says what lies there."""
-    gap = check.max_gap
-    breaks = [
-        k
-        for k, (i, j) in enumerate(zip(shown, shown[1:], strict=False))
-        if gap is not None and j == i + 1 and folded[j]["t"] - folded[i]["t"] > gap
-    ]
-    starts = [LABELS] + [x_of[shown[k + 1]] - SLOT * 0.35 for k in breaks]
-    ends = [x_of[shown[k]] + SLOT * 0.35 for k in breaks] + [width - 8]
-    y = ROWS_Y["stream"]
-    return [
-        f'<line class="stream" x1="{px(a)}" y1="{y}" x2="{px(b)}" y2="{y}" stroke="{MUTED}"/>'
-        for a, b in zip(starts, ends, strict=True)
-    ]
-
-
-def _elided(cut: int, x: float, step: int) -> list[str]:
-    """The marble that stands for the `cut` samples the diagram skips: revealed
-    with the column after it."""
-    return [
-        f'<g class="elided" data-elided="{cut}" data-step="{step}"><title>{cut} samples'
-        " not shown</title>"
-        f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{PANEL}" stroke="{MUTED}"/>'
-        f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{MUTED}" text-anchor="middle">'
-        f"…{cut}</text></g>"
-    ]
-
-
-def _marks(column: JSON, step: int, x: float) -> str:
-    """One sample's column: its value marble, its count, its phase marble and its
-    notification; a decision's links to its fact."""
-    lsn = column["lsn"]
-    fill = RED if column["above"] else MUTED
-    # On the marble, four significant digits; the whole value is in its tooltip.
-    shown = f"{_value(column['value']):.4g}"
-    tip = f"{iso_time(column['t'])} data · value {column['value']} · {WORDS[column['phase']]}"
-    tip += f" · count {column['count']}" if column["count"] != "." else ""
-    tip += f" · LSN {lsn} decision {column['notify']}" if lsn is not None else ""
-    ring, edge_colour, glyph = PHASE_LOOK[column["phase"]]
-    marks = (
-        f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{TEXT}" text-anchor="middle">'
-        f"{esc(shown)}</text>"
-        f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{fill}" stroke="{BACKGROUND}"/>'
-        f'<text x="{px(x)}" y="{ROWS_Y["count"] + 6}" fill="{TEXT}" text-anchor="middle">'
-        f"{esc(column['count'])}</text>"
-        f'<circle cx="{px(x)}" cy="{ROWS_Y["phase"]}" r="11" fill="{ring}" stroke="{edge_colour}"'
-        ' stroke-width="2"/>'
-        f'<text x="{px(x)}" y="{ROWS_Y["notify"] + 6}" fill="{NOTIFY_COLOURS[column["notify"]]}"'
-        f' text-anchor="middle">{esc(column["notify"])}</text>'
-    )
-    # A decision links to its fact: on this page, or on its neighbour
-    # episode's, where that fact is (`decisions_of`).
-    linked = f'<a href="{esc(column["href"])}#d-{lsn}">{marks}</a>' if lsn is not None else marks
-    data = "".join(
-        f' data-{key}="{esc(column[key])}"' for key in ("t", "value", "count", "phase", "notify")
-    )
-    lsn_attr = f' data-lsn="{lsn}"' if lsn is not None else ""
-    return (
-        f'<g class="col" data-step="{step}"{data}{lsn_attr}><title>{esc(tip)}</title>'
-        f'{linked}<text class="glyph" x="{px(x)}" y="{ROWS_Y["phase"] + 6}" fill="{TEXT}"'
-        f' text-anchor="middle">{glyph}</text></g>'
-    )

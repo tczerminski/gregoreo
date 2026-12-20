@@ -93,6 +93,7 @@ away: its write fails and its thread ends.
 import json
 import logging
 import re
+import socket
 import socketserver
 import sys
 import threading
@@ -101,6 +102,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from typing import override
 
 from gregoreo.query.adapters.http.static_files import FILES, url
 from gregoreo.query.application.fragments import (
@@ -201,171 +203,9 @@ def _json(answer: object, status: int = 200, headers: tuple[tuple[str, str], ...
     return Reply(status, body.encode(), _JSON, headers)
 
 
-def _error(status: int, message: str, headers: tuple[tuple[str, str], ...] = ()) -> Reply:
-    return _json({"error": message}, status, headers)
-
-
-def _decode(text: str, what: str, *, form: bool = False) -> str:
-    """Percent-decoded, strictly: a stray `%` or bytes that aren't UTF-8 are a 400,
-    never a guess (urllib's `unquote` would keep the `%`, or put U+FFFD in)."""
-    if _BAD_ESCAPE.search(text):
-        raise _BadRequest(f"{what} {text!r}: a % must be followed by two hex digits")
-    if form:
-        text = text.replace("+", " ")
-    try:
-        return urllib.parse.unquote_to_bytes(text).decode("utf-8")
-    except UnicodeDecodeError:
-        raise _BadRequest(f"{what} {text!r} is not UTF-8 once percent-decoded") from None
-
-
-def _parse(target: str) -> tuple[list[str], dict[str, str]]:
-    """The target's path segments and query parameters, each decoded."""
-    if not _PRINTABLE.fullmatch(target):
-        raise _BadRequest("the target holds a space, a control or a non-ASCII character")
-    if not target.startswith("/"):
-        raise _BadRequest(f"the target {target!r} is not a path")
-    path, _, query = target.partition("?")
-    segments = [_decode(segment, "path segment") for segment in path[1:].split("/")]
-    params: dict[str, str] = {}
-    for pair in query.split("&") if query else ():
-        if "=" not in pair:
-            raise _BadRequest(f"parameter {pair!r} has no '='")
-        raw_name, _, raw_value = pair.partition("=")
-        name = _decode(raw_name, "parameter name", form=True)
-        if name in params:
-            raise _BadRequest(f"parameter {name!r} is given twice")
-        params[name] = _decode(raw_value, f"parameter {name!r}", form=True)
-    return segments, params
-
-
-def _only(params: dict[str, str], *names: str) -> None:
-    for name in params:
-        if name not in names:
-            taken = ", ".join(names) if names else "none"
-            raise _BadRequest(f"parameter {name!r} is not taken here (taken: {taken})")
-
-
-def _required(params: dict[str, str], name: str) -> str:
-    if name not in params:
-        raise _BadRequest(f"parameter {name!r} is required")
-    return params[name]
-
-
-def _lsn(text: str, what: str) -> int:
-    if not _DECIMAL.fullmatch(text):
-        raise _BadRequest(f"{what} {text!r} is not an LSN (a decimal, no sign, no leading zero)")
-    return int(text)
-
-
-def _group_key(text: str) -> str:
-    if not _GROUP_KEY.fullmatch(text):
-        raise _BadRequest(f"group key {text!r} is not 16 lowercase hex digits")
-    return text
-
-
-def _limit(text: str) -> int:
-    if not _DECIMAL.fullmatch(text) or not 1 <= int(text) <= MAX_LIMIT:
-        raise _BadRequest(f"limit {text!r} is not a number from 1 to {MAX_LIMIT}")
-    return int(text)
-
-
-def _found(answer: object | None, what: str) -> Reply:
-    return _error(404, f"the audit holds no {what} (yet)") if answer is None else _json(answer)
-
-
-def _html(text: str, status: int = 200) -> Reply:
-    return Reply(status, text.encode(), _HTML, _PAGE_HEADERS)
-
-
-def _missing(what: str) -> Reply:
-    """A page route's 404: a page with the way back (pages.py)."""
-    return _html(wrong_address_page("not found", f"the audit holds no {what} (yet)", ASSETS), 404)
-
-
-def _page(live: LiveShard) -> Reply:
-    """The status page, rendered at the position its stream then starts from."""
-    model, reader, position = live.snapshot(
-        lambda view: page_model(view, live.definition, live.newest())
-    )
-    return _html(status_page(model, reader, event_id(position), ASSETS))
-
-
-def _static(name: str, version: str | None) -> Reply:
-    """A static file; cached for a year only as the version it is now."""
-    found = FILES.get(name)
-    if found is None:
-        return _error(404, f"no static file {name!r}")
-    cache = _YEAR if version == found.version else "no-store"
-    return Reply(
-        200, found.body, found.content_type, (("X-Content-Type-Options", "nosniff"),), cache
-    )
-
-
 _PAGES = ("series_page", "episodes_page", "facts_page")
 """The check page's paged lists, by their parameters (pages.py, `check_page`)."""
 _PAGE = re.compile(r"[1-9][0-9]*")
-
-
-def _check_page(live: LiveShard, name: str, params: dict[str, str]) -> Reply:
-    # A malformed page number is a page's bad address, said as a page (the
-    # other refusals of the route stay the API's JSON 400: no link a page
-    # writes makes them).
-    numbers = {p: params.get(p, "1") for p in _PAGES}
-    if not all(_PAGE.fullmatch(n) for n in numbers.values()):
-        said = "a page is a number from 1, with no sign and no leading zero"
-        return _html(wrong_address_page("bad address", said, ASSETS), 400)
-    found = live.check(name)
-    if found is None:
-        return _missing(f"check named {name!r}")
-    # A number of any length is a page, past the end where no list reaches
-    # it: 20 digits or more stand for 10**19 (a list that long holds
-    # 5 * 10**20 rows), not int() of them, which refuses past 4300 digits.
-    pages = {p: int(n) if len(n) < 20 else 10**19 for p, n in numbers.items()}
-    owed, newest = live.owed_episodes(name), live.newest()
-    page = check_page(found, ASSETS, newest=newest, owed=owed, pages=pages)
-    if page is None:
-        return _missing(f"such page in the lists of check {name!r}")
-    return _html(page)
-
-
-def _timeline_page(live: LiveShard, before: str) -> Reply:
-    # The pages' own links (a banner's, a card's) write `before`, so a
-    # malformed one is a page's bad address, said as a page, as a check
-    # page's bad page number is; a missing one stays the API's JSON 400.
-    try:
-        lsn = _lsn(before, "before")
-    except _BadRequest as refusal:
-        return _html(wrong_address_page("bad address", str(refusal), ASSETS), 400)
-    return _html(timeline_from(live.timeline(lsn, PAGE_ROWS), lsn, ASSETS, live.newest()))
-
-
-def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
-    key, lsn = _group_key(key), _lsn(opened, "opening LSN")
-    # Where an open episode's page listens for newer facts from: the position
-    # taken before its evidence is read, so a fact folded in between is sent
-    # again on the stream (the indicator shows for a fact the page already
-    # holds, a reload too many) and never lost (the page silently stale).
-    _, _, position = live.snapshot(lambda view: None)
-    episode = live.alert_chart(name, key, lsn)
-    if episode is None:
-        return _missing(f"episode {name}/{key}/{lsn}")
-    # The series' other decisions, for the marble diagram's neighbours (a
-    # flapping series' last OK sample is the closing of the episode before):
-    # from the check's answer, read after the episode's, so it holds them.
-    found = live.check(name)
-    decisions = decisions_of(found, key) if found is not None else {}
-    evidence, chart = episode
-    return _html(
-        episode_page(
-            evidence,
-            chart,
-            ASSETS,
-            decisions=decisions,
-            newest=live.newest(),
-            lead=live.lead_in(evidence, chart),
-            stream=event_id(position),
-        )
-    )
 
 
 def respond(
@@ -373,91 +213,239 @@ def respond(
 ) -> Reply | Stream:
     """The answer to `method target` (and the stream's `Last-Event-ID`): never
     raises for any target, see the module docstring for the refusals."""
+
+    def _error(status: int, message: str, headers: tuple[tuple[str, str], ...] = ()) -> Reply:
+        return _json({"error": message}, status, headers)
+
+    def _html(text: str, status: int = 200) -> Reply:
+        return Reply(status, text.encode(), _HTML, _PAGE_HEADERS)
+
+    def _lsn(text: str, what: str) -> int:
+        if not _DECIMAL.fullmatch(text):
+            raise _BadRequest(
+                f"{what} {text!r} is not an LSN (a decimal, no sign, no leading zero)"
+            )
+        return int(text)
+
+    def _found(answer: object | None, what: str) -> Reply:
+        return _error(404, f"the audit holds no {what} (yet)") if answer is None else _json(answer)
+
+    def _page() -> Reply:
+        """The status page, rendered at the position its stream then starts from."""
+        model, reader, position = live.snapshot(
+            lambda view: page_model(view, live.definition, live.newest())
+        )
+        return _html(status_page(model, reader, event_id(position), ASSETS))
+
+    def _after() -> Position | None:
+        """Where a stream starts. The header wins: it is what the browser sends on its
+        own reconnect, past the page's `after`. An unreadable header gets a reset
+        (UNKNOWN): the client holds something this process can't place, where a
+        malformed `after` is the page's bug, a 400."""
+        param, header = params.get("after"), last_event_id
+        if header:
+            position = parse_event_id(header)
+            return UNKNOWN if position is None else position
+        if param is None:
+            return None
+        if param == "":
+            return START  # the id of an empty view: before the first entry
+        position = parse_event_id(param)
+        if position is None:
+            raise _BadRequest(f"after {param!r} is not an event id (offset-index)")
+        return position
+
+    # The phases: the route's helpers (closures over `live` and the parsed
+    # `params`), then the target parsed, then routed.
+
+    def _only(*names: str) -> None:
+        for name in params:
+            if name not in names:
+                taken = ", ".join(names) if names else "none"
+                raise _BadRequest(f"parameter {name!r} is not taken here (taken: {taken})")
+
+    def _decode(text: str, what: str, *, form: bool = False) -> str:
+        """Percent-decoded, strictly: a stray `%` or bytes that aren't UTF-8 are a 400,
+        never a guess (urllib's `unquote` would keep the `%`, or put U+FFFD in)."""
+        if _BAD_ESCAPE.search(text):
+            raise _BadRequest(f"{what} {text!r}: a % must be followed by two hex digits")
+        if form:
+            text = text.replace("+", " ")
+        try:
+            return urllib.parse.unquote_to_bytes(text).decode("utf-8")
+        except UnicodeDecodeError:
+            raise _BadRequest(f"{what} {text!r} is not UTF-8 once percent-decoded") from None
+
+    def _required(name: str) -> str:
+        if name not in params:
+            raise _BadRequest(f"parameter {name!r} is required")
+        return params[name]
+
+    def _limit(text: str) -> int:
+        if not _DECIMAL.fullmatch(text) or not 1 <= int(text) <= MAX_LIMIT:
+            raise _BadRequest(f"limit {text!r} is not a number from 1 to {MAX_LIMIT}")
+        return int(text)
+
+    def _static(name: str, version: str | None) -> Reply:
+        """A static file; cached for a year only as the version it is now."""
+        found = FILES.get(name)
+        if found is None:
+            return _error(404, f"no static file {name!r}")
+        cache = _YEAR if version == found.version else "no-store"
+        return Reply(
+            200, found.body, found.content_type, (("X-Content-Type-Options", "nosniff"),), cache
+        )
+
+    def _group_key(text: str) -> str:
+        if not _GROUP_KEY.fullmatch(text):
+            raise _BadRequest(f"group key {text!r} is not 16 lowercase hex digits")
+        return text
+
+    def _missing(what: str) -> Reply:
+        """A page route's 404: a page with the way back (pages.py)."""
+        return _html(
+            wrong_address_page("not found", f"the audit holds no {what} (yet)", ASSETS), 404
+        )
+
+    def _check_page(name: str) -> Reply:
+        # A malformed page number is a page's bad address, said as a page (the
+        # other refusals of the route stay the API's JSON 400: no link a page
+        # writes makes them).
+        numbers = {p: params.get(p, "1") for p in _PAGES}
+        if not all(_PAGE.fullmatch(n) for n in numbers.values()):
+            said = "a page is a number from 1, with no sign and no leading zero"
+            return _html(wrong_address_page("bad address", said, ASSETS), 400)
+        found = live.check(name)
+        if found is None:
+            return _missing(f"check named {name!r}")
+        # A number of any length is a page, past the end where no list reaches
+        # it: 20 digits or more stand for 10**19 (a list that long holds
+        # 5 * 10**20 rows), not int() of them, which refuses past 4300 digits.
+        pages = {p: int(n) if len(n) < 20 else 10**19 for p, n in numbers.items()}
+        owed, newest = live.owed_episodes(name), live.newest()
+        page = check_page(found, ASSETS, newest=newest, owed=owed, pages=pages)
+        if page is None:
+            return _missing(f"such page in the lists of check {name!r}")
+        return _html(page)
+
+    def _timeline_page(before: str) -> Reply:
+        # The pages' own links (a banner's, a card's) write `before`, so a
+        # malformed one is a page's bad address, said as a page, as a check
+        # page's bad page number is; a missing one stays the API's JSON 400.
+        try:
+            lsn = _lsn(before, "before")
+        except _BadRequest as refusal:
+            return _html(wrong_address_page("bad address", str(refusal), ASSETS), 400)
+        return _html(timeline_from(live.timeline(lsn, PAGE_ROWS), lsn, ASSETS, live.newest()))
+
+    def _episode_page(name: str, key: str, opened: str) -> Reply:
+        key, lsn = _group_key(key), _lsn(opened, "opening LSN")
+        # Where an open episode's page listens for newer facts from: the position
+        # taken before its evidence is read, so a fact folded in between is sent
+        # again on the stream (the indicator shows for a fact the page already
+        # holds, a reload too many) and never lost (the page silently stale).
+        _, _, position = live.snapshot(lambda view: None)
+        episode = live.alert_chart(name, key, lsn)
+        if episode is None:
+            return _missing(f"episode {name}/{key}/{lsn}")
+        # The series' other decisions, for the marble diagram's neighbours (a
+        # flapping series' last OK sample is the closing of the episode before):
+        # from the check's answer, read after the episode's, so it holds them.
+        found = live.check(name)
+        decisions = decisions_of(found, key) if found is not None else {}
+        evidence, chart = episode
+        return _html(
+            episode_page(
+                evidence,
+                chart,
+                ASSETS,
+                decisions=decisions,
+                newest=live.newest(),
+                lead=live.lead_in(evidence, chart),
+                stream=event_id(position),
+            )
+        )
+
     if method != "GET":
         return _error(405, f"{method} is not served: the API is read-only", (("Allow", "GET"),))
     try:
-        return _route(live, *_parse(target), last_event_id)
+        # The target's path segments and query parameters, each decoded.
+        if not _PRINTABLE.fullmatch(target):
+            raise _BadRequest("the target holds a space, a control or a non-ASCII character")
+        if not target.startswith("/"):
+            raise _BadRequest(f"the target {target!r} is not a path")
+        path, _, query = target.partition("?")
+        segments = [_decode(segment, "path segment") for segment in path[1:].split("/")]
+        params: dict[str, str] = {}
+        for pair in query.split("&") if query else ():
+            if "=" not in pair:
+                raise _BadRequest(f"parameter {pair!r} has no '='")
+            raw_name, _, raw_value = pair.partition("=")
+            name = _decode(raw_name, "parameter name", form=True)
+            if name in params:
+                raise _BadRequest(f"parameter {name!r} is given twice")
+            params[name] = _decode(raw_value, f"parameter {name!r}", form=True)
+        # The route.
+        match segments:
+            case [""]:
+                _only()
+                return _page()
+            case ["checks", name]:
+                _only(*_PAGES)
+                return _check_page(name)
+            case ["checks"]:
+                _only("name", *_PAGES)
+                return _check_page(_required("name"))
+            case ["alerts", name, key, opened]:
+                _only()
+                return _episode_page(name, key, opened)
+            case ["alerts"]:
+                _only("check", "group_key", "opening_lsn")
+                return _episode_page(
+                    _required("check"),
+                    _required("group_key"),
+                    _required("opening_lsn"),
+                )
+            case ["timeline"]:
+                _only("before")
+                return _timeline_page(_required("before"))
+            case ["fragments", "timeline"]:
+                _only("before")
+                before = _lsn(_required("before"), "before")
+                return _html(timeline_page(live.timeline(before, PAGE_ROWS), before))
+            case ["static", name]:
+                _only("v")
+                return _static(name, params.get("v"))
+            case ["api", "shard"]:
+                _only()
+                return _json(live.shard())
+            case ["api", "checks", name]:
+                _only()
+                return _found(live.check(name), f"check named {name!r}")
+            case ["api", "alerts", name, key, opened]:
+                _only()
+                key, lsn = _group_key(key), _lsn(opened, "opening LSN")
+                return _found(live.alert(name, key, lsn), f"episode {name}/{key}/{lsn}")
+            case ["api", "timeline"]:
+                _only("before", "limit")
+                given = params.get("before")
+                limit = _limit(params.get("limit", str(DEFAULT_LIMIT)))
+                return _json(live.timeline(None if given is None else _lsn(given, "before"), limit))
+            case ["api", "series"]:
+                _only("check", "group_key", "opening_lsn")
+                name = _required("check")
+                key = _group_key(_required("group_key"))
+                lsn = _lsn(_required("opening_lsn"), "opening LSN")
+                return _found(live.series(name, key, lsn), f"episode {name}/{key}/{lsn}")
+            case ["events"]:
+                _only("after")
+                return Stream(_after())
+            # A real default, not an arm after exhaustive cases: a path is any
+            # list of strings, and every one not routed above is a 404.
+            case _:
+                return _error(404, "no such route")
     except _BadRequest as refusal:
         return _error(400, str(refusal))
-
-
-def _route(
-    live: LiveShard, segments: list[str], params: dict[str, str], last_event_id: str | None
-) -> Reply | Stream:
-    match segments:
-        case [""]:
-            _only(params)
-            return _page(live)
-        case ["checks", name]:
-            _only(params, *_PAGES)
-            return _check_page(live, name, params)
-        case ["checks"]:
-            _only(params, "name", *_PAGES)
-            return _check_page(live, _required(params, "name"), params)
-        case ["alerts", name, key, opened]:
-            _only(params)
-            return _episode_page(live, name, key, opened)
-        case ["alerts"]:
-            _only(params, "check", "group_key", "opening_lsn")
-            return _episode_page(
-                live,
-                _required(params, "check"),
-                _required(params, "group_key"),
-                _required(params, "opening_lsn"),
-            )
-        case ["timeline"]:
-            _only(params, "before")
-            return _timeline_page(live, _required(params, "before"))
-        case ["fragments", "timeline"]:
-            _only(params, "before")
-            before = _lsn(_required(params, "before"), "before")
-            return _html(timeline_page(live.timeline(before, PAGE_ROWS), before))
-        case ["static", name]:
-            _only(params, "v")
-            return _static(name, params.get("v"))
-        case ["api", "shard"]:
-            _only(params)
-            return _json(live.shard())
-        case ["api", "checks", name]:
-            _only(params)
-            return _found(live.check(name), f"check named {name!r}")
-        case ["api", "alerts", name, key, opened]:
-            _only(params)
-            key, lsn = _group_key(key), _lsn(opened, "opening LSN")
-            return _found(live.alert(name, key, lsn), f"episode {name}/{key}/{lsn}")
-        case ["api", "timeline"]:
-            _only(params, "before", "limit")
-            before = params.get("before")
-            limit = _limit(params.get("limit", str(DEFAULT_LIMIT)))
-            return _json(live.timeline(None if before is None else _lsn(before, "before"), limit))
-        case ["api", "series"]:
-            _only(params, "check", "group_key", "opening_lsn")
-            name = _required(params, "check")
-            key = _group_key(_required(params, "group_key"))
-            lsn = _lsn(_required(params, "opening_lsn"), "opening LSN")
-            return _found(live.series(name, key, lsn), f"episode {name}/{key}/{lsn}")
-        case ["events"]:
-            _only(params, "after")
-            return Stream(_after(params.get("after"), last_event_id))
-    return _error(404, "no such route")
-
-
-def _after(param: str | None, header: str | None) -> Position | None:
-    """Where a stream starts. The header wins: it is what the browser sends on its
-    own reconnect, past the page's `after`. An unreadable header gets a reset
-    (UNKNOWN): the client holds something this process can't place, where a
-    malformed `after` is the page's bug, a 400."""
-    if header:
-        position = parse_event_id(header)
-        return UNKNOWN if position is None else position
-    if param is None:
-        return None
-    if param == "":
-        return START  # the id of an empty view: before the first entry
-    position = parse_event_id(param)
-    if position is None:
-        raise _BadRequest(f"after {param!r} is not an event id (offset-index)")
-    return position
 
 
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
@@ -472,14 +460,16 @@ def sse_frame(event: Event | None) -> bytes:
     return ("\n".join(lines) + "\n\n").encode()
 
 
-def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPRequestHandler]:
-    """The request handler, over the server's `live`."""
+def handler(
+    live: LiveShard, coalesce: float, keepalive: float, timeout: float
+) -> type[BaseHTTPRequestHandler]:
+    """The request handler, over `live`: read from this closure, as ingest's
+    handler reads its writer, not from the server (typed as socketserver's
+    base, it does not know a `live`)."""
 
     class Handler(BaseHTTPRequestHandler):
-        server: _Server
-
         def answer(self, method: str) -> None:
-            reply = respond(self.server.live, method, self.path, self.headers.get("Last-Event-ID"))
+            reply = respond(live, method, self.path, self.headers.get("Last-Event-ID"))
             if isinstance(reply, Stream):
                 self.stream(reply.after)
                 return
@@ -504,7 +494,7 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             write = self.wfile.write
             try:
                 write(b": connected\n\n")
-                self.server.live.follow(
+                live.follow(
                     after,
                     lambda event: write(sse_frame(event)),
                     coalesce=coalesce,
@@ -513,7 +503,7 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             except ConnectionError, TimeoutError:
                 pass  # the client went away, or stopped reading: its thread ends here
 
-        def __getattr__(self, name: str):
+        def __getattr__(self, name: str) -> Callable[[], None]:
             # http.server dispatches a request by looking up `do_<METHOD>`, and
             # answers its own 501 page when there is none. Every method is
             # routed to `respond` instead, which answers 405 JSON for any but
@@ -524,7 +514,10 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
                 return lambda: self.answer(name.removeprefix("do_"))
             raise AttributeError(name)
 
-        def send_error(self, code: int, message: str | None = None, explain=None) -> None:
+        @override
+        def send_error(
+            self, code: int, message: str | None = None, explain: str | None = None
+        ) -> None:
             """The standard library's own refusals, before a request reaches a
             route (a target past 64 KiB: 414; too many or too long headers:
             431; a bad request line or version: 400; a version from 2.0 up:
@@ -554,7 +547,8 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def log_message(self, *args) -> None:
+        @override
+        def log_message(self, *args: object) -> None:
             pass  # a line per request is noise; the answers say what went wrong
 
     Handler.timeout = timeout
@@ -568,22 +562,17 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
 
-    def __init__(
-        self,
-        address: tuple[str, int],
-        handler_class: type[BaseHTTPRequestHandler],
-        live: LiveShard,
-    ) -> None:
-        self.live = live
-        super().__init__(address, handler_class)
-
+    @override
     def server_bind(self) -> None:
         # No reverse DNS for server_name (http_ingest.py's _Server says why).
         socketserver.TCPServer.server_bind(self)
         host, port = self.server_address[:2]
         self.server_name, self.server_port = str(host), int(port)
 
-    def handle_error(self, request, client_address) -> None:
+    @override
+    def handle_error(
+        self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
+    ) -> None:
         # A client that went away is everyday, not a traceback; anything else is a bug.
         if isinstance(sys.exception(), ConnectionError | TimeoutError):
             logger.info("client %s gone", client_address)
@@ -610,7 +599,7 @@ def serve_query(
     it). On the way out `live` stops (the poller and every stream end)
     before the server closes.
     """
-    server = _Server((host, port), handler(coalesce, keepalive, timeout), live)
+    server = _Server((host, port), handler(live, coalesce, keepalive, timeout))
     poller = threading.Thread(target=live.run, args=(interval,), name="gregoreo-query-poller")
     try:
         poller.start()

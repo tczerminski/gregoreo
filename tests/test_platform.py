@@ -21,7 +21,9 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,7 +42,7 @@ CHECK = '{"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "
 
 
 @pytest.fixture
-def config(tmp_path) -> Path:
+def config(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
     (directory / "checks").mkdir(parents=True)
     (directory / "checks" / "hot.json").write_text(CHECK)
@@ -87,15 +89,15 @@ def _run(argv: list[str]) -> int | None:
     both are, so a missing check fails the test instead of hanging it.
     """
     settled = threading.Event()
-    handlers: dict[int, object] = {}
+    handlers: dict[int, Callable[[int, object], object]] = {}
     result: list[int] = []
 
-    def keep(number, handler):
+    def keep(number: int, handler: Callable[[int, object], object]) -> None:
         handlers[number] = handler
         if len(handlers) == 2:
             settled.set()
 
-    def run():
+    def run() -> None:
         try:
             result.append(main(argv, on_signal=keep))
         finally:
@@ -117,8 +119,14 @@ def _run(argv: list[str]) -> int | None:
 @pytest.mark.parametrize("layout", [_empty, _populated], ids=["empty", "populated"])
 @pytest.mark.parametrize("command", ["ingest", "verify", "explain", "query"])
 def test_every_command_refuses_another_platform_and_changes_nothing(
-    capsys, monkeypatch, tmp_path, config, platform, layout, command
-):
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: Path,
+    platform: str,
+    layout: Callable[[Path], object],
+    command: str,
+) -> None:
     data = tmp_path / "data"
     layout(data)
     before, config_before = _snapshot(data), _snapshot(config)
@@ -142,7 +150,9 @@ def test_every_command_refuses_another_platform_and_changes_nothing(
         assert list(data.iterdir()) == []
 
 
-def test_linux_is_not_refused(capsys, tmp_path, config):
+def test_linux_is_not_refused(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, config: Path
+) -> None:
     # The other side of the check, on the real platform: a command runs.
     data = tmp_path / "data"
     _populated(data)
@@ -154,7 +164,7 @@ def test_linux_is_not_refused(capsys, tmp_path, config):
 # --- The test run stops on another host (tests/conftest.py) -----------------
 
 
-def _pytest_as_if_on(platform: str | None, plugins: Path) -> subprocess.CompletedProcess:
+def _pytest_as_if_on(platform: str | None, plugins: Path) -> subprocess.CompletedProcess[Any]:
     """A collection of one small test file, in a new pytest, as if on `platform`.
 
     `sys.platform` is patched by a plugin's `pytest_configure`, run first:
@@ -186,7 +196,7 @@ def _pytest_as_if_on(platform: str | None, plugins: Path) -> subprocess.Complete
 
 
 @pytest.mark.parametrize("platform", OTHER_PLATFORMS)
-def test_a_run_on_another_host_stops_with_one_sentence(tmp_path, platform):
+def test_a_run_on_another_host_stops_with_one_sentence(tmp_path: Path, platform: str) -> None:
     run = _pytest_as_if_on(platform, tmp_path)
     output = run.stdout + run.stderr
     assert run.returncode == 2, output
@@ -198,7 +208,7 @@ def test_a_run_on_another_host_stops_with_one_sentence(tmp_path, platform):
     assert "test_check_purity.py::" not in output, output
 
 
-def test_a_run_on_linux_goes_on(tmp_path):
+def test_a_run_on_linux_goes_on(tmp_path: Path) -> None:
     run = _pytest_as_if_on(None, tmp_path)
     output = run.stdout + run.stderr
     assert run.returncode == 0, output
@@ -229,20 +239,16 @@ _FROM_IMPORTS = {("sys", "platform"), ("os", "uname"), ("os", "name")}
 _PROBED_MODULES = {"fcntl", "os", "sys"}
 
 
-def _qualified(node: ast.AST) -> str:
-    return f"{node.value.id}.{node.attr}"
-
-
-def _platform_reads(tree: ast.AST) -> list[tuple[ast.AST, str]]:
+def _platform_reads(tree: ast.AST) -> list[tuple[ast.expr | ast.stmt, str]]:
     """Every node of `tree` that reads the platform, with what it reads."""
-    found = []
+    found: list[tuple[ast.expr | ast.stmt, str]] = []
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
             and isinstance(node.value, ast.Name)
             and (node.value.id, node.attr) in _ATTRIBUTES
         ):
-            found.append((node, _qualified(node)))
+            found.append((node, f"{node.value.id}.{node.attr}"))
         elif isinstance(node, ast.Import):
             found += [(node, "import platform") for a in node.names if a.name == "platform"]
         elif isinstance(node, ast.ImportFrom):
@@ -280,7 +286,7 @@ def _in_main_body(tree: ast.Module) -> set[int]:
     }
 
 
-def test_no_module_of_gregoreo_branches_on_the_platform_but_the_root_check():
+def test_no_module_of_gregoreo_branches_on_the_platform_but_the_root_check() -> None:
     others = []
     for module in _modules():
         relative = str(module.relative_to(ROOT))
@@ -293,7 +299,7 @@ def test_no_module_of_gregoreo_branches_on_the_platform_but_the_root_check():
     assert others == [], "a platform branch outside the composition root (ADR 0052)"
 
 
-def test_the_composition_root_reads_the_platform_exactly_once_in_main():
+def test_the_composition_root_reads_the_platform_exactly_once_in_main() -> None:
     tree = ast.parse((ROOT / EXCEPTION[0]).read_text())
     main_body = _in_main_body(tree)
     reads = [
@@ -319,12 +325,12 @@ def test_the_composition_root_reads_the_platform_exactly_once_in_main():
         "import sys\nsys.getwindowsversion()",
     ],
 )
-def test_the_scan_finds_each_kind_of_platform_read(source):
+def test_the_scan_finds_each_kind_of_platform_read(source: str) -> None:
     # The scan itself, on one example of each kind it must refuse: a scan
     # that finds nothing would pass the test above vacuously.
     assert len(_platform_reads(ast.parse(source))) == 1
 
 
-def test_the_scan_leaves_ordinary_code_alone():
+def test_the_scan_leaves_ordinary_code_alone() -> None:
     source = "import os, sys\nos.fdatasync(0)\nsys.argv\nhasattr(object(), 'x')\nos.path.join('a')"
     assert _platform_reads(ast.parse(source)) == []

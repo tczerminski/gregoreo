@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeIs
 
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.series import Sample, SeriesId
@@ -322,6 +322,13 @@ class ErrorValue:
           MAX_ERROR_MESSAGE characters, after escaping, because escaping
           lengthens (one surrogate is six characters escaped).
         """
+
+        def _encodable(text: object) -> str:
+            """`text` as a plain str that UTF-8 can encode; TypeError for anything not a str."""
+            if not isinstance(text, str):
+                raise TypeError(f"not a str: {type(text).__name__}")
+            return str.encode(text, "utf-8", "backslashreplace").decode("utf-8")
+
         try:
             name = _encodable(type(error).__name__)[:MAX_ERROR_TYPE]
         except Exception:
@@ -331,13 +338,6 @@ class ErrorValue:
         except Exception:
             text = f"<unprintable {name}>"
         return cls(name, text[:MAX_ERROR_MESSAGE])
-
-
-def _encodable(text: object) -> str:
-    """`text` as a plain str that UTF-8 can encode; TypeError for anything not a str."""
-    if not isinstance(text, str):
-        raise TypeError(f"not a str: {type(text).__name__}")
-    return str.encode(text, "utf-8", "backslashreplace").decode("utf-8")
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,3 +473,17 @@ class Recorded[E = DomainEvent]:
     # same one decided again before its place is known (a replay compares
     # them with ==), so the place, and the cause's place, live here.
     cause: int | None = None
+
+
+def holds[E: DomainEvent](entry: Recorded, kind: type[E]) -> TypeIs[Recorded[E]]:
+    """Whether `entry` records an event of `kind`; to the type checker, that
+    `entry` is a `Recorded[kind]` from then on.
+
+    Why a function: matching on `entry.event` narrows the event, never the
+    `Recorded` around it, so code that keeps the entry whole (a problem's
+    opening fact) could not say which kind it holds. Options were a cast
+    (unchecked: a wrong kind passes), wrapping the event again in a new
+    `Recorded` (a copy, the `cause` field to carry over by hand) or this,
+    checked at run time like the match it replaces.
+    """
+    return isinstance(entry.event, kind)

@@ -6,10 +6,13 @@ returns a fresh one, for one store or one config.
 """
 
 import math
+from typing import override
 
 from gregoreo.facts.domain import Labels, SampleAppended
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 
@@ -37,14 +40,14 @@ def tenant(*checks: Check) -> Config:
 class Receipts:
     """A notifier that tells alice on Slack, with a reference per decision."""
 
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         return (Receipt("alice", "slack", "#ops", f"ref-{notification.lsn}"),)
 
 
 class Nobody:
     """A notifier that sends each decision to nobody: delivered, with no receipt."""
 
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         return ()
 
 
@@ -54,7 +57,8 @@ class Switch(Receipts):
     def __init__(self, up: bool = False) -> None:
         self.up = up
 
-    def notify(self, notification) -> tuple[Receipt, ...]:
+    @override
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         if not self.up:
             raise NotifierUnavailable("the pager is down")
         return super().notify(notification)
@@ -67,7 +71,8 @@ class NanBuggy(Check):
     def __init__(self) -> None:
         super().__init__("nanny", TEMP, 0.9, independent_by=["host"])
 
-    def apply(self, entry) -> None:
+    @override
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         event = entry.event
         if isinstance(event, SampleAppended) and math.isnan(event.sample.value):
             raise ZeroDivisionError("bug in nanny")

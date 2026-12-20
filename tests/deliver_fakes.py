@@ -23,6 +23,7 @@ pin by running the same tests on the fake and on the adapter:
 
 import builtins
 import errno
+from typing import IO, Any
 
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
 from gregoreo.deliver.domain.owed import AuditedNotification, AuditPosition
@@ -133,16 +134,16 @@ class WriteFailure:
         self.armed = False
         self.written = b""
 
-    def open(self, *args, **kwargs):
+    def open(self, *args: Any, **kwargs: Any) -> _HalfWriting:
         return _HalfWriting(builtins.open(*args, **kwargs), self)
 
 
 class _HalfWriting:
-    def __init__(self, file, hook: WriteFailure) -> None:
+    def __init__(self, file: IO[Any], hook: WriteFailure) -> None:
         self._file = file
         self._hook = hook
 
-    def write(self, data):
+    def write(self, data: bytes) -> int:
         if not self._hook.armed:
             return self._file.write(data)
         self._hook.armed = False
@@ -151,7 +152,7 @@ class _HalfWriting:
         self._file.flush()
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> Any:
         return getattr(self._file, name)
 
 

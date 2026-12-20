@@ -22,9 +22,12 @@ Read from the markup, with the placement helper (tests/board_tools.py) and
 a monospace advance per character; no browser.
 """
 
+from typing import Any
+
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.query.application.chart import ChartAnswer, Point
 from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import (
@@ -38,7 +41,7 @@ from tests.board_tools import (
     view_box,
 )
 from tests.hypothesis_profiles import examples
-from tests.test_status_board import SCALES, board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import SCALES, Board, board  # noqa: F401  (the module's fixture)
 
 WORDS = {
     "firing": "fired",
@@ -77,6 +80,25 @@ def _inherited(node: Node, name: str, default: str | None = None) -> str | None:
     return default
 
 
+def _size(text: Node) -> float:
+    """A text's font size, which every chart text inherits."""
+    size = _inherited(text, "font-size")
+    assert size is not None
+    return float(size)
+
+
+def _window(start: int, end: int, points: list[Point]) -> ChartAnswer:
+    """A chart of no series, as the pictures here need: its points only."""
+    return {
+        "series": None,
+        "start": start,
+        "end": end,
+        "points": points,
+        "beyond_retention": False,
+        "note": None,
+    }
+
+
 def _markers(svg: Node) -> list[Node]:
     return [g for g in svg.tagged("g") if "marker" in g.classes()]
 
@@ -93,15 +115,15 @@ def _extent(text: Node, scale: float) -> tuple[float, float]:
     times its own width."""
     anchor, offset = placement(text, "x")
     x = anchor * scale + offset
-    size = float(_inherited(text, "font-size"))
+    size = _size(text)
     width = len(text.text()) * ADVANCE * size
-    shift = {"start": 0.0, "middle": width / 2, "end": width}[
-        _inherited(text, "text-anchor", "start")
-    ]
+    anchored = _inherited(text, "text-anchor", "start")
+    assert anchored is not None
+    shift = {"start": 0.0, "middle": width / 2, "end": width}[anchored]
     return x - shift, x - shift + width
 
 
-def assert_each_dot_carries_its_word(svg: Node, words: list[str], said) -> None:
+def assert_each_dot_carries_its_word(svg: Node, words: list[str], said: object) -> None:
     """The chart's decision dots carry `words`, in order, one each, each at its
     dot and inside the picture at every scale it is shown at."""
     markers = _markers(svg)
@@ -121,7 +143,7 @@ def assert_each_dot_carries_its_word(svg: Node, words: list[str], said) -> None:
             assert left >= 0 and right <= width * scale, (said, text.text(), scale, left, right)
 
 
-def test_every_decision_on_an_alert_pages_chart_carries_its_word(board):  # noqa: F811
+def test_every_decision_on_an_alert_pages_chart_carries_its_word(board: Board) -> None:  # noqa: F811
     """On every alert page, wide and phone: one word per decision dot, FIRED
     for the opening, RESOLVED for a closing by a sample, in the evidence's
     order, at its dot at every width and never clipped."""
@@ -147,18 +169,13 @@ def test_every_decision_on_an_alert_pages_chart_carries_its_word(board):  # noqa
     assert resolved, "the board has an episode a sample resolved"
 
 
-def test_each_decisions_word_is_its_edges_name_in_the_past_tense():
+def test_each_decisions_word_is_its_edges_name_in_the_past_tense() -> None:
     """One decision of each kind, far apart on a 1000-unit window, wide and
     phone: a dot to FIRING reads FIRED, back to OK RESOLVED, into a
     debounce's wait PENDING ENTERED and RESOLVING ENTERED. Never the state
     word FIRING, which a dot carried. On the phone a word that would
     overprint another may be left out; any word drawn is its dot's."""
-    window = {
-        "start": 0,
-        "end": 1000,
-        "points": [[t, 0.5 + 0.5 * ((t // 10) % 2)] for t in range(0, 1000, 10)],
-        "note": None,
-    }
+    window = _window(0, 1000, [(t, 0.5 + 0.5 * ((t // 10) % 2)) for t in range(0, 1000, 10)])
     markers = [
         (100, 0.95, "pending", "LSN 1 · decision OK -> PENDING"),
         (300, 0.95, "firing", "LSN 2 · decision PENDING -> FIRING"),
@@ -186,7 +203,7 @@ STATE_WORDS = {
 spelled as the domain spells it."""
 
 
-def test_a_strips_segments_keep_the_state_words(board):  # noqa: F811
+def test_a_strips_segments_keep_the_state_words(board: Board) -> None:  # noqa: F811
     """The strip under each alert page's chart says states, not events: a
     segment's word is its state's name (FIRING, OK, PENDING, RESOLVING), or
     its glyph where the word does not fit; never a dot's past-tense word."""
@@ -213,19 +230,14 @@ def test_a_strips_segments_keep_the_state_words(board):  # noqa: F811
     assert {"firing", "ok"} <= seen, seen
 
 
-def _edge_chart(width: int, height: int, markers) -> Node:
-    window = {
-        "start": 0,
-        "end": 1000,
-        "points": [[t, 0.95 if 300 <= t < 990 else 0.5] for t in range(0, 1000, 10)],
-        "note": None,
-    }
+def _edge_chart(width: int, height: int, markers: list[tuple[int, float, str, str]]) -> Node:
+    window = _window(0, 1000, [(t, 0.95 if 300 <= t < 990 else 0.5) for t in range(0, 1000, 10)])
     return tree(chart_svg(window, width, height, markers=markers, shade=(300, 990))).tagged("svg")[
         0
     ]
 
 
-def test_a_word_near_the_right_edge_is_anchored_at_its_end_and_never_clipped():
+def test_a_word_near_the_right_edge_is_anchored_at_its_end_and_never_clipped() -> None:
     """An episode resolved at the chart's last sample, and one opened there
     (an open episode whose chart ends at its newest sample): the word stands
     at the dot's left, ending at it (`text-anchor="end"`), inside the picture
@@ -252,7 +264,10 @@ def test_a_word_near_the_right_edge_is_anchored_at_its_end_and_never_clipped():
 # out (its dot's title still says it) or moved; the rule is only that none
 # overprints another.
 
-WIDTHS = {CHART_WIDTH: (1368 / 800, 1824 / 800, 2400 / 800), PHONE_WIDTH: (1.0,)}
+WIDTHS: dict[float, tuple[float, ...]] = {
+    CHART_WIDTH: (1368 / 800, 1824 / 800, 2400 / 800),
+    PHONE_WIDTH: (1.0,),
+}
 """Each picture at the screens it is shown on: the wide one at 1440, 1920 and
 2560 px (the 2400 px cap), the phone's at 375 px."""
 ASCENT = 0.8
@@ -273,13 +288,13 @@ def text_boxes(svg: Node, scale: float) -> list[tuple[str, float, float, float, 
         if not text.text().strip():
             continue  # the readout, empty until a pointer picks a point
         left, right = _extent(text, scale)
-        size = float(_inherited(text, "font-size"))
+        size = _size(text)
         y = float(text.attrs.get("y", "0")) + float(text.attrs.get("dy", "0"))
         boxes.append((text.text(), left, right, y - ASCENT * size, y + DESCENT * size))
     return boxes
 
 
-def assert_no_text_overprints_another(svg: Node, said) -> None:
+def assert_no_text_overprints_another(svg: Node, said: object) -> None:
     """No two texts of `svg` intersect, and none runs past the picture, at
     each width it is shown at."""
     width = view_box(svg)[2]
@@ -300,7 +315,7 @@ def assert_no_text_overprints_another(svg: Node, said) -> None:
                 assert apart, (said, scale, f"{a!r} over {b!r}")
 
 
-def assert_drawn_words_sit_at_their_dots(svg: Node, said) -> None:
+def assert_drawn_words_sit_at_their_dots(svg: Node, said: object) -> None:
     """A decision dot carries at most one word, a `text.label`, at its dot."""
     for marker in _markers(svg):
         texts = marker.tagged("text")
@@ -315,7 +330,7 @@ def assert_drawn_words_sit_at_their_dots(svg: Node, said) -> None:
                 assert gap <= NEAR, (said, text.text(), scale, gap)
 
 
-def test_no_text_on_an_alert_pages_chart_overprints_another(board):  # noqa: F811
+def test_no_text_on_an_alert_pages_chart_overprints_another(board: Board) -> None:  # noqa: F811
     """On the board's alert pages, wide and phone: on the phone, "last sample
     10:47:30 data" (an open episode's quiet series) ran left over the y
     ticks' numbers."""
@@ -325,8 +340,8 @@ def test_no_text_on_an_alert_pages_chart_overprints_another(board):  # noqa: F81
 
 
 T = 1_734_000_000_000
-PROBE_POINTS = [
-    [T + i * 1000, v]
+PROBE_POINTS: list[Point] = [
+    (T + i * 1000, v)
     for i, v in enumerate(
         [0.5, 0.7, 0.95, 0.96, 0.97, 0.95, 0.93, 0.91, 0.92, 0.95, 0.96, 0.89, 0.88]
     )
@@ -349,8 +364,8 @@ edge, lay on `> 0.9` at every width; the flap's words overlapped pairwise on
 the phone."""
 
 
-def _probe_chart(width: int, height: int, markers) -> Node:
-    window = {"start": T, "end": T + 12001, "points": PROBE_POINTS, "note": None}
+def _probe_chart(width: int, height: int, markers: list[tuple[int, float, str, str]]) -> Node:
+    window = _window(T, T + 12001, PROBE_POINTS)
     html = chart_svg(
         window,
         width,
@@ -362,7 +377,7 @@ def _probe_chart(width: int, height: int, markers) -> Node:
     return tree(html).tagged("svg")[0]
 
 
-def test_no_decision_word_overprints_the_threshold_label_or_another_word():
+def test_no_decision_word_overprints_the_threshold_label_or_another_word() -> None:
     for name, markers in PROBES.items():
         for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
             svg = _probe_chart(width, height, markers)
@@ -370,7 +385,7 @@ def test_no_decision_word_overprints_the_threshold_label_or_another_word():
             assert_no_text_overprints_another(svg, (name, width))
 
 
-def test_a_word_where_the_least_scale_decides_its_side_is_never_clipped():
+def test_a_word_where_the_least_scale_decides_its_side_is_never_clipped() -> None:
     """A FIRED dot at t = 935 of [0, 1000) on the wide chart: started right
     of its dot, the word fits at 800 px but runs past the edge at the least
     width (672 px, a 720 px screen). Which side it takes is decided at
@@ -385,11 +400,12 @@ JUST_UNDER = 0.9 - 1e-6
 value crossed back, and its dot sits on the threshold's line."""
 
 
-def _just_resolved(width: int, height: int, markers) -> Node:
+def _just_resolved(width: int, height: int, markers: list[tuple[int, float, str, str]]) -> Node:
     """`markers`' chart, its series ending at the last of them, on the window's
     last sample, under a threshold of THRESHOLD over the whole window."""
-    points = [[t, 0.95] for t, *_ in PROBE_POINTS[:-1]] + [[markers[-1][0], markers[-1][1]]]
-    window = {"start": T, "end": T + 12001, "points": points, "note": None}
+    points: list[Point] = [(t, 0.95) for t, *_ in PROBE_POINTS[:-1]]
+    points.append((markers[-1][0], markers[-1][1]))
+    window = _window(T, T + 12001, points)
     html = chart_svg(
         window,
         width,
@@ -415,7 +431,9 @@ def _threshold_said(svg: Node) -> None:
         assert said in label.tagged("text")[0].text(), label.text()
 
 
-def test_a_just_resolved_episodes_resolved_word_is_drawn_and_the_threshold_label_gives_way():
+def test_a_just_resolved_episodes_resolved_word_is_drawn_and_the_threshold_label_gives_way() -> (
+    None
+):
     """I-3b: a resolve on the window's last sample, at threshold - epsilon.
     Both of RESOLVED's sides were blocked, the right by the picture's edge,
     the left by `> 0.9` (placed before the decisions' words), so the word
@@ -452,7 +470,7 @@ def test_a_just_resolved_episodes_resolved_word_is_drawn_and_the_threshold_label
     assert labels == [], "the threshold's label is the one left out"
 
 
-def test_a_threshold_label_that_would_overprint_the_last_samples_label_is_left_out():
+def test_a_threshold_label_that_would_overprint_the_last_samples_label_is_left_out() -> None:
     """The threshold's label is placed after the last sample's label of an
     open episode whose series went quiet, and is left out where it would
     overprint it: a threshold below every sample (so its line runs along
@@ -464,8 +482,8 @@ def test_a_threshold_label_that_would_overprint_the_last_samples_label_is_left_o
     lowest a threshold's label stands, on a threshold at the foot of the
     value axis, still clears the last sample's label by 0.4 px."""
     last = 600
-    points = [[t, 0.95 + 0.04 * ((t // 10) % 2)] for t in range(0, last + 1, 10)]
-    window = {"start": 0, "end": 1000, "points": points, "note": None}
+    points: list[Point] = [(t, 0.95 + 0.04 * ((t // 10) % 2)) for t in range(0, last + 1, 10)]
+    window = _window(0, 1000, points)
     html = chart_svg(
         window,
         PHONE_WIDTH,
@@ -489,7 +507,7 @@ baseline (its first line's `dy`): a line the server never writes, and
 so one no box read from the markup holds."""
 
 
-def test_no_threshold_label_stands_on_the_last_samples_day_line():
+def test_no_threshold_label_stands_on_the_last_samples_day_line() -> None:
     """A last sample off the page's day says its day on a line above its
     label, written by the browser after the chart is placed. The server
     places every text without that line in its markup, so it keeps the
@@ -498,8 +516,9 @@ def test_no_threshold_label_stands_on_the_last_samples_day_line():
     foot up past that line (a sample at 0 holds the axis down), ending at
     the last sample, on both pictures at every width they are shown at."""
     last = 600
-    points = [[0, 0.0]] + [[t, 0.95 + 0.04 * ((t // 10) % 2)] for t in range(10, last + 1, 10)]
-    window = {"start": 0, "end": 1000, "points": points, "note": None}
+    points: list[Point] = [(0, 0.0)]
+    points += [(t, 0.95 + 0.04 * ((t // 10) % 2)) for t in range(10, last + 1, 10)]
+    window = _window(0, 1000, points)
     checked = 0
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         for step in range(1, 41):
@@ -543,7 +562,7 @@ LEAST = 672 / 800
 24 px gutters."""
 
 
-def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_drawn():
+def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_drawn() -> None:
     """A word's box is a share of the picture plus a px offset, so a pair of
     words may stand apart at one width and cross at another: placing a word
     is decided at the least and the most width the picture is shown at,
@@ -568,12 +587,7 @@ def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_dra
             (979, 0.95, "firing", "LSN 1 · decision OK -> FIRING"),
         ],
     }
-    window = {
-        "start": 0,
-        "end": 1000,
-        "points": [[t, 0.5 + 0.5 * ((t // 10) % 2)] for t in range(0, 1000, 10)],
-        "note": None,
-    }
+    window = _window(0, 1000, [(t, 0.5 + 0.5 * ((t // 10) % 2)) for t in range(0, 1000, 10)])
     for name, markers in episodes.items():
         svg = tree(chart_svg(window, CHART_WIDTH, CHART_HEIGHT, markers=markers)).tagged("svg")[0]
         assert_drawn_words_sit_at_their_dots(svg, name)
@@ -590,7 +604,7 @@ BAND_NEAR = 1.0
 point, CSS px."""
 
 
-def test_the_no_samples_band_starts_at_the_last_sample_at_every_width(board):  # noqa: F811
+def test_the_no_samples_band_starts_at_the_last_sample_at_every_width(board: Board) -> None:  # noqa: F811
     """An open episode's quiet series: the hatched band says where its samples
     stop. Its left edge is a share of the picture, as the last sample's
     point on the stretched plot is, so the two meet at every width; in
@@ -623,7 +637,7 @@ _EDGE_TIMES = st.sampled_from([0, 1, 935, 990, 995, 998, 999]) | st.integers(0, 
 
 
 @st.composite
-def _episodes(draw) -> tuple[list, bool, int]:
+def _episodes(draw: st.DrawFn) -> tuple[list[Any], bool, int]:
     """An episode's decisions, whether it is open, and its series' last
     sample: FIRING, then any number of flaps (RESOLVING, FIRING again), then,
     closed, RESOLVING or not and RESOLVED; times biased to the edges."""
@@ -646,14 +660,18 @@ def _episodes(draw) -> tuple[list, bool, int]:
 
 @settings(deadline=None, max_examples=examples(60))
 @given(_episodes())
-def test_no_text_of_a_generated_episodes_chart_overprints_another(episode):
+def test_no_text_of_a_generated_episodes_chart_overprints_another(
+    episode: tuple[list[Any], bool, int],
+) -> None:
     markers, open_end, last = episode
     event("open, quiet before the end" if open_end and last < 999 else "closed or not quiet")
     event(f"{len(markers)} decisions")
-    points = [[t, 0.95 if any(m[0] <= t for m in markers) else 0.5] for t in range(0, last + 1, 7)]
-    points += [[m[0], m[1]] for m in markers]
-    points = sorted({t: [t, v] for t, v in points}.values())
-    window = {"start": 0, "end": 1000, "points": points, "note": None}
+    points: list[Point] = [
+        (t, 0.95 if any(m[0] <= t for m in markers) else 0.5) for t in range(0, last + 1, 7)
+    ]
+    points += [(m[0], m[1]) for m in markers]
+    points = sorted({t: (t, v) for t, v in points}.values())
+    window = _window(0, 1000, points)
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         html = chart_svg(
             window,

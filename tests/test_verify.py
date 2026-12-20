@@ -14,22 +14,37 @@ import dataclasses
 import errno
 import functools
 import os
+import pathlib
 import re
+from collections.abc import Callable, Generator, Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, override
 
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined
+from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined, SeriesId
 from gregoreo.facts.domain.audit import Audited
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.series_state import SeriesState
+from gregoreo.facts.domain.events import DomainEvent, Recorded
+from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
+from gregoreo.facts.infrastructure.medium import (
+    _TORN,
+    Medium,
+    MemoryMedium,
+    MemoryRecordFile,
+    _File,
+)
 from gregoreo.facts.infrastructure.tenant_log import (
+    CatalogDrop,
     CatalogHeader,
     LogNotCreated,
     TenantLog,
@@ -44,7 +59,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
-from gregoreo.verify import LogKeptMoving, VerifyReport, _verify_pass, verify_log
+from gregoreo.verify import LogKeptMoving, VerifyReport, verify_log
 from tests.stores import (
     compact_inline,
     copied,
@@ -52,6 +67,8 @@ from tests.stores import (
     open_disk_store,
     open_full_read_store,
     read_segment,
+    tenant_log,
+    whole_records,
 )
 from tests.test_local_recovery import Clock, _head_payloads, _rewrite_head
 from tests.test_snapshots import _down, _files
@@ -72,13 +89,15 @@ def _config() -> Config:
     return Config(Retention(ttl_ms=TTL), SIZE, (_hot(),))
 
 
-def _history(store: TimeSeriesStore, clock: Clock, value: float, mark) -> None:
+def _history(
+    store: TimeSeriesStore, clock: Clock, value: float, mark: Callable[[str], object]
+) -> None:
     """Rolls, a TTL deletion, two compactions, and a check deciding at every batch
     (the value crosses its threshold each time): snapshots with check sections,
     Delivered records and audit entries. `mark(name)` is called at the points a
     test wants a copy of: "before_ttl", "before_compaction", "quiet" (the
     active segment holds no event) and "busy" (it holds a decision)."""
-    log = store._log
+    log = tenant_log(store)
     batches = 0
 
     def write() -> None:
@@ -99,7 +118,9 @@ def _history(store: TimeSeriesStore, clock: Clock, value: float, mark) -> None:
     while len(log.segments()) < 9:
         roll()
     mark("before_ttl")
-    clock.now = log.segments()[1].newest_timestamp + TTL + 1
+    newest = log.segments()[1].newest_timestamp
+    assert newest is not None  # the segment holds samples
+    clock.now = newest + TTL + 1
     roll()
     mark("before_compaction")
     assert compact_inline(store) is not None
@@ -120,20 +141,38 @@ def _memory_store(m: MemoryMedium, clock: Clock, log_id: bytes = LOG) -> TimeSer
         raise
 
 
+@dataclass(frozen=True)
+class _Built:
+    """A history's copies at its marks (see _history), and its segments' starts:
+    the closed ones but the newest, the newest closed one, the active one."""
+
+    before_ttl: MemoryMedium
+    before_compaction: MemoryMedium
+    quiet: MemoryMedium
+    busy: MemoryMedium
+    older: list[int]
+    hot: int
+    active: int
+
+
 @functools.cache
-def _built(value: float = 1.0, log_id: bytes = LOG):
+def _built(value: float = 1.0, log_id: bytes = LOG) -> _Built:
     """The history on a memory medium, with a copy at each mark. The same writes
     whatever the arguments, so every twin's segments start at the same LSNs
     and have the same sizes: `value` another history of the same log."""
-    m, clock, marks = MemoryMedium(), Clock(), {}
+    m, clock = MemoryMedium(), Clock()
+    marks: dict[str, MemoryMedium] = {}
     store = _memory_store(m, clock, log_id)
     _history(store, clock, value, lambda name: marks.setdefault(name, copied(m)))
-    segments = store._log.segments()
+    segments = tenant_log(store).segments()
     store.close()
     *older, hot, active = (s.start for s in segments)
     assert [s.compacted for s in segments[:3]] == [True, True, False]
     assert segment_name(0) not in marks["quiet"].names()  # the TTL deleted one
-    return SimpleNamespace(**marks, older=older, hot=hot, active=active)
+    return _Built(
+        marks["before_ttl"], marks["before_compaction"], marks["quiet"], marks["busy"],
+        older, hot, active,
+    )  # fmt: skip
 
 
 def _segment_of(name: str) -> int:
@@ -147,7 +186,7 @@ def _segment_of(name: str) -> int:
 # the segment a refusal must name.
 
 
-def _rewrite(m: MemoryMedium, name: str, records) -> None:
+def _rewrite(m: MemoryMedium, name: str, records: Sequence[tuple[int, bytes]]) -> None:
     """File `name` written again with these (type, payload) records, each at the
     LSN its position gives, as a writer would have written them."""
     base = m._files[name].base
@@ -158,23 +197,23 @@ def _rewrite(m: MemoryMedium, name: str, records) -> None:
         file.append(rtype, payload)
 
 
-def _missing_middle(m: MemoryMedium, b) -> int:
+def _missing_middle(m: MemoryMedium, b: _Built) -> int:
     m.delete(segment_name(b.older[3]))
     return b.older[3]
 
 
-def _missing_front(m: MemoryMedium, b) -> int:
+def _missing_front(m: MemoryMedium, b: _Built) -> int:
     m.delete(compacted_name(b.older[0]))
     return b.older[0]
 
 
-def _extra(m: MemoryMedium, b) -> int:
+def _extra(m: MemoryMedium, b: _Built) -> int:
     # The segment the TTL deleted, put back.
     m._files[segment_name(0)] = copied(b.before_ttl)._files[segment_name(0)]
     return 0
 
 
-def _swapped(m: MemoryMedium, b) -> int:
+def _swapped(m: MemoryMedium, b: _Built) -> int:
     # Another history's segment of the same start and size, outside the hot tail.
     name = segment_name(b.older[2])
     twin = copied(_built(value=3.0).quiet)
@@ -183,7 +222,7 @@ def _swapped(m: MemoryMedium, b) -> int:
     return b.older[2]
 
 
-def _col_to_seg(m: MemoryMedium, b) -> int:
+def _col_to_seg(m: MemoryMedium, b: _Built) -> int:
     start = b.older[0]
     m.delete(compacted_name(start))
     m._files[segment_name(start)] = copied(b.before_compaction)._files[segment_name(start)]
@@ -198,23 +237,23 @@ def _torn_inside(m: MemoryMedium, name: str) -> None:
     entries[len(entries) // 2] = _TORN
 
 
-def _flipped_seg(m: MemoryMedium, b) -> int:
+def _flipped_seg(m: MemoryMedium, b: _Built) -> int:
     _torn_inside(m, segment_name(b.older[3]))
     return b.older[3]
 
 
-def _flipped_col(m: MemoryMedium, b) -> int:
+def _flipped_col(m: MemoryMedium, b: _Built) -> int:
     _torn_inside(m, compacted_name(b.older[1]))
     return b.older[1]
 
 
-def _catalog_cut(m: MemoryMedium, b) -> int:
+def _catalog_cut(m: MemoryMedium, b: _Built) -> int:
     # The first series' definition, which only the catalog holds now (its
     # segment was deleted): the first retained segment samples a series never
     # defined.
     name = catalog_name(0)
     records = []
-    for _, rtype, payload in m._files[name].entries:
+    for _, rtype, payload in whole_records(m, name):
         if rtype == RecordType.DEFINITIONS:
             kept = [(lsn, d) for lsn, d in decode_catalog(rtype, payload) if d.series_id != 1]
             payload = encode_catalog(kept)
@@ -223,35 +262,38 @@ def _catalog_cut(m: MemoryMedium, b) -> int:
     return b.older[0]
 
 
-def _catalog_stray(m: MemoryMedium, b) -> int:
+def _catalog_stray(m: MemoryMedium, b: _Built) -> int:
     # A definition no segment holds, at an LSN inside a retained segment:
     # the catalog is written after the log, so it can't lead it.
     lsn = b.older[3] + 1
     labels = {**CPU, "host": "nowhere"}
-    extra = encode_catalog([(lsn, SeriesDefined(99, Labels.of(labels)))])
-    records = [(t, p) for _, t, p in m._files[catalog_name(0)].entries]
+    extra = encode_catalog([(lsn, SeriesDefined(SeriesId(99), Labels.of(labels)))])
+    records = [(t, p) for _, t, p in whole_records(m, catalog_name(0))]
     _rewrite(m, catalog_name(0), [*records, (RecordType.DEFINITIONS, extra)])
     return b.older[3]
 
 
-def _audit_leads(m: MemoryMedium, b) -> int:
+def _audit_leads(m: MemoryMedium, b: _Built) -> int:
     # The records the audit's newest entries are about, gone from the end of
     # the active segment: the audit names an LSN the log doesn't hold.
     audit = AuditLog(m.open(AUDIT))
     audit.recover(LOG)
     entries = m._files[segment_name(b.active)].entries
-    entries[:] = [e for e in entries if e[0] + HEADER_SIZE + len(e[2]) <= audit.last]
+    entries[:] = [
+        (lsn, t, p) for lsn, t, p in whole_records(m, segment_name(b.active))
+        if lsn + HEADER_SIZE + len(p) <= audit.last
+    ]  # fmt: skip
     return b.active
 
 
-def _ha_leaders(m: MemoryMedium, b) -> int:
+def _ha_leaders(m: MemoryMedium, b: _Built) -> int:
     head = snapshot_codec.decode(_head_payloads(m, b.active))
     damaged = dataclasses.replace(head, ha_leaders={"eu": ("b", 3)})
     _rewrite_head(m, b.active, snapshot_codec.encode(damaged))
     return b.active
 
 
-def _every_segment_gone(m: MemoryMedium, b) -> int:
+def _every_segment_gone(m: MemoryMedium, b: _Built) -> int:
     # An emptied wal/: the catalog and the audit log name what is lost. The
     # refusal names the catalog's first entry, not a segment: none is left.
     for name in [n for n in m.names() if n.startswith("wal/")]:
@@ -259,7 +301,7 @@ def _every_segment_gone(m: MemoryMedium, b) -> int:
     return b.older[0]
 
 
-def _section(m: MemoryMedium, b) -> int:
+def _section(m: MemoryMedium, b: _Built) -> int:
     head = snapshot_codec.decode(_head_payloads(m, b.active))
     [identity] = head.checks
     damaged = dataclasses.replace(head, checks={identity: b"\x01"})  # a count, nothing after
@@ -284,10 +326,10 @@ DAMAGE = {
 }
 
 
-def _damaged(kind: str | None) -> tuple[MemoryMedium, int | None]:
+def _damaged(kind: str) -> tuple[MemoryMedium, int]:
     b = _built()
     m = copied(b.busy if kind == "audit_leads" else b.quiet)
-    return m, None if kind is None else DAMAGE[kind](m, b)
+    return m, DAMAGE[kind](m, b)
 
 
 def _full_read(m: MemoryMedium) -> type[BaseException] | None:
@@ -314,8 +356,8 @@ def _verified(m: MemoryMedium) -> type[BaseException] | None:
 @given(kind=st.sampled_from([None, *DAMAGE]))
 @example(kind=None)
 @example(kind="section")
-def test_verify_accepts_what_a_full_read_accepts(kind):
-    m, _ = _damaged(kind)
+def test_verify_accepts_what_a_full_read_accepts(kind: str | None) -> None:
+    m = copied(_built().quiet) if kind is None else _damaged(kind)[0]
     before = _files(m)
     expected = _full_read(m)
     assert _verified(m) is expected
@@ -325,7 +367,7 @@ def test_verify_accepts_what_a_full_read_accepts(kind):
 
 @settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(data=st.data())
-def test_a_flip_anywhere_is_refused_as_a_full_read_refuses_it(data):
+def test_a_flip_anywhere_is_refused_as_a_full_read_refuses_it(data: st.DataObject) -> None:
     # Any record of any file a full read reads, made one no reader takes:
     # verify and the full read agree on every one, by type.
     m = copied(_built().quiet)
@@ -349,7 +391,7 @@ def _refuses(m: MemoryMedium, segment: int, match: str) -> None:
     assert _files(m) == before
 
 
-def test_verify_accepts_the_built_log():
+def test_verify_accepts_the_built_log() -> None:
     b = _built()
     report = verify_log(copied(b.quiet), _config())
     assert report == VerifyReport(len(b.older) + 2, b.older[0], report.end, sections_restored=True)
@@ -359,7 +401,7 @@ def test_verify_accepts_the_built_log():
     assert bare == dataclasses.replace(report, sections_restored=False)
 
 
-def test_verify_reports_the_valid_end_before_a_torn_tail():
+def test_verify_reports_the_valid_end_before_a_torn_tail() -> None:
     # A torn tail is a crash's, not damage: accepted, and not counted.
     b = _built()
     m = copied(b.busy)
@@ -368,23 +410,23 @@ def test_verify_reports_the_valid_end_before_a_torn_tail():
     assert verify_log(m, None).end == end
 
 
-def test_verify_refuses_a_segment_missing_from_the_middle():
+def test_verify_refuses_a_segment_missing_from_the_middle() -> None:
     m, start = _damaged("missing_middle")
     _refuses(m, start, f"ends at {start}, not")
 
 
-def test_verify_refuses_a_segment_missing_from_the_front():
+def test_verify_refuses_a_segment_missing_from_the_front() -> None:
     m, start = _damaged("missing_front")
     _refuses(m, start, "the manifest lists")
 
 
-def test_verify_refuses_an_extra_segment():
+def test_verify_refuses_an_extra_segment() -> None:
     # The full read starts from it, so the gap after it refuses it.
     m, start = _damaged("extra")
     _refuses(m, start, f"segment {start} ends at")
 
 
-def test_verify_catches_a_same_size_replacement_outside_the_hot_tail():
+def test_verify_catches_a_same_size_replacement_outside_the_hot_tail() -> None:
     # The start checks the swapped segment's name, form and size only, so it
     # starts; verify reads it, and it doesn't follow the one before it.
     m, start = _damaged("swapped")
@@ -392,7 +434,7 @@ def test_verify_catches_a_same_size_replacement_outside_the_hot_tail():
     _refuses(m, start, "does not follow the one before it")
 
 
-def test_compaction_refuses_a_same_size_replacement_it_reads_first():
+def test_compaction_refuses_a_same_size_replacement_it_reads_first() -> None:
     # The start passes the swapped `.seg` (name, form and size). The builder
     # is its first reader: the `.col` it makes carries that history's chain
     # hash, not the one the manifest lists for the segment, so the seal
@@ -415,49 +457,49 @@ def test_compaction_refuses_a_same_size_replacement_it_reads_first():
         store.close()
 
 
-def test_verify_refuses_a_col_replaced_by_its_seg():
+def test_verify_refuses_a_col_replaced_by_its_seg() -> None:
     m, start = _damaged("col_to_seg")
     _refuses(m, start, "its .col is missing")
 
 
-def test_verify_refuses_a_flipped_record_in_a_closed_seg():
+def test_verify_refuses_a_flipped_record_in_a_closed_seg() -> None:
     m, start = _damaged("flipped_seg")
     _refuses(m, start, "WAL corrupted at LSN")
 
 
-def test_verify_refuses_a_flipped_record_in_a_col():
+def test_verify_refuses_a_flipped_record_in_a_col() -> None:
     m, start = _damaged("flipped_col")
     _refuses(m, start, "WAL corrupted at LSN")
 
 
-def test_verify_refuses_a_catalog_without_a_definition():
+def test_verify_refuses_a_catalog_without_a_definition() -> None:
     m, start = _damaged("catalog_cut")
     _refuses(m, start, "sample of series 1, dropped or never defined")
 
 
-def test_verify_refuses_a_catalog_entry_the_log_does_not_hold():
+def test_verify_refuses_a_catalog_entry_the_log_does_not_hold() -> None:
     m, start = _damaged("catalog_stray")
     _refuses(m, start, f"segment {start}: catalog holds definitions the log doesn't")
 
 
-def test_verify_refuses_an_audit_leading_the_log():
+def test_verify_refuses_an_audit_leading_the_log() -> None:
     m, start = _damaged("audit_leads")
     _refuses(m, start, "audit leads the log")
 
 
-def test_verify_refuses_a_snapshot_whose_ha_leaders_disagree():
+def test_verify_refuses_a_snapshot_whose_ha_leaders_disagree() -> None:
     m, start = _damaged("ha_leaders")
     _refuses(m, start, "HA leaders in segment")
 
 
-def test_verify_refuses_a_check_section_not_of_its_type():
+def test_verify_refuses_a_check_section_not_of_its_type() -> None:
     m, start = _damaged("section")
     _refuses(m, start, "snapshot")
     # Without the config, no check decodes its section: nothing to refuse.
     verify_log(m, None)
 
 
-def test_verify_refuses_a_retry_count_below_one():
+def test_verify_refuses_a_retry_count_below_one() -> None:
     with pytest.raises(ValueError, match="retries"):
         verify_log(copied(_built().quiet), None, retries=0)
 
@@ -465,7 +507,7 @@ def test_verify_refuses_a_retry_count_below_one():
 # --- the files a local start passes unread, which verify reads --------------------------
 
 
-def test_verify_refuses_an_older_col_of_another_log():
+def test_verify_refuses_an_older_col_of_another_log() -> None:
     # The `.col` of the same start and size from another log: a local start
     # passes it unread (its first reader refuses it); verify reads it.
     b, other = _built(), _built(log_id=OTHER)
@@ -477,7 +519,7 @@ def test_verify_refuses_an_older_col_of_another_log():
     _refuses(m, b.older[1], "belongs to another log")
 
 
-def test_verify_refuses_an_older_col_of_another_history():
+def test_verify_refuses_an_older_col_of_another_history() -> None:
     # The same log's `.col` of another history: another chain hash and
     # another physical hash, the same size. Served unread until verify.
     b = _built()
@@ -498,12 +540,16 @@ class _Spying(FileOps):
     def __init__(self) -> None:
         self.calls: list[tuple[str, int]] = []
 
-    def open(self, path, flags, mode=0o644):
+    @override
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         self.calls.append(("open", flags))
         return super().open(path, flags, mode)
 
-    def _note(name):  # noqa: N805 (a decorator factory, not a method)
-        def wrap(self, *args):
+    @staticmethod
+    def _note(name: str) -> Callable[..., Any]:
+        """The FileOps method `name`, noting each call (a factory for the members below)."""
+
+        def wrap(self: _Spying, *args: object) -> object:
             self.calls.append((name, 0))
             return getattr(FileOps, name)(self, *args)
 
@@ -518,23 +564,23 @@ class _Spying(FileOps):
     mkdir = _note("mkdir")
 
 
-def _disk_log(root) -> SimpleNamespace:
+def _disk_log(root: Path) -> SimpleNamespace:
     """The history on disk, closed; the starts of its segments."""
     clock = Clock()
     store = open_disk_store(
         root, [_hot()], None, clock, segment_size=SIZE, retention=Retention(ttl_ms=TTL)
     )
     _history(store, clock, 1.0, lambda name: None)
-    starts = [s.start for s in store._log.segments()]
+    starts = [s.start for s in tenant_log(store).segments()]
     store.close()
     return SimpleNamespace(starts=starts, now=clock.now)
 
 
-def _tree(root) -> dict[str, tuple[bytes, int]]:
+def _tree(root: str | os.PathLike[str]) -> dict[str, tuple[bytes, int]]:
     """Every file under `root`: its bytes and its mtime (ns)."""
     return {
         os.path.relpath(os.path.join(parent, f), root): (
-            open(os.path.join(parent, f), "rb").read(),  # noqa: SIM115 (read whole, closed by GC)
+            pathlib.Path(parent, f).read_bytes(),
             os.stat(os.path.join(parent, f)).st_mtime_ns,
         )
         for parent, _, files in os.walk(root)
@@ -542,7 +588,7 @@ def _tree(root) -> dict[str, tuple[bytes, int]]:
     }
 
 
-def test_verify_writes_nothing(tmp_path):
+def test_verify_writes_nothing(tmp_path: Path) -> None:
     built = _disk_log(tmp_path)
     # A torn tail too, which a start would cut.
     with open(tmp_path / segment_name(built.starts[-1]), "ab") as tail:
@@ -561,7 +607,7 @@ def test_verify_writes_nothing(tmp_path):
     assert opens and all(not flags & (os.O_CREAT | os.O_RDWR | os.O_WRONLY) for flags in opens)
 
 
-def test_verify_refuses_a_flipped_byte_on_disk_and_changes_nothing(tmp_path):
+def test_verify_refuses_a_flipped_byte_on_disk_and_changes_nothing(tmp_path: Path) -> None:
     # A real CRC: a byte flipped inside a closed `.seg` older than the hot tail.
     built = _disk_log(tmp_path)
     start = built.starts[3]
@@ -578,7 +624,7 @@ def test_verify_refuses_a_flipped_byte_on_disk_and_changes_nothing(tmp_path):
     assert _tree(tmp_path) == before
 
 
-def test_verify_runs_beside_ingest(tmp_path):
+def test_verify_runs_beside_ingest(tmp_path: Path) -> None:
     _disk_log(tmp_path)
     clock = Clock(10**6)
     store = open_disk_store(
@@ -595,7 +641,7 @@ def test_verify_runs_beside_ingest(tmp_path):
 
 
 @pytest.fixture
-def beside_ingest(monkeypatch):
+def beside_ingest(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """verify's full reads on disk, with `ingest`'s work done at a chosen moment of
     each pass: `act(moment)` is called with "opened" once a full read has opened
     every file and read none of their records, and with "read" once it has read
@@ -605,17 +651,23 @@ def beside_ingest(monkeypatch):
     state = SimpleNamespace(act=lambda moment: None, passes=0)
 
     class Interleaved(TenantLog):
-        def __init__(self, medium, *args, full_read: bool = False, **kwargs) -> None:
+        def __init__(
+            self, medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any
+        ) -> None:
             super().__init__(medium, *args, full_read=full_read, **kwargs)
             self._interleaved = full_read
             state.passes += full_read
 
-        def _replay(self, catalog):
+        @override
+        def _replay(
+            self, catalog: dict[int, SeriesDefined | CatalogDrop]
+        ) -> Iterator[Recorded[DomainEvent]]:
             if self._interleaved:
                 state.act("opened")
             yield from super()._replay(catalog)
 
-        def _check_files(self, leftovers):
+        @override
+        def _check_files(self, leftovers: set[int]) -> None:
             if self._interleaved:
                 state.act("read")
             super()._check_files(leftovers)
@@ -624,7 +676,7 @@ def beside_ingest(monkeypatch):
     return state
 
 
-def _ingest_beside(root) -> tuple[TimeSeriesStore, Clock]:
+def _ingest_beside(root: Path) -> tuple[TimeSeriesStore, Clock]:
     """The history on disk, then `ingest` on it again: its clock where the history
     left it, so nothing is past the TTL until a test moves it."""
     built = _disk_log(root)
@@ -638,8 +690,9 @@ def _ingest_beside(root) -> tuple[TimeSeriesStore, Clock]:
 def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
     """`ingest` rolls, and its retention pass deletes the oldest closed segment:
     the fact in the new active segment, then the file. Its start."""
-    log = store._log
+    log = tenant_log(store)
     oldest = log.segments()[0]
+    assert oldest.newest_timestamp is not None  # the segment holds samples
     clock.now = max(clock.now, oldest.newest_timestamp + TTL + 1)
     active = log.segments()[-1].start
     while log.segments()[-1].start == active:
@@ -652,8 +705,8 @@ def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
 @pytest.mark.parametrize("moment", ["opened", "read"])
 @pytest.mark.parametrize("work", ["retention", "compaction"])
 def test_verify_on_disk_accepts_a_segment_ingest_deletes_after_it_was_opened(
-    tmp_path, beside_ingest, moment, work
-):
+    tmp_path: Path, beside_ingest: SimpleNamespace, moment: str, work: str
+) -> None:
     # A full read opens every file before it reads any, and holds them open:
     # a segment `ingest` deletes (retention) or retires (a compaction commit)
     # after that is still read whole, by its open handle. Its fact is in the
@@ -688,12 +741,14 @@ def test_verify_on_disk_accepts_a_segment_ingest_deletes_after_it_was_opened(
         store.close()
 
 
-def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path, beside_ingest):
+def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(
+    tmp_path: Path, beside_ingest: SimpleNamespace
+) -> None:
     # The operator's `rm` of a middle segment, after verify read it: no fact
     # says it went, a local read of the directory as it is now refuses it,
     # and so does verify, at once.
     store, clock = _ingest_beside(tmp_path)
-    middle = segment_name(store._log.segments()[3].start)
+    middle = segment_name(tenant_log(store).segments()[3].start)
     store.close()
 
     def act(when: str) -> None:
@@ -711,8 +766,8 @@ def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path, beside_inge
 
 @pytest.mark.parametrize("rolled", [False, True], ids=["busy", "just rolled"])
 def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(
-    tmp_path, beside_ingest, rolled
-):
+    tmp_path: Path, beside_ingest: SimpleNamespace, rolled: bool
+) -> None:
     # The active segment, removed after the pass read it: no fact deletes an
     # active segment (retention deletes the oldest closed one), and the log
     # as it is now ends before it, so its last records are lost. Refused, as
@@ -742,7 +797,9 @@ def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(
     assert beside_ingest.passes == 1
 
 
-def test_verify_on_disk_reads_a_col_committed_under_it(tmp_path, beside_ingest):
+def test_verify_on_disk_reads_a_col_committed_under_it(
+    tmp_path: Path, beside_ingest: SimpleNamespace
+) -> None:
     # A compaction commits while the pass reads, its fact read by the pass:
     # the `.col` is read then, late, not taken on the fact's word. Damaged
     # (a flipped byte, the same size), it is refused, by this pass and by
@@ -788,7 +845,12 @@ class _Shared(MemoryMedium):
     since it was cleared. Triggers keyed on these, not on how many times a
     file was opened: the order of opens is the log's business."""
 
-    def __init__(self, files, on_open=None, on_names=None) -> None:
+    def __init__(
+        self,
+        files: dict[str, _File],
+        on_open: Callable[[str, _Shared], None] | None = None,
+        on_names: Callable[[_Shared], None] | None = None,
+    ) -> None:
         super().__init__()
         self._files = files
         self._on_open = on_open or (lambda name, medium: None)
@@ -796,42 +858,48 @@ class _Shared(MemoryMedium):
         self.full: bool | None = None
         self.read: set[str] = set()
 
-    def names(self):
+    @override
+    def names(self) -> list[str]:
         self._on_names(self)
         return super().names()
 
-    def open(self, name, base=0):
+    @override
+    def open(self, name: str, base: int = 0) -> _Watched:
         self._on_open(name, self)
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return _Watched(super().open(name, base), name, self.read)
 
-    def size(self, name):
+    @override
+    def size(self, name: str) -> int:
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return super().size(name)
 
 
-class _Watched:
+class _Watched(MemoryRecordFile):
     """A file that notes in `read` that it was read (recovered)."""
 
-    def __init__(self, file, name: str, read: set[str]) -> None:
-        self._file, self._name, self._read = file, name, read
+    def __init__(self, file: MemoryRecordFile, name: str, read: set[str]) -> None:
+        super().__init__(file._medium, file._file)
+        self._name, self._read = name, read
 
-    def recover(self, **kwargs):
+    @override
+    def recover(
+        self, *, strict: bool = False, cut: bool = True
+    ) -> Generator[tuple[int, int, bytes]]:
         self._read.add(self._name)
-        return self._file.recover(**kwargs)
-
-    def __getattr__(self, attr):
-        return getattr(self._file, attr)
+        return super().recover(strict=strict, cut=cut)
 
 
 @pytest.fixture
-def full_reads(monkeypatch):
+def full_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """verify's logs mark on a `_Shared` medium whether they read it whole."""
 
     class Marking(TenantLog):
-        def __init__(self, medium, *args, full_read: bool = False, **kwargs) -> None:
+        def __init__(
+            self, medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any
+        ) -> None:
             if isinstance(medium, _Shared):
                 medium.full = full_read
             super().__init__(medium, *args, full_read=full_read, **kwargs)
@@ -846,58 +914,69 @@ def _serving() -> tuple[MemoryMedium, TimeSeriesStore, Clock]:
     return m, _memory_store(m, clock), clock
 
 
-def _goes(store: TimeSeriesStore, clock: Clock, *, fact: bool = True) -> None:
-    """The oldest closed segment deleted as retention does, its fact first; or
-    without the fact, as nothing of ours does."""
-    oldest = store._log.segments()[0]
-    if fact:
-        store._forget(oldest, "disk", clock())
-    else:
-        store._log._medium.delete(oldest.name)
+def _goes(store: TimeSeriesStore, clock: Clock) -> None:
+    """The oldest closed segment deleted by the store's own retention, its fact
+    first: the wall clock set to the TTL past the next segment with samples
+    (its newest is then the cutoff, so it stays; a segment between with no
+    samples goes with its neighbours), and new series written at that time
+    until the log rolls, after which retention runs. New series, so no
+    sample is out of order whatever the history's own times; the clock
+    stands still meanwhile, or the cutoff would pass the segment to keep."""
+    log = tenant_log(store)
+    newest = next(s.newest_timestamp for s in log.segments()[1:] if s.newest_timestamp is not None)
+    clock.now = newest + TTL
+    active = log.segments()[-1].start
+    batch = 0
+    while log.segments()[-1].start == active:  # until it rolls: retention follows
+        store.append_batch(
+            [({**CPU, "host": f"{active}.{batch}.{h}"}, clock.now, 1.0) for h in "ab"]
+        )
+        batch += 1
 
 
-def _once(when, then):
-    """`on_open` that runs `then()` the first time `when(name, medium)` holds."""
-    fired: list[str] = []
+class _Once:
+    """`on_open` that runs `then()` the first time `when(name, medium)` holds;
+    `fired` names the file it ran at."""
 
-    def on_open(name, medium):
-        if not fired and when(name, medium):
-            fired.append(name)
-            then()
+    def __init__(self, when: Callable[[str, _Shared], object], then: Callable[[], object]) -> None:
+        self.when, self.then = when, then
+        self.fired: list[str] = []
 
-    on_open.fired = fired  # type: ignore[attr-defined]
-    return on_open
+    def __call__(self, name: str, medium: _Shared) -> None:
+        if not self.fired and self.when(name, medium):
+            self.fired.append(name)
+            self.then()
 
 
-def test_verify_retries_when_a_segment_goes_under_it(full_reads):
+def test_verify_retries_when_a_segment_goes_under_it(full_reads: None) -> None:
     m, store, clock = _serving()
-    victim = store._log.segments()[0].name
-    under = _once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
+    victim = tenant_log(store).segments()[0].name
+    under = _Once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
     report = verify_log(_Shared(m._files, on_open=under), _config())
     assert under.fired == [victim]
-    assert report.start == store._log.segments()[0].start
+    assert report.start == tenant_log(store).segments()[0].start
     store.close()
 
 
-def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads):
+def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads: None) -> None:
     m, store, clock = _serving()
-    victim = store._log.segments()[0].name
-    under = _once(
+    victim = tenant_log(store).segments()[0].name
+    under = _Once(
         lambda name, medium: name == victim and medium.full,
-        lambda: _goes(store, clock, fact=False),
+        lambda: m.delete(victim),  # by no rule of ours: no fact
     )
     with pytest.raises(WALCorrupted, match=f"{victim}: listed, then missing"):
         verify_log(_Shared(m._files, on_open=under), _config())
     store.close()
 
 
-def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads):
+def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads: None) -> None:
     # A segment in the middle, removed while verify reads, by no rule of
     # ours: the manifest read again still lists it, a local start refuses
     # the directory as it is now, and so does verify.
     m, store, clock = _serving()
-    middle = store._log.segments()[3].name
-    under = _once(lambda name, medium: name == middle and medium.full, lambda: m._files.pop(middle))
+    middle = tenant_log(store).segments()[3].name
+    under = _Once(lambda name, medium: name == middle and medium.full, lambda: m._files.pop(middle))
     before = {name: f for name, f in _files(m).items() if name != middle}
     with pytest.raises(WALCorrupted, match=f"{middle}: listed, then missing"):
         verify_log(_Shared(m._files, on_open=under), _config())
@@ -906,17 +985,17 @@ def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads
     store.close()
 
 
-def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact():
+def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact() -> None:
     # The full read listed and read the oldest segment, retention deleted it
     # (its fact after the active segment was read), and the read's check of
     # the files finds it gone: the manifest read again says why, so the pass
     # stands, its report naming the segment it read. Not read again.
     m, store, clock = _serving()
-    victim = store._log.segments()[0].name
-    start = store._log.segments()[0].start
-    fired = []
+    victim = tenant_log(store).segments()[0].name
+    start = tenant_log(store).segments()[0].start
+    fired: list[str] = []
 
-    def under(medium):
+    def under(medium: _Shared) -> None:
         # The oldest segment was read, which only a full read does (a local
         # one passes it unread): this listing is the full read's check of
         # the files, after every segment was read.
@@ -925,16 +1004,16 @@ def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact():
             _goes(store, clock)
 
     report = verify_log(_Shared(m._files, on_names=under), _config())
-    assert fired and report.start == start != store._log.segments()[0].start
+    assert fired and report.start == start != tenant_log(store).segments()[0].start
     store.close()
 
 
-def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads):
+def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads: None) -> None:
     m, store, clock = _serving()
 
-    def under(name, medium):
+    def under(name: str, medium: _Shared) -> None:
         # Each full read finds its oldest segment gone as it opens it.
-        if medium.full and name == store._log.segments()[0].name:
+        if medium.full and name == tenant_log(store).segments()[0].name:
             _goes(store, clock)
 
     # Not WALCorrupted: nothing was found damaged, the log kept moving. The
@@ -950,15 +1029,15 @@ def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads):
     store.close()
 
 
-def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads):
+def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads: None) -> None:
     # The full read meets the oldest segment gone; the manifest read again
     # meets the next one gone as well, as it opens it: a deletion in
     # progress, so the pass is retried, not refused.
     m, store, clock = _serving()
-    first, second = (s.name for s in store._log.segments()[:2])
+    first, second = (s.name for s in tenant_log(store).segments()[:2])
     gone: list[str] = []
 
-    def under(name, medium):
+    def under(name: str, medium: _Shared) -> None:
         if (
             name == first
             and medium.full
@@ -972,48 +1051,48 @@ def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads):
 
     report = verify_log(_Shared(m._files, on_open=under), _config())
     assert gone == [first, second]
-    assert report.start == store._log.segments()[0].start
+    assert report.start == tenant_log(store).segments()[0].start
     store.close()
 
 
-def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_reads):
+def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_reads: None) -> None:
     # The pass read the oldest segment, then it went with its fact; the
     # manifest read again meets the next one going as it opens it. No answer
     # yet from that read, so the pass is read again, and the second stands.
     m, store, clock = _serving()
-    first, second = (s.name for s in store._log.segments()[:2])
+    first, second = (s.name for s in tenant_log(store).segments()[:2])
     gone: list[str] = []
 
-    def on_names(medium):
+    def on_names(medium: _Shared) -> None:
         if medium.full and first in medium.read and not gone:
             gone.append(first)
             _goes(store, clock)
 
-    def on_open(name, medium):
+    def on_open(name: str, medium: _Shared) -> None:
         if name == second and not medium.full and gone == [first]:
             gone.append(second)
             _goes(store, clock)
 
     report = verify_log(_Shared(m._files, on_open=on_open, on_names=on_names), _config())
     assert gone == [first, second]
-    assert report.start == store._log.segments()[0].start
+    assert report.start == tenant_log(store).segments()[0].start
     store.close()
 
 
-def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads):
+def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads: None) -> None:
     # The first pass meets the oldest segment gone with its fact (the log
     # moved: read again); the second finds a segment of another history,
     # of the same size (what a local read passes), on a log that stood still
     # since. That is damage, raised by its own refusal, not read a third
     # time and reported as a log that kept moving.
     m, store, clock = _serving()
-    log = store._log
+    log = tenant_log(store)
     oldest = log.segments()[0].name
     swapped = next(s for s in log.segments()[1:-2] if not s.compacted)
     twin = copied(_built(value=3.0).quiet)._files[swapped.name]
     passes: list[str] = []
 
-    def under(name, medium):
+    def under(name: str, medium: _Shared) -> None:
         if medium.full and name == oldest and not passes:
             passes.append(name)
             _goes(store, clock)
@@ -1026,15 +1105,15 @@ def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads):
     store.close()
 
 
-def test_verify_refuses_a_col_it_read_that_went_and_came_back(full_reads):
+def test_verify_refuses_a_col_it_read_that_went_and_came_back(full_reads: None) -> None:
     # The pass read a `.col`; at its end the file is gone; by the manifest's
     # second read it is back. A retire explains a `.seg` that went, never a
     # `.col`: no writer of ours deletes a committed `.col` and writes it again.
     m, store, clock = _serving()
-    col = next(s for s in store._log.segments() if s.compacted).name
-    away: dict = {}
+    col = next(s for s in tenant_log(store).segments() if s.compacted).name
+    away: dict[str, Any] = {}
 
-    def on_names(medium):
+    def on_names(medium: _Shared) -> None:
         if medium.full and col in medium.read and not away:
             away[col] = m._files.pop(col)
         elif not medium.full and away and col not in m._files:
@@ -1046,14 +1125,14 @@ def test_verify_refuses_a_col_it_read_that_went_and_came_back(full_reads):
     store.close()
 
 
-def test_a_full_read_start_refuses_a_file_gone_after_it_was_read():
+def test_a_full_read_start_refuses_a_file_gone_after_it_was_read() -> None:
     # A start holds the directory's lock: a file it read that is gone by the
     # end is a file lost, not one a writer deleted. Only `verify`'s read,
     # read-only, leaves it to the facts read again.
     m = copied(_built().quiet)
     victim = next(n for n in m.names() if n.startswith("wal/"))
 
-    def on_names(medium):
+    def on_names(medium: _Shared) -> None:
         if victim in medium.read and victim in m._files:
             del m._files[victim]
 
@@ -1072,52 +1151,53 @@ def test_a_full_read_start_refuses_a_file_gone_after_it_was_read():
 # directory.
 
 
-def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads):
+def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads: None) -> None:
     m, store, clock = _serving()
     start = store.compactable()
-    assert store.compaction_begin(start)
+    assert start is not None and store.compaction_begin(start)
     col = compacted_name(start)
     assert col in m.names()  # beside its `.seg`, no fact
-    under = _once(
+    under = _Once(
         lambda name, medium: name == col and medium.full,
         lambda: store.compaction_abort(start),
     )
     report = verify_log(_Shared(m._files, on_open=under), _config())
     assert under.fired == [col] and col not in m.names()
-    assert report.start == store._log.segments()[0].start
+    assert report.start == tenant_log(store).segments()[0].start
     store.close()
 
 
-def test_verify_retries_when_a_partial_newer_catalog_generation_goes(full_reads):
+def test_verify_retries_when_a_partial_newer_catalog_generation_goes(full_reads: None) -> None:
     # A newer generation without its end (a crash while one was written),
     # deleted by the next start: no segment changes.
     m, store, clock = _serving()
-    partial = catalog_name(store._log.segments()[-1].start)
+    partial = catalog_name(tenant_log(store).segments()[-1].start)
     file = m.open(partial)
     list(file.recover())
     file.append(RecordType.CATALOG_HEADER, encode_catalog_header(CatalogHeader(LOG, 3)))
-    under = _once(
+    under = _Once(
         lambda name, medium: name == partial and medium.full, lambda: m._files.pop(partial)
     )
     report = verify_log(_Shared(m._files, on_open=under), _config())
     assert under.fired == [partial]
-    assert report.start == store._log.segments()[0].start
+    assert report.start == tenant_log(store).segments()[0].start
     store.close()
 
 
-def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads):
+def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads: None) -> None:
     # The SegmentCompacted is durable (in the hot tail, so in the manifest
     # verify read first), the `.seg` still beside its `.col`: the retire
     # comes while verify reads, and changes no manifest.
     m, store, clock = _serving()
     log = store._log
     retire = log.retire_segment
-    log.retire_segment = lambda start: None  # type: ignore[method-assign]
+    vars(log)["retire_segment"] = lambda start: None
     start = compact_inline(store)
-    log.retire_segment = retire  # type: ignore[method-assign]
+    assert start is not None
+    del vars(log)["retire_segment"]  # the method again
     seg = segment_name(start)
     assert {seg, compacted_name(start)} <= set(m.names())
-    under = _once(lambda name, medium: name == seg and medium.full, lambda: retire(start))
+    under = _Once(lambda name, medium: name == seg and medium.full, lambda: retire(start))
     report = verify_log(_Shared(m._files, on_open=under), _config())
     assert under.fired == [seg] and seg not in m.names()
     assert report.start == log.segments()[0].start
@@ -1127,13 +1207,13 @@ def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads
 # --- the read-only store ----------------------------------------------------------------
 
 
-def test_read_only_store_refuses_writes():
+def test_read_only_store_refuses_writes() -> None:
     m = copied(_built().quiet)
     before = _files(m)
     log = TenantLog(m, SIZE, full_read=True)
     store = TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True)
     try:
-        writes = {
+        writes: dict[str, Callable[[], object]] = {
             "append_batch": lambda: store.append_batch([(CPU, 10**6, 1.0)]),
             "append": lambda: store.append(CPU, 10**6, 1.0),
             "drop_series": lambda: store.drop_series(CPU, "no"),
@@ -1153,7 +1233,7 @@ def test_read_only_store_refuses_writes():
     assert _files(m) == before
 
 
-def test_a_read_only_store_never_finishes_recovery():
+def test_a_read_only_store_never_finishes_recovery() -> None:
     # A start's repairs (the torn tail cut, the catalog caught up) wait for
     # finish_recovery, which a read-only store never calls.
     m = copied(_built().busy)
@@ -1168,11 +1248,12 @@ def test_a_read_only_store_never_finishes_recovery():
 class _Still(Check):
     """hot's definition, so its identity; its evaluate never moves a series."""
 
-    def evaluate(self, current, sample):
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         return current
 
 
-def test_verify_reports_a_mismatch_and_writes_nothing():
+def test_verify_reports_a_mismatch_and_writes_nothing() -> None:
     # The active segment of "busy" holds a decision of hot. Replayed with a
     # check of hot's identity that decides nothing, verify's read-only store
     # quarantines it at that sample as a DecisionMismatch, which is how
@@ -1180,7 +1261,7 @@ def test_verify_reports_a_mismatch_and_writes_nothing():
     b = _built()
     m = copied(b.busy)
     recorded = [e for e in memory_events(copied(m)) if e.cause is not None and e.lsn >= b.active]
-    k = min(e.cause for e in recorded)
+    k = min(e.cause for e in recorded if e.cause is not None)
     first = next(e.event for e in recorded if e.cause == k)
     error = ErrorValue("DecisionMismatch", f"recorded {first} / recomputed nothing")
     still = _Still("hot", CPU, 50.0)
@@ -1195,7 +1276,7 @@ def test_verify_reports_a_mismatch_and_writes_nothing():
     assert _files(m) == before
 
 
-def test_verify_refuses_an_audit_entry_past_the_log():
+def test_verify_refuses_an_audit_entry_past_the_log() -> None:
     # An entry naming an LSN past the active segment's end: what an audit of
     # another log, or a log that lost its tail, holds.
     b = _built()
@@ -1207,7 +1288,7 @@ def test_verify_refuses_an_audit_entry_past_the_log():
     _refuses(m, b.active, "audit leads the log")
 
 
-def test_the_replay_s_end_is_known_only_once_it_was_read():
+def test_the_replay_s_end_is_known_only_once_it_was_read() -> None:
     log = TenantLog(copied(_built().quiet), SIZE, full_read=True)
     try:
         events = log.recover()[1]
@@ -1222,18 +1303,18 @@ def test_the_replay_s_end_is_known_only_once_it_was_read():
         log.close()
 
 
-def test_verify_gives_each_pass_checks_of_its_own(full_reads):
+def test_verify_gives_each_pass_checks_of_its_own(full_reads: None) -> None:
     # A retried pass replays into fresh checks: a check fed by a pass that
     # failed half way would carry its state into the next. One config, the
     # way the CLI passes it, across a retry and then a second verify.
     m, store, clock = _serving()
-    victim = store._log.segments()[0].name
+    victim = tenant_log(store).segments()[0].name
     config = _config()
-    under = _once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
+    under = _Once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
     verify_log(_Shared(m._files, on_open=under), config)
     assert under.fired == [victim]
     verify_log(m, config)
-    assert all(not check._states for check in config.checks)  # never fed
+    assert all(isinstance(c, Check) and not c._states for c in config.checks)  # never fed
     store.close()
 
 
@@ -1254,7 +1335,7 @@ def _mid_creation() -> MemoryMedium:
     return m
 
 
-def test_verify_refuses_a_log_caught_mid_creation_and_writes_nothing():
+def test_verify_refuses_a_log_caught_mid_creation_and_writes_nothing() -> None:
     m = _mid_creation()
     before = _files(m)
     with pytest.raises(LogNotCreated, match="segment 0 has no complete snapshot"):
@@ -1262,7 +1343,7 @@ def test_verify_refuses_a_log_caught_mid_creation_and_writes_nothing():
     assert _files(m) == before
 
 
-def test_a_read_only_log_refuses_to_create_one():
+def test_a_read_only_log_refuses_to_create_one() -> None:
     m = MemoryMedium()
     log = TenantLog(m, SIZE, read_only=True)
     with pytest.raises(LogNotCreated, match="not created yet: no complete catalog generation"):
@@ -1271,7 +1352,7 @@ def test_a_read_only_log_refuses_to_create_one():
     assert m.names() == []
 
 
-def test_a_read_only_log_refuses_to_begin_a_first_segment():
+def test_a_read_only_log_refuses_to_begin_a_first_segment() -> None:
     # Its catalog and audit whole, no segment: a start would write segment 0.
     m = _mid_creation()
     m.delete(segment_name(0))
@@ -1283,7 +1364,7 @@ def test_a_read_only_log_refuses_to_begin_a_first_segment():
     assert _files(m) == before
 
 
-def test_a_read_only_log_refuses_to_delete_a_partial_first_catalog():
+def test_a_read_only_log_refuses_to_delete_a_partial_first_catalog() -> None:
     # A crash creating the log, before its first generation's end: a start
     # deletes it and begins again; a read-only log says so instead.
     m = MemoryMedium()
@@ -1299,12 +1380,12 @@ def test_a_read_only_log_refuses_to_delete_a_partial_first_catalog():
     assert _files(m) == before
 
 
-def test_a_medium_with_none_of_the_log_s_files_is_no_log():
+def test_a_medium_with_none_of_the_log_s_files_is_no_log() -> None:
     with pytest.raises(LogNotCreated, match="holds none of the log's files"):
         verify_log(MemoryMedium(), None)
 
 
-def test_a_log_that_lost_every_segment_is_corrupted_not_no_log():
+def test_a_log_that_lost_every_segment_is_corrupted_not_no_log() -> None:
     # Its catalog and audit log still there, every segment gone (an emptied
     # or unmounted wal/): everything acknowledged is lost, which a start
     # refuses as corruption, and so does verify, with the start's words.
@@ -1318,11 +1399,25 @@ def test_a_log_that_lost_every_segment_is_corrupted_not_no_log():
     assert _files(m) == before
 
 
-def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation():
+def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The manifest's read comes first and refuses it; the pass must too, for
-    # a directory that changed between the two (ingest creating its log).
-    m = _mid_creation()
-    before = _files(m)
+    # a directory that changed between the two (ingest creating its log):
+    # whole as the manifest is read, caught mid-creation as the pass opens it
+    # (segment 0 cut back to its header, as `_mid_creation` leaves it).
+    m = MemoryMedium()
+    log = TenantLog(m, SIZE, new_log_id=lambda: LOG)
+    list(log.recover()[1])
+    log.close()
+    created = m._files[segment_name(0)].entries
+
+    def caught(medium: Medium, *args: Any, full_read: bool = False, **kwargs: Any) -> TenantLog:
+        if full_read:  # the pass's log
+            del created[1:]
+        return TenantLog(medium, *args, full_read=full_read, **kwargs)
+
+    monkeypatch.setattr("gregoreo.verify.TenantLog", caught)
     with pytest.raises(LogNotCreated):
-        _verify_pass(m, None)
-    assert _files(m) == before
+        verify_log(m, None)
+    assert _files(m) == _files(_mid_creation())

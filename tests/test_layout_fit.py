@@ -25,6 +25,9 @@ line; `minmax(0, <fixed>)` grows into the free space up to its limit; an
 """
 
 import re
+from pathlib import Path
+
+import pytest
 
 from gregoreo.query.application.fragments import page_model, status_page
 from tests.board_tools import Node, one, tree
@@ -34,7 +37,7 @@ from tests.test_evidence import explored
 from tests.test_fragments import READER
 from tests.test_page_layout import _intrinsic_min, _px, _tokens
 from tests.test_page_top import SCREENS, _cascaded, _length, font_px
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 CONTENT = {375: 343.0, 1440: 1368.0, 1920: 1824.0, 2560: 2400.0}
 """What each screen leaves for `main`: its width less the side gutters (16 px
@@ -184,7 +187,7 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
     then sized by `cells` alone, as wide as the list's for a list of one)."""
     template = _cascaded(row, "grid-template-columns", screen)
     if template == "subgrid":  # the row takes its list's columns
-        template = _cascaded(row.parent, "grid-template-columns", screen)
+        template = _cascaded(row.up(), "grid-template-columns", screen)
     assert template is not None, row.attrs
     tracks = []
     for token in _tokens(template):
@@ -249,7 +252,8 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
 def _placed(cells: list[Node], tracks: int, screen: int) -> list[tuple[Node, int | None]]:
     """Each cell and the track it lands in, auto-placed in order; None for a
     cell that spans the row (`grid-column: 1 / -1`)."""
-    out, at = [], 0
+    out: list[tuple[Node, int | None]] = []
+    at = 0
     for cell in cells:
         if (_cascaded(cell, "grid-column", screen) or "auto").replace(" ", "") == "1/-1":
             out.append((cell, None))
@@ -259,7 +263,7 @@ def _placed(cells: list[Node], tracks: int, screen: int) -> list[tuple[Node, int
     return out
 
 
-def _open_alerts_at(tmp_path) -> dict[str, str]:
+def _open_alerts_at(tmp_path: Path) -> dict[str, str]:
     """The status page with hot open on host a, rendered as each duration of
     firing is reached: a sample over the threshold at each, the newest the
     log holds."""
@@ -277,7 +281,7 @@ def _open_alerts_at(tmp_path) -> dict[str, str]:
     return pages
 
 
-def test_an_open_alerts_row_fits_its_cells_however_long_it_has_fired(tmp_path):
+def test_an_open_alerts_row_fits_its_cells_however_long_it_has_fired(tmp_path: Path) -> None:
     """Time-lapse: the board as the alert reaches 1 s, 1 h, 3 d and 400 d of
     firing. At each screen, each cell of its row holds every piece that may
     not wrap inside its track, and the row's tracks fit `main`'s width: the
@@ -313,6 +317,7 @@ def _tracks_that_fit(group: Node, screen: int) -> int:
     """How many tracks `repeat(auto-fit, minmax(<min>, 1fr))` makes room for in
     the screen's content, before empty ones collapse."""
     template = _cascaded(group, "grid-template-columns", screen)
+    assert template is not None, group.attrs
     least = _intrinsic_min(template)
     assert least is not None, (group.attrs, template)
     gap = _gap(group, screen)
@@ -324,7 +329,7 @@ def _room(fit: int, want: int, screen: int) -> bool:
     return fit == 1 if screen == SCREENS[0] else fit >= want
 
 
-def test_the_alert_pages_cards_have_room_for_four_in_a_row_from_1440_px(board):  # noqa: F811
+def test_the_alert_pages_cards_have_room_for_four_in_a_row_from_1440_px(board: Board) -> None:  # noqa: F811
     """With a card's least width 360 px instead of 240, a 1440 px row had room
     for three, and the CSS comment still said four. At 1440, 1920 and 2560
     px a row has room for four cards; a phone stacks them."""
@@ -335,7 +340,7 @@ def test_the_alert_pages_cards_have_room_for_four_in_a_row_from_1440_px(board): 
             assert _room(fit, CARDS_IN_A_ROW[screen], screen), (i, screen, fit)
 
 
-def test_two_columns_sit_side_by_side_from_1440_px(board):  # noqa: F811
+def test_two_columns_sit_side_by_side_from_1440_px(board: Board) -> None:  # noqa: F811
     """Every group of sections on the status page, a check's page and an alert
     page: room for two side by side at 1440 px and wider, one on a phone."""
     pages = [board.status_html, board.alerts[0]["html"], *(h for _, h in board.checks.values())]
@@ -351,7 +356,7 @@ def test_two_columns_sit_side_by_side_from_1440_px(board):  # noqa: F811
     assert groups >= 3, groups
 
 
-def test_a_long_line_scrolls_inside_its_column_and_never_widens_it(board):  # noqa: F811
+def test_a_long_line_scrolls_inside_its_column_and_never_widens_it(board: Board) -> None:  # noqa: F811
     """A grid item is as wide as its content by default (`min-width: auto`): a
     definition's long JSON line in a `<pre>` widened its column past the
     screen. Every `.column` lets its track decide (`min-width: 0`), and every
@@ -378,7 +383,7 @@ def test_a_long_line_scrolls_inside_its_column_and_never_widens_it(board):  # no
     assert seen and pres, (seen, pres)
 
 
-def test_a_subgrid_row_takes_its_lists_columns(monkeypatch):
+def test_a_subgrid_row_takes_its_lists_columns(monkeypatch: pytest.MonkeyPatch) -> None:
     """A row whose template is `subgrid` is laid out in its list's tracks."""
     from tests.test_page_width import _fed
 

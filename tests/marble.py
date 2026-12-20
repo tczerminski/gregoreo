@@ -46,7 +46,7 @@ noise. A row that is absent is not compared; a row that is there must be
 right in every column. `verify` runs the check and compares only what the
 diagram claims.
 
-Why the check is fed through `SeriesCheck.apply`, with real log entries:
+Why the check is fed through `Check.apply`, with real log entries:
 that is the real entry point, so NaN filtering, per-series state and the
 alert's "first series in, last series out" rule are the code's own, not a
 second copy in the helper. And why the check line reuses config.py's
@@ -60,10 +60,12 @@ This is a test helper: no code in gregoreo/ knows about it.
 """
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from gregoreo.facts.domain import (
+    DomainEvent,
     Labels,
     Recorded,
     Sample,
@@ -71,9 +73,9 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase
+from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase, SeriesPhaseChanged, SeriesState
 from gregoreo.facts.domain.checks.debounce import Debounce
-from gregoreo.ingest.application.config import _parse_debounce, _parse_duration
+from gregoreo.ingest.application.config import parse_debounce, parse_duration
 
 # The order rows are drawn in: inputs, then what the check is expected to do.
 ROWS = ("check", "series", "t", "value", "count", "phase", "fact", "notify")
@@ -171,15 +173,15 @@ def _check_spec(text: str, where: str) -> CheckSpec:
             return None
         word = found[key]
         # As in a check file: an integer is a count, a string is a duration.
-        return _parse(_parse_debounce, int(word) if word.isdigit() else word, key, where)
+        return _parse(parse_debounce, int(word) if word.isdigit() else word, key, where)
 
     max_gap = (
-        _parse(_parse_duration, found["max_gap"], "max_gap", where) if "max_gap" in found else None
+        _parse(parse_duration, found["max_gap"], "max_gap", where) if "max_gap" in found else None
     )
     return CheckSpec(threshold, debounce("debounce"), debounce("resolve_debounce"), max_gap)
 
 
-def _parse[T](parser, value: object, key: str, where: str) -> T:
+def _parse[T](parser: Callable[[object, str, Path], T], value: object, key: str, where: str) -> T:
     """Config's parser, with its error (which starts with the path it is given) as ours."""
     try:
         return parser(value, key, Path(where))
@@ -191,9 +193,9 @@ def _token_ok(row: str, token: str) -> str | None:
     """What is wrong with a token of this row, or None."""
     match row:
         case "value":
-            return None if token == "NaN" or _number(token) is not None else "a number"
+            return None if token == "NaN" or _number(token) is not None else "a number"  # noqa: S105 (a diagram token, no secret)
         case "count":
-            return None if token == "." or (token.isascii() and token.isdigit()) else "a count"
+            return None if token == "." or (token.isascii() and token.isdigit()) else "a count"  # noqa: S105 (a diagram token, no secret)
         case "phase":
             return None if token in _PHASES.values() else "a phase"
         case "fact":
@@ -283,7 +285,7 @@ def run(m: Marble) -> Marble:
     """The diagram with `count`, `phase` and `notify` computed by a real check,
     and `fact` too when the diagram has that row.
 
-    Each column is one `SampleAppended` fed through `SeriesCheck.apply`, in
+    Each column is one `SampleAppended` fed through `Check.apply`, in
     column order. `count` and `phase` are the column's own series' state
     after its sample (`.` for no window); `notify` is the alert's
     notification that sample caused: ● when the alert went FIRING, ○ when it
@@ -315,29 +317,33 @@ def run(m: Marble) -> Marble:
     ids = {name: SeriesId(i) for i, name in enumerate(dict.fromkeys(names), start=1)}
     lsn = 0
 
-    def apply(event) -> None:
+    def apply(event: DomainEvent) -> None:
         nonlocal lsn
         check.apply(Recorded(lsn, event))
         lsn += 1
 
     for name, series_id in ids.items():
         apply(SeriesDefined(series_id, Labels.of({"__name__": "m", "series": name})))
-    if "fact" in m.rows:
-        # Imported here, not at the top: the other rows run without it.
-        from gregoreo.facts.domain.checks import SeriesPhaseChanged
     counts, phases, facts, notes = [], [], [], []
     for name, seconds, value in zip(names, times, values, strict=True):
         series_id = ids[name]
         apply(SampleAppended(series_id, Sample(seconds * 1000, value)))
         state = check.state(series_id)
         assert state is not None  # defined above, and the check observes it
-        counts.append(str(state.count) if state.count else ".")
+        window = (
+            state.window
+            if isinstance(state, (SeriesState.Pending, SeriesState.Resolving))
+            else None
+        )
+        counts.append(str(window.count) if window else ".")
         phases.append(_PHASES[state.phase])
         if "fact" in m.rows:
             changes = [d for d in check.decided() if isinstance(d, SeriesPhaseChanged)]
             assert len(changes) <= 1  # one series moves once per sample
             facts.append(_FACTS[changes[0].edge.name] if changes else _NOTHING)
-        (sent,) = check.drain() or [None]
+        drained = check.drain()
+        assert len(drained) <= 1  # one transition at most per sample
+        sent = drained[0] if drained else None
         notes.append(
             _NOTHING
             if sent is None

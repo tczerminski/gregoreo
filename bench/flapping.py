@@ -43,8 +43,9 @@ import os
 import random
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Any
 
 from gregoreo.facts.domain import SampleAppended
 from gregoreo.facts.domain.checks import AlertChanged, Check, Samples, SeriesPhaseChanged
@@ -73,7 +74,9 @@ def _labels(index: int) -> dict[str, str]:
     return {"__name__": "cpu", "host": f"web-{index}", "dc": "eu-1"}
 
 
-def _scrapes(series: int, samples: int, shape: str):
+def _scrapes(
+    series: int, samples: int, shape: str
+) -> Iterator[list[tuple[dict[str, str], int, float]]]:
     """Each scrape's batch: one sample of every series at one time."""
     rnd = random.Random(SEED)
     t = 0
@@ -90,7 +93,9 @@ def _scrapes(series: int, samples: int, shape: str):
         yield batch
 
 
-def _run(directory: Path, checks: list, series: int, samples: int, shape: str) -> dict:
+def _run(
+    directory: Path, checks: list[Any], series: int, samples: int, shape: str
+) -> dict[str, Any]:
     """Feed one store, then measure its files: segments, closed segments
     compacted, the audit, and the WAL's samples and edges per segment."""
     os.makedirs(directory)
@@ -134,14 +139,14 @@ def _run(directory: Path, checks: list, series: int, samples: int, shape: str) -
     }
 
 
-def _per(total: float, edges: int) -> dict:
+def _per(total: float, edges: int) -> dict[str, Any]:
     """`total` bytes per edge and per flap (two edges), None without edges."""
     if not edges:
         return {"per_edge": None, "per_flap": None}
     return {"per_edge": round(total / edges, 3), "per_flap": round(2 * total / edges, 3)}
 
 
-def measure(directory: Path, series: int, samples: int, shape: str) -> dict:
+def measure(directory: Path, series: int, samples: int, shape: str) -> dict[str, Any]:
     flapping = _run(directory / "with-check", [_check()], series, samples, shape)
     quiet = _run(directory / "without-check", [], series, samples, shape)
     edges = flapping["edges"]

@@ -16,6 +16,9 @@ The window an event carries, by edge:
 - DROPPED: the window open at the drop; none out of FIRING.
 """
 
+from collections.abc import Iterable, Mapping
+from typing import Any
+
 import pytest
 
 from gregoreo.facts.domain import (
@@ -34,19 +37,15 @@ from gregoreo.facts.domain.checks import (
     Check,
     Samples,
     SeriesPhase,
+    decisions,
+    phases,
 )
+from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 
 P = SeriesPhase
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 CPU = {"__name__": "cpu"}
 NAN = float("nan")
-
-
-def _d():
-    """The module under test, imported here so that collection never fails on it."""
-    from gregoreo.facts.domain.checks import decisions, phases
-
-    return decisions, phases
 
 
 class Log:
@@ -55,7 +54,7 @@ class Log:
     def __init__(self) -> None:
         self._lsn = 0
 
-    def entry(self, event) -> Recorded:
+    def entry(self, event: SeriesDropped | SeriesDefined | SampleAppended) -> Recorded:
         self._lsn += 100
         return Recorded(self._lsn, event)
 
@@ -66,26 +65,39 @@ class Log:
         return self.entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
 
 
-def _check(**params) -> Check:
+def _check(**params: Any) -> Check:
     return Check("cpu_high", CPU, threshold=0.9, **params)
 
 
-def _phase(check, series_id, before, after, window, cause=Cause.SAMPLE):
-    decisions, phases = _d()
+def _phase(
+    check: Check,
+    series_id: int,
+    before: SeriesPhase,
+    after: SeriesPhase,
+    window: tuple[int, int] | None,
+    cause: Cause = Cause.SAMPLE,
+) -> SeriesPhaseChanged:
     w = None if window is None else phases.Window(*window)
     return decisions.SeriesPhaseChanged(
         check.name, check.version, SeriesId(series_id), before, after, w, cause
     )
 
 
-def _alert(check, series_id, group, before, after):
-    decisions, _ = _d()
+def _alert(
+    check: Check,
+    series_id: int,
+    group: Mapping[str, str],
+    before: Alert.State,
+    after: Alert.State,
+) -> AlertChanged:
     return decisions.AlertChanged(
         check.name, check.version, Labels.of(group), SeriesId(series_id), before, after
     )
 
 
-def _run(check, samples):
+def _run(
+    check: Check, samples: Iterable[tuple[int, float]]
+) -> list[SeriesPhaseChanged | AlertChanged]:
     """Feeds one series' samples; returns what the last one decided."""
     log = Log()
     check.apply(log.define(1, host="a"))
@@ -138,16 +150,20 @@ WINDOWS = [
 @pytest.mark.parametrize(
     "params, samples, change, alert", [w[1:] for w in WINDOWS], ids=[w[0] for w in WINDOWS]
 )
-def test_window_by_edge(params, samples, change, alert):
+def test_window_by_edge(
+    params: dict[str, Any],
+    samples: list[tuple[int, float]],
+    change: tuple[SeriesPhase, SeriesPhase, tuple[int, int]],
+    alert: tuple[Alert.State, Alert.State] | None,
+) -> None:
     check = _check(**params)
-    expected = [_phase(check, 1, *change)]
+    expected: list[SeriesPhaseChanged | AlertChanged] = [_phase(check, 1, *change)]
     if alert is not None:
         expected.append(_alert(check, 1, {}, *alert))
     assert _run(check, samples) == expected
 
 
-def test_each_event_names_its_edge():
-    _, phases = _d()
+def test_each_event_names_its_edge() -> None:
     E = phases.PhaseEdge
     check = _check()
     names = {
@@ -168,7 +184,7 @@ def test_each_event_names_its_edge():
     assert dropped.edge is E.DROPPED
 
 
-def test_an_alert_change_follows_its_phase_change():
+def test_an_alert_change_follows_its_phase_change() -> None:
     # Two series of one group (dc=x): the first in and the last out move the alert.
     check = Check("cpu_high", CPU, threshold=0.9, independent_by=("dc",))
     log = Log()
@@ -192,7 +208,7 @@ def test_an_alert_change_follows_its_phase_change():
     ]
 
 
-def test_decided_drains_its_outbox():
+def test_decided_drains_its_outbox() -> None:
     check = _check()
     check.apply(Log().define(1, host="a"))
     check.apply(Recorded(500, SampleAppended(SeriesId(1), Sample(100, 1.0))))
@@ -202,7 +218,7 @@ def test_decided_drains_its_outbox():
     assert [t.to_state for t in check.drain()] == [FIRING]
 
 
-def test_nothing_decided_without_an_edge():
+def test_nothing_decided_without_an_edge() -> None:
     check = _check(debounce=Samples(3))
     log = Log()
     check.apply(log.define(1, host="a"))
@@ -220,7 +236,7 @@ def test_nothing_decided_without_an_edge():
     assert check.decided() == []
 
 
-def test_a_drop_closes_each_series_not_ok():
+def test_a_drop_closes_each_series_not_ok() -> None:
     check = _check(debounce=Samples(3), resolve_debounce=Samples(2))
     log = Log()
     for series_id, host in enumerate("abcd", start=1):
@@ -253,7 +269,7 @@ def test_a_drop_closes_each_series_not_ok():
     ]
 
 
-def test_a_drop_of_series_all_ok_decides_nothing():
+def test_a_drop_of_series_all_ok_decides_nothing() -> None:
     check = _check()
     log = Log()
     check.apply(log.define(1, host="a"))
@@ -278,8 +294,9 @@ def test_a_drop_of_series_all_ok_decides_nothing():
         (P.PENDING, P.OK, Cause.CONFIG),
     ],
 )
-def test_events_refuse_what_the_table_refuses(before, after, cause):
-    _, phases = _d()
+def test_events_refuse_what_the_table_refuses(
+    before: SeriesPhase, after: SeriesPhase, cause: Cause
+) -> None:
     with pytest.raises(phases.IllegalTransition):
         _phase(_check(), 1, before, after, (1, 1), cause)
 
@@ -308,12 +325,14 @@ def test_events_refuse_what_the_table_refuses(before, after, cause):
         (P.FIRING, P.OK, (1, 1), Cause.SERIES_DROPPED),
     ],
 )
-def test_events_refuse_a_window_the_edge_cannot_have(before, after, window, cause):
+def test_events_refuse_a_window_the_edge_cannot_have(
+    before: SeriesPhase, after: SeriesPhase, window: tuple[int, int] | None, cause: Cause
+) -> None:
     with pytest.raises(ValueError):
         _phase(_check(), 1, before, after, window, cause)
 
 
-def test_events_accept_the_windows_of_the_table():
+def test_events_accept_the_windows_of_the_table() -> None:
     check = _check()
     # Cancelled, fired and resolved windows hold any count; a drop keeps the open one.
     _phase(check, 1, P.PENDING, P.OK, (1, 4))
@@ -335,25 +354,28 @@ def test_events_accept_the_windows_of_the_table():
         (P.PENDING, OK),
     ],
 )
-def test_an_alert_changes_only_between_ok_and_firing(before, after):
+def test_an_alert_changes_only_between_ok_and_firing(
+    before: Alert.State | SeriesPhase, after: Alert.State | SeriesPhase
+) -> None:
     with pytest.raises(ValueError):
-        _alert(_check(), 1, {}, before, after)
+        # A series phase where an alert state belongs: the refusal under test.
+        _alert(_check(), 1, {}, before, after)  # type: ignore[arg-type]
 
 
-def test_decisions_are_frozen_values():
+def test_decisions_are_frozen_values() -> None:
     check = _check()
     change = _phase(check, 1, P.OK, P.PENDING, (1, 1))
     alert = _alert(check, 1, {}, OK, FIRING)
     assert change == _phase(check, 1, P.OK, P.PENDING, (1, 1))
     assert alert == _alert(check, 1, {}, OK, FIRING)
+    # Assignments the type checker refuses too: the runtime refusal is under test.
     with pytest.raises(AttributeError):
-        change.to_phase = P.FIRING
+        change.to_phase = P.FIRING  # type: ignore[misc]
     with pytest.raises(AttributeError):
-        alert.to_state = OK
+        alert.to_state = OK  # type: ignore[misc]
 
 
-def test_a_recorded_decision_names_its_causing_sample():
-    decisions, _ = _d()
+def test_a_recorded_decision_names_its_causing_sample() -> None:
     change = _phase(_check(), 1, P.OK, P.PENDING, (1, 1))
     assert Recorded(500, change).cause is None
     assert Recorded(540, change, 500).cause == 500

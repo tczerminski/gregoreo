@@ -11,12 +11,15 @@ import hashlib
 import math
 import random
 import struct
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from typing import Any, ClassVar, override
 
 import pytest
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
+from bench.memlog import MemoryEventLog
 from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
@@ -24,7 +27,9 @@ from gregoreo.facts.domain import (
     HALeaderChanged,
     Labels,
     OutOfOrderSample,
+    Projection,
     Receipt,
+    Recorded,
     Sample,
     SampleAppended,
     SeriesDefined,
@@ -32,38 +37,56 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import (
     Alert,
+    AlertTransition,
     Cause,
     Check,
     CheckRemoved,
     Duration,
     MalformedState,
+    Notification,
     Samples,
+    SeriesState,
 )
+from gregoreo.facts.domain.checks.batch import CheckBatch
+from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
-from gregoreo.facts.infrastructure.event_log import RecordType
+from gregoreo.facts.infrastructure.event_log import (
+    Encoded,
+    RecordType,
+    SegmentHeader,
+    decode_segment_header,
+    encode_segment_header,
+)
 from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import (
     CatalogDrop,
-    SegmentHeader,
     SegmentReader,
     TenantLog,
     catalog_name,
     decode_catalog,
     decode_catalog_drops,
-    decode_segment_header,
     empty_snapshot,
     encode_catalog,
-    encode_segment_header,
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from tests.faults import for_each_failure
-from tests.stores import KeepingLog, delete_oldest, read_segment
+from tests.stores import (
+    FullReplay,
+    KeepingLog,
+    delete_oldest,
+    quarantined_check,
+    read_segment,
+    series_checks,
+    tenant_log,
+    whole_records,
+)
 from tests.test_quarantine import _copy
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
@@ -75,7 +98,7 @@ MEM = {"__name__": "mem"}
 LOG_A, LOG_B = bytes(16), bytes([1]) * 16
 
 
-def _checks() -> list:
+def _checks() -> list[Any]:
     return [
         Check("hot", CPU, threshold=50.0, debounce=Duration(2), resolve_debounce=Duration(2)),
         Check("flappy", CPU, threshold=50.0, debounce=Samples(2)),
@@ -85,15 +108,15 @@ def _checks() -> list:
 class Notifier:
     """Records what it sent; fails while `down`, on the given calls, or at random."""
 
-    def __init__(self, seed: int = 0, rate: float = 0.0, fail_on: tuple[int, ...] = ()):
+    def __init__(self, seed: int = 0, rate: float = 0.0, fail_on: tuple[int, ...] = ()) -> None:
         self.rng = random.Random(seed)
         self.rate = rate
         self.fail_on = set(fail_on)
         self.down = False
         self.calls = 0
-        self.sent: list = []
+        self.sent: list[Any] = []
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> list[Receipt]:
         self.calls += 1
         if self.down or self.calls in self.fail_on or self.rng.random() < self.rate:
             raise RuntimeError("notifier is down")
@@ -107,7 +130,7 @@ def _down() -> Notifier:
     return n
 
 
-def FullRead(*args, **kwargs) -> TenantLog:
+def FullRead(*args: Any, **kwargs: Any) -> TenantLog:
     """A TenantLog that reads every retained segment at its start: the full read,
     the local start's oracle and `verify`'s read (docs/adr/0042, "The local start, step by step").
 
@@ -118,42 +141,25 @@ def FullRead(*args, **kwargs) -> TenantLog:
     return TenantLog(*args, **kwargs, full_read=True)
 
 
-class FullReplay(TenantLog):
-    """A TenantLog whose recovery ignores the snapshot: the store replays everything,
-    into every check too.
-
-    Since checks warm up from the hot tail (docs/adr/0040, "The hot tail"), a
-    store that replays everything would still hold back from its checks every
-    sample before the newest closed segment, and no longer be the reference a
-    restart from a snapshot is held to: the snapshot's check states carry the
-    whole log's memory. So this log says its hot tail is the whole log. Options
-    were that, or each equivalence test comparing only checks whose memory fits
-    in the hot tail (weaker: a snapshot section that dropped old memory would
-    pass). The rule itself is tested against the real log
-    (tests/test_store_checks.py) and in the subject of every equivalence.
-    """
-
-    def __init__(self, *args, **kwargs) -> None:
-        # The whole log, read and replayed: a local start would replay the
-        # hot tail alone, from its snapshot, which this log hides.
-        super().__init__(*args, **kwargs, full_read=True)
-
-    def recover(self):
-        _, events = super().recover()
-        return None, events
-
-    def hot_tail_start(self) -> int:
-        return 0
-
-
-class Reference(KeepingLog, FullReplay):
+class Reference(FullReplay):
     """The equivalence machines' reference log: it replays everything (FullReplay)
     and takes the subject's compactions without compacting (KeepingLog), so
     it gets the same SegmentCompacted facts at the same LSNs and keeps every
     segment as WAL (docs/adr/0040, "The hot tail")."""
 
+    Log: ClassVar[type[TenantLog]] = KeepingLog
 
-def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=TenantLog, ha=None):
+
+def _open(
+    m: MemoryMedium,
+    checks: Iterable[Projection] | None = None,
+    notifier: Notifier | None = None,
+    *,
+    segment_size: int = 32,
+    log_id: bytes = LOG_A,
+    log: Callable[..., EventLog[Encoded]] = TenantLog,
+    ha: HAConfig | None = None,
+) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: log_id)
     try:
         return TimeSeriesStore(
@@ -164,12 +170,12 @@ def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=T
         raise
 
 
-def _files(m: MemoryMedium) -> dict:
+def _files(m: MemoryMedium) -> dict[str, Any]:
     """Everything the medium holds, to show a refusal changed nothing."""
     return {name: (f.base, list(f.entries)) for name, f in m._files.items()}
 
 
-def _logical(m: MemoryMedium, open_job: int | None = None) -> dict:
+def _logical(m: MemoryMedium, open_job: int | None = None) -> dict[str, Any]:
     """`_files`, with each `.col` as the `.seg` it holds: its records, expanded,
     under the `.seg`'s name and base. What compaction must leave unchanged:
     a store that compacted and one that kept WAL compare equal through it,
@@ -225,7 +231,7 @@ def _generations(m: MemoryMedium) -> list[str]:
 def _catalog_entries(m: MemoryMedium, name: str) -> dict[int, SeriesDefined | CatalogDrop]:
     """A generation's entries, its base and what was appended after its end:
     WAL LSN -> definition or drop."""
-    header, *records = m._files[name].entries
+    header, *records = whole_records(m, name)
     assert header[1] == RecordType.CATALOG_HEADER
     out: dict[int, SeriesDefined | CatalogDrop] = {}
     for _, rtype, payload in records:
@@ -245,11 +251,16 @@ def _start(name: str) -> int:
 
 def _snapshot_of(m: MemoryMedium, name: str) -> Snapshot:
     reader = SegmentReader(m.open(name, _start(name)).recover())
-    assert reader.read_head()
+    assert reader.read_head() and reader.snapshot is not None
     return snapshot_codec.decode(reader.snapshot)
 
 
-def _refuses(m: MemoryMedium, match: str, opener=None, **kwargs) -> None:
+def _refuses(
+    m: MemoryMedium,
+    match: str,
+    opener: Callable[..., TimeSeriesStore] | None = None,
+    **kwargs: Any,
+) -> None:
     """Recovery refuses with WALCorrupted, repairing nothing.
 
     `opener`: how the store is opened, `_open` by default; the composition
@@ -260,7 +271,7 @@ def _refuses(m: MemoryMedium, match: str, opener=None, **kwargs) -> None:
     assert _files(m) == before
 
 
-def _rolled(log_id: bytes = LOG_A, values=(1.0, 2.0, 3.0)) -> MemoryMedium:
+def _rolled(log_id: bytes = LOG_A, values: Sequence[float] = (1.0, 2.0, 3.0)) -> MemoryMedium:
     """A log of several segments: at 32 bytes each append rolls."""
     m = MemoryMedium()
     with _open(m, [], log_id=log_id) as s:
@@ -271,7 +282,7 @@ def _rolled(log_id: bytes = LOG_A, values=(1.0, 2.0, 3.0)) -> MemoryMedium:
     return m
 
 
-def _key(n) -> tuple:
+def _key(n: Notification | Delivery) -> tuple[Any, ...]:
     """(check, version, group, LSN, state) of a notification or of a Delivery of one."""
     if isinstance(n, CheckRemoved):
         return (n.check, n.version, None, n.lsn, Alert.State.OK)
@@ -280,16 +291,16 @@ def _key(n) -> tuple:
     return (n.check, n.version, n.group, n.lsn, n.to_state)
 
 
-def _plain(n) -> tuple:
+def _plain(n: Notification) -> tuple[Any, ...]:
     """A notification as a comparable value, its type's name first."""
     return (type(n).__name__, *dataclasses.astuple(n))
 
 
-def _without_lsn(n) -> tuple:
+def _without_lsn(n: Notification) -> tuple[Any, ...]:
     return _plain(dataclasses.replace(n, lsn=0))
 
 
-def _state(store: TimeSeriesStore, checks: list, *, lsns: bool = True) -> tuple:
+def _state(store: TimeSeriesStore, checks: list[Any], *, lsns: bool = True) -> tuple[Any, ...]:
     """What a restart rebuilds: check states, owed notifications, open alerts, guard."""
     alerts = store._open.snapshot()
     if lsns:
@@ -311,7 +322,7 @@ def _state(store: TimeSeriesStore, checks: list, *, lsns: bool = True) -> tuple:
 # --- the equivalence, by example ---------------------------------------------
 
 
-def _per_host() -> list:
+def _per_host() -> list[Any]:
     """The checks, one alert per host: the workload's 20 series then make
     hundreds of decisions, not the two of one alert per check."""
     return [
@@ -327,7 +338,7 @@ def _per_host() -> list:
     ]
 
 
-def _workload(seed: int) -> list[list]:
+def _workload(seed: int) -> list[list[Any]]:
     """2,000 samples of 20 series around both checks' threshold, in 100 batches."""
     rng = random.Random(seed)
     return [
@@ -337,7 +348,7 @@ def _workload(seed: int) -> list[list]:
 
 
 @pytest.mark.parametrize("seed", range(50))
-def test_restoring_from_snapshots_equals_replaying_everything(seed):
+def test_restoring_from_snapshots_equals_replaying_everything(seed: int) -> None:
     # A never rolls, so a restart replays everything; B rolls after every
     # batch, so a restart starts from a snapshot. LSNs differ between the two
     # (B's segments hold headers and snapshots), so they are compared without.
@@ -351,7 +362,7 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed):
         sent.append([_without_lsn(n) for n in notifier.sent])
     assert sent[0] == sent[1] and len(sent[0]) > 100
 
-    def reopened(m: MemoryMedium, size: int) -> tuple:
+    def reopened(m: MemoryMedium, size: int) -> tuple[Any, ...]:
         checks = _per_host()
         with _open(m, checks, _down(), segment_size=size) as s:
             return _state(s, checks, lsns=False)
@@ -371,16 +382,16 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed):
     assert reopened(b, 512) == expected
 
 
-def test_restart_mid_count_window_equals_live():
+def test_restart_mid_count_window_equals_live() -> None:
     # A count of 2 of 3 in the snapshot, a restart, one more sample above:
     # it fires on exactly that sample, as the store that never stopped does.
     # Each append rolls (32-byte segments), and the MEM samples after the
     # count push both CPU samples out of the hot tail: the restart can only
     # know the count from the snapshot, not by replaying them.
-    def checks() -> list:
+    def checks() -> list[Any]:
         return [Check("hot", CPU, 50.0, debounce=Samples(3))]
 
-    def history(s) -> None:
+    def history(s: TimeSeriesStore) -> None:
         s.append(CPU, 1, 60.0)
         s.append(CPU, 2, 60.0)
         for t in range(3, 7):
@@ -408,7 +419,8 @@ def test_restart_mid_count_window_equals_live():
         ]
         assert len(cpu_samples) == 2 and max(cpu_samples) < s._log.hot_tail_start()
         [state] = hot[0].states().values()
-        assert (state.since, state.count) == (1, 2)
+        assert isinstance(state, SeriesState.Pending | SeriesState.Resolving)
+        assert (state.window.since, state.window.count) == (1, 2)
         s.append(CPU, 7, 60.0)
     assert [_plain(n) for n in restarted.sent] == [_plain(n) for n in live.sent]
     assert [(n.check, n.to_state) for n in live.sent] == [("hot", Alert.State.FIRING)]
@@ -417,7 +429,7 @@ def test_restart_mid_count_window_equals_live():
 # --- the frame ---------------------------------------------------------------
 
 
-def test_new_segment_begins_with_a_complete_snapshot():
+def test_new_segment_begins_with_a_complete_snapshot() -> None:
     m = MemoryMedium()
     # Checks that fire at once, so the sample's decisions are owed in the snapshot.
     checks = [
@@ -458,18 +470,22 @@ def test_new_segment_begins_with_a_complete_snapshot():
     assert [(n.check, n.lsn) for n in snapshot.pending] == [("flappy", first), ("hot", first)]
 
 
-def test_a_snapshot_spans_several_records_in_order():
+def test_a_snapshot_spans_several_records_in_order() -> None:
     m = MemoryMedium()
     with _open(m, [], segment_size=1 << 20) as s:
         s.append_batch([({**CPU, "host": str(h)}, 1, 1.0) for h in range(5_000)])
-    with _open(m.crash(), [], segment_size=1 << 20) as s:
-        log = s._log
-        assert log.roll(s._snapshot) is False
+    m = m.crash()
+    with _open(m, [], segment_size=1 << 20) as s:
+        log = tenant_log(s)
+        before = len(log.segments())
+        s.deliver()  # the store's roll, after its delivery round
+        assert len(log.segments()) == before
         log._segment_size = 1  # past the limit now: roll
-        assert log.roll(s._snapshot) is True
+        s.deliver()
+        assert len(log.segments()) == before + 1
         newest = log.segments()[-1].name
-        snapshot = _snapshot_of(log._medium, newest)
-    payloads = [r for r in log._medium.open(newest, _start(newest)).recover()]
+        snapshot = _snapshot_of(m, newest)
+    payloads = [r for r in m.open(newest, _start(newest)).recover()]
     assert sum(1 for _, rtype, _ in payloads if rtype == RecordType.SNAPSHOT) > 1
     assert len(snapshot.last_timestamps) == 5_000
 
@@ -480,12 +496,12 @@ def _big(m: MemoryMedium) -> None:
         s.append_batch([({**CPU, "host": str(h)}, 1, 1.0) for h in range(5_000)])
 
 
-def test_crash_inside_a_snapshot_drops_the_new_segment():
+def test_crash_inside_a_snapshot_drops_the_new_segment() -> None:
     probe = MemoryMedium()
     _big(probe)
     writes = sum(len(f.entries) for f in probe._files.values())
     newest = _segments(probe)[-1]
-    rtypes = [r[1] for r in probe._files[newest].entries]
+    rtypes = [r[1] for r in whole_records(probe, newest)]
     payloads = rtypes.count(RecordType.SNAPSHOT)
     assert payloads > 1 and rtypes[-1] == RecordType.SNAPSHOT_END
     # The roll's writes are the last ones: header, payloads, end.
@@ -507,7 +523,7 @@ def test_crash_inside_a_snapshot_drops_the_new_segment():
             assert len(_snapshot_of(m, newest).last_timestamps) == 5_000
 
 
-def test_empty_newest_segment_is_dropped():
+def test_empty_newest_segment_is_dropped() -> None:
     probe = MemoryMedium()
     _big(probe)
     writes = sum(len(f.entries) for f in probe._files.values())
@@ -527,7 +543,7 @@ def test_empty_newest_segment_is_dropped():
         assert len(_snapshot_of(m, newest).last_timestamps) == 5_000
 
 
-def test_a_crash_creating_the_log_starts_it_again():
+def test_a_crash_creating_the_log_starts_it_again() -> None:
     # Catalog header, catalog end, segment header, snapshot, its end.
     for n in (1, 2, 3, 4, 5):
         for torn in (False, True):
@@ -554,13 +570,14 @@ def test_a_crash_creating_the_log_starts_it_again():
 class Buggy(Check):
     """Raises on the value 13: quarantined there, on every replay too."""
 
-    def evaluate(self, current, sample):
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if sample.value == 13.0:
             raise RuntimeError("bug")
         return super().evaluate(current, sample)
 
 
-def test_quarantined_check_has_no_section_and_warms_up():
+def test_quarantined_check_has_no_section_and_warms_up() -> None:
     m = MemoryMedium()
     with _open(m, [Buggy("buggy", CPU, 50.0), Check("hot", CPU, 50.0)]) as s:
         bad = s.append(CPU, 1, 13.0)
@@ -576,46 +593,54 @@ def test_quarantined_check_has_no_section_and_warms_up():
     with _open(m.crash(), checks) as s:
         # It warmed up from the log and met its bug at the same record.
         assert [(q.projection, q.lsn) for q in s.quarantined] == [(checks[0], bad)]
-        assert checks[1].state(SeriesId(1)).firing
+        state = checks[1].state(SeriesId(1))
+        assert state is not None and state.firing
         s.append(CPU, 3, 10.0)  # the restored check is live again
-        assert not checks[1].state(SeriesId(1)).firing
+        state = checks[1].state(SeriesId(1))
+        assert state is not None and not state.firing
 
 
-class _DecidesNothing:
+class _DecidesNothing(CheckBatch):
     """A check's batch (CheckBatch's three calls) for a check that decides nothing."""
 
-    def define(self, series_id, labels) -> None:
+    def __init__(self) -> None:
+        pass  # no check, so no overlay: nothing it is asked touches one
+
+    @override
+    def define(self, series_id: SeriesId, labels: Labels) -> None:
         pass
 
-    def decide(self, series_id, sample) -> list:
+    @override
+    def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         return []
 
+    @override
     def undo(self) -> None:
         pass
 
 
-def test_a_check_without_a_codec_warms_up():
+def test_a_check_without_a_codec_warms_up() -> None:
     class Plain:
-        """A DecidingProjection that is no SeriesCheck: it has no section, so it replays everything."""
+        """A DecidingProjection that is no Check: it has no section, so it replays everything."""
 
         name, version, identity = "plain", "v", "plain@v"
 
-        def __init__(self):
-            self.seen = []
+        def __init__(self) -> None:
+            self.seen: list[int] = []
 
-        def apply(self, entry):
+        def apply(self, entry: Recorded) -> None:
             self.seen.append(entry.lsn)
 
-        def drain(self):
+        def drain(self) -> list[AlertTransition]:
             return []
 
-        def decided(self):
+        def decided(self) -> list[Decision]:
             return []
 
-        def batch(self):
+        def batch(self) -> CheckBatch:
             return _DecidesNothing()
 
-        def alerts(self):
+        def alerts(self) -> list[Alert]:
             return []
 
     # It replays the hot tail: a check warms up from the last two segments
@@ -624,10 +649,11 @@ def test_a_check_without_a_codec_warms_up():
     # the catalog. Before, it saw every event the live check had seen, then
     # everything but the samples before the hot tail.
     m = MemoryMedium()
-    with _open(m, [Plain()]) as s:
+    live = Plain()
+    with _open(m, [live]) as s:
         s.append(CPU, 1, 1.0)
         s.append(CPU, 2, 1.0)
-        seen = list(s._checks[0].seen)
+        seen = list(live.seen)
         defined = {r.lsn for r in s._log.replay(0) if isinstance(r.event, SeriesDefined)}
     plain = Plain()
     with _open(m.crash(), [plain]) as s:
@@ -637,26 +663,27 @@ def test_a_check_without_a_codec_warms_up():
         assert plain.seen[: len(expected)] == expected
 
 
-def test_out_of_order_guard_survives_deleted_samples():
+def test_out_of_order_guard_survives_deleted_samples() -> None:
     m = MemoryMedium()
     with _open(m, []) as s:
         s.append(CPU, 5, 1.0)
         s.append(CPU, 6, 1.0)
         s.append({"__name__": "mem"}, 1, 1.0)
-    log = TenantLog(m.crash(), 64)
+    m = m.crash()
+    log = TenantLog(m, 64)
     list(log.recover()[1])
     log.finish_recovery()
     while len(log.segments()) > 1:
         delete_oldest(log)
     log.close()
-    with _open(log._medium, []) as s:
+    with _open(m, []) as s:
         assert s.latest(CPU) == []  # every sample of the series is gone...
         with pytest.raises(OutOfOrderSample):
             s.append(CPU, 6, 2.0)  # ...and still nothing at or before 6 gets in
         s.append(CPU, 7, 2.0)
 
 
-def test_a_config_announcement_pending_in_a_snapshot_survives():
+def test_a_config_announcement_pending_in_a_snapshot_survives() -> None:
     # An announcement has no value (no sample decided it); owed, it is in the snapshot.
     m = MemoryMedium()
     with _open(m, [], notifier=_down()) as s:
@@ -664,7 +691,7 @@ def test_a_config_announcement_pending_in_a_snapshot_survives():
     m = m.crash()
     with _open(m, [Check("hot", CPU, 50.0)], _down()) as s:
         [announced] = s.pending
-        assert announced.value is None
+        assert isinstance(announced, AlertTransition) and announced.value is None
         s.append(CPU, 2, 99.0)  # rolls, with the announcement owed
     m = m.crash()
     assert [_plain(n) for n in _snapshot_of(m, _segments(m)[-1]).pending] == [_plain(announced)]
@@ -672,7 +699,7 @@ def test_a_config_announcement_pending_in_a_snapshot_survives():
         assert [_plain(n) for n in s.pending] == [_plain(announced)]
 
 
-def test_snapshot_holds_what_went_out_but_the_position_does_not_cover():
+def test_snapshot_holds_what_went_out_but_the_position_does_not_cover() -> None:
     # Two checks decide at one sample; the first goes out, the second fails.
     # The position can't pass that LSN, so a restart owes both again, as a
     # replay of the whole log would; the snapshot must say the same.
@@ -680,19 +707,29 @@ def test_snapshot_holds_what_went_out_but_the_position_does_not_cover():
     notifier = Notifier(fail_on=(2,))
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
     with _open(m, checks, notifier) as s:
+        # The store's snapshot, as it hands it to the log at each roll check.
+        taken: list[Callable[[int], Snapshot]] = []
+        roll = s._log.roll
+
+        def rolled(snapshot: Callable[[int], Snapshot]) -> bool:
+            taken.append(snapshot)
+            return roll(snapshot)
+
+        vars(s._log)["roll"] = rolled
         lsn = s.append(CPU, 1, 99.0)
         assert [n.check for n in notifier.sent] == ["a"]
         assert [n.check for n in s.pending] == ["b"]
-        snapshot = s._snapshot(0)
+        snapshot = taken[-1](0)
     assert [(n.check, n.lsn) for n in snapshot.pending] == [("a", lsn), ("b", lsn)]
     checks = [Check("a", CPU, 50.0), Check("b", CPU, 50.0)]
     with _open(m.crash(), checks, _down()) as s:
         assert [(n.check, n.lsn) for n in s.pending] == [("a", lsn), ("b", lsn)]
 
 
-def test_a_section_that_is_not_the_check_type_s_is_corruption():
+def test_a_section_that_is_not_the_check_type_s_is_corruption() -> None:
     class BadSection(Check):
-        def snapshot(self):
+        @override
+        def snapshot(self) -> bytes:
             return b"\x01"  # a count of 1 and nothing after it
 
     m = MemoryMedium()
@@ -709,11 +746,29 @@ def test_a_section_that_is_not_the_check_type_s_is_corruption():
     assert _files(m) == before
 
 
-def test_a_snapshot_naming_an_undefined_series_is_refused():
+def test_a_log_with_segments_but_no_snapshot_is_refused() -> None:
+    # A log that keeps segments keeps the snapshot the first of them opens
+    # with; a port that names a segment to replay from and gives no snapshot
+    # is damaged, refused as a damaged snapshot is, and is given nothing.
+    class StartsWithoutSnapshot(MemoryEventLog):
+        @override
+        def replay_starts(self) -> list[int]:
+            return [0]
+
+        @override
+        def append_encoded(self, batch: Sequence[int]) -> Iterator[tuple[int, list[int]]]:
+            raise AssertionError("a refused start writes nothing")
+
+    log = StartsWithoutSnapshot()
+    with pytest.raises(MalformedState, match="segment 0: no snapshot to replay from"):
+        TimeSeriesStore(log, _checks(), None, clock=lambda: 0)
+
+
+def test_a_snapshot_naming_an_undefined_series_is_refused() -> None:
     m = MemoryMedium()
     with _open(m, []) as s:
-        s._registry.last_timestamps = lambda: {SeriesId(99): 1}
-        s._registry.newest_samples = dict  # none, as the codec requires of those times
+        vars(s._registry)["last_timestamps"] = lambda: {SeriesId(99): 1}
+        vars(s._registry)["newest_samples"] = dict  # none, as the codec requires of those times
         s.append(CPU, 1, 1.0)
     m = m.crash()
     # Damage in the snapshot, like a check section that isn't its type's...
@@ -728,7 +783,8 @@ def test_a_snapshot_naming_an_undefined_series_is_refused():
 
 def _section_not_its_type_s() -> MemoryMedium:
     class BadSection(Check):
-        def snapshot(self):
+        @override
+        def snapshot(self) -> bytes:
             return b"\x01"  # a count of 1 and nothing after it
 
     m = MemoryMedium()
@@ -740,8 +796,8 @@ def _section_not_its_type_s() -> MemoryMedium:
 def _undefined_series() -> MemoryMedium:
     m = MemoryMedium()
     with _open(m, []) as s:
-        s._registry.last_timestamps = lambda: {SeriesId(99): 1}
-        s._registry.newest_samples = dict  # none, as the codec requires of those times
+        vars(s._registry)["last_timestamps"] = lambda: {SeriesId(99): 1}
+        vars(s._registry)["newest_samples"] = dict  # none, as the codec requires of those times
         s.append(CPU, 1, 1.0)
     return m.crash()
 
@@ -763,14 +819,17 @@ def _event_after_the_snapshot(m: MemoryMedium) -> MemoryMedium:
 
 def _catalog_lagging(m: MemoryMedium) -> None:
     """The catalog without its definitions, as a crash between the WAL and it leaves."""
-    entries = m._files[CATALOG].entries
-    entries[:] = [e for e in entries if e[1] != RecordType.DEFINITIONS]
+    m._files[CATALOG].entries[:] = [
+        e for e in whole_records(m, CATALOG) if e[1] != RecordType.DEFINITIONS
+    ]
 
 
 @pytest.mark.parametrize("refused", list(_REFUSED))
 @pytest.mark.parametrize("pending", ["torn tail", "catalog repair"])
 @pytest.mark.parametrize("events_after", [False, True])
-def test_a_snapshot_the_store_refuses_leaves_pending_repairs_unmade(refused, pending, events_after):
+def test_a_snapshot_the_store_refuses_leaves_pending_repairs_unmade(
+    refused: str, pending: str, events_after: bool
+) -> None:
     # The store refuses a snapshot only while replaying (it restores the
     # snapshot once the registry is replayed up to it), after the log's own
     # checks passed. The log's repairs wait for that (finish_recovery), so
@@ -790,7 +849,7 @@ def test_a_snapshot_the_store_refuses_leaves_pending_repairs_unmade(refused, pen
     assert _files(m) == before
 
 
-def test_registry_restores_newest_times_forward_only():
+def test_registry_restores_newest_times_forward_only() -> None:
     registry = SeriesRegistry()
     with pytest.raises(UnknownSeries):
         registry.restore_last_timestamps({SeriesId(1): 5})
@@ -807,43 +866,47 @@ def test_registry_restores_newest_times_forward_only():
 # --- refusals: every recovery check, the medium left as found ---------------
 
 
-def test_a_damaged_record_is_corruption():
-    for name in (lambda m: _segments(m)[0], lambda m: _segments(m)[-1]):
+def test_a_damaged_record_is_corruption() -> None:
+    names: tuple[Callable[[MemoryMedium], str], ...] = (
+        lambda m: _segments(m)[0],
+        lambda m: _segments(m)[-1],
+    )
+    for name in names:
         m = _rolled()
         m._files[name(m)].entries.insert(1, _TORN)  # bad CRC, valid records after it
         _refuses(m, "corrupted", checks=[], log=FullRead)
 
 
-def test_segment_from_another_log_is_corruption():
+def test_segment_from_another_log_is_corruption() -> None:
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     assert _segments(a) == _segments(b)  # same records, same boundaries
     _copy_file(b, a, _segments(a)[1])
     _refuses(a, "another log", checks=[], log=FullRead)
 
 
-def test_catalog_from_another_log_is_corruption():
+def test_catalog_from_another_log_is_corruption() -> None:
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     _copy_file(b, a, CATALOG)
     _refuses(a, "another log", checks=[])
 
 
-def test_closed_segment_cut_short_is_corruption():
+def test_closed_segment_cut_short_is_corruption() -> None:
     m = _rolled()
     m._files[_segments(m)[1]].entries.pop()  # its sample record
     _refuses(m, "ends at", checks=[], log=FullRead)
 
 
-def test_a_header_naming_another_start_is_corruption():
+def test_a_header_naming_another_start_is_corruption() -> None:
     m = _rolled()
     name = _segments(m)[1]
-    lsn, rtype, payload = m._files[name].entries[0]
+    lsn, rtype, payload = whole_records(m, name)[0]
     header = decode_segment_header(rtype, payload)
     wrong = dataclasses.replace(header, start=header.start + 1)
     m._files[name].entries[0] = (lsn, rtype, encode_segment_header(wrong))
     _refuses(m, "says it starts", checks=[], log=FullRead)
 
 
-def test_a_replaced_segment_breaks_the_hash_chain():
+def test_a_replaced_segment_breaks_the_hash_chain() -> None:
     m, other = _rolled(values=(1.0, 2.0, 3.0)), _rolled(values=(1.0, 7.0, 3.0))
     # Same layout, the middle sample differs: the copied segment is whole and
     # of this log, but not the one the next segment's header hashed.
@@ -851,7 +914,7 @@ def test_a_replaced_segment_breaks_the_hash_chain():
     _refuses(m, "does not follow", checks=[], log=FullRead)
 
 
-def test_segments_from_two_forks_are_corruption():
+def test_segments_from_two_forks_are_corruption() -> None:
     base = MemoryMedium()
     with _open(base, []) as s:
         s.append(CPU, 1, 1.0)
@@ -865,7 +928,7 @@ def test_segments_from_two_forks_are_corruption():
     _refuses(a, "does not follow", checks=[])
 
 
-def test_forks_alone_each_recover():
+def test_forks_alone_each_recover() -> None:
     base = MemoryMedium()
     with _open(base, []) as s:
         s.append(CPU, 1, 1.0)
@@ -877,16 +940,18 @@ def test_forks_alone_each_recover():
             assert [x.value for _, _, x in s.latest(CPU)] == [value]
 
 
-def test_catalog_disagreeing_with_a_segment_is_corruption():
+def test_catalog_disagreeing_with_a_segment_is_corruption() -> None:
     m = _rolled()
     entries = m._files[CATALOG].entries
-    lsn, rtype, payload = entries[2]  # after the header and the end of an empty base
+    lsn, rtype, payload = whole_records(m, CATALOG)[
+        2
+    ]  # after the header and the end of an empty base
     assert rtype == RecordType.DEFINITIONS
     entries[2] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
     _refuses(m, "disagree", checks=[], log=FullRead)
 
 
-def test_segments_without_a_catalog_are_corruption():
+def test_segments_without_a_catalog_are_corruption() -> None:
     m = _rolled()
     m.delete(CATALOG)
     _refuses(m, "without a catalog", checks=[])
@@ -894,14 +959,14 @@ def test_segments_without_a_catalog_are_corruption():
     _refuses(m, "no complete catalog generation", checks=[])
 
 
-def test_a_catalog_whose_segments_are_gone_is_corruption():
+def test_a_catalog_whose_segments_are_gone_is_corruption() -> None:
     m = _rolled()
     for name in _segments(m):
         m.delete(name)
     _refuses(m, "catalog holds definitions", checks=[])
 
 
-def test_a_closed_segment_without_a_whole_snapshot_is_corruption():
+def test_a_closed_segment_without_a_whole_snapshot_is_corruption() -> None:
     for keep in (0, 1, 2):  # nothing, the header, the header and the snapshot
         m = _rolled()
         name = _segments(m)[1]
@@ -911,17 +976,17 @@ def test_a_closed_segment_without_a_whole_snapshot_is_corruption():
         _refuses(m, "complete snapshot", checks=[], log=FullRead)
 
 
-def test_a_snapshot_of_another_lsn_is_corruption():
+def test_a_snapshot_of_another_lsn_is_corruption() -> None:
     m = _rolled()
     name = _segments(m)[-1]
     entries = m._files[name].entries
-    lsn, rtype, _ = entries[1]
+    lsn, rtype, _ = whole_records(m, name)[1]
     [payload] = snapshot_codec.encode(empty_snapshot(_start(name) + 1))
     entries[1] = (lsn, rtype, payload)
     _refuses(m, "snapshot of LSN", checks=[])
 
 
-def test_only_the_newest_segment_may_lack_a_whole_snapshot():
+def test_only_the_newest_segment_may_lack_a_whole_snapshot() -> None:
     m = _rolled()
     *_, before, newest = _segments(m)
     del m._files[newest].entries[2:]  # crash during the roll...
@@ -929,7 +994,7 @@ def test_only_the_newest_segment_may_lack_a_whole_snapshot():
     _refuses(m, "complete snapshot", checks=[])
 
 
-def test_the_only_segment_without_a_snapshot_must_be_a_new_log():
+def test_the_only_segment_without_a_snapshot_must_be_a_new_log() -> None:
     m = _rolled()
     *closed, newest = _segments(m)
     for name in closed:
@@ -938,7 +1003,7 @@ def test_the_only_segment_without_a_snapshot_must_be_a_new_log():
     _refuses(m, "only segment", checks=[])
 
 
-def test_a_partial_newest_segment_of_another_log_is_not_deleted():
+def test_a_partial_newest_segment_of_another_log_is_not_deleted() -> None:
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     newest = _segments(a)[-1]
     _copy_file(b, a, newest)
@@ -946,7 +1011,7 @@ def test_a_partial_newest_segment_of_another_log_is_not_deleted():
     _refuses(a, "another log", checks=[])
 
 
-def test_a_refused_log_keeps_its_torn_catalog_tail():
+def test_a_refused_log_keeps_its_torn_catalog_tail() -> None:
     # A torn catalog tail is cut only once every segment has passed: the
     # foreign segment refuses the log, so the tail stays for whoever looks.
     a, b = _rolled(LOG_A), _rolled(LOG_B)
@@ -955,7 +1020,7 @@ def test_a_refused_log_keeps_its_torn_catalog_tail():
     _refuses(a, "another log", checks=[], log=FullRead)
 
 
-def test_a_refused_log_keeps_its_torn_newest_segment_tail():
+def test_a_refused_log_keeps_its_torn_newest_segment_tail() -> None:
     # The catalog names a definition no segment holds, which is checked
     # after the newest segment is read: its torn tail must survive that.
     m = _rolled()
@@ -968,7 +1033,7 @@ def test_a_refused_log_keeps_its_torn_newest_segment_tail():
     _refuses(m, "catalog holds definitions", checks=[])
 
 
-def test_a_refused_log_keeps_its_torn_partial_newest_segment():
+def test_a_refused_log_keeps_its_torn_partial_newest_segment() -> None:
     # A crash during a roll left the newest segment partial and torn; an
     # older segment then refuses the log, and the partial one is untouched.
     a, b = _rolled(LOG_A), _rolled(LOG_B)
@@ -990,7 +1055,7 @@ def _stale_and_partial(m: MemoryMedium) -> tuple[str, str, str]:
     return stale, current, partial
 
 
-def test_recovery_keeps_the_newest_whole_generation_and_deletes_the_others():
+def test_recovery_keeps_the_newest_whole_generation_and_deletes_the_others() -> None:
     m = _rolled()
     _, current, _ = _stale_and_partial(m)
     with _open(m, []) as s:
@@ -1001,7 +1066,7 @@ def test_recovery_keeps_the_newest_whole_generation_and_deletes_the_others():
         assert [x.value for _, _, x in s.latest(CPU)] == [9.0]
 
 
-def test_a_refused_log_keeps_every_catalog_generation():
+def test_a_refused_log_keeps_every_catalog_generation() -> None:
     # Deleting the stale and the partial generation is a repair, so it waits
     # for every check, like a torn tail's cut: here a foreign segment refuses.
     a, b = _rolled(LOG_A), _rolled(LOG_B)
@@ -1010,7 +1075,7 @@ def test_a_refused_log_keeps_every_catalog_generation():
     _refuses(a, "another log", checks=[], log=FullRead)
 
 
-def test_a_partial_generation_of_another_log_is_not_deleted():
+def test_a_partial_generation_of_another_log_is_not_deleted() -> None:
     # As for a partial newest segment: what is deleted as ours must be ours.
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     partial = catalog_name(9)
@@ -1019,7 +1084,7 @@ def test_a_partial_generation_of_another_log_is_not_deleted():
     _refuses(a, "catalog generation 9 belongs to another log", checks=[])
 
 
-def test_a_stale_generation_of_another_log_is_not_deleted():
+def test_a_stale_generation_of_another_log_is_not_deleted() -> None:
     # The stale older one is held to the same rule as the partial newer.
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     stale, _, _ = _stale_and_partial(a)
@@ -1027,7 +1092,7 @@ def test_a_stale_generation_of_another_log_is_not_deleted():
     _refuses(a, "catalog generation 0 belongs to another log", checks=[])
 
 
-def test_torn_tails_are_cut_once_recovery_passes():
+def test_torn_tails_are_cut_once_recovery_passes() -> None:
     m = _rolled()
     newest = _segments(m)[-1]
     m.tear(CATALOG)
@@ -1043,7 +1108,7 @@ def test_torn_tails_are_cut_once_recovery_passes():
 # --- the segment frame, record by record -------------------------------------
 
 
-def _reader(*records) -> SegmentReader:
+def _reader(*records: tuple[int, bytes]) -> SegmentReader:
     return SegmentReader((i, rtype, payload) for i, (rtype, payload) in enumerate(records))
 
 
@@ -1062,34 +1127,34 @@ _END = (RecordType.SNAPSHOT_END, b"")
         [_HEADER, _END],  # an end without a snapshot
     ],
 )
-def test_a_head_out_of_frame_is_corruption(records):
+def test_a_head_out_of_frame_is_corruption(records: list[tuple[RecordType, bytes]]) -> None:
     with pytest.raises(WALCorrupted):
         _reader(*records).read_head()
 
 
 @pytest.mark.parametrize("framing", [_HEADER, _SNAP, _END])
-def test_framing_among_events_is_corruption(framing):
+def test_framing_among_events_is_corruption(framing: tuple[RecordType, bytes]) -> None:
     reader = _reader(_HEADER, _SNAP, _END, (RecordType.EVENTS, b"x"), framing)
     assert reader.read_head()
     with pytest.raises(WALCorrupted, match="framing"):
         list(reader.rest())
 
 
-def test_a_partial_head_is_no_snapshot():
+def test_a_partial_head_is_no_snapshot() -> None:
     for records in ([], [_HEADER], [_HEADER, _SNAP]):
         assert not _reader(*records).read_head()
     with pytest.raises(RuntimeError):
         list(_reader(_HEADER).rest())
 
 
-def test_a_header_is_written_only_with_ids_of_the_right_size():
+def test_a_header_is_written_only_with_ids_of_the_right_size() -> None:
     with pytest.raises(ValueError):
         encode_segment_header(SegmentHeader(b"short", 0, bytes(32)))
     with pytest.raises(ValueError):
         encode_segment_header(SegmentHeader(LOG_A, 0, b"short"))
 
 
-def test_a_snapshot_for_another_lsn_is_never_written():
+def test_a_snapshot_for_another_lsn_is_never_written() -> None:
     m = MemoryMedium()
     log = TenantLog(m, 1)
     list(log.recover()[1])
@@ -1116,7 +1181,7 @@ def _run(m: MemoryMedium, returned: list[int], notifier: Notifier) -> TimeSeries
     return store
 
 
-def test_every_write_failure_during_rolls_and_snapshots_recovers():
+def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
     # The notifier fails its 2nd call: a delivery round stops halfway, the
     # rest is owed, and goes out a round later.
     reference = Notifier(fail_on=(2,))
@@ -1159,11 +1224,11 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers():
 # --- owed is the same on every path ------------------------------------------
 
 
-def _checked(store: TimeSeriesStore) -> list:
-    return [(c.identity, c.states()) for c in store._checks]
+def _checked(store: TimeSeriesStore) -> list[Any]:
+    return [(c.identity, c.states()) for c in series_checks(store)]
 
 
-def _both(m: MemoryMedium, checks) -> tuple:
+def _both(m: MemoryMedium, checks: Callable[[], Sequence[Projection]]) -> tuple[Any, ...]:
     """What a restart from snapshots owes and holds, and what a full replay does."""
     a, b = _fork(m)
     out = []
@@ -1173,10 +1238,13 @@ def _both(m: MemoryMedium, checks) -> tuple:
     return tuple(out)
 
 
-def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot():
+def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot() -> None:
     # The FIRING is owed and in the snapshot when the check is removed; its
     # closing supersedes it on both paths, and a re-add announces afresh.
-    hot = lambda: [Check("hot", CPU, 50.0)]  # noqa: E731
+
+    def hot() -> list[Check]:
+        return [Check("hot", CPU, 50.0)]
+
     m = MemoryMedium()
     with _open(m, hot(), _down()) as s:
         fired = s.append(CPU, 1, 99.0)
@@ -1194,7 +1262,7 @@ def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot():
     assert fired not in [p[6] for p in pending if p[0] == "AlertTransition"]  # its LSN
 
 
-def test_a_subscribed_check_owes_nothing_across_a_restart():
+def test_a_subscribed_check_owes_nothing_across_a_restart() -> None:
     m = MemoryMedium()
     with _open(m, [], _down()) as s:
         s.append(CPU, 1, 1.0)
@@ -1209,15 +1277,18 @@ def test_a_subscribed_check_owes_nothing_across_a_restart():
     assert [(p[0], p[5]) for p in subject[0]] == [("AlertTransition", Alert.State.FIRING)]
 
 
-def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed():
+def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed() -> None:
     # B is first in projection order but tracks only h1; A tracks both. In
     # the batch, h0 touches A first, so live drains A before B; replay
     # drains in check order, B before A. Pending is ordered by what a
     # notification is, (LSN, closings first, identity, group), so both agree.
-    checks = lambda: [  # noqa: E731
-        Check("b", {**CPU, "host": "h1"}, 50.0),
-        Check("a", CPU, 50.0, independent_by=["host"]),
-    ]
+
+    def checks() -> list[Check]:
+        return [
+            Check("b", {**CPU, "host": "h1"}, 50.0),
+            Check("a", CPU, 50.0, independent_by=["host"]),
+        ]
+
     m = MemoryMedium()
     with _open(m, checks(), _down(), segment_size=1 << 20) as s:
         s.append_batch([({**CPU, "host": "h0"}, 1, 99.0), ({**CPU, "host": "h1"}, 1, 99.0)])
@@ -1227,7 +1298,7 @@ def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed():
     assert subject[0] == replayed[0] == live
 
 
-def test_nothing_is_written_or_rolled_before_recovery_is_read():
+def test_nothing_is_written_or_rolled_before_recovery_is_read() -> None:
     log = TenantLog(MemoryMedium(), 1)
     _, events = log.recover()
     with pytest.raises(RuntimeError, match="recovered event"):
@@ -1244,12 +1315,12 @@ def test_nothing_is_written_or_rolled_before_recovery_is_read():
     log.append(Delivered(-1, ()))
 
 
-def test_a_refusal_keeps_the_partial_newest_segment():
+def test_a_refusal_keeps_the_partial_newest_segment() -> None:
     m = _rolled()
     names = _segments(m)
     # An older segment that doesn't follow its predecessor...
     entries = m._files[names[1]].entries
-    lsn, rtype, payload = entries[0]
+    lsn, rtype, payload = whole_records(m, names[1])[0]
     header = decode_segment_header(rtype, payload)
     entries[0] = (
         lsn,
@@ -1257,7 +1328,7 @@ def test_a_refusal_keeps_the_partial_newest_segment():
         encode_segment_header(dataclasses.replace(header, prev_hash=bytes(32))),
     )
     # ...and a crash during a roll left a newest segment of a header only.
-    active = m._files[names[-1]].entries
+    active = whole_records(m, names[-1])
     end = active[-1][0] + HEADER_SIZE + len(active[-1][2])
     partial = m.open(f"wal/{end:020d}.seg", end)
     list(partial.recover())
@@ -1267,7 +1338,7 @@ def test_a_refusal_keeps_the_partial_newest_segment():
 
 # --- the equivalence, as a state machine -------------------------------------
 
-CONFIGS = [
+CONFIGS: list[Callable[[], list[Check]]] = [
     lambda: [Check("hot", CPU, 50.0, debounce=Duration(1))],
     lambda: [
         Check("hot", CPU, 50.0, debounce=Duration(1)),
@@ -1316,7 +1387,8 @@ class Fragile(Check):
     def __init__(self) -> None:
         super().__init__("fragile", CPU, 50.0)
 
-    def evaluate(self, current, sample):
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if Fragile.bad:
             raise MemoryError("out of memory")
         return super().evaluate(current, sample)
@@ -1341,7 +1413,7 @@ HA_CONFIGS = [
 ]
 
 
-def _warming_from(check, since: int):
+def _warming_from(check: Check, since: int) -> Check:
     """The reference's `check`: it ignores every sample before LSN `since`.
 
     Checks warm up from the hot tail (docs/adr/0040, "The hot tail"): a check
@@ -1358,13 +1430,20 @@ def _warming_from(check, since: int):
     """
     apply = check.apply
 
-    def apply_from(entry) -> None:
+    def apply_from(entry: Recorded) -> None:
         if isinstance(entry.event, SampleAppended) and entry.lsn < since:
             return
         apply(entry)
 
-    check.apply = apply_from
+    vars(check)["apply"] = apply_from
     return check
+
+
+def _taken_names(store: TimeSeriesStore) -> set[str]:
+    """The check names `subscribe` refuses as taken: the active checks' and the
+    quarantined ones' (a quarantined check's name stays taken)."""
+    quarantined = (quarantined_check(q) for q in store.quarantined)
+    return {c.name for c in (*store._checks, *quarantined)}
 
 
 class SnapshotEquivalence(RuleBasedStateMachine):
@@ -1424,7 +1503,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.job: _Job | None = None
         self._start()
 
-    def _checks(self) -> tuple[list, list]:
+    def _checks(self) -> tuple[list[Any], list[Any]]:
         """This start's checks: the subject's, and the reference's held to the hot
         tail its state began at.
 
@@ -1506,14 +1585,14 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             )
         ]
 
-    def _batch(self, values: list[float]) -> list:
+    def _batch(self, values: list[float]) -> list[Any]:
         self.t += 1
         return [({**CPU, "host": f"h{i}"}, self.t, v) for i, v in enumerate(values)]
 
     # At least two hosts per batch: the independent_by=["host"] config then
     # always has several alerts to split into.
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0, math.nan]), min_size=2, max_size=3))
-    def append(self, values):
+    def append(self, values: list[float]) -> None:
         batch = self._batch(values)
         for store in self.stores:
             store.append_batch(batch)
@@ -1521,7 +1600,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # Hosts h0-h2 are in batches; h3 never is, so a drop of it is a no-op,
     # which must write nothing on either path.
     @rule(number=st.integers(0, 3), note=st.sampled_from(["", "decommissioned"]))
-    def drop(self, number, note):
+    def drop(self, number: int, note: str) -> None:
         for store in self.stores:
             store.drop_series({"host": f"h{number}"}, note)
 
@@ -1533,18 +1612,18 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         late=st.integers(0, 1),
         value=st.sampled_from([10.0, 99.0]),
     )
-    def pair(self, cluster, replica, late, value):
+    def pair(self, cluster: str, replica: str, late: int, value: float) -> None:
         self.t += 1
         batch = [self._pair_sample(cluster, replica, late, value)]
         for store in self.stores:
             store.append_batch(batch)
 
-    def _pair_sample(self, cluster, replica, late, value) -> tuple:
+    def _pair_sample(self, cluster: str, replica: str, late: int, value: float) -> tuple[Any, ...]:
         labels = {**self.PAIR, "gregoreo_cluster": cluster, "__replica__": replica}
         return labels, self.t - late, value
 
     @rule()
-    def notifier_goes_down_or_up(self):
+    def notifier_goes_down_or_up(self) -> None:
         for n in self.notifiers:
             n.down = not n.down
 
@@ -1552,7 +1631,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # raises in apply on both stores at the same LSN, and is quarantined
     # with a fact. Only that fact keeps it out after a restart.
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=2, max_size=3))
-    def raise_in_apply(self, values):
+    def raise_in_apply(self, values: list[float]) -> None:
         Fragile.bad = True
         try:
             self.append(values)
@@ -1560,11 +1639,11 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             Fragile.bad = False
 
     @rule()
-    def subscribe(self):
+    def subscribe(self) -> None:
         # Added at runtime, in no ConfigApplied: at the next start it is
         # closed if its FIRING went out, or announced if configured then.
         subject, reference = self.stores
-        if "sub" not in subject._check_names():
+        if "sub" not in _taken_names(subject):
             # It starts now, from the subject's hot tail; the reference's
             # log says the whole log is its hot tail, so the check itself
             # holds back what is before (_warming_from).
@@ -1574,7 +1653,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             self.since[_sub().identity] = hot
             self.running.add(_sub().identity)
         for store in self.stores:
-            if "sub" not in store._check_names():
+            if "sub" not in _taken_names(store):
                 since = self.since[_sub().identity]
                 store.subscribe(_sub() if store is subject else _warming_from(_sub(), since))
 
@@ -1589,7 +1668,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # passed) or these.
     @precondition(lambda self: self.job is None)
     @rule()
-    def compaction_begin(self):
+    def compaction_begin(self) -> None:
         subject, reference = self.stores
         start = subject.compactable()
         assert reference.compactable() == start
@@ -1597,7 +1676,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             return
         built = []
         for store in self.stores:
-            log = store._log
+            log = tenant_log(store)
             built.append(compacted.build(log.log_id, start, read_segment(log._medium, start)))
             assert store.compaction_begin(start)
         self.job = _Job(start, built)
@@ -1606,8 +1685,9 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # commit, and stays open across other rules often enough to meet them.
     @precondition(lambda self: self.job is not None and not self.job.whole)
     @rule(size=st.sampled_from([1, None, None]))
-    def compaction_write(self, size):
+    def compaction_write(self, size: int | None) -> None:
         job = self.job
+        assert job is not None  # the precondition
         end = len(job.built[0].records) if size is None else job.written + size
         done = [
             store.compaction_write(job.start, b.records[job.written : end])
@@ -1629,12 +1709,15 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # this. (A commit of a `.col` cut short is the unit tests'.)
     @precondition(lambda self: self.job is not None)
     @rule(honest=st.sampled_from([True, True, False]))
-    def compaction_commit(self, honest):
-        if not self.job.whole:
+    def compaction_commit(self, honest: bool) -> None:
+        started = self.job
+        assert started is not None  # the precondition
+        if not started.whole:
             self.compaction_write(None)
             if self.job is None:  # cancelled by retention: nothing to commit
                 return
         job, self.job = self.job, None
+        assert job is not None  # not cancelled: checked above
         open_ = job.start in _starts_of(self.stores[0])
         done = []
         for store, b in zip(self.stores, job.built, strict=True):
@@ -1646,18 +1729,19 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # Abort, at any point of the job: the `.seg` kept, on both alike.
     @precondition(lambda self: self.job is not None)
     @rule()
-    def compaction_abort(self):
+    def compaction_abort(self) -> None:
         job, self.job = self.job, None
+        assert job is not None  # the precondition
         for store in self.stores:
             store.compaction_abort(job.start)
 
     @rule()
-    def deliver(self):
+    def deliver(self) -> None:
         for store in self.stores:
             store.deliver()
 
     @rule(config=st.integers(0, len(CONFIGS) - 1), ha=st.integers(0, len(HA_CONFIGS) - 1))
-    def restart(self, config, ha=0):
+    def restart(self, config: int, ha: int = 0) -> None:
         # The live answer is what a restart at the same moment answers
         # (live equals restart, ADR 0029): the clock (self.t) doesn't move across it. Exact, on
         # each store; the retention machine inherits it, where retention
@@ -1676,7 +1760,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         n=st.integers(1, 12),
         torn=st.booleans(),
     )
-    def crash_during_a_batch(self, values, n, torn):
+    def crash_during_a_batch(self, values: list[float], n: int, torn: bool) -> None:
         batch = self._batch(values)
         for m, store in zip(self.media, self.stores, strict=True):
             m.fail_after(n, torn=torn)
@@ -1688,7 +1772,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self._start()
 
     @invariant()
-    def the_same(self):
+    def the_same(self) -> None:
         subject, reference = self.stores
         sent = [[_plain(n) for n in notifier.sent] for notifier in self.notifiers]
         assert sent[0] == sent[1]
@@ -1718,7 +1802,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     def _open_job(self) -> int | None:
         return None if self.job is None else self.job.start
 
-    def teardown(self):
+    @override
+    def teardown(self) -> None:
         for store in self.stores:
             store.close()
 
@@ -1739,7 +1824,7 @@ class _Job:
         return self.written == len(self.built[0].records)
 
 
-def _latest(store: TimeSeriesStore) -> list[tuple]:
+def _latest(store: TimeSeriesStore) -> list[tuple[Any, ...]]:
     """`latest({})`, each value by its bits: a NaN (the machine writes them) is
     never == itself, and two NaN payloads are different samples."""
     return [(i, k, x.timestamp, struct.pack("<d", x.value)) for i, k, x in store.latest({})]
@@ -1749,11 +1834,11 @@ def _starts_of(store: TimeSeriesStore) -> set[int]:
     return {s.start for s in store._log.segments()}
 
 
-def _quarantined(store: TimeSeriesStore) -> list:
-    return [(q.projection.identity, q.lsn, q.error) for q in store.quarantined]
+def _quarantined(store: TimeSeriesStore) -> list[Any]:
+    return [(quarantined_check(q).identity, q.lsn, q.error) for q in store.quarantined]
 
 
-def _leaders(store: TimeSeriesStore) -> tuple:
+def _leaders(store: TimeSeriesStore) -> tuple[Any, ...]:
     """Who leads each HA cluster since when, and by which configuration."""
     return store._ha.table(), store._ha.config
 
@@ -1762,7 +1847,7 @@ TestSnapshotEquivalence = SnapshotEquivalence.TestCase
 TestSnapshotEquivalence.settings = settings(max_examples=100, stateful_step_count=30, deadline=None)
 
 
-def test_the_state_machine_sees_rolls_snapshots_and_restarts():
+def test_the_state_machine_sees_rolls_snapshots_and_restarts() -> None:
     # The machine is only as good as what it reaches: rolls must happen
     # within a run of a few batches at its segment size.
     machine = SnapshotEquivalence()
@@ -1780,7 +1865,7 @@ def test_the_state_machine_sees_rolls_snapshots_and_restarts():
     machine.teardown()
 
 
-def test_the_state_machine_closes_a_subscribed_check_on_both_paths():
+def test_the_state_machine_closes_a_subscribed_check_on_both_paths() -> None:
     # What the subscribe rule is there for: a runtime check whose FIRING went
     # out, not configured at the next start, is closed by both stores alike.
     machine = SnapshotEquivalence()
@@ -1795,7 +1880,7 @@ def test_the_state_machine_closes_a_subscribed_check_on_both_paths():
     machine.teardown()
 
 
-def test_the_state_machine_drops_series_on_both_paths():
+def test_the_state_machine_drops_series_on_both_paths() -> None:
     # A drop closes h0's alert on both paths, and a restart from a snapshot
     # taken after it holds neither the series nor its alert.
     machine = SnapshotEquivalence()
@@ -1817,7 +1902,7 @@ def test_the_state_machine_drops_series_on_both_paths():
     machine.teardown()
 
 
-def test_the_state_machine_splits_alerts_by_host_on_both_paths():
+def test_the_state_machine_splits_alerts_by_host_on_both_paths() -> None:
     # The independent_by config: h0's and h1's alerts fire and resolve on
     # their own, and both stores tell the same, across a restart.
     machine = SnapshotEquivalence()
@@ -1837,7 +1922,7 @@ def test_the_state_machine_splits_alerts_by_host_on_both_paths():
     machine.teardown()
 
 
-def test_snapshot_and_full_replay_agree_on_leaders():
+def test_snapshot_and_full_replay_agree_on_leaders() -> None:
     # What the pair rule is there for: an election, a takeover after a
     # silence, a refused late sample, across restarts that change the HA
     # configuration, on both paths alike.
@@ -1868,7 +1953,7 @@ def test_snapshot_and_full_replay_agree_on_leaders():
     machine.teardown()
 
 
-def test_the_state_machine_quarantines_alike_from_a_snapshot_and_from_the_whole_log():
+def test_the_state_machine_quarantines_alike_from_a_snapshot_and_from_the_whole_log() -> None:
     # What the raise_in_apply rule is there for: the fragile check raises
     # live only, then both stores restart from logs that roll and snapshot.
     machine = SnapshotEquivalence()
@@ -1888,7 +1973,7 @@ def test_the_state_machine_quarantines_alike_from_a_snapshot_and_from_the_whole_
     machine.teardown()
 
 
-def test_the_state_machine_compacts_on_one_path_only():
+def test_the_state_machine_compacts_on_one_path_only() -> None:
     # What the compact rule is there for: the subject's older segments
     # become `.col`, the reference's stay `.seg` under the same facts, and
     # both restart into the same state, from a snapshot and from the whole
@@ -1910,3 +1995,73 @@ def test_the_state_machine_compacts_on_one_path_only():
     machine.restart(1)
     machine.the_same()
     machine.teardown()
+
+
+class _Asked(Check):
+    """A check that lists which of its methods the store called, in order."""
+
+    def __init__(self) -> None:
+        super().__init__("hot", CPU, 50.0)
+        self.asked: list[str] = []
+
+    @override
+    def apply(self, entry: Recorded[Any]) -> None:
+        self.asked.append("apply")
+        super().apply(entry)
+
+    @override
+    def batch(self) -> CheckBatch:
+        self.asked.append("batch")
+        return super().batch()
+
+    @override
+    def drain(self) -> list[AlertTransition]:
+        self.asked.append("drain")
+        return super().drain()
+
+    @override
+    def decided(self) -> list[Decision]:
+        self.asked.append("decided")
+        return super().decided()
+
+    @override
+    def restore(self, data: bytes, labels: Mapping[SeriesId, Labels]) -> None:
+        self.asked.append("restore")
+        super().restore(data, labels)
+
+
+def test_a_check_held_until_its_snapshot_is_asked_nothing_before_its_restore() -> None:
+    # A check the snapshot has a section for sits out of replay until the
+    # snapshot's LSN (docs/adr/0027): out of dispatch, and out of every list
+    # of the store's checks, so nothing replay does before that LSN (a drain,
+    # a drop's closings, a mismatch) reaches it. Its first call is `restore`.
+    m = MemoryMedium()
+    with _open(m, [Check("hot", CPU, 50.0)], _down()) as s:
+        s.append(CPU, 1, 99.0)
+        s.append({**CPU, "host": "a"}, 2, 99.0)
+        s.drop_series({"host": "a"}, "gone")
+        s.append(CPU, 3, 10.0)  # rolls: the newest snapshot holds a section of hot
+    m = m.crash()
+    assert "hot@" + Check("hot", CPU, 50.0).version in _snapshot_of(m, _segments(m)[-1]).checks
+    asked = _Asked()
+    with _open(m, [asked], _down()):
+        pass
+    assert asked.asked[0] == "restore", asked.asked
+
+
+def test_a_check_back_from_its_hold_keeps_its_configured_place() -> None:
+    # A check held until its snapshot comes back in configured order, before
+    # a check configured after it that sat out nothing (new in the config,
+    # no section). Seen where the store's order of checks is observable: a
+    # series defined in a batch goes to the checks in that order, so two
+    # checks raising at its first sample are quarantined in that order.
+    m = MemoryMedium()
+    with _open(m, [Buggy("held", CPU, 50.0)], _down()) as s:
+        s.append(CPU, 1, 99.0)
+        s.append(CPU, 2, 10.0)
+        s.append(CPU, 3, 10.0)
+    assert "held@" + Buggy("held", CPU, 50.0).version in _snapshot_of(m, _segments(m)[-1]).checks
+    checks = [Buggy("held", CPU, 50.0), Buggy("new", CPU, 50.0)]
+    with _open(m.crash(), checks, _down()) as s:
+        s.append({**CPU, "host": "b"}, 4, 13.0)
+        assert [q.projection for q in s.quarantined] == checks

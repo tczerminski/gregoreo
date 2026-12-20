@@ -22,13 +22,15 @@ Also reported, because the virtual clock leaves them out on purpose:
 import json
 import statistics
 import time
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.runner import Detection, _Recorder, _series, _store, run_poll, run_push
 from bench.workload import Workload
-from gregoreo.facts.domain.checks import Alert
+from gregoreo.facts.domain.checks import Alert, AlertTransition
 
 N, K, DURATION, SEED, INTERVAL = 300, 1, 30, 11, 5
 TOLERANCE_MS = 20.0
@@ -41,7 +43,9 @@ class _RealRun:
         self.fired: dict[tuple[int, int], tuple[int, int]] = {}  # (series, t) -> (ns, late ns)
         self.processing_ms: list[float] = []
 
-    def record(self, transitions, t: int, now: int, due: int, late: int) -> None:
+    def record(
+        self, transitions: Iterable[AlertTransition], t: int, now: int, due: int, late: int
+    ) -> None:
         for tr in transitions:
             if tr.check == REFERENCE_CHECK and tr.to_state is Alert.State.FIRING:
                 self.fired[(_series(tr), t)] = (now - due, late)
@@ -91,7 +95,9 @@ def _real_poll(workload: Workload, start_ns: int) -> _RealRun:
     return run
 
 
-def _compare(name: str, detections: list[Detection], real: _RealRun, virtual_ms) -> dict:
+def _compare(
+    name: str, detections: list[Detection], real: _RealRun, virtual_ms: list[float]
+) -> dict[str, Any]:
     rows = []
     for d in detections:
         hits = sorted(
@@ -106,7 +112,12 @@ def _compare(name: str, detections: list[Detection], real: _RealRun, virtual_ms)
         rows.append((d.anomaly, d.latency_ns, real_ns, late))
 
     same = all((v is None) == (r is None) for _, v, r, _ in rows)
-    both = [(v, r, late) for _, v, r, late in rows if v is not None and r is not None]
+    # A real detection has its late wake (both come from its hit).
+    both = [
+        (v, r, late)
+        for _, v, r, late in rows
+        if v is not None and r is not None and late is not None
+    ]
     worst = max((abs(r - v) / 1e6 for v, r, _ in both), default=0.0)
     ok = same and worst <= TOLERANCE_MS
 
@@ -163,7 +174,7 @@ def validate(out: Path | None = None) -> bool:
     [poll] = run_poll(workload, "memory", (K,), (INTERVAL,))
     real_push = _real_push(workload, time.perf_counter_ns() + 200_000_000)
     real_poll = _real_poll(workload, time.perf_counter_ns() + 200_000_000)
-    report = {
+    report: dict[str, Any] = {
         "config": {"n": N, "k": K, "duration_s": DURATION, "seed": SEED, "interval": INTERVAL},
         "tolerance_ms": TOLERANCE_MS,
         "push": _compare(
@@ -181,4 +192,5 @@ def validate(out: Path | None = None) -> bool:
     if out is not None:
         (out / "validate.json").write_text(json.dumps(report, indent=2) + "\n")
         print(f"written to {out / 'validate.json'}")
-    return report["pass"]
+    passed: bool = report["pass"]
+    return passed

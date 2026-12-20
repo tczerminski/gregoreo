@@ -146,7 +146,8 @@ def check_window(edge: PhaseEdge, before: SeriesPhase, window: Window | None) ->
     out_of_firing = edge is PhaseEdge.DROPPED and before is SeriesPhase.FIRING
     if (window is None) is not out_of_firing:
         raise ValueError(f"{edge.name} out of {before.name} has the wrong window")
-    if edge in _OPENED and window.count != 1:
+    # Only a drop out of firing has no window, and no opened edge is one.
+    if edge in _OPENED and window is not None and window.count != 1:
         raise ValueError(f"{edge.name} opens a window with its first sample only")
 
 

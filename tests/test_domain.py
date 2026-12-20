@@ -14,23 +14,29 @@ from gregoreo.facts.domain import (
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry, UnknownSeries
 
 
-def test_labels_ignore_insertion_order():
+def _samples(registry: SeriesRegistry, labels: Labels) -> list[Sample]:
+    series = registry.get(labels)
+    assert series is not None
+    return series.samples
+
+
+def test_labels_ignore_insertion_order() -> None:
     assert Labels.of({"b": "2", "a": "1"}) == Labels.of({"a": "1", "b": "2"})
 
 
-def test_labels_reject_unsorted_pairs():
+def test_labels_reject_unsorted_pairs() -> None:
     with pytest.raises(ValueError):
         Labels((("b", "2"), ("a", "1")))
 
 
-def test_record_does_not_change_state():
+def test_record_does_not_change_state() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
     registry.record(labels, Sample(1, 1.0))
     assert registry.get(labels) is None
 
 
-def test_new_series_is_defined_before_its_first_sample():
+def test_new_series_is_defined_before_its_first_sample() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
     events = registry.record(labels, Sample(1, 1.0))
@@ -43,7 +49,7 @@ def test_new_series_is_defined_before_its_first_sample():
     assert registry.record(labels, Sample(2, 2.0)) == [SampleAppended(SeriesId(1), Sample(2, 2.0))]
 
 
-def test_sample_for_undefined_series_is_rejected():
+def test_sample_for_undefined_series_is_rejected() -> None:
     with pytest.raises(UnknownSeries):
         SeriesRegistry().apply(SampleAppended(SeriesId(7), Sample(1, 1.0)), 0)
 
@@ -51,7 +57,7 @@ def test_sample_for_undefined_series_is_rejected():
 # At the newest time with another value it is a conflict, not out of order:
 # that time is taken (the same value would be a duplicate, test_batch.py).
 @pytest.mark.parametrize("timestamp, error", [(5, SampleConflict), (4, OutOfOrderSample)])
-def test_sample_not_after_the_last_one_is_rejected(timestamp, error):
+def test_sample_not_after_the_last_one_is_rejected(timestamp: int, error: type[Exception]) -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
     for e in registry.record(labels, Sample(5, 1.0)):
@@ -59,22 +65,22 @@ def test_sample_not_after_the_last_one_is_rejected(timestamp, error):
 
     with pytest.raises(error):
         registry.record(labels, Sample(timestamp, 2.0))
-    assert registry.get(labels).samples == [Sample(5, 1.0)]
+    assert _samples(registry, labels) == [Sample(5, 1.0)]
 
 
-def test_order_is_per_series():
+def test_order_is_per_series() -> None:
     registry = SeriesRegistry()
     for labels, ts in [({"__name__": "cpu"}, 5), ({"__name__": "mem"}, 1)]:
         for e in registry.record(Labels.of(labels), Sample(ts, 1.0)):
             registry.apply(e, 0)
-    assert registry.get(Labels.of({"__name__": "mem"})).samples == [Sample(1, 1.0)]
+    assert _samples(registry, Labels.of({"__name__": "mem"})) == [Sample(1, 1.0)]
 
 
 # Replaying a log is applying its events; a log that contradicts itself
 # (defines a series twice, or goes back in time) is refused, not repaired.
 
 
-def test_a_series_defined_twice_is_refused():
+def test_a_series_defined_twice_is_refused() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
     registry.apply(SeriesDefined(SeriesId(1), labels), 0)
@@ -84,7 +90,7 @@ def test_a_series_defined_twice_is_refused():
         registry.apply(SeriesDefined(SeriesId(2), labels), 0)
 
 
-def test_a_replayed_sample_going_back_in_time_is_refused():
+def test_a_replayed_sample_going_back_in_time_is_refused() -> None:
     registry = SeriesRegistry()
     registry.apply(SeriesDefined(SeriesId(1), Labels.of({"__name__": "cpu"})), 0)
     registry.apply(SampleAppended(SeriesId(1), Sample(5, 1.0)), 0)
@@ -92,14 +98,14 @@ def test_a_replayed_sample_going_back_in_time_is_refused():
         registry.apply(SampleAppended(SeriesId(1), Sample(5, 2.0)), 0)
 
 
-def test_a_series_without_samples_has_no_latest():
+def test_a_series_without_samples_has_no_latest() -> None:
     registry = SeriesRegistry()
     registry.apply(SeriesDefined(SeriesId(1), Labels.of({"__name__": "cpu"})), 0)
     assert registry.latest({"__name__": "cpu"}) == []
     assert registry.latest({}) == []
 
 
-def test_undo_takes_back_only_the_last_record():
+def test_undo_takes_back_only_the_last_record() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
     batch = registry.batch()
@@ -121,7 +127,7 @@ def test_undo_takes_back_only_the_last_record():
         batch.record(labels, Sample(5, 1.0))
 
 
-def test_undo_of_a_new_series_forgets_its_sample():
+def test_undo_of_a_new_series_forgets_its_sample() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
     batch = registry.batch()
@@ -133,7 +139,7 @@ def test_undo_of_a_new_series_forgets_its_sample():
         batch.record(labels, Sample(5, 1.0))
 
 
-def test_a_duplicate_leaves_nothing_to_undo():
+def test_a_duplicate_leaves_nothing_to_undo() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
     batch = registry.batch()
@@ -143,7 +149,7 @@ def test_a_duplicate_leaves_nothing_to_undo():
         batch.undo()
 
 
-def test_series_dropped_requires_sorted_unique_ids_and_no_note_for_ttl():
+def test_series_dropped_requires_sorted_unique_ids_and_no_note_for_ttl() -> None:
     with pytest.raises(ValueError):
         SeriesDropped((), DropReason.OPERATOR, "x", 0)
     with pytest.raises(ValueError):
@@ -165,7 +171,7 @@ def _two_series() -> tuple[SeriesRegistry, Labels, Labels]:
     return registry, one, two
 
 
-def test_registry_forgets_a_dropped_series_and_never_reuses_its_id():
+def test_registry_forgets_a_dropped_series_and_never_reuses_its_id() -> None:
     registry, one, two = _two_series()
     registry.apply(SeriesDropped((SeriesId(2),), DropReason.OPERATOR, "", 9), 0)
     assert registry.labels() == {SeriesId(1): one}
@@ -180,7 +186,7 @@ def test_registry_forgets_a_dropped_series_and_never_reuses_its_id():
     assert defined == SeriesDefined(SeriesId(3), two)
 
 
-def test_the_id_counter_survives_dropping_the_highest_series_and_only_moves_forward():
+def test_the_id_counter_survives_dropping_the_highest_series_and_only_moves_forward() -> None:
     registry, _, _ = _two_series()
     registry.apply(SeriesDropped((SeriesId(1), SeriesId(2)), DropReason.TTL, "", 9), 0)
     assert registry.next_id == 3
@@ -188,17 +194,18 @@ def test_the_id_counter_survives_dropping_the_highest_series_and_only_moves_forw
     assert registry.next_id == 3
     registry.restore_next_id(10)
     assert registry.next_id == 10
-    assert registry.batch().record(Labels.of({"a": "b"}), Sample(1, 1.0))[0].series_id == 10
+    defined = registry.batch().record(Labels.of({"a": "b"}), Sample(1, 1.0))[0]
+    assert isinstance(defined, SeriesDefined) and defined.series_id == 10
 
 
-def test_a_series_never_sampled_can_be_dropped():
+def test_a_series_never_sampled_can_be_dropped() -> None:
     registry = SeriesRegistry()
     registry.apply(SeriesDefined(SeriesId(1), Labels.of({"a": "b"})), 0)
     registry.apply(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0), 0)
     assert registry.labels() == {}
 
 
-def test_labels_of_a_dropped_series_may_be_defined_again_but_not_of_a_live_one():
+def test_labels_of_a_dropped_series_may_be_defined_again_but_not_of_a_live_one() -> None:
     registry, one, two = _two_series()
     registry.apply(SeriesDropped((SeriesId(2),), DropReason.OPERATOR, "", 9), 0)
     registry.apply(SeriesDefined(SeriesId(3), two), 0)
@@ -207,7 +214,7 @@ def test_labels_of_a_dropped_series_may_be_defined_again_but_not_of_a_live_one()
         registry.apply(SeriesDefined(SeriesId(4), one), 0)
 
 
-def test_dropping_an_unknown_series_raises_and_drops_none():
+def test_dropping_an_unknown_series_raises_and_drops_none() -> None:
     registry, one, _ = _two_series()
     with pytest.raises(UnknownSeries):
         registry.apply(SeriesDropped((SeriesId(1), SeriesId(9)), DropReason.OPERATOR, "", 0), 0)

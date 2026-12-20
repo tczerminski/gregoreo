@@ -7,7 +7,11 @@ import json
 import re
 import threading
 import urllib.parse
+from pathlib import Path
+from threading import Thread
+from typing import Any, NoReturn
 
+import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
@@ -16,10 +20,18 @@ from gregoreo.query.adapters.http import static_files
 from gregoreo.query.adapters.http.query_http import ASSETS, Stream, respond
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, FILES, VENDORED
 from gregoreo.query.application.fragments import PAGE_ROWS, page_renderers
-from gregoreo.query.application.live_shard import START, UNKNOWN, Event, event_id, parse_event_id
-from tests.board_tools import charts, series_lines, tree, view_box
+from gregoreo.query.application.live_shard import (
+    START,
+    UNKNOWN,
+    Event,
+    LiveShard,
+    event_id,
+    parse_event_id,
+)
+from tests.board_tools import Node, charts, series_lines, tree, view_box
 from tests.explain_store import WALL, A, B, Receipts, hot
 from tests.page_tools import (
+    answered,
     apply_swaps,
     arrive_older,
     by_id,
@@ -35,7 +47,7 @@ from tests.test_query_http import KEY_A, SseClient, get, serving
 # The static files.
 
 
-def test_the_vendored_files_are_the_pinned_releases():
+def test_the_vendored_files_are_the_pinned_releases() -> None:
     """Each vendored file is byte for byte the one pinned: the sha256 here
     (static_files.VENDORED, which docs/adr/0045 quotes), from a release
     under a permissive licence (tests/test_status_board.py holds the ADR's
@@ -60,7 +72,7 @@ def test_the_vendored_files_are_the_pinned_releases():
     assert "'sse-connect'" in sse and "'sse-swap'" in sse
 
 
-def test_the_logo_files_are_copies_of_the_projects_own(tmp_path):
+def test_the_logo_files_are_copies_of_the_projects_own(tmp_path: Path) -> None:
     """Copied from docs/assets, never redrawn: both the copy and its source hash
     to the one sha256 in static_files.COPIED."""
     root = DIRECTORY.parents[4]
@@ -70,7 +82,7 @@ def test_the_logo_files_are_copies_of_the_projects_own(tmp_path):
             assert hashlib.sha256(path.read_bytes()).hexdigest() == copied.sha256, path
 
 
-def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path):
+def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
@@ -83,7 +95,7 @@ def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path):
             ("favicon.ico", "image/x-icon"),
             ("mark-dark.svg", "image/svg+xml"),
         ):
-            reply = respond(live, "GET", f"/static/{name}?v={FILES[name].version}")
+            reply = answered(live, "GET", f"/static/{name}?v={FILES[name].version}")
             assert reply.status == 200
             assert reply.body == (DIRECTORY / name).read_bytes()
             assert reply.content_type == content_type
@@ -92,7 +104,7 @@ def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path):
             # Without its version, or by another (a page from before an
             # upgrade): today's bytes, never cached as that version's.
             for other in (f"/static/{name}", f"/static/{name}?v=old"):
-                reply = respond(live, "GET", other)
+                reply = answered(live, "GET", other)
                 assert (reply.status, reply.cache) == (200, "no-store"), other
         for refused, status in (
             ("/static/nope.js", 404),
@@ -101,12 +113,12 @@ def test_every_static_file_is_served_with_a_years_cache_and_its_type(tmp_path):
             ("/static/htmx.min.js?x=1", 400),
             ("/static", 404),
         ):
-            reply = respond(live, "GET", refused)
+            reply = answered(live, "GET", refused)
             assert reply.status == status, refused
             assert set(json.loads(reply.body)) == {"error"}
 
 
-def test_a_static_url_carries_its_version():
+def test_a_static_url_carries_its_version() -> None:
     assert ASSETS.htmx == "/static/htmx.min.js?v=2.0.11"
     assert ASSETS.sse == "/static/sse.js?v=2.2.4"
     for name, url in (
@@ -121,7 +133,7 @@ def test_a_static_url_carries_its_version():
     assert static_files.url("sse.js") == ASSETS.sse
 
 
-def test_the_pages_own_script_moves_its_stream_to_the_last_event():
+def test_the_pages_own_script_moves_its_stream_to_the_last_event() -> None:
     """static/shard.js: after each stream message, `sse-connect` becomes
     /events?after=<that message's id>, so a stream the extension opens again
     resumes where the page is."""
@@ -141,12 +153,12 @@ def references(page: str) -> list[str]:
     return re.findall(r'(?:src|href|sse-connect|hx-get)="([^"]*)"', page)
 
 
-def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_path):
+def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_path: Path) -> None:
     data = tmp_path / "data"
     fired(data)
     with open_live_shard(data, None) as live:
         live.tick()
-        reply = respond(live, "GET", "/")
+        reply = answered(live, "GET", "/")
         position, reader = live.position, live.shard()["reader"]
     page = reply.body.decode()
     assert reply.status == 200 and reply.content_type == "text/html; charset=utf-8"
@@ -181,31 +193,31 @@ def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_
     assert 'style="' not in page  # the CSP allows no inline style
 
 
-def test_the_page_of_an_empty_shard_connects_from_before_the_first_entry(tmp_path):
+def test_the_page_of_an_empty_shard_connects_from_before_the_first_entry(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
-        page = respond(live, "GET", "/").body.decode()
+        page = answered(live, "GET", "/").body.decode()
         assert 'sse-connect="/events?after="' in page
         assert respond(live, "GET", "/events?after=") == Stream(START)
 
 
-def test_the_stream_takes_no_reader_token(tmp_path):
+def test_the_stream_takes_no_reader_token(tmp_path: Path) -> None:
     """Every stream is sent the reader state first: there is nothing to name."""
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
-        reply = respond(live, "GET", "/events?reader=0123abcd0123abcd")
+        reply = answered(live, "GET", "/events?reader=0123abcd0123abcd")
         assert reply.status == 400
 
 
-def test_the_check_and_alert_pages_and_their_refusals(tmp_path):
+def test_the_check_and_alert_pages_and_their_refusals(tmp_path: Path) -> None:
     data = tmp_path / "data"
     first, _, _ = fired(data)
     with open_live_shard(data, None) as live:
         live.tick()
-        check = respond(live, "GET", "/checks/hot")
-        alert = respond(live, "GET", f"/alerts/hot/{KEY_A}/{first}")
+        check = answered(live, "GET", "/checks/hot")
+        alert = answered(live, "GET", f"/alerts/hot/{KEY_A}/{first}")
         for reply in (check, alert):
             assert reply.status == 200 and reply.content_type == "text/html; charset=utf-8"
             assert dict(reply.headers)["Content-Security-Policy"]
@@ -232,7 +244,7 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path):
             ("/alerts?check=hot", 400),
             (f"/alerts?check=hot&group_key={KEY_A}&opening_lsn=x", 400),
         ):
-            reply = respond(live, "GET", target)
+            reply = answered(live, "GET", target)
             assert reply.status == status, target
             if status == 404:
                 # A page's wrong address is a page, with a way back
@@ -243,7 +255,7 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path):
                 assert set(json.loads(reply.body)) == {"error"}
 
 
-def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path):
+def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path: Path) -> None:
     data = tmp_path / "data"
     name = "a/b ?%&+ż<x>"
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
@@ -254,15 +266,15 @@ def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path):
         store.append(A, 1_000, 0.95)
     with open_live_shard(data, None) as live:
         live.tick()
-        page = respond(live, "GET", "/").body.decode()
+        page = answered(live, "GET", "/").body.decode()
         href = f"/checks/{urllib.parse.quote(name, safe='')}"
         assert f'href="{href.replace("&", "&amp;")}"' in page
-        reply = respond(live, "GET", href)
+        reply = answered(live, "GET", href)
         assert reply.status == 200
         assert "&lt;x&gt;" in reply.body.decode()
 
 
-def test_the_timeline_pages_lazily_and_whole(tmp_path):
+def test_the_timeline_pages_lazily_and_whole(tmp_path: Path) -> None:
     """The first page holds PAGE_ROWS facts; each older page is fetched by the
     button the one before brings; together they are the timeline, once each."""
     data = tmp_path / "data"
@@ -270,22 +282,22 @@ def test_the_timeline_pages_lazily_and_whole(tmp_path):
     with audit_writer(data) as audit, open_live_shard(data, None) as live:
         audit.append(restored(*range(1, total + 1)))
         live.tick()
-        page = respond(live, "GET", "/").body.decode()
+        page = answered(live, "GET", "/").body.decode()
         lsns = re.findall(r'<li id="f-\d+-\d+" class="fact[^"]*" title="LSN (\d+)', page)
         while (more := re.search(r'hx-get="(/fragments/timeline\?before=\d+)"', page)) is not None:
-            reply = respond(live, "GET", more[1])
+            reply = answered(live, "GET", more[1])
             assert reply.status == 200
             page = reply.body.decode()
             lsns += re.findall(r'<li id="f-\d+-\d+" class="fact[^"]*" title="LSN (\d+)', page)
         assert [int(lsn) for lsn in lsns] == list(range(total, 0, -1))
-        assert respond(live, "GET", "/fragments/timeline").status == 400
-        assert respond(live, "GET", "/fragments/timeline?before=x").status == 400
+        assert answered(live, "GET", "/fragments/timeline").status == 400
+        assert answered(live, "GET", "/fragments/timeline?before=x").status == 400
 
 
 # The stream, as the page receives it.
 
 
-def test_a_page_and_its_stream_miss_nothing_written_between_them(tmp_path):
+def test_a_page_and_its_stream_miss_nothing_written_between_them(tmp_path: Path) -> None:
     """Rendered, then a write, then the stream connects from the page's
     position: the write comes as a delta that patches the page into a fresh one."""
     data = tmp_path / "data"
@@ -299,7 +311,7 @@ def test_a_page_and_its_stream_miss_nothing_written_between_them(tmp_path):
         page = body.decode()
         audit.append(restored(2))  # lands before the stream connects
         wait_until(lambda: live.shard()["lsn"] == 2)
-        start = re.search(r'sse-connect="([^"]*)"', page)[1].replace("&amp;", "&")
+        start = _found(r'sse-connect="([^"]*)"', page).replace("&amp;", "&")
         client = SseClient(url, path=start)
         try:
             event = client.event()
@@ -311,7 +323,7 @@ def test_a_page_and_its_stream_miss_nothing_written_between_them(tmp_path):
     assert shown(apply_swaps(page, event["data"])) == shown(fresh.decode())
 
 
-def follow_events(live, **options):
+def follow_events(live: LiveShard, **options: Any) -> tuple[list[Event | None], Thread]:
     events: list[Event | None] = []
     thread = threading.Thread(
         target=live.follow, args=(None, events.append), kwargs=options, daemon=True
@@ -320,7 +332,7 @@ def follow_events(live, **options):
     return events, thread
 
 
-def test_every_stream_starts_with_the_reader_state(tmp_path):
+def test_every_stream_starts_with_the_reader_state(tmp_path: Path) -> None:
     """On every connect, once caught up: a browser's own reconnect carries only
     the last event's id, and a stale "catching up" must not stay."""
     data = tmp_path / "data"
@@ -334,13 +346,21 @@ def test_every_stream_starts_with_the_reader_state(tmp_path):
         live.stop()
         thread.join(5)
         late_thread.join(5)
-    [event] = events
+    [event] = _events(events)
     assert event.kind == "reader" and event.position == live.position
     assert json.loads(event.data) == live.shard()["reader"]
-    assert [e.kind for e in late] == ["reset", "reader"]  # its catch-up, then the state
+    assert [e and e.kind for e in late] == ["reset", "reader"]  # its catch-up, then the state
 
 
-def follow_events_after(live, after, **options):
+def _events(seen: list[Event | None]) -> list[Event]:
+    """The events a follower was sent, where no keepalive came (the tests' is 60 s)."""
+    assert None not in seen
+    return [e for e in seen if e is not None]
+
+
+def follow_events_after(
+    live: LiveShard, after: tuple[int, int], **options: Any
+) -> tuple[list[Event | None], Thread]:
     events: list[Event | None] = []
     thread = threading.Thread(
         target=live.follow, args=(after, events.append), kwargs=options, daemon=True
@@ -349,7 +369,7 @@ def follow_events_after(live, after, **options):
     return events, thread
 
 
-def test_a_change_of_only_the_reader_state_is_pushed(tmp_path):
+def test_a_change_of_only_the_reader_state_is_pushed(tmp_path: Path) -> None:
     """The poller fails: no audit entry moves, and every follower is told."""
     data = tmp_path / "data"
     data.mkdir()
@@ -358,22 +378,24 @@ def test_a_change_of_only_the_reader_state_is_pushed(tmp_path):
         events, thread = follow_events(live, keepalive=60, coalesce=0.01)
         wait_until(lambda: len(events) == 1)  # the state on connect
 
-        def broken(max_writes=None):
+        def broken(max_writes: int | None = None) -> NoReturn:
             raise RuntimeError("a bug in the fold")
 
-        live._explorer.read = broken
+        vars(live._explorer)["read"] = broken
         poller = threading.Thread(target=live.run, args=(0.01,), daemon=True)
         poller.start()
         poller.join(5)
         wait_until(lambda: len(events) == 2)
         live.stop()
         thread.join(5)
-    assert [e.kind for e in events] == ["reader", "reader"]
-    assert json.loads(events[0].data)["poller_failure"] is None
-    assert json.loads(events[1].data)["poller_failure"] == "RuntimeError: a bug in the fold"
+    assert [e.kind for e in _events(events)] == ["reader", "reader"]
+    assert json.loads(_events(events)[0].data)["poller_failure"] is None
+    assert (
+        json.loads(_events(events)[1].data)["poller_failure"] == "RuntimeError: a bug in the fold"
+    )
 
 
-def test_the_first_catch_up_is_a_reader_change_too(tmp_path):
+def test_the_first_catch_up_is_a_reader_change_too(tmp_path: Path) -> None:
     """caught_up goes from false to true with the first fold: a follower that
     connected before it is told, after the delta."""
     data = tmp_path / "data"
@@ -388,26 +410,29 @@ def test_the_first_catch_up_is_a_reader_change_too(tmp_path):
         thread.join(5)
     # The state on connect, then the catch-up (a reset: history), then the
     # state again, caught up now.
-    assert [e.kind for e in events] == ["reader", "reset", "reader"]
-    assert json.loads(events[0].data)["caught_up"] is False
-    assert json.loads(events[2].data)["caught_up"] is True
+    assert [e.kind for e in _events(events)] == ["reader", "reset", "reader"]
+    assert json.loads(_events(events)[0].data)["caught_up"] is False
+    assert json.loads(_events(events)[2].data)["caught_up"] is True
 
 
-def test_a_hot_alert_page_charts_through_the_cache(tmp_path):
+def test_a_hot_alert_page_charts_through_the_cache(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
         store.append(A, 2_000, 0.97)
     with live_of(data) as live:
         live.tick()
-        evidence, chart = live.alert_chart("hot", KEY_A, opened)
+        assert opened is not None
+        charted = live.alert_chart("hot", KEY_A, opened)
+        assert charted is not None
+        evidence, chart = charted
         assert chart == live.series("hot", KEY_A, opened)
         assert evidence == live.alert("hot", KEY_A, opened)
         assert live.alert_chart("hot", KEY_A, opened + 1) is None
     assert [point[1] for point in chart["points"]] == [0.95, 0.97]
 
 
-def test_only_scripts_and_stylesheets_are_served_from_the_directory(tmp_path):
+def test_only_scripts_and_stylesheets_are_served_from_the_directory(tmp_path: Path) -> None:
     (tmp_path / "a.js").write_text("x")
     (tmp_path / "b.css").write_text("y")
     (tmp_path / "notes.md").write_text("not served")
@@ -419,7 +444,7 @@ def test_only_scripts_and_stylesheets_are_served_from_the_directory(tmp_path):
 # The detail pages, as a browser showed them.
 
 
-def widest_chart(page: str):
+def widest_chart(page: str) -> Node:
     """The page's chart laid out for the widest screen (each variant is its own
     `<svg class="chart">`, its width its own `data-layout-width`)."""
     found = charts(tree(page))
@@ -434,7 +459,7 @@ def polyline_xs(page: str) -> tuple[list[float], float]:
     return [float(point.split(",")[0]) for point in line.attrs["points"].split()], view_box(svg)[2]
 
 
-def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path):
+def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path: Path) -> None:
     """Data a year behind the writer's clock: the chart ends at the newest data
     time, never the wall clock, so its points span the width (they once sat
     in its first pixel)."""
@@ -449,12 +474,12 @@ def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path):
             store.append(A, start + i * 15_000, 0.95 + (i % 3) * 0.01)
     with live_of(data) as live:
         live.tick()
-        page = respond(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
+        page = answered(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
     xs, width = polyline_xs(page)
     assert min(xs) < 0.1 * width and max(xs) > 0.9 * width, (min(xs), max(xs))
 
 
-def test_a_check_named_dot_dot_has_reachable_pages(tmp_path):
+def test_a_check_named_dot_dot_has_reachable_pages(tmp_path: Path) -> None:
     """A browser resolves `/checks/..` to `/`: such a name is linked by query."""
     data = tmp_path / "data"
     from gregoreo.facts.domain.checks import Check
@@ -465,15 +490,15 @@ def test_a_check_named_dot_dot_has_reachable_pages(tmp_path):
         opened = store.append(A, 1_000, 0.95)
     with open_live_shard(data, None) as live:
         live.tick()
-        page = respond(live, "GET", "/").body.decode()
+        page = answered(live, "GET", "/").body.decode()
         assert 'href="/checks?name=.."' in page
         alert = f"/alerts?check=..&amp;group_key={KEY_A}&amp;opening_lsn={opened}"
         assert f'href="{alert}"' in page
-        check = respond(live, "GET", "/checks?name=..")
+        check = answered(live, "GET", "/checks?name=..")
         assert check.status == 200
         assert re.search(r"<h1\b[^>]*>(?:(?!</h1>).)*\.\.", check.body.decode(), re.S)
         assert f'href="{alert}"' in check.body.decode()
-        reply = respond(live, "GET", alert.replace("&amp;", "&"))
+        reply = answered(live, "GET", alert.replace("&amp;", "&"))
         assert reply.status == 200 and re.search(r'class="chart\b', reply.body.decode())
 
 
@@ -489,7 +514,9 @@ def chart_window_drawn(page: str) -> tuple[int, int]:
     return int(start), int(end)
 
 
-def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_it(tmp_path):
+def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_it(
+    tmp_path: Path,
+) -> None:
     """Another series keeps writing long after the episode's last fact: the open
     episode's chart, as its page draws it, ends at the log's newest sample
     time + 1 (half-open, the newest sample drawn), not 5 minutes past its own
@@ -511,11 +538,14 @@ def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_i
         # b never crosses the threshold: it opens nothing, and is the newest data.
         for minute in range(1, 61):
             store.append(B, 2_000 + minute * 60_000, 0.5)
+    assert opened is not None
     newest = 2_000 + hour
     with live_of(data) as live:
         live.tick()
-        page = respond(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
-        _, chart = live.alert_chart("hot", KEY_A, opened)
+        page = answered(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
+        charted = live.alert_chart("hot", KEY_A, opened)
+    assert charted is not None
+    _, chart = charted
     # Its own facts reach 1_000 (the opening): 5 minutes past is far short of b.
     assert newest > 1_000 + 5 * 60_000
     start, end = chart_window_drawn(page)
@@ -526,19 +556,35 @@ def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_i
 # Older pages in flight while the live list moves.
 
 
-def first_page(live) -> tuple[str, tuple[int, int]]:
+def _found(pattern: str, text: str) -> str:
+    """The first group of `pattern` in `text`, which the test knows holds it."""
+    match = re.search(pattern, text)
+    assert match is not None, pattern
+    return match[1]
+
+
+def _change(live: LiveShard, after: tuple[int, int]) -> Event:
+    """The change after `after`, which the test knows there is."""
+    event = live.changes_after(after)
+    assert event is not None
+    return event
+
+
+def first_page(live: LiveShard) -> tuple[str, tuple[int, int]]:
     """The status page as served, and the position its stream starts at."""
-    page = respond(live, "GET", "/").body.decode()
-    after = re.search(r'sse-connect="/events\?after=([^"]*)"', page)[1]
-    return page, START if after == "" else parse_event_id(after)
+    page = answered(live, "GET", "/").body.decode()
+    after = _found(r'sse-connect="/events\?after=([^"]*)"', page)
+    position = START if after == "" else parse_event_id(after)
+    assert position is not None
+    return page, position
 
 
-def ask_older(live, page: str) -> tuple[int, str] | None:
+def ask_older(live: LiveShard, page: str) -> tuple[int, str] | None:
     """What the page's "older facts" button asks, and the answer, as served."""
     before = older_button(page)
     if before is None:
         return None
-    reply = respond(live, "GET", f"/fragments/timeline?before={before}")
+    reply = answered(live, "GET", f"/fragments/timeline?before={before}")
     assert reply.status == 200
     return before, reply.body.decode()
 
@@ -548,7 +594,7 @@ def outside_timeline(page: str) -> str:
     return shown(page[:s] + page[e:])
 
 
-def assert_timeline_whole(page: str, live) -> None:
+def assert_timeline_whole(page: str, live: LiveShard) -> None:
     """The page's timeline is the shard's, newest first, with no row lost or
     shown twice: the live list is the newest PAGE_ROWS exactly, the older
     pages continue it with no gap, the button asks for what comes next, and
@@ -561,14 +607,14 @@ def assert_timeline_whole(page: str, live) -> None:
     seen = rows + older
     assert seen == expected[: len(seen)], "a row lost or out of place"
     assert older_button(page) == (seen[-1] if len(seen) < len(expected) else None)
-    fresh = respond(live, "GET", "/").body.decode()
+    fresh = answered(live, "GET", "/").body.decode()
     assert outside_timeline(page) == outside_timeline(fresh)
     s, e = by_id(page, "timeline-rows")
     fs, fe = by_id(fresh, "timeline-rows")
     assert page[s:e] == fresh[fs:fe]
 
 
-def test_an_older_page_carries_the_before_it_was_asked_for(tmp_path):
+def test_an_older_page_carries_the_before_it_was_asked_for(tmp_path: Path) -> None:
     """So a page can tell a stale answer (one asked before the list moved) from
     the one its button asks for now."""
     data = tmp_path / "data"
@@ -576,14 +622,14 @@ def test_an_older_page_carries_the_before_it_was_asked_for(tmp_path):
         audit.append(restored(*range(1, PAGE_ROWS * 3 + 1)))
         live.tick()
         for before in (PAGE_ROWS * 2 + 1, PAGE_ROWS + 7, 2):
-            reply = respond(live, "GET", f"/fragments/timeline?before={before}")
+            reply = answered(live, "GET", f"/fragments/timeline?before={before}")
             assert reply.status == 200
             body = reply.body.decode()
             assert carried_before(body) == before, body[:300]
             assert all(int(lsn) < before for lsn in re.findall(r'<li id="f-(\d+)-\d+"', body))
 
 
-def test_older_pages_taken_in_turn_are_the_whole_timeline_once_each(tmp_path):
+def test_older_pages_taken_in_turn_are_the_whole_timeline_once_each(tmp_path: Path) -> None:
     """No list moves: every answer is the one the button asks for, and is taken."""
     data = tmp_path / "data"
     total = PAGE_ROWS * 3 + 4
@@ -598,7 +644,7 @@ def test_older_pages_taken_in_turn_are_the_whole_timeline_once_each(tmp_path):
     assert rows + older == list(range(total, 0, -1))
 
 
-def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_path):
+def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_path: Path) -> None:
     """The list is the newest PAGE_ROWS; "older" asks for the rows below its
     oldest; two new rows push its two oldest out (and clear the older pages,
     and reset the button); then the answer arrives. Taken, the two rows
@@ -611,11 +657,13 @@ def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_p
         audit.append(restored(*range(1, PAGE_ROWS * 2 + 1)))
         live.tick()
         page, position = first_page(live)
-        before, answer = ask_older(live, page)
+        asked = ask_older(live, page)
+        assert asked is not None
+        before, answer = asked
         assert before == PAGE_ROWS + 1  # the live list's oldest
         audit.append(restored(PAGE_ROWS * 2 + 1, PAGE_ROWS * 2 + 2))
         live.tick()
-        event = live.changes_after(position)
+        event = _change(live, position)
         assert event.kind == "delta"
         page = apply_swaps(page, event.data)
         assert older_button(page) == PAGE_ROWS + 3  # the button moved
@@ -623,7 +671,9 @@ def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_p
         assert_timeline_whole(page, live)
         # And the button, asked again, brings the rows the stale answer would
         # have skipped.
-        _, again = ask_older(live, page)
+        asked = ask_older(live, page)
+        assert asked is not None
+        _, again = asked
         page = arrive_older(page, again)
         assert_timeline_whole(page, live)
         rows, older = timeline_lsns(page)
@@ -652,7 +702,9 @@ OLDER_STEPS = st.lists(
 @example(steps=[("ask",), ("write", PAGE_ROWS), ("arrive", 0)])
 @example(steps=[("ask",), ("reset",), ("arrive", 0)])
 @example(steps=[("ask",), ("arrive", 0), ("ask",), ("reset",), ("arrive", 0), ("ask",)])
-def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(tmp_path_factory, steps):
+def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(
+    tmp_path_factory: pytest.TempPathFactory, steps: list[tuple[str, int] | tuple[str]]
+) -> None:
     """The page-vs-fresh-render machine with older pages in flight: a real audit
     and LiveShard; steps write rows (each a delta the page swaps in), ask
     for an older page (answered now, taken later), take one of the answers
@@ -674,7 +726,7 @@ def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(tmp_path
                     audit.append(restored(*range(lsn + 1, lsn + count + 1)))
                     lsn += count
                     live.tick()
-                    event = live.changes_after(position)
+                    event = _change(live, position)
                     assert event.kind == "delta"
                     page, position = apply_swaps(page, event.data), event.position
                 case ("ask",):
@@ -685,7 +737,9 @@ def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(tmp_path
                     if in_flight:
                         page = arrive_older(page, in_flight.pop(index % len(in_flight)))
                 case ("reset",):
-                    event = live.changes_after(UNKNOWN)
+                    event = _change(live, UNKNOWN)
                     assert event.kind == "reset"
                     page, position = apply_swaps(page, event.data), event.position
+                case _:
+                    raise AssertionError(step)
             assert_timeline_whole(page, live)

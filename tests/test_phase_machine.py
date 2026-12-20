@@ -36,12 +36,14 @@ hold the model's state and go on deciding as the model does.
 
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
 
 from gregoreo.facts.domain import (
+    DomainEvent,
     DropReason,
     Labels,
     Recorded,
@@ -84,6 +86,8 @@ ANY_FORM = st.one_of(
     st.integers(1, 4).map(Samples),
     st.integers(1, 50).map(Duration),
 )
+type _Form = tuple[Debounce | None, Debounce | None, int | None]
+"""A lane's (debounce, resolve_debounce, max_gap)."""
 STEP = 10  # the longest plain step: never past a max_gap
 SILENCE = 40  # every gap rule steps past this, so past every max_gap
 
@@ -96,6 +100,20 @@ class Model:
     since: int | None = None
     count: int = 0
     last_seen: int | None = None
+
+    def state(self) -> SeriesState.Variant:
+        """The check's state this model says it holds: the variant of its
+        phase, built from the model's fields."""
+        if self.phase is P.OK:
+            return SeriesState.OK(self.last_seen)
+        assert self.last_seen is not None  # every other phase is entered by a sample
+        if self.phase is P.FIRING:
+            return SeriesState.Firing(self.last_seen)
+        assert self.since is not None
+        window = Window(self.since, self.count)
+        if self.phase is P.PENDING:
+            return SeriesState.Pending(window, self.last_seen)
+        return SeriesState.Resolving(window, self.last_seen)
 
 
 def _held(debounce: Debounce | None, since: int, count: int, now: int) -> bool:
@@ -147,6 +165,7 @@ class Lane:
             P.RESOLVING: (False, self.resolve_debounce, P.OK, "RESOLVED"),
         }
         if m.phase in waiting:
+            assert m.since is not None  # a waiting phase has its window open
             stays, debounce, then, done = waiting[m.phase]
             if above is not stays:
                 # The other side: the wait is abandoned.
@@ -187,7 +206,13 @@ class PhaseMachine(RuleBasedStateMachine):
         waits_to_fire=st.tuples(WAITS, NO_WAIT, GAPS),
         drawn=st.tuples(ANY_FORM, ANY_FORM, st.one_of(st.none(), st.integers(5, 40))),
     )
-    def start(self, no_wait, waits_to_resolve, waits_to_fire, drawn) -> None:
+    def start(
+        self,
+        no_wait: _Form,
+        waits_to_resolve: _Form,
+        waits_to_fire: _Form,
+        drawn: _Form,
+    ) -> None:
         self.lanes = [Lane(*f) for f in (no_wait, waits_to_resolve, waits_to_fire, drawn)]
         self.lsn = 0
         self.now = 0
@@ -202,7 +227,7 @@ class PhaseMachine(RuleBasedStateMachine):
         for lane in self.lanes:
             lane.check.apply(defined)
 
-    def _entry(self, event_) -> Recorded:
+    def _entry(self, event_: DomainEvent) -> Recorded:
         self.lsn += 100
         return Recorded(self.lsn, event_)
 
@@ -220,7 +245,8 @@ class PhaseMachine(RuleBasedStateMachine):
             was = m.phase
             taken = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
             expected = None if taken is None else taken[0]
-            assert after == SeriesState(m.phase, m.since, m.count, m.last_seen)
+            assert after == m.state()
+            assert before is not None and after is not None  # the series is defined
             edge = Check.edge(before, after)
             assert (None if edge is None else edge.name) == expected
             assert decided == self._decisions(lane, was, taken, self.series)
@@ -229,14 +255,16 @@ class PhaseMachine(RuleBasedStateMachine):
             event(f"row: {was.name} -> {m.phase.name} {expected or 'no fact'}")
 
     @staticmethod
-    def _decisions(lane: Lane, was: SeriesPhase, taken, series: SeriesId) -> list:
+    def _decisions(
+        lane: Lane, was: SeriesPhase, taken: tuple[str, tuple[int, int]] | None, series: SeriesId
+    ) -> list[Any]:
         """What the check must hand over for this sample, built by hand: the
         edge's event with its window, then the alert's change when the one
         series crossed FIRING (RESOLVING still counts as FIRING)."""
         if taken is None:
             return []
         check, now = lane.check, lane.model.phase
-        out: list = [
+        out: list[Any] = [
             SeriesPhaseChanged(check.name, check.version, series, was, now, Window(*taken[1]))
         ]
         firing = {P.FIRING, P.RESOLVING}
@@ -249,23 +277,23 @@ class PhaseMachine(RuleBasedStateMachine):
         return out
 
     @rule(step=st.integers(1, STEP))
-    def above(self, step) -> None:
+    def above(self, step: int) -> None:
         self._sample(step, ABOVE)
 
     @rule(step=st.integers(1, STEP))
-    def below(self, step) -> None:
+    def below(self, step: int) -> None:
         self._sample(step, BELOW)
 
     @rule(step=st.integers(1, STEP))
-    def nan(self, step) -> None:
+    def nan(self, step: int) -> None:
         self._sample(step, math.nan)
 
     @rule(extra=st.integers(1, 30))
-    def gap_then_above(self, extra) -> None:
+    def gap_then_above(self, extra: int) -> None:
         self._sample(SILENCE + extra, ABOVE)
 
     @rule(extra=st.integers(1, 30))
-    def gap_then_below(self, extra) -> None:
+    def gap_then_below(self, extra: int) -> None:
         self._sample(SILENCE + extra, BELOW)
 
     @rule()
@@ -311,9 +339,7 @@ class PhaseMachine(RuleBasedStateMachine):
             )
             lane.check.restore(data, {self.series: self._labels()})
             m = lane.model
-            assert lane.check.state(self.series) == SeriesState(
-                m.phase, m.since, m.count, m.last_seen
-            )
+            assert lane.check.state(self.series) == m.state()
             assert lane.check.decided() == []
             event(f"restart: in {m.phase.name}")
 

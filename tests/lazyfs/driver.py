@@ -82,12 +82,16 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, override
+
+from gregoreo.facts.infrastructure.wal import WriteAheadLog
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))  # run as a script: `tests` must import as a package
 
-from gregoreo.__main__ import _ready  # noqa: E402
+from gregoreo.__main__ import ready  # noqa: E402
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.facts.infrastructure.tenant_log import base_of  # noqa: E402
 from gregoreo.facts.infrastructure.wal import encode_record  # noqa: E402
@@ -154,7 +158,8 @@ class SkipSegmentFsync(FileOps):
     def __init__(self) -> None:
         self._segments: set[int] = set()
 
-    def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
+    @override
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         if os.path.basename(os.path.dirname(os.fspath(path))) != "wal":
             return super().open(path, flags, mode)
         # The rotation: the segments before are synced now, and before the
@@ -167,10 +172,12 @@ class SkipSegmentFsync(FileOps):
         self._segments.add(fd)
         return fd
 
+    @override
     def close(self, fd: int) -> None:
         self._segments.discard(fd)
         super().close(fd)
 
+    @override
     def fsync(self, fd: int) -> None:
         if fd not in self._segments:
             super().fsync(fd)
@@ -189,10 +196,12 @@ class SkipTruncateSync(FileOps):
     def __init__(self) -> None:
         self._truncated: set[int] = set()
 
+    @override
     def truncate(self, fd: int, size: int) -> None:
         super().truncate(fd, size)
         self._truncated.add(fd)
 
+    @override
     def fsync(self, fd: int) -> None:
         if fd in self._truncated:
             self._truncated.discard(fd)
@@ -227,7 +236,7 @@ def ingest_mutant(argv: list[str]) -> None:
             store,
             "127.0.0.1",
             args.port,
-            ready=lambda server: _ready(server, signal.signal),
+            ready=lambda server: ready(server, signal.signal),
             compactor=disk_compactor(store, args.data),
         )
 
@@ -235,7 +244,9 @@ def ingest_mutant(argv: list[str]) -> None:
 # --- LazyFS ----------------------------------------------------------------------
 
 
-def _wait_mounted(process: subprocess.Popen, mount: Path, stderr: Path, deadline_s: float) -> None:
+def _wait_mounted(
+    process: subprocess.Popen[Any], mount: Path, stderr: Path, deadline_s: float
+) -> None:
     """Return once `mount` is mounted; else fail with what LazyFS said.
 
     A LazyFS that exited (a missing /dev/fuse, a bad option, a crash) fails
@@ -375,7 +386,7 @@ class LazyFS:
         os.close(self._done)
 
 
-def _until(condition, what: str) -> None:
+def _until(condition: Callable[[], bool], what: str) -> None:
     deadline = time.monotonic() + DEADLINE_S
     while not condition():
         assert time.monotonic() < deadline, f"timed out waiting for {what}"
@@ -423,7 +434,7 @@ def run(seed: int, cuts: int) -> int:
     config = work / "config"
     write_config(config)
     rng = random.Random(seed)
-    out: dict = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
+    out: dict[str, Any] = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
     deleted_any = False
     startup = 0.3  # seconds from Popen to bound, measured at every start that waits
     unbound_cuts = 0
@@ -518,7 +529,7 @@ def run(seed: int, cuts: int) -> int:
 SEGMENT = "wal/00000000000000000000.seg"
 
 
-def _log(data: Path, ops: FileOps):
+def _log(data: Path, ops: FileOps) -> tuple[DiskMedium, WriteAheadLog]:
     """The one segment of `data`, opened (created if new) and not yet recovered."""
     medium = DiskMedium(data, base_of, ops=ops)
     return medium, medium.open(SEGMENT, 0)

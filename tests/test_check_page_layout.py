@@ -16,7 +16,11 @@ here: 60 series that fired and resolved, then 7 that fire and stay open.
 """
 
 import json
+import subprocess
 import threading
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -50,7 +54,12 @@ half; the lists side by side, the episodes longer, under a fifth; each
 across the page, none."""
 
 
-def _harness(tmp_path_factory, paths: list[str], fill=lambda data: many(data, 7, 60), widths=WIDE):
+def _harness(
+    tmp_path_factory: pytest.TempPathFactory,
+    paths: list[str],
+    fill: Callable[[Path], object] = lambda data: many(data, 7, 60),
+    widths: Sequence[int] = WIDE,
+) -> subprocess.CompletedProcess[Any]:
     """The harness run on `paths` of the board `fill` writes (the 67-series
     one unless told), at `widths`."""
     data = tmp_path_factory.mktemp("long-check") / "data"
@@ -85,16 +94,18 @@ TIMELINE = timeline_href(1 << 40)
 a test board reaches."""
 
 
-def _measured(tmp_path_factory) -> list[dict]:
+def _measured(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, Any]]:
     done = _harness(tmp_path_factory, ["/checks/hot"])
     assert done.returncode == 0, done.stderr
-    measured = json.loads(done.stdout)
+    measured: list[dict[str, Any]] = json.loads(done.stdout)
     assert len(measured) == len(WIDE)
     return measured
 
 
-def test_a_long_check_pages_lists_use_a_wide_screen(tmp_path_factory):
-    found = []
+def test_a_long_check_pages_lists_use_a_wide_screen(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    found: list[tuple[object, ...]] = []  # (width, what) or (width, section, what)
     for m in _measured(tmp_path_factory):
         left, _, right, _ = m["main"]
         width = right - left
@@ -129,7 +140,7 @@ def test_a_long_check_pages_lists_use_a_wide_screen(tmp_path_factory):
     assert not found, "\n".join(map(str, found))
 
 
-def test_the_harness_refuses_a_page_without_main(tmp_path_factory):
+def test_the_harness_refuses_a_page_without_main(tmp_path_factory: pytest.TempPathFactory) -> None:
     """Every page gregoreo serves has a `main`. A page without one is not the
     page asked for (a browser's error page, an API answer), and the harness says
     so and stops, naming it. Under load a run once measured a page with no
@@ -140,7 +151,7 @@ def test_the_harness_refuses_a_page_without_main(tmp_path_factory):
     assert "no <main> on" in done.stderr and "/api/shard" in done.stderr, done.stderr
 
 
-def _long_episodes(data):
+def _long_episodes(data: Path) -> None:
     """3 series, each firing and resolving 17 times: 3 series rows, 50
     episode rows of two lines (a page of them, and one more on the next)."""
     script = []
@@ -151,7 +162,7 @@ def _long_episodes(data):
     build(data, sorted(script, key=lambda step: step[1]))
 
 
-def _long_series(data):
+def _long_series(data: Path) -> None:
     """60 quiet series and one that fires: 60 series rows, one episode."""
     script = [(f"q{i:03}", 1_000 * (i + 1), 0.1) for i in range(60)]
     build(data, [*script, ("q000", 100_000, 0.95)])
@@ -162,7 +173,9 @@ def _long_series(data):
     [lambda data: many(data, 7, 60), _long_episodes, _long_series],
     ids=["both-long", "episodes-longer", "series-longer"],
 )
-def test_a_check_pages_sections_stack_one_gap_apart_however_long_its_lists(tmp_path_factory, fill):
+def test_a_check_pages_sections_stack_one_gap_apart_however_long_its_lists(
+    tmp_path_factory: pytest.TempPathFactory, fill: Callable[[Path], object]
+) -> None:
     """The check page's sections stand in one column, one SECTION_GAP
     apart, however long each list is (`stacking_found`): with both lists
     long, with the episodes far longer than the series (a row grid left a
@@ -176,14 +189,14 @@ def test_a_check_pages_sections_stack_one_gap_apart_however_long_its_lists(tmp_p
     assert not found, "\n".join(map(str, found))
 
 
-def _all_resolved(data):
+def _all_resolved(data: Path) -> None:
     """One series that fires and resolves: no open alert, no problem."""
     build(data, [("r", 1_000, 0.95), ("r", 3_000, 0.1)])
 
 
 def test_the_status_page_with_no_open_alert_stacks_its_sections_one_gap_apart(
-    tmp_path_factory,
-):
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
     """With no open alert (and no open problem) the status page's sections
     still stand one SECTION_GAP apart, ruled and headed as on every page
     (`stacking_found`): two of them once stood 29 px apart where the
@@ -196,7 +209,9 @@ def test_the_status_page_with_no_open_alert_stacks_its_sections_one_gap_apart(
     assert not found, "\n".join(map(str, found))
 
 
-def test_the_timeline_pages_section_is_headed_as_on_every_page(tmp_path_factory):
+def test_the_timeline_pages_section_is_headed_as_on_every_page(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
     """The shard timeline's own page at STACKED_AT: its one section's h2 is
     HEADING, in `--text`, at least AA against `--background`
     (`stacking_found`; with one section there is no gap or rule to

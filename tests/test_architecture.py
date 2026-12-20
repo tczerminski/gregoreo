@@ -250,7 +250,7 @@ def _imports(name: str, targets: list[str], source: str) -> list[str]:
         match node:
             case ast.Import(names=names) if id(node) not in lazy:
                 eager |= {alias.name for alias in names}
-            case ast.ImportFrom(module=module, level=0) if id(node) not in lazy:
+            case ast.ImportFrom(module=str(module), level=0) if id(node) not in lazy:
                 eager.add(module)
     wrong = []
     for target in targets:
@@ -359,7 +359,7 @@ def _col(modules: dict[str, Path], targets: dict[str, list[str]]) -> list[str]:
     for start in (name for name in modules if _under(name, "gregoreo.ingest")):
         if start in allowed:
             continue
-        chains = {start: (start,)}
+        chains: dict[str, tuple[str, ...]] = {start: (start,)}
         todo = [start]
         while todo:
             here = todo.pop(0)
@@ -384,12 +384,12 @@ def _col(modules: dict[str, Path], targets: dict[str, list[str]]) -> list[str]:
 # --- the package -----------------------------------------------------------------
 
 
-def test_the_package_keeps_every_rule():
+def test_the_package_keeps_every_rule() -> None:
     wrong = violations()
     assert wrong == [], "\n".join(wrong)
 
 
-def test_every_module_of_the_package_is_scanned():
+def test_every_module_of_the_package_is_scanned() -> None:
     # The scan's own reach: a package it skipped would pass by being unread.
     names = set(_modules(ROOT))
     assert {
@@ -403,7 +403,7 @@ def test_every_module_of_the_package_is_scanned():
     } <= names
 
 
-def test_every_exception_names_its_adr():
+def test_every_exception_names_its_adr() -> None:
     reasons = [*COMPOSITION_ROOTS.values(), *ALLOWED_WRITERS.values(), *COL_ALLOWED.values()]
     assert all(reason.startswith("ADR 0065: ") for reason in reasons)
 
@@ -464,26 +464,26 @@ def _import(importer: str, target: str, rule: int) -> str:
     return f"{importer}: imports {target!r} (rule {rule}: {RULES[rule]})"
 
 
-def test_the_synthetic_layout_keeps_every_rule(tmp_path):
+def test_the_synthetic_layout_keeps_every_rule(tmp_path: Path) -> None:
     assert _lines(tmp_path, {}) == []
 
 
 # Rule 1.
 
 
-def test_a_module_outside_every_package_is_refused(tmp_path):
+def test_a_module_outside_every_package_is_refused(tmp_path: Path) -> None:
     assert _lines(tmp_path, {"gregoreo/config.py": ""}) == [
         f"gregoreo.config: outside every package (rule 1: {RULES[1]})"
     ]
 
 
-def test_a_directory_outside_the_layout_is_refused(tmp_path):
+def test_a_directory_outside_the_layout_is_refused(tmp_path: Path) -> None:
     assert _lines(tmp_path, {"gregoreo/domain/labels.py": ""}) == [
         f"gregoreo/domain: no package of the layout (rule 1: {RULES[1]})"
     ]
 
 
-def test_a_docs_directory_outside_a_package_is_refused(tmp_path):
+def test_a_docs_directory_outside_a_package_is_refused(tmp_path: Path) -> None:
     # docs/ is exempt from rule 10 only inside a package.
     assert _lines(tmp_path, {"gregoreo/docs/x.py": ""}) == [
         f"gregoreo/docs: no package of the layout (rule 1: {RULES[1]})"
@@ -491,19 +491,19 @@ def test_a_docs_directory_outside_a_package_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("ghost", ["gregoreo/domain", "gregoreo/query/old"])
-def test_a_directory_holding_only_pycache_is_refused(tmp_path, ghost):
+def test_a_directory_holding_only_pycache_is_refused(tmp_path: Path, ghost: str) -> None:
     lines = _lines(tmp_path, {f"{ghost}/__pycache__/labels.cpython-314.pyc": ""})
     assert lines == [f"{ghost}: holds only __pycache__ (rule 1: {RULES[1]})"]
 
 
-def test_a_pycache_beside_modules_is_ignored(tmp_path):
+def test_a_pycache_beside_modules_is_ignored(tmp_path: Path) -> None:
     assert _lines(tmp_path, {"gregoreo/query/__pycache__/x.cpython-314.pyc": ""}) == []
 
 
 # Rule 2.
 
 
-def test_the_package_root_imports_nothing_from_gregoreo(tmp_path):
+def test_the_package_root_imports_nothing_from_gregoreo(tmp_path: Path) -> None:
     assert _lines(tmp_path, {"gregoreo/__init__.py": "from gregoreo import facts\n"}) == [
         _import("gregoreo", "gregoreo", 2),
         _import("gregoreo", "gregoreo.facts", 2),
@@ -511,7 +511,7 @@ def test_the_package_root_imports_nothing_from_gregoreo(tmp_path):
     assert _lines(tmp_path, {"gregoreo/__init__.py": "import json\n"}) == []
 
 
-def test_nothing_imports_the_launcher(tmp_path):
+def test_nothing_imports_the_launcher(tmp_path: Path) -> None:
     lines = _lines(tmp_path, {"gregoreo/verify/x.py": "from gregoreo.__main__ import main\n"})
     assert lines == [
         _import("gregoreo.verify.x", "gregoreo.__main__", 2),
@@ -519,7 +519,7 @@ def test_nothing_imports_the_launcher(tmp_path):
     ]
 
 
-def test_only_the_launcher_imports_verify(tmp_path):
+def test_only_the_launcher_imports_verify(tmp_path: Path) -> None:
     lines = _lines(tmp_path, {"gregoreo/query/x.py": "import gregoreo.verify\n"})
     assert lines == [
         _import("gregoreo.query.x", "gregoreo.verify", 2),
@@ -535,7 +535,7 @@ def test_only_the_launcher_imports_verify(tmp_path):
 # Rule 3.
 
 
-def test_a_process_imports_only_facts_and_itself(tmp_path):
+def test_a_process_imports_only_facts_and_itself(tmp_path: Path) -> None:
     # In infrastructure, which rule 5 does not hold, so only rule 3 speaks.
     source = "from gregoreo.query.domain import x\n"
     assert _lines(tmp_path, {"gregoreo/ingest/infrastructure/a.py": source}) == [
@@ -545,14 +545,14 @@ def test_a_process_imports_only_facts_and_itself(tmp_path):
     assert _lines(tmp_path, {"gregoreo/ingest/infrastructure/a.py": source}) == []
 
 
-def test_facts_imports_no_process(tmp_path):
+def test_facts_imports_no_process(tmp_path: Path) -> None:
     source = "from gregoreo.ingest.application import x\n"
     assert _lines(tmp_path, {"gregoreo/facts/infrastructure/a.py": source}) == [
         _import("gregoreo.facts.infrastructure.a", "gregoreo.ingest.application", 3)
     ]
 
 
-def test_verify_imports_facts_ingest_and_compact_only(tmp_path):
+def test_verify_imports_facts_ingest_and_compact_only(tmp_path: Path) -> None:
     source = "import gregoreo.compact\nimport gregoreo.ingest\nimport gregoreo.facts\n"
     assert _lines(tmp_path, {"gregoreo/verify/x.py": source}) == []
     assert _lines(tmp_path, {"gregoreo/verify/x.py": "import gregoreo.query\n"}) == [
@@ -560,7 +560,7 @@ def test_verify_imports_facts_ingest_and_compact_only(tmp_path):
     ]
 
 
-def test_a_relative_import_is_held_to_the_same_rules(tmp_path):
+def test_a_relative_import_is_held_to_the_same_rules(tmp_path: Path) -> None:
     source = "from ...query.domain import x\n"
     assert _lines(tmp_path, {"gregoreo/ingest/infrastructure/a.py": source}) == [
         _import("gregoreo.ingest.infrastructure.a", "gregoreo.query.domain", 3)
@@ -572,7 +572,7 @@ def test_a_relative_import_is_held_to_the_same_rules(tmp_path):
 # Rule 4.
 
 
-def test_a_domain_imports_only_the_standard_library_and_domains(tmp_path):
+def test_a_domain_imports_only_the_standard_library_and_domains(tmp_path: Path) -> None:
     assert _lines(tmp_path, {"gregoreo/query/domain/a.py": "import numpy\n"}) == [
         _import("gregoreo.query.domain.a", "numpy", 4),
         _import("gregoreo.query.domain.a", "numpy", 8),
@@ -588,7 +588,7 @@ def test_a_domain_imports_only_the_standard_library_and_domains(tmp_path):
     assert _lines(tmp_path, {"gregoreo/query/domain/a.py": source}) == []
 
 
-def test_facts_domain_imports_no_infrastructure(tmp_path):
+def test_facts_domain_imports_no_infrastructure(tmp_path: Path) -> None:
     source = "from ..infrastructure import wal\n"
     assert _lines(
         tmp_path, {"gregoreo/facts/domain/sub/a.py": "from ...infrastructure import wal\n"}
@@ -626,7 +626,9 @@ def test_facts_domain_imports_no_infrastructure(tmp_path):
         ("from .. import open_tenant_store\n", "gregoreo.ingest"),
     ],
 )
-def test_an_application_imports_no_infrastructure_and_no_facade(tmp_path, source, target):
+def test_an_application_imports_no_infrastructure_and_no_facade(
+    tmp_path: Path, source: str, target: str
+) -> None:
     assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == [
         _import("gregoreo.ingest.application.a", target, 5)
     ]
@@ -647,7 +649,9 @@ def test_an_application_imports_no_infrastructure_and_no_facade(tmp_path, source
         ),
     ],
 )
-def test_an_application_imports_no_module_beside_its_layers(tmp_path, module, source, target):
+def test_an_application_imports_no_module_beside_its_layers(
+    tmp_path: Path, module: str, source: str, target: str
+) -> None:
     # A helper directly under P/ (a composition root among them) is no layer.
     files = {
         module: source,
@@ -659,7 +663,7 @@ def test_an_application_imports_no_module_beside_its_layers(tmp_path, module, so
     assert _lines(tmp_path, files) == [_import(name, target, 5)]
 
 
-def test_an_application_imports_no_adapter_of_its_own(tmp_path):
+def test_an_application_imports_no_adapter_of_its_own(tmp_path: Path) -> None:
     source = "from gregoreo.ingest.adapters.remote_write import x\n"
     assert _lines(tmp_path, {"gregoreo/ingest/application/a.py": source}) == [
         _import("gregoreo.ingest.application.a", "gregoreo.ingest.adapters.remote_write", 5),
@@ -667,7 +671,7 @@ def test_an_application_imports_no_adapter_of_its_own(tmp_path):
     ]
 
 
-def test_an_application_reaches_infrastructure_through_a_named_submodule(tmp_path):
+def test_an_application_reaches_infrastructure_through_a_named_submodule(tmp_path: Path) -> None:
     # `from X import Y` imports X.Y when it is a module.
     files = {
         "gregoreo/ingest/infrastructure/writer.py": "",
@@ -679,7 +683,7 @@ def test_an_application_reaches_infrastructure_through_a_named_submodule(tmp_pat
     ]
 
 
-def test_an_application_imports_its_own_layer_and_the_domains(tmp_path):
+def test_an_application_imports_its_own_layer_and_the_domains(tmp_path: Path) -> None:
     source = (
         "import json\nfrom gregoreo.ingest.application.store import x\n"
         "from gregoreo.facts.domain import y\nfrom .chart import z\n"
@@ -707,7 +711,9 @@ DELIVER = {
         ("application", "gregoreo.deliver.infrastructure", (5,)),
     ],
 )
-def test_deliver_s_core_imports_no_adapter_and_no_infrastructure(tmp_path, layer, target, rules):
+def test_deliver_s_core_imports_no_adapter_and_no_infrastructure(
+    tmp_path: Path, layer: str, target: str, rules: tuple[int, int] | tuple[int]
+) -> None:
     # deliver's hexagon: its domain and application import neither the
     # journal adapter nor an infrastructure; only deliver/compose.py wires them.
     files = {**DELIVER, f"gregoreo/deliver/{layer}/x.py": f"import {target}\n"}
@@ -715,7 +721,7 @@ def test_deliver_s_core_imports_no_adapter_and_no_infrastructure(tmp_path, layer
     assert _lines(tmp_path, files) == [_import(importer, target, rule) for rule in rules]
 
 
-def test_deliver_s_core_imports_its_domain_and_facts_domain(tmp_path):
+def test_deliver_s_core_imports_its_domain_and_facts_domain(tmp_path: Path) -> None:
     files = {
         **DELIVER,
         "gregoreo/deliver/domain/owed.py": "from gregoreo.facts.domain.audit import AuditEntry\n",
@@ -735,7 +741,7 @@ def test_deliver_s_core_imports_its_domain_and_facts_domain(tmp_path):
 # Rules 6 and 7.
 
 
-def test_the_core_never_imports_its_adapters(tmp_path):
+def test_the_core_never_imports_its_adapters(tmp_path: Path) -> None:
     source = "from gregoreo.query.adapters.http import serve\n"
     for module in ("gregoreo/query/infrastructure/a.py", "gregoreo/query/__init__.py"):
         name = module.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
@@ -744,14 +750,14 @@ def test_the_core_never_imports_its_adapters(tmp_path):
         ]
 
 
-def test_only_the_named_composition_roots_import_adapters(tmp_path):
+def test_only_the_named_composition_roots_import_adapters(tmp_path: Path) -> None:
     source = "from gregoreo.query.adapters.http import serve\n"
     assert _lines(tmp_path, {"gregoreo/query/compose.py": source}) == [
         _import("gregoreo.query.compose", "gregoreo.query.adapters.http", 6)
     ]
 
 
-def test_the_composition_roots_import_adapters(tmp_path):
+def test_the_composition_roots_import_adapters(tmp_path: Path) -> None:
     files = {
         "gregoreo/__main__.py": "from gregoreo.query.adapters.http import serve\n",
         "gregoreo/deliver/compose.py": "from gregoreo.deliver.adapters.journal import Journal\n",
@@ -762,7 +768,7 @@ def test_the_composition_roots_import_adapters(tmp_path):
     assert _lines(tmp_path, files) == []
 
 
-def test_an_adapter_imports_no_other_adapter(tmp_path):
+def test_an_adapter_imports_no_other_adapter(tmp_path: Path) -> None:
     source = "from gregoreo.query.adapters.cli import explain\n"
     assert _lines(tmp_path, {"gregoreo/query/adapters/http/a.py": source}) == [
         _import("gregoreo.query.adapters.http.a", "gregoreo.query.adapters.cli", 7)
@@ -772,7 +778,7 @@ def test_an_adapter_imports_no_other_adapter(tmp_path):
 # Rule 8.
 
 
-def test_only_an_adapter_imports_another_library_and_only_lazily(tmp_path):
+def test_only_an_adapter_imports_another_library_and_only_lazily(tmp_path: Path) -> None:
     adapter = "gregoreo/ingest/adapters/remote_write/a.py"
     assert _lines(tmp_path, {adapter: "import requests\n"}) == [
         _import("gregoreo.ingest.adapters.remote_write.a", "requests", 8)
@@ -799,19 +805,21 @@ def _call(module: str, callee: str, line: int) -> str:
         "m = d.DiskMedium(path)\n",
     ],
 )
-def test_a_writable_medium_outside_ingest_is_refused(tmp_path, source):
+def test_a_writable_medium_outside_ingest_is_refused(tmp_path: Path, source: str) -> None:
     assert _lines(tmp_path, {"gregoreo/query/x.py": source}) == [
         _call("gregoreo.query.x", "DiskMedium", 1)
     ]
 
 
-def test_a_writable_medium_in_a_module_beside_the_allowed_writers_is_refused(tmp_path):
+def test_a_writable_medium_in_a_module_beside_the_allowed_writers_is_refused(
+    tmp_path: Path,
+) -> None:
     assert _lines(tmp_path, {"gregoreo/facts/infrastructure/x.py": "m = DiskMedium(p)\n"}) == [
         _call("gregoreo.facts.infrastructure.x", "DiskMedium", 1)
     ]
 
 
-def test_a_writable_log_outside_ingest_is_refused(tmp_path):
+def test_a_writable_log_outside_ingest_is_refused(tmp_path: Path) -> None:
     source = "import os\n\nlog = TenantLog(medium, full_read=True)\n"
     assert _lines(tmp_path, {"gregoreo/verify/x.py": source}) == [
         _call("gregoreo.verify.x", "TenantLog", 3)
@@ -827,12 +835,16 @@ def test_a_writable_log_outside_ingest_is_refused(tmp_path):
         ("gregoreo/query/x.py", '"""Opens DiskMedium(path, base_of) read-only."""\n'),
     ],
 )
-def test_a_reader_ingest_and_the_launcher_are_accepted(tmp_path, module, source):
+def test_a_reader_ingest_and_the_launcher_are_accepted(
+    tmp_path: Path, module: str, source: str
+) -> None:
     assert _lines(tmp_path, {module: source}) == []
 
 
 @pytest.mark.parametrize("path", list(ALLOWED_WRITERS))
-def test_an_allowed_writer_without_a_read_only_parameter_is_stale(tmp_path, path):
+def test_an_allowed_writer_without_a_read_only_parameter_is_stale(
+    tmp_path: Path, path: str
+) -> None:
     # tenant_log.py keeps its .col import, so only rule 9's entry is stale.
     source = CLEAN[path].replace(WRITABLE, "def open_it(path):\n    return path\n")
     assert _lines(tmp_path, {path: source}) == [
@@ -844,25 +856,25 @@ def test_an_allowed_writer_without_a_read_only_parameter_is_stale(tmp_path, path
 # Rule 10.
 
 
-def test_a_package_without_a_readme_is_refused(tmp_path):
+def test_a_package_without_a_readme_is_refused(tmp_path: Path) -> None:
     root = _tree(tmp_path, {})
     (root / "gregoreo/query/README.md").unlink()
     assert violations(root) == [f"gregoreo/query: no README.md (rule 10: {RULES[10]})"]
 
 
-def test_a_package_with_an_empty_docs_is_refused(tmp_path):
+def test_a_package_with_an_empty_docs_is_refused(tmp_path: Path) -> None:
     root = _tree(tmp_path, {})
     (root / "gregoreo/compact/docs/notes.md").unlink()
     assert violations(root) == [f"gregoreo/compact/docs: holds no .md (rule 10: {RULES[10]})"]
 
 
-def test_a_directory_that_is_no_package_is_refused(tmp_path):
+def test_a_directory_that_is_no_package_is_refused(tmp_path: Path) -> None:
     assert _lines(tmp_path, {"gregoreo/query/assets/logo.svg": ""}) == [
         f"gregoreo/query/assets: not a Python package (rule 10: {RULES[10]})"
     ]
 
 
-def test_docs_and_static_are_no_packages(tmp_path):
+def test_docs_and_static_are_no_packages(tmp_path: Path) -> None:
     files = {
         "gregoreo/query/adapters/http/a.py": "",
         "gregoreo/query/adapters/http/static/js/app.js": "",
@@ -874,7 +886,7 @@ def test_docs_and_static_are_no_packages(tmp_path):
 # Rule 11.
 
 
-def test_a_package_doc_does_not_define_a_glossary_term(tmp_path):
+def test_a_package_doc_does_not_define_a_glossary_term(tmp_path: Path) -> None:
     readme = "# query\n\n**Evidence (the evidence contract).** Again, here.\n"
     assert _lines(tmp_path, {"gregoreo/query/README.md": readme}) == [
         "gregoreo/query/README.md: opens a paragraph with the glossary's headword"
@@ -892,7 +904,7 @@ def _reach(module: str, chain: str) -> str:
     return f"{module}: reaches {target!r} through {chain} (rule 12: {RULES[12]})"
 
 
-def test_ingest_imports_no_col_module(tmp_path):
+def test_ingest_imports_no_col_module(tmp_path: Path) -> None:
     source = "import gregoreo.facts.infrastructure.column_codec\n"
     assert _lines(tmp_path, {"gregoreo/ingest/x.py": source}) == [
         _reach(
@@ -901,7 +913,7 @@ def test_ingest_imports_no_col_module(tmp_path):
     ]
 
 
-def test_ingest_reaches_no_col_module_through_another_module(tmp_path):
+def test_ingest_reaches_no_col_module_through_another_module(tmp_path: Path) -> None:
     files = {
         "gregoreo/facts/infrastructure/helper.py": "from gregoreo.facts.infrastructure import compacted\n",
         "gregoreo/ingest/x.py": "from gregoreo.facts.infrastructure.helper import y\n",
@@ -915,7 +927,7 @@ def test_ingest_reaches_no_col_module_through_another_module(tmp_path):
     ]
 
 
-def test_ingest_reaches_a_col_module_through_a_package_init(tmp_path):
+def test_ingest_reaches_a_col_module_through_a_package_init(tmp_path: Path) -> None:
     # Python runs gregoreo/facts/infrastructure/__init__.py to import wal.
     files = {
         "gregoreo/facts/infrastructure/__init__.py": "from . import compacted\n",
@@ -930,13 +942,13 @@ def test_ingest_reaches_a_col_module_through_a_package_init(tmp_path):
     ]
 
 
-def test_a_path_through_an_allowed_module_is_not_reported(tmp_path):
+def test_a_path_through_an_allowed_module_is_not_reported(tmp_path: Path) -> None:
     source = "from gregoreo.facts.infrastructure.tenant_log import TenantLog\n"
     assert _lines(tmp_path, {"gregoreo/ingest/x.py": source}) == []
 
 
 @pytest.mark.parametrize("path", list(COL_ALLOWED))
-def test_an_allowed_module_that_imports_no_col_module_is_stale(tmp_path, path):
+def test_an_allowed_module_that_imports_no_col_module_is_stale(tmp_path: Path, path: str) -> None:
     # tenant_log.py keeps its read_only parameter, so only rule 12's entry is stale.
     source = WRITABLE if path in ALLOWED_WRITERS else ""
     assert _lines(tmp_path, {path: source}) == [
@@ -948,7 +960,7 @@ def test_an_allowed_module_that_imports_no_col_module_is_stale(tmp_path, path):
 # Every rule at once.
 
 
-def test_the_failure_names_every_violation(tmp_path):
+def test_the_failure_names_every_violation(tmp_path: Path) -> None:
     files = {
         "gregoreo/ingest/application/a.py": "from gregoreo.ingest.infrastructure import w\n",
         "gregoreo/query/domain/b.py": "from gregoreo.query.application import c\n",

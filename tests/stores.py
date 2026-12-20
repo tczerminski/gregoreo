@@ -6,29 +6,37 @@ test's directory.
 """
 
 import os
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
+from typing import Any, ClassVar, TypeIs, override
 
 from gregoreo.facts.domain import (
+    CheckQuarantined,
+    ConfigApplied,
+    Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
+    HAConfigApplied,
     Projection,
     Recorded,
     RetentionForced,
     SegmentCompacted,
+    SeriesDropped,
 )
-from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import DecidingProjection, MalformedState
 from gregoreo.facts.domain.ha import HAConfig
-from gregoreo.facts.domain.snapshot import ManifestEntry
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.audit_codec import decode_audit_record, decode_write
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.event_log import RecordType, hash_record
+from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, hash_record
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, _File
 from gregoreo.facts.infrastructure.tenant_log import (
     ColFound,
     TenantLog,
-    _Compaction,
     base_of,
     segment_name,
 )
@@ -36,10 +44,11 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import _open
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.store import Log, Quarantine, Segment
 
 
 def open_disk_store(
-    directory: str | os.PathLike,
+    directory: str | os.PathLike[str],
     projections: Iterable[Projection] = (),
     notifier: Notifier | None = None,
     clock: Callable[[], int] | None = None,
@@ -83,11 +92,11 @@ def open_disk_store(
         finally:
             medium.close()
 
-    store.close = closing  # type: ignore[method-assign]
+    vars(store)["close"] = closing
     return store
 
 
-def disk_events(directory: str | os.PathLike) -> list[Recorded[DomainEvent]]:
+def disk_events(directory: str | os.PathLike[str]) -> list[Recorded[DomainEvent]]:
     """Every event the log in `directory` recovers, read as a new process would.
 
     Not read only: recovery is not finished, so nothing is cut, deleted or
@@ -106,6 +115,61 @@ def memory_events(medium: MemoryMedium) -> list[Recorded[DomainEvent]]:
     return _events(medium.crash())
 
 
+def spy[**P, R](real: Callable[P, R], note: Callable[P, object]) -> Callable[P, R]:
+    """`real`, telling `note` of each call first (with the same arguments)."""
+
+    def spied(*args: P.args, **kwargs: P.kwargs) -> R:
+        note(*args, **kwargs)
+        return real(*args, **kwargs)
+
+    return spied
+
+
+def whole_records(m: MemoryMedium, name: str) -> list[tuple[int, int, bytes]]:
+    """A memory file's records, (lsn, type, payload), asserting none is torn."""
+    entries = m._files[name].entries
+    whole = [e for e in entries if isinstance(e, tuple)]
+    assert len(whole) == len(entries), f"{name} has a torn record"
+    return whole
+
+
+def series_checks(store: TimeSeriesStore) -> list[Check]:
+    """The store's active checks, asserting each is a Check (its states, its
+    snapshot), as every check the tests give a store is."""
+    checks = [c for c in store._checks if isinstance(c, Check)]
+    assert len(checks) == len(store._checks), store._checks
+    return checks
+
+
+def quarantined_check(quarantine: Quarantine) -> DecidingProjection:
+    """A quarantine's projection, asserting it is a check (it has an identity)."""
+    assert isinstance(quarantine.projection, DecidingProjection), quarantine.projection
+    return quarantine.projection
+
+
+def written(store: TimeSeriesStore, labels: Mapping[str, str], timestamp: int, value: float) -> int:
+    """`store.append`'s LSN for a sample the test knows is new: None is only
+    an exact duplicate's answer."""
+    lsn = store.append(labels, timestamp, value)
+    assert lsn is not None, "a duplicate"
+    return lsn
+
+
+def tenant_log(store: TimeSeriesStore) -> TenantLog:
+    """The store's log as the TenantLog it is, or the one inside a FullReplay,
+    for what only that log has (its medium, its segments' names)."""
+    log = store._log.log if isinstance(store._log, FullReplay) else store._log
+    assert isinstance(log, TenantLog)
+    return log
+
+
+def holds[E: DomainEvent](entry: Recorded, kind: type[E]) -> TypeIs[Recorded[E]]:
+    """Whether the entry's event is a `kind`: `isinstance(entry.event, kind)`,
+    said of the entry, so a test keeping the entry (its LSN, its cause) knows
+    its event's type too."""
+    return isinstance(entry.event, kind)
+
+
 def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:
     # The full read: every retained event, not the hot tail a local start
     # replays.
@@ -116,14 +180,14 @@ def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:
         log.close()
 
 
-def events_from(log, lsn: int = 0) -> Iterator[Recorded[DomainEvent]]:
+def events_from(log: Log, lsn: int = 0) -> Generator[Recorded[DomainEvent]]:
     """Every retained event at or after `lsn`, as the log replays its whole
     retained history (`replay(0)`): the catalog's definitions and drops of
     deleted segments, then every segment's events."""
     return (r for r in log.replay(0) if r.lsn >= lsn)
 
 
-def audit_writes(directory: str | os.PathLike) -> dict[int, list[AuditEntry]]:
+def audit_writes(directory: str | os.PathLike[str]) -> dict[int, list[AuditEntry]]:
     """audit.log in `directory` read back write by write: each write's entries,
     in order, by the offset of its first record. Through the record framing
     and the entry codec only, not through a reader of the view's (no
@@ -148,7 +212,7 @@ def audit_writes(directory: str | os.PathLike) -> dict[int, list[AuditEntry]]:
     return writes
 
 
-def log_bytes(directory: str | os.PathLike) -> int:
+def log_bytes(directory: str | os.PathLike[str]) -> int:
     """The bytes of every file under `directory`: what a write that wrote nothing leaves as is."""
     return sum(
         os.path.getsize(os.path.join(root, name))
@@ -208,22 +272,26 @@ class KeepingLog(TenantLog):
     machines, which leave jobs open across batches, set no limit.
     """
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # Start -> the bytes its `.col` would take: as the medium counts a
         # record file (HEADER_SIZE plus payload, per record).
         self._col_sizes: dict[int, int] = {}
 
+    @override
     def begin_compaction(self, start: int) -> None:
         self._ready()
         if start != (compactable := self.compactable()):
             raise ValueError(f"segment {start} is not the compactable one ({compactable})")
-        # No file: TenantLog's write path is replaced below, and its seal
-        # reads only the hash and the end kept here.
-        self._compaction = _Compaction(start, None)  # type: ignore[arg-type]
+        # A file no one writes, on a medium of its own: TenantLog's write path
+        # is replaced below, and its seal reads only the hash and the end kept
+        # here; retire, abort and close, overridden, never touch it.
+        unwritten = MemoryMedium().open(f"unwritten-{start}", start)
+        self._compaction = TenantLog.Compaction(start, unwritten)
         self._col_sizes[start] = 0
 
-    def write_compaction(self, records) -> None:
+    @override
+    def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
         c = self._open_compaction()
         if c.end is not None or any(t == RecordType.COL_END for t, _ in records[:-1]):
             raise ValueError(f"records after the end of segment {c.start}'s .col")
@@ -239,6 +307,7 @@ class KeepingLog(TenantLog):
             else:
                 hash_record(c.hash, offset, rtype, payload)
 
+    @override
     def retire_segment(self, start: int) -> None:
         # TenantLog's checks, then nothing: the `.seg` stays the segment's form.
         c = self._compaction
@@ -249,6 +318,7 @@ class KeepingLog(TenantLog):
             raise ValueError(f"no durable SegmentCompacted of segment {start} with its .col's hash")
         self._compaction = None
 
+    @override
     def abort_compaction(self) -> None:
         if (c := self._compaction) is None:
             return
@@ -257,12 +327,14 @@ class KeepingLog(TenantLog):
         self._compaction = None
         del self._col_sizes[c.start]
 
+    @override
     def close(self) -> None:
         # An open job has no file here to close: forgotten, as a closed
         # TenantLog's is (its partial `.col` is resolved at the next start).
         self._compaction = None
         super().close()
 
+    @override
     def _resolve_compacted(
         self, start: int, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
     ) -> str:
@@ -271,6 +343,7 @@ class KeepingLog(TenantLog):
             return "seg"
         return super()._resolve_compacted(start, has_seg, col, fact)
 
+    @override
     def _expected_file(self, entry: ManifestEntry) -> tuple[str, int]:
         # A compacted entry is still its `.seg` here, at the `.seg`'s size;
         # the entry keeps the `.col`'s, as the subject's does.
@@ -278,6 +351,7 @@ class KeepingLog(TenantLog):
             return segment_name(entry.start), entry.end - entry.start
         return super()._expected_file(entry)
 
+    @override
     def size(self) -> int:
         total = super().size()
         for start in self._facts:  # the retained compacted segments
@@ -288,9 +362,143 @@ class KeepingLog(TenantLog):
         return total
 
 
+class FullReplay:
+    """A log whose recovery ignores the snapshot: the store replays everything,
+    into every check too. A TenantLog reading every retained segment
+    (`full_read`) inside, behind the store's port (EventLog).
+
+    Since checks warm up from the hot tail (docs/adr/0040, "The hot tail"), a
+    store that replays everything would still hold back from its checks every
+    sample before the newest closed segment, and no longer be the reference a
+    restart from a snapshot is held to: the snapshot's check states carry the
+    whole log's memory. So this log says its hot tail is the whole log. Options
+    were that, or each equivalence test comparing only checks whose memory fits
+    in the hot tail (weaker: a snapshot section that dropped old memory would
+    pass). The rule itself is tested against the real log
+    (tests/test_store_checks.py) and in the subject of every equivalence.
+
+    The port, not a subclass of TenantLog: recovering with no snapshot is
+    what the port allows ("None if the log keeps none") and what makes the
+    store replay everything, while a TenantLog always has one. A subclass
+    returning None would break its base's contract. `Log` is the TenantLog
+    inside, built with this one's arguments: a subclass sets its own (the
+    equivalence machines' Reference keeps compactions as `.seg`).
+    """
+
+    Log: ClassVar[type[TenantLog]] = TenantLog
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # The whole log, read and replayed: a local start would replay the
+        # hot tail alone, from its snapshot, which this log hides.
+        self.log = self.Log(*args, **kwargs, full_read=True)
+
+    def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
+        _, events = self.log.recover()
+        return None, events
+
+    def hot_tail_start(self) -> int:
+        return 0
+
+    # The rest of the port: the log inside's, as they are.
+
+    def encode(self, events: Sequence[DomainEvent]) -> Encoded:
+        return self.log.encode(events)
+
+    def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
+        return self.log.append_encoded(batch)
+
+    def append[
+        E: (
+            Delivered,
+            ConfigApplied,
+            RetentionForced,
+            SeriesDropped,
+            HAConfigApplied,
+            CheckQuarantined,
+            DeliveryFailing,
+            DeliveryRestored,
+            SegmentCompacted,
+        )
+    ](self, event: E) -> list[Recorded[E]]:
+        return self.log.append(event)
+
+    def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
+        return self.log.roll(snapshot)
+
+    def finish_recovery(self) -> None:
+        self.log.finish_recovery()
+
+    def first_snapshot(self) -> Snapshot | None:
+        return self.log.first_snapshot()
+
+    def replay_starts(self) -> list[int]:
+        return self.log.replay_starts()
+
+    def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
+        return self.log.replay(start)
+
+    def read_series(
+        self, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        return self.log.read_series(series_ids, start_ts, end_ts)
+
+    def next_series_id(self) -> int:
+        return self.log.next_series_id()
+
+    def close(self) -> None:
+        self.log.close()
+
+    def audit(self, entries: Sequence[Audited]) -> None:
+        self.log.audit(entries)
+
+    def audited_to(self) -> int | None:
+        return self.log.audited_to()
+
+    def read_audit(self) -> Iterator[AuditEntry]:
+        return self.log.read_audit()
+
+    def segments(self) -> Sequence[Segment]:
+        return self.log.segments()
+
+    def manifest(self) -> tuple[ManifestEntry, ...]:
+        return self.log.manifest()
+
+    def delete_segment(self, start: int) -> None:
+        self.log.delete_segment(start)
+
+    def size(self) -> int:
+        return self.log.size()
+
+    def compact_catalog(self, next_series_id: int) -> bool:
+        return self.log.compact_catalog(next_series_id)
+
+    @property
+    def log_id(self) -> bytes:
+        return self.log.log_id
+
+    def compactable(self) -> int | None:
+        return self.log.compactable()
+
+    def begin_compaction(self, start: int) -> None:
+        self.log.begin_compaction(start)
+
+    def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
+        self.log.write_compaction(records)
+
+    def seal_compaction(self) -> tuple[bytes, int]:
+        return self.log.seal_compaction()
+
+    def retire_segment(self, start: int) -> None:
+        self.log.retire_segment(start)
+
+    def abort_compaction(self) -> None:
+        self.log.abort_compaction()
+
+
 def forget(log: TenantLog, start: int, reason: str = "ttl") -> RetentionForced:
     """The fact retention writes before it deletes the oldest closed segment `start`
-    (TimeSeriesStore._forget): the log refuses the delete without it."""
+    (the retention pass of TimeSeriesStore.deliver): the log refuses the delete
+    without it."""
     end = next(s.end for s in log.segments() if s.start == start)
     fact = RetentionForced(start, end, reason, 0)
     log.append(fact)
@@ -329,7 +537,7 @@ def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int
     start = store.compactable() if start is None else start
     if start is None:
         return None
-    log = store._log
+    log = tenant_log(store)  # the one log with segments to compact
     built = compacted.build(log.log_id, start, read_segment(log._medium, start))
     assert store.compaction_begin(start)
     n = len(built.records)
@@ -411,3 +619,49 @@ def open_full_read_store(
     except BaseException:
         log.close()
         raise
+
+
+def bounds(store: TimeSeriesStore) -> tuple[int | None, int | None]:
+    """The sample times the store's batch accepts now, (oldest, newest), None for
+    no bound, as append_batch takes them: within the TTL and the future margin
+    of the store's clock."""
+    retention = store._retention
+    if retention is None:
+        return None, None
+    now = store._clock()
+    return now - retention.ttl_ms, now + retention.future_margin_ms
+
+
+def forge_snapshots(log: TenantLog, change: Callable[[Snapshot], Snapshot]) -> None:
+    """Every snapshot `log` takes at a roll from now on, the store's own passed
+    through `change`: a segment beginning with a snapshot the store never
+    makes. The log's `roll` is wrapped, since it is where the store hands
+    its snapshot over."""
+    roll = log.roll
+    vars(log)["roll"] = lambda snapshot: roll(lambda lsn: change(snapshot(lsn)))
+
+
+def after_each_roll(log: TenantLog, act: Callable[[], None]) -> None:
+    """`act()` inside the writer right after each roll of `log`, before the
+    store's retention pass that follows it: the log's `roll` wrapped."""
+    roll = log.roll
+
+    def rolled(snapshot: Callable[[int], Snapshot]) -> bool:
+        done = roll(snapshot)
+        if done:
+            act()
+        return done
+
+    vars(log)["roll"] = rolled
+
+
+def before_each_delete(log: TenantLog, act: Callable[[], None]) -> None:
+    """`act()` right before each segment `log` deletes: after the deletion's
+    fact is durable, before its file goes (`delete_segment` wrapped)."""
+    delete = log.delete_segment
+
+    def deleting(start: int) -> None:
+        act()
+        delete(start)
+
+    vars(log)["delete_segment"] = deleting

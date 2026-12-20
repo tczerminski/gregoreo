@@ -39,13 +39,16 @@ import shutil
 import sys
 import tempfile
 from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
+from typing import Any, override
 
+import pytest
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
-from gregoreo.facts.domain import Delivered
+from gregoreo.facts.domain import Delivered, Recorded
 from gregoreo.facts.domain.audit import HALeaderEntry, TransitionEntry
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.ha import HAConfig
@@ -53,6 +56,7 @@ from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest.adapters.remote_write.status import render_status
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.query import open_explorer
 from gregoreo.query.application.evidence import shard
 from gregoreo.query.application.explorer import Explorer
@@ -79,7 +83,7 @@ VALUES = [0.1, 0.6, 0.95, 2.0, math.nan, math.inf, -math.inf]
 # in most, is removed by "none" and re-added after it, and changes version
 # in "hot@0.5" (the same name, another definition); "warm" comes and goes;
 # "nanny" raises on a NaN.
-CONFIGS = {
+CONFIGS: dict[str, Callable[[], list[Check]]] = {
     "hot": lambda: [hot()],
     "hot+warm": lambda: [hot(), warm()],
     "none": lambda: [],
@@ -110,7 +114,8 @@ class FailingReads(FileOps):
         self.after: int | None = None
         self.fired = False
 
-    def pread(self, fd, n, offset):
+    @override
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
         if self.after == 0:
             self.after = None
             self.fail = 1
@@ -132,7 +137,7 @@ class DeliveredNames:
     def __init__(self) -> None:
         self.names: set[str] = set()
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, Delivered):
             self.names.update(d.check for d in entry.event.deliveries)
 
@@ -141,13 +146,13 @@ def _name(identity: str) -> str:
     return identity.rpartition("@")[0]
 
 
-def _without_impact(row: dict) -> dict:
+def _without_impact(row: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in row.items() if k not in ("impact", "remedy")}
 
 
 class ShardMachine(RuleBasedStateMachine):
     @initialize(chunk=st.sampled_from([1, 2, 1000]), config=st.sampled_from(CONFIG_DRAWS))
-    def start(self, chunk, config) -> None:
+    def start(self, chunk: int, config: str) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="shard-machine-"))
         self.data = self.root / "data"
         self.t = 0
@@ -155,26 +160,26 @@ class ShardMachine(RuleBasedStateMachine):
         self.delivered = DeliveredNames()
         self.config = config
         self.ever: set[str] = set()
-        self.store = None
-        self.checks: list = []
+        self.checks: list[Any] = []
         self.subscribed = False
         # Episodes the model expects per (check name, group): an alert that
         # was not open after one step and is after the next opened one. A new
         # version of an open alert's check keeps it open: no new episode.
-        self.was_open: set = set()
-        self.opened: Counter = Counter()
-        self.closed: Counter = Counter()  # (name, group, closed_by)
+        self.was_open: set[Any] = set()
+        self.opened: Counter[Any] = Counter()
+        self.closed: Counter[Any] = Counter()  # (name, group, closed_by)
         self._open()
         self.chunk = chunk
-        self.live = None
         self._open_live()
 
+    @override
     def teardown(self) -> None:
         if getattr(self, "root", None) is None:
             return
         try:
-            if self.store is not None:
-                self.store.close()
+            store: TimeSeriesStore | None = getattr(self, "store", None)
+            if store is not None:  # opened: the first step may fail before it is
+                store.close()
             self._close_live()
         finally:
             shutil.rmtree(self.root)
@@ -184,7 +189,7 @@ class ShardMachine(RuleBasedStateMachine):
     def _open(self) -> None:
         self.checks = CONFIGS[self.config]()
         self.ever |= {check.name for check in self.checks}
-        self.store = open_disk_store(
+        self.store: TimeSeriesStore = open_disk_store(
             self.data,
             [*self.checks, self.delivered],
             self.notifier,
@@ -202,7 +207,7 @@ class ShardMachine(RuleBasedStateMachine):
         cache = SeriesCache(LogFollower(self.series_medium))
         cache.poll()
         explorer = Explorer(AuditFollower(self.audit_medium), None)
-        self.live = LiveShard(explorer, cache, writes_per_poll=self.chunk)
+        self.live: LiveShard = LiveShard(explorer, cache, writes_per_poll=self.chunk)
         # The model of the reader: failed polls in a row since the last clean
         # one (a doubt while there are any).
         self.failed_polls = 0
@@ -222,7 +227,7 @@ class ShardMachine(RuleBasedStateMachine):
         self.failed_polls = 0
         self._track()
 
-    def _firing(self) -> set:
+    def _firing(self) -> set[Any]:
         # Open alerts: what the store decided last per alert (OpenAlerts: its
         # own record of the decisions it kept), for the identities it runs, a
         # quarantined one's included (frozen where it raised). Not the checks'
@@ -248,7 +253,7 @@ class ShardMachine(RuleBasedStateMachine):
 
     # The store's steps; each followed by the live reader.
 
-    def _batch(self, samples) -> None:
+    def _batch(self, samples: Iterable[tuple[dict[str, str], float]]) -> None:
         self.t += 1
         self.store.append_batch([(labels, self.t, value) for labels, value in samples])
         self._track("sample")
@@ -257,13 +262,13 @@ class ShardMachine(RuleBasedStateMachine):
         hosts=st.lists(st.sampled_from(HOSTS), min_size=1, max_size=2, unique=True),
         values=st.lists(st.sampled_from(VALUES), min_size=2, max_size=2),
     )
-    def append(self, hosts, values) -> None:
+    def append(self, hosts: list[str], values: list[float]) -> None:
         self._batch([({**TEMP, "host": h}, v) for h, v in zip(hosts, values, strict=False)])
         self._follow()
 
     @precondition(lambda self: any(check.name == "nanny" for check in self.checks))
     @rule(host=st.sampled_from(HOSTS), before=st.sampled_from([0.1, 0.95]))
-    def nanny_raises(self, host, before) -> None:
+    def nanny_raises(self, host: str, before: float) -> None:
         # The rare path the frozen alerts hang on, made common: a value (an
         # alert that may be open), then the NaN that quarantines its check.
         self._batch([({**TEMP, "host": host}, before)])
@@ -271,13 +276,13 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(host=st.sampled_from(HOSTS))
-    def drop(self, host) -> None:
+    def drop(self, host: str) -> None:
         self.store.drop_series({**TEMP, "host": host}, "machine")
         self._track("drop")
         self._follow()
 
     @rule(config=st.sampled_from(CONFIG_DRAWS))
-    def restart_ingest(self, config) -> None:
+    def restart_ingest(self, config: str) -> None:
         # `ingest` restarted with a config: a ConfigApplied when its checks
         # differ, removals of the identities it leaves out.
         self.store.close()
@@ -287,7 +292,7 @@ class ShardMachine(RuleBasedStateMachine):
 
     @precondition(lambda self: any(check.name == "hot" for check in self.checks))
     @rule(host=st.sampled_from(HOSTS))
-    def hot_changes_version_while_firing(self, host) -> None:
+    def hot_changes_version_while_firing(self, host: str) -> None:
         # Another rare path made common: an alert open while its check gets a
         # new definition, which continues the episode (one alert, two versions).
         self._batch([({**TEMP, "host": host}, 0.95)])
@@ -297,13 +302,13 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(up=st.booleans())
-    def notifier_up_or_down(self, up) -> None:
+    def notifier_up_or_down(self, up: bool) -> None:
         self.notifier.up = up
         self.store.deliver()
         self._follow()
 
     @rule(replica=st.sampled_from("xy"))
-    def ha_sample(self, replica) -> None:
+    def ha_sample(self, replica: str) -> None:
         # Past the failover timeout: a sample of the other replica takes over.
         self.t += 20
         labels = {"__name__": "up", "gregoreo_cluster": "eu", "__replica__": replica}
@@ -334,7 +339,7 @@ class ShardMachine(RuleBasedStateMachine):
         | st.integers(min_value=0, max_value=PREADS_PASSED),
         doubt_first=st.booleans(),
     )
-    def a_read_fails_after(self, host, passed, doubt_first) -> None:
+    def a_read_fails_after(self, host: str, passed: int, doubt_first: bool) -> None:
         """New writes, then one tick whose audit read fails after `passed` preads
         that succeed: past one or more whole writes, or at the place it
         stopped before. Either way a doubt, however many polls fail in a row:
@@ -423,7 +428,9 @@ class ShardMachine(RuleBasedStateMachine):
         assert closings == self.closed, (closings, self.closed)
         event(f"open alerts: {min(len(shown), 3)}")
         # The rare paths the fold's rules are for, as this run reached them.
-        closed = {e.closed_by for name in checks for e in view.episodes(name)} - {None}
+        closed = {
+            e.closed_by for name in checks for e in view.episodes(name) if e.closed_by is not None
+        }
         event(f"episodes closed by: {sorted(closed)}")
         continued = any(
             len({f.version for f in e.facts if isinstance(f, TransitionEntry)}) > 1
@@ -452,8 +459,7 @@ class ShardMachine(RuleBasedStateMachine):
             event("live: equal to restart")
             assert position == restart.position
             assert _same(live_state, everything(restart))
-            answer = self.live.shard()
-            del answer["reader"]
+            answer = {k: v for k, v in self.live.shard().items() if k != "reader"}
             assert answer == shard(restart)
             return
         event(f"live: prefix (a doubt, {min(self.failed_polls, 3)} failed polls)")
@@ -461,7 +467,7 @@ class ShardMachine(RuleBasedStateMachine):
         assert _same(live_state, everything(_folded_up_to(self.data, position)))
 
 
-def _same(live: tuple, restart: tuple) -> bool:
+def _same(live: tuple[Any, ...], restart: tuple[Any, ...]) -> bool:
     """Equal answers, a NaN equal to a NaN: a quarantine's cause keeps its
     sample's value, and two folds decode two NaN objects, which == calls
     unequal (and a tuple compares by identity first, so one fold equals
@@ -494,7 +500,7 @@ ShardMachine.TestCase.settings = settings(
 test_the_explorer_equals_the_store_live_and_after_a_restart = ShardMachine.TestCase
 
 
-def test_two_failed_reads_at_one_place_stay_a_doubt(monkeypatch):
+def test_two_failed_reads_at_one_place_stay_a_doubt(monkeypatch: pytest.MonkeyPatch) -> None:
     """A run the machine found once the second look stopped believing an
     OSError: a read that fails where the reader stands, then again at the
     same place after new writes. Both are doubts; the next clean tick reads
@@ -514,7 +520,9 @@ def test_two_failed_reads_at_one_place_stay_a_doubt(monkeypatch):
         machine.teardown()
 
 
-def test_an_alert_frozen_by_a_quarantine_mid_batch_stays_open_in_the_explorer(monkeypatch):
+def test_an_alert_frozen_by_a_quarantine_mid_batch_stays_open_in_the_explorer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A run the machine found: nanny's apply raises on a's NaN, after its
     tentative side had decided b's resolve in the same batch. The store holds
     b's alert frozen FIRING; the explorer, live and from a restart, must too.

@@ -36,12 +36,21 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WAL
 
 # Re-exported: the log's readers and writers import these from here, as
 # they did before the primitives moved to their own leaf module (wire.py).
+# The `X as X` form is what marks a re-export to the type checker.
 from gregoreo.facts.infrastructure.wire import (
-    EntryType,
-    _decode_str,
-    _encode_str,
-    decode_labels,
-    encode_labels,
+    EntryType as EntryType,
+)
+from gregoreo.facts.infrastructure.wire import (
+    _decode_str as _decode_str,
+)
+from gregoreo.facts.infrastructure.wire import (
+    _encode_str as _encode_str,
+)
+from gregoreo.facts.infrastructure.wire import (
+    decode_labels as decode_labels,
+)
+from gregoreo.facts.infrastructure.wire import (
+    encode_labels as encode_labels,
 )
 
 
@@ -133,7 +142,7 @@ class RecordType(IntEnum):
     COL_BLOCK = 23
     # The segment's entries and records that are not samples, verbatim: a
     # stream, as one zstd frame cut every COL_RECORD_TARGET bytes, the last
-    # record shorter (compacted._stream_records).
+    # record shorter (`compacted.build`'s `_stream_records`).
     COL_RECORDS = 24
     # How to put the logical records back together from blocks and
     # COL_RECORDS: which entry comes next in each. A stream cut the same way.
@@ -330,6 +339,26 @@ def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:
     (decision_codec.CanonicalOrder), and gets BACK, its distance in bytes
     from that sample's entry. One list may hold several units.
     """
+
+    def _encode_entry(event: DomainEvent | Decision, back: int | None) -> bytes:
+        match event:
+            case SampleAppended(series_id, Sample(timestamp, value)):
+                try:
+                    packed = _SAMPLE.pack(series_id, timestamp, value)
+                except struct.error as error:  # a negative or huge timestamp
+                    raise ValueError(f"sample can't be encoded: {error}") from None
+                return _U8.pack(EntryType.SAMPLE) + packed
+            case SeriesDefined(series_id, labels):
+                return _U8.pack(EntryType.DEFINITION) + encode_definition(series_id, labels)
+            case HALeaderChanged():
+                return _U8.pack(EntryType.HA_LEADER_CHANGED) + encode_ha_leader_changed(event)
+            case SeriesPhaseChanged():
+                return _U8.pack(EntryType.SERIES_PHASE_CHANGED) + decision_codec.encode(event, back)
+            case AlertChanged():
+                return _U8.pack(EntryType.ALERT_CHANGED) + decision_codec.encode(event, back)
+            case _:
+                raise TypeError(f"unsupported event {event!r}")
+
     parts, offsets, size = [], [], 0
     order = decision_codec.CanonicalOrder(ValueError)
     for event in events:
@@ -768,10 +797,6 @@ def _decode_segment_compacted(payload: bytes) -> SegmentCompacted:
         raise WALCorrupted(f"segment compacted record not as we write it: {error}") from None
 
 
-def _drop_overhead(event: SeriesDropped) -> int:
-    return _DROP_HEAD.size + _U16.size + len(event.note.encode("utf-8")) + _U32.size
-
-
 def _split_drop(event: SeriesDropped) -> list[SeriesDropped]:
     """The drop as one or more that each fit a record, same reason, note and time.
 
@@ -785,7 +810,11 @@ def _split_drop(event: SeriesDropped) -> list[SeriesDropped]:
     ValueError, before anything is written, for a note too big to leave room
     for one ID.
     """
-    room = (MAX_PAYLOAD_SIZE - _drop_overhead(event)) // _SERIES_ID.size
+
+    def _drop_overhead() -> int:
+        return _DROP_HEAD.size + _U16.size + len(event.note.encode("utf-8")) + _U32.size
+
+    room = (MAX_PAYLOAD_SIZE - _drop_overhead()) // _SERIES_ID.size
     if room < 1:
         raise ValueError("WAL - the note of a drop leaves no room for a series")
     ids = event.series_ids
@@ -842,25 +871,6 @@ def decode_series_dropped(payload: bytes) -> SeriesDropped:
         return SeriesDropped(ids, _CODE_REASON[code], note, at)
     except ValueError as error:
         raise WALCorrupted(f"drop record not as we write them: {error}") from None
-
-
-def _encode_entry(event: DomainEvent | Decision, back: int | None) -> bytes:
-    match event:
-        case SampleAppended(series_id, Sample(timestamp, value)):
-            try:
-                packed = _SAMPLE.pack(series_id, timestamp, value)
-            except struct.error as error:  # a negative or huge timestamp
-                raise ValueError(f"sample can't be encoded: {error}") from None
-            return _U8.pack(EntryType.SAMPLE) + packed
-        case SeriesDefined(series_id, labels):
-            return _U8.pack(EntryType.DEFINITION) + encode_definition(series_id, labels)
-        case HALeaderChanged():
-            return _U8.pack(EntryType.HA_LEADER_CHANGED) + encode_ha_leader_changed(event)
-        case SeriesPhaseChanged():
-            return _U8.pack(EntryType.SERIES_PHASE_CHANGED) + decision_codec.encode(event, back)
-        case AlertChanged():
-            return _U8.pack(EntryType.ALERT_CHANGED) + decision_codec.encode(event, back)
-    raise TypeError(f"unsupported event {event!r}")
 
 
 def _encode_delivery(d: Delivery) -> bytes:
@@ -972,6 +982,7 @@ def _decode_entry_at(payload: bytes, pos: int) -> tuple[DomainEvent | Decision, 
     (etype,) = _U8.unpack_from(payload, pos)
     pos += _U8.size
     back = None
+    event: DomainEvent | Decision
     match etype:
         case EntryType.SAMPLE:
             if pos + _SAMPLE.size > len(payload):

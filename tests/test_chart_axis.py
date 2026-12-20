@@ -32,18 +32,21 @@ The expected values are written by hand, from the stores' own data times.
 """
 
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.query.application.chart import ChartAnswer, Point
 from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import Node, charts, placement, tree, view_box
 from tests.hypothesis_profiles import examples
 from tests.test_chart_words import THRESHOLD, _episodes, assert_no_text_overprints_another
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?!T)")
 """A date on screen: YYYY-MM-DD, not the start of an ISO time (those stay in
@@ -103,7 +106,7 @@ def plot_x(t: int, start: int, end: int, width: float) -> float:
     return GUTTER + (t - start) * (width - GUTTER - MARGIN) / (end - start)
 
 
-def assert_the_axis_ticks(svg: Node, events: list[int], said) -> None:
+def assert_the_axis_ticks(svg: Node, events: list[int], said: object) -> None:
     """`svg`'s x axis: a tick per event, its start and its end, each time in
     one tick, each label its time and the date where the day changes, each
     tooltip its times whole; no date in any other text."""
@@ -140,7 +143,7 @@ def assert_the_axis_ticks(svg: Node, events: list[int], said) -> None:
             assert not DATE.search(text.text()), (said, text.text())
 
 
-def _events(evidence: dict) -> list[int]:
+def _events(evidence: Mapping[str, Any]) -> list[int]:
     """An episode's events on its chart: each decision with a finite input,
     a dot (query/application/pages.py)."""
     return [
@@ -152,7 +155,7 @@ def _events(evidence: dict) -> list[int]:
     ]
 
 
-def test_an_alert_pages_axis_has_a_tick_at_each_decision(board):  # noqa: F811
+def test_an_alert_pages_axis_has_a_tick_at_each_decision(board: Board) -> None:  # noqa: F811
     """Every alert page of the board, wide and phone: a tick at each decision
     with a dot, beside the start and the end; merged where labels would
     collide; nothing overprints another."""
@@ -168,7 +171,7 @@ def test_an_alert_pages_axis_has_a_tick_at_each_decision(board):  # noqa: F811
     assert merged, "a tick on the board stands for more than one time"
 
 
-def test_a_one_day_chart_says_its_date_once(board):  # noqa: F811
+def test_a_one_day_chart_says_its_date_once(board: Board) -> None:  # noqa: F811
     """The board's episodes each lie within one day (2024-12-12): the date is
     on the first tick, and nowhere else on the chart."""
     for i, alert in enumerate(board.alerts):
@@ -194,7 +197,7 @@ def _labelled_at(svg: Node, t: int) -> Node:
     return tick
 
 
-def test_every_alert_pages_axis_says_when_it_fired(board):  # noqa: F811
+def test_every_alert_pages_axis_says_when_it_fired(board: Board) -> None:  # noqa: F811
     """The opening is the episode's own time, the one its page is headed
     by: on every alert page of the board, wide and phone, a tick's label
     says it, at the opening's x. The opening is its episode's first
@@ -210,7 +213,7 @@ THREE_SECONDS = 1_734_000_003_000
 
 
 @pytest.fixture(scope="module")
-def three_seconds_in(tmp_path_factory) -> dict:
+def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     """The alert page of an episode that fired 3 s after its chart starts, as
     `query` serves it (the demo's cpu_high fired 2.5 s after its start):
     `hot` (0.9) on host a, below the threshold at 10:40:00 (the chart's
@@ -240,7 +243,9 @@ def three_seconds_in(tmp_path_factory) -> dict:
     return alert
 
 
-def test_a_decision_3_s_after_the_start_is_labelled_at_its_dot(three_seconds_in):
+def test_a_decision_3_s_after_the_start_is_labelled_at_its_dot(
+    three_seconds_in: Mapping[str, Any],
+) -> None:
     """FIRED at 10:40:03, 3 s after the start: the label says 10:40:03,
     dated (the first label), at FIRED's x: 229 of 800 units on the wide
     chart (40 + 3/12 of its 756-unit plot), 114.75 of 343 on the phone's
@@ -273,7 +278,7 @@ SECOND = 1_000
 
 
 @pytest.fixture(scope="module")
-def over_midnight(tmp_path_factory) -> dict:
+def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
     """The alert page of an episode that fired at 00:00:20 and resolved at
     00:03:40, 200 s later (data time), as `query` serves it: `hot` (0.9) on
     host a, a sample below the threshold at 23:57:20 the day before (the
@@ -305,7 +310,7 @@ def over_midnight(tmp_path_factory) -> dict:
     return alert
 
 
-def test_a_tick_where_the_day_changes_says_its_date(over_midnight):
+def test_a_tick_where_the_day_changes_says_its_date(over_midnight: Mapping[str, Any]) -> None:
     """At every width, the tick rules: a tick's label says its date where its
     day is not the one before it's. On the wide chart the ticks are by
     hand: the start (2024-12-12), the opening (2024-12-13: the day
@@ -348,15 +353,17 @@ T = 1_734_000_000_000
 """2024-12-12T10:40:00Z."""
 
 
-def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip():
+def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip() -> None:
     """A FIRED and a RESOLVED a second apart in a 1000 s window: their labels
     would overprint each other at every width, so they are one tick, which
     stands for both times, says the earlier, and lists both, whole, in its
     tooltip. A third decision 200 s later keeps its own tick."""
-    window = {
+    window: ChartAnswer = {
+        "series": None,
         "start": T,
         "end": T + 1_000 * SECOND,
-        "points": [[T + i * 10 * SECOND, 0.5 + 0.5 * (i % 2)] for i in range(100)],
+        "points": [(T + i * 10 * SECOND, 0.5 + 0.5 * (i % 2)) for i in range(100)],
+        "beyond_retention": False,
         "note": None,
     }
     markers = [
@@ -390,19 +397,26 @@ def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip(
 @settings(deadline=None, max_examples=examples(60))
 @given(_episodes(), st.sampled_from([0, MIDNIGHT - 500]))
 def test_a_generated_episodes_axis_ticks_each_event_and_no_label_overprints_another(
-    episode, offset
-):
+    episode: tuple[list[Any], bool, int], offset: int
+) -> None:
     markers, open_end, last = episode
     markers = [(t + offset, v, s, title) for t, v, s, title in markers]
     crosses = offset and any(t >= MIDNIGHT for t, *_ in markers)
     event("decisions across a midnight" if crosses else "decisions on one day")
-    points = [
-        [t + offset, 0.95 if any(m[0] <= t + offset for m in markers) else 0.5]
+    drawn = [
+        (t + offset, 0.95 if any(m[0] <= t + offset for m in markers) else 0.5)
         for t in range(0, last + 1, 7)
     ]
-    points += [[m[0], m[1]] for m in markers]
-    points = sorted({t: [t, v] for t, v in points}.values())
-    window = {"start": offset, "end": offset + 1000, "points": points, "note": None}
+    drawn += [(m[0], m[1]) for m in markers]
+    points: list[Point] = sorted({t: (t, v) for t, v in drawn}.values())
+    window: ChartAnswer = {
+        "series": None,
+        "start": offset,
+        "end": offset + 1000,
+        "points": points,
+        "beyond_retention": False,
+        "note": None,
+    }
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         html = chart_svg(
             window,

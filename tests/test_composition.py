@@ -5,12 +5,21 @@ One write path: the same root over a `DiskMedium` (what `ingest` runs) and a
 `MemoryMedium` (the model), so a test can hold them side by side.
 """
 
+from pathlib import Path
+
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, Delivered, DeliveryFailing, SampleAppended, TooOld
+from gregoreo.facts.domain import (
+    ConfigApplied,
+    Delivered,
+    DeliveryFailing,
+    Recorded,
+    SampleAppended,
+    TooOld,
+)
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
 from gregoreo.ingest.adapters.remote_write.status import render_status
@@ -31,15 +40,15 @@ class Clock:
         return self.now
 
 
-def _config(*checks, ttl_ms: int = 10**12, segment_size: int = 64 << 20) -> Config:
+def _config(*checks: Check, ttl_ms: int = 10**12, segment_size: int = 64 << 20) -> Config:
     return Config(Retention(ttl_ms), segment_size, tuple(checks))
 
 
-def _segments(medium) -> list[int]:
+def _segments(medium: DiskMedium | MemoryMedium) -> list[int]:
     return [base_of(n) for n in medium.names() if n.startswith("wal/")]
 
 
-def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path):
+def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path: Path) -> None:
     # A TTL of 20 ms and 512-byte segments, both from the config: the log
     # rolls as it fills, and retention, after each roll, deletes the
     # segments whose newest sample is past the TTL, on disk.
@@ -66,12 +75,14 @@ def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path):
     assert times and min(times) > 1
 
 
-def test_open_tenant_store_runs_the_config_s_checks_before_other_projections(tmp_path):
+def test_open_tenant_store_runs_the_config_s_checks_before_other_projections(
+    tmp_path: Path,
+) -> None:
     seen: list[str] = []
     check = Check("cpu_high", CPU, 0.9)
 
     class Seen:
-        def apply(self, entry) -> None:
+        def apply(self, entry: Recorded) -> None:
             seen.append(type(entry.event).__name__)
 
     with (
@@ -83,7 +94,7 @@ def test_open_tenant_store_runs_the_config_s_checks_before_other_projections(tmp
     assert "ConfigApplied" in seen
 
 
-def test_the_store_does_not_close_the_medium(tmp_path):
+def test_the_store_does_not_close_the_medium(tmp_path: Path) -> None:
     # Whoever opened the medium closes it (gregoreo/ingest/__init__.py): after the
     # store is closed, the directory is still locked and still usable.
     with DiskMedium(tmp_path, base_of) as medium:
@@ -93,12 +104,13 @@ def test_the_store_does_not_close_the_medium(tmp_path):
             assert store.append(CPU, 1, 0.5) is not None
 
 
-def test_refusing_raises_notifier_unavailable():
+def test_refusing_raises_notifier_unavailable() -> None:
     with pytest.raises(NotifierUnavailable, match="no notifier is configured"):
+        # Not a notification: Refusing refuses whatever it is given.
         Refusing().notify(Delivered(0))  # type: ignore[arg-type]
 
 
-def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_path):
+def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_path: Path) -> None:
     # Why Refusing (docs/adr/0039): Silent would write every transition as
     # Delivered to nobody, permanently. Refused, the alert stays pending, the
     # problem is a fact (DeliveryFailing), and /status says so (docs/adr/0038).
@@ -133,14 +145,14 @@ def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_pat
         assert [p.kind for p in store.status_view().problems] == ["delivery_failing"]
 
 
-def _run(medium, config: Config, batches) -> None:
+def _run(medium: Medium, config: Config, batches: range) -> None:
     clock = Clock(1_000)
     with open_tenant_store(medium, config, Refusing(), clock) as store:
         for t in batches:
             store.append(CPU, t, 0.95 if t % 7 == 0 else 0.5)
 
 
-def test_a_changed_config_on_an_existing_directory_recovers_like_memory(tmp_path):
+def test_a_changed_config_on_an_existing_directory_recovers_like_memory(tmp_path: Path) -> None:
     # A restart with new checks and another segment_size, on
     # a data directory that already holds a log. The same runs on the model
     # and on disk end with the same events at the same LSNs and the same
@@ -177,7 +189,7 @@ def test_a_changed_config_on_an_existing_directory_recovers_like_memory(tmp_path
     assert [len(a.identities) for a in applied] == [1, 2]
 
 
-def test_a_notifier_of_none_is_refused_and_the_directory_is_left_as_found(tmp_path):
+def test_a_notifier_of_none_is_refused_and_the_directory_is_left_as_found(tmp_path: Path) -> None:
     # None would reach the store's default, Silent: every decision written
     # as delivered to nobody, permanently. The root refuses it before
     # building anything.

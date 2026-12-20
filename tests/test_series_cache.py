@@ -15,7 +15,9 @@ import os
 import threading
 import time
 import tracemalloc
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
+from typing import Any, override
 
 import pytest
 
@@ -29,6 +31,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_cache, open_series_log
 from gregoreo.query.application.chart import (
+    ChartAnswer,
     Selector,
     episode_chart,
     series_window,
@@ -37,39 +40,60 @@ from gregoreo.query.application.series_cache import (
     DEFAULT_CACHE_BYTES,
     SeriesCache,
 )
+from gregoreo.query.application.series_feed import Columns
+from gregoreo.query.application.series_state import Cold
 from gregoreo.query.infrastructure.series_follower import LogFollower
-from tests.stores import compact_inline, open_disk_store
-from tests.test_chart_reads import CPU, A, B, Spying, _fill, _ingest, _tree
+from tests.explain_store import WALL, Receipts, hot, tenant
+from tests.explain_store import A as TEMP_A
+from tests.stores import after_each_roll, compact_inline, open_disk_store, tenant_log
+from tests.test_chart_reads import CPU, A, B, Spying, _explained, _fill, _ingest, _tree
 from tests.test_retention import Clock
 
 C = {**CPU, "host": "c"}
 
 
 @pytest.fixture
-def data(tmp_path) -> Path:
+def data(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
-def _oracle(data: Path, selector, start: int, end: int, as_of=None) -> dict:
+def _oracle(
+    data: Path,
+    selector: Selector | Mapping[str, str],
+    start: int,
+    end: int,
+    as_of: int | None = None,
+) -> ChartAnswer:
     with open_series_log(data) as log:
         return series_window(log, _selector(selector), start, end, as_of_lsn=as_of)
 
 
-def _selector(selector) -> Selector:
+def _newest(cache: SeriesCache) -> int | None:
+    """The cache's newest sample time, read afresh after a poll changed it."""
+    return cache.newest
+
+
+def _selector(selector: Selector | Mapping[str, str]) -> Selector:
     return selector if isinstance(selector, Selector) else Selector(Labels.of(selector))
 
 
-def _cached(cache: SeriesCache, selector, start: int, end: int, as_of=None) -> dict:
+def _cached(
+    cache: SeriesCache,
+    selector: Selector | Mapping[str, str],
+    start: int,
+    end: int,
+    as_of: int | None = None,
+) -> ChartAnswer:
     return series_window(cache, _selector(selector), start, end, as_of_lsn=as_of)
 
 
-def _same(cache: SeriesCache, data: Path, queries) -> None:
+def _same(cache: SeriesCache, data: Path, queries: Iterable[tuple[Any, ...]]) -> None:
     """Every query answered by the cache as a fresh read answers it."""
     for query in queries:
         assert _cached(cache, *query) == _oracle(data, *query), query
 
 
-def _follower(data: Path, ops: FileOps | None = None):
+def _follower(data: Path, ops: FileOps | None = None) -> tuple[DiskMedium, LogFollower]:
     medium = DiskMedium(data, base_of, ops=ops, read_only=True)
     return medium, LogFollower(medium)
 
@@ -77,17 +101,17 @@ def _follower(data: Path, ops: FileOps | None = None):
 # --- cache == a fresh read, on real stores ---------------------------------------------
 
 
-def test_a_fresh_cache_answers_as_a_fresh_read(data):
+def test_a_fresh_cache_answers_as_a_fresh_read(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         _fill(store, clock, range(0, 900, 10))
-        assert len(store._log.segments()) > 4
+        assert len(tenant_log(store).segments()) > 4
     with open_series_cache(data) as cache:
         _same(cache, data, [(A, 0, 1_000), (B, 100, 300), (A, 880, 900), (C, 0, 10)])
-        assert _cached(cache, A, 0, 1_000)["points"][0] == [0, 0.0]
+        assert _cached(cache, A, 0, 1_000)["points"][0] == (0, 0.0)
 
 
-def test_the_cache_follows_rolls_compaction_and_retention(data):
+def test_the_cache_follows_rolls_compaction_and_retention(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock) as store, open_series_cache(data) as cache:
         for begin in range(0, 4_000, 200):
@@ -96,11 +120,11 @@ def test_the_cache_follows_rolls_compaction_and_retention(data):
             cache.poll()
             now = clock.now
             _same(cache, data, [(A, 0, now + 1), (B, now - 500, now - 100), (A, now - 50, now)])
-        assert store._log.segments()[0].start > 0  # retention deleted some
-        assert any(s.compacted for s in store._log.segments())
+        assert tenant_log(store).segments()[0].start > 0  # retention deleted some
+        assert any(s.compacted for s in tenant_log(store).segments())
 
 
-def test_a_window_beyond_retention_says_so(data):
+def test_a_window_beyond_retention_says_so(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock) as store:
         _fill(store, clock, range(0, 3_000, 10))
@@ -110,7 +134,7 @@ def test_a_window_beyond_retention_says_so(data):
         assert answer == _oracle(data, A, 0, 3_000)
 
 
-def test_a_series_dropped_and_written_again_is_named_by_its_lsn(data):
+def test_a_series_dropped_and_written_again_is_named_by_its_lsn(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store, open_series_cache(data) as cache:
         first = store.append(A, 10, 1.0)
@@ -119,22 +143,23 @@ def test_a_series_dropped_and_written_again_is_named_by_its_lsn(data):
         cache.poll()
         queries = [(A, 0, 100, first), (A, 0, 100, again), (A, 0, 100), (A, 0, 100, 0)]
         _same(cache, data, queries)
-        assert _cached(cache, A, 0, 100, first)["points"] == [[10, 1.0]]
+        assert _cached(cache, A, 0, 100, first)["points"] == [(10, 1.0)]
 
 
-def test_a_dropped_series_below_the_hot_tail_resolves_from_the_catalog(data):
+def test_a_dropped_series_below_the_hot_tail_resolves_from_the_catalog(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         first = store.append(A, 10, 1.0)
         store.drop_series({"host": "a"}, "gone")
         _fill(store, clock, range(100, 900, 10), hosts="b")
-        assert store._log.hot_tail_start() > first
+        assert first is not None
+        assert tenant_log(store).hot_tail_start() > first
     with open_series_cache(data) as cache:
         _same(cache, data, [(A, 0, 100, first), (A, 0, 100)])
-        assert _cached(cache, A, 0, 100, first)["points"] == [[10, 1.0]]
+        assert _cached(cache, A, 0, 100, first)["points"] == [(10, 1.0)]
 
 
-def test_groups_select_as_a_check_does(data):
+def test_groups_select_as_a_check_does(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         _fill(store, clock, range(0, 300, 10))
@@ -143,34 +168,23 @@ def test_groups_select_as_a_check_does(data):
     none = Selector(Labels.of(CPU), Labels.of({"host": "zz"}))
     with open_series_cache(data) as cache:
         _same(cache, data, [(one, 0, 300), (many, 0, 300), (none, 0, 300)])
-        assert "has 2 series" in _cached(cache, many, 0, 300)["note"]
+        assert "has 2 series" in (_cached(cache, many, 0, 300)["note"] or "")
 
 
-def test_an_episode_chart_reads_through_the_cache(data):
-    # episode_chart takes the cache as its SeriesLog, as it takes the slow read.
-    clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 300, 10))
-    evidence = {
-        "opened": {"at": 200, "lsn": 1, "identity": "x@1"},
-        "closed": None,
-        "facts": [
-            {
-                "kind": "transition",
-                "clock": "data",
-                "at": 200,
-                "lsn": 10**9,
-                "inputs": [{"labels": A, "timestamp": 200}],
-            }
-        ],
-        "definitions": {},
-        "group": {},
-    }
+def test_an_episode_chart_reads_through_the_cache(data: Path) -> None:
+    # episode_chart takes the cache as its SeriesLog, as it takes the slow read,
+    # for a real episode's evidence.
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        for t, v in [(1_000, 0.5), (2_000, 0.95), (3_000, 0.97), (4_000, 0.1)]:
+            store.append(TEMP_A, t, v)
+    found = _explained(data, tenant(hot()))
     with open_series_cache(data) as cache, open_series_log(data) as log:
-        assert episode_chart(cache, evidence, 300) == episode_chart(log, evidence, 300)
+        slow = episode_chart(log, found, 5_000)
+        assert slow["points"]  # the episode's series, not an empty chart
+        assert episode_chart(cache, found, 5_000) == slow
 
 
-def test_inverted_and_empty_windows_answer_as_a_fresh_read(data):
+def test_inverted_and_empty_windows_answer_as_a_fresh_read(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock) as store:
         _fill(store, clock, range(0, 3_000, 10))
@@ -181,7 +195,7 @@ def test_inverted_and_empty_windows_answer_as_a_fresh_read(data):
         _same(cache, data, [(A, s, e) for s, e in windows])
 
 
-def test_h_retained_out_then_catalog_compacted(data):
+def test_h_retained_out_then_catalog_compacted(data: Path) -> None:
     # A series defined and dropped in the newest closed segment (H), which a
     # disk limit deletes right at the next roll, while the cache polls between
     # the roll and its retention: H leaves the hot tail by its RetentionForced,
@@ -197,20 +211,14 @@ def test_h_retained_out_then_catalog_compacted(data):
 
         def until_roll() -> None:
             nonlocal t
-            active = store._log.segments()[-1].start
-            while store._log.segments()[-1].start == active:
+            active = tenant_log(store).segments()[-1].start
+            while tenant_log(store).segments()[-1].start == active:
                 _fill(store, clock, [t], hosts="b")
                 t += 10
                 cache.poll()
 
         until_roll()
-        retain = store._retain
-
-        def polled_retain(settings):
-            cache.poll()  # a poll between the roll and its retention
-            return retain(settings)
-
-        store._retain = polled_retain
+        after_each_roll(tenant_log(store), cache.poll)  # a poll between the roll and its retention
         clock.now = t
         first = store.append(A, t, 1.0)
         t += 10
@@ -219,10 +227,10 @@ def test_h_retained_out_then_catalog_compacted(data):
         until_roll()
         answer = _cached(cache, A, 0, 10**6, first)
         assert answer == _oracle(data, A, 0, 10**6, first)
-        assert answer["note"].startswith("no series")
+        assert (answer["note"] or "").startswith("no series")
 
 
-def test_series_cache_ignores_decisions(data):
+def test_series_cache_ignores_decisions(data: Path) -> None:
     # A check's decisions are entries of their sample's record (docs/adr/0049).
     # The cache folds samples, definitions and drops, and nothing of them:
     # followed in the active segment, read in a closed `.seg`, and read from
@@ -240,7 +248,7 @@ def test_series_cache_ignores_decisions(data):
 
     series, version = SeriesId(1_000), "0123456789abcdef"
 
-    def decided(t: int) -> list:
+    def decided(t: int) -> list[Any]:
         """C's sample at `t`, and the decisions it caused, in its record:
         past the store's admission, which does not record decisions yet."""
         edge = (SeriesPhase.PENDING, SeriesPhase.FIRING, Window(t, 3))
@@ -262,13 +270,13 @@ def test_series_cache_ignores_decisions(data):
                 # After the batch: C's ID, above A's and B's, is then defined
                 # after theirs, as IDs only grow.
                 _fill(store, clock, [t])
-                list(store._log.append_encoded([TenantLog.encode(decided(t))]))
-                written.append([t, t / 10])
+                list(tenant_log(store).append_encoded([TenantLog.encode(decided(t))]))
+                written.append((t, t / 10))
             cache.poll()
             now = clock.now + 1
             _same(cache, data, [(C, 0, now), (A, 0, now), (C, now - 150, now - 20)])
             compact_inline(store)
-        assert any(s.compacted for s in store._log.segments())
+        assert any(s.compacted for s in tenant_log(store).segments())
         cache.poll()
         _same(cache, data, [(C, 0, 1_000), (A, 0, 1_000), (C, 120, 470)])
         assert _cached(cache, C, 0, 1_000)["points"] == written
@@ -280,7 +288,7 @@ def test_series_cache_ignores_decisions(data):
 # --- beside the writer --------------------------------------------------------------------
 
 
-def test_a_poll_folds_what_was_appended_since(data):
+def test_a_poll_folds_what_was_appended_since(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store, open_series_cache(data) as cache:
         _fill(store, clock, range(0, 100, 10))
@@ -288,18 +296,18 @@ def test_a_poll_folds_what_was_appended_since(data):
         assert cache.newest is None
         cache.poll()
         assert len(_cached(cache, A, 0, 1_000)["points"]) == 10
-        assert cache.newest == 90  # the newest sample time folded: a chart's open end
+        assert _newest(cache) == 90  # the newest sample time folded: a chart's open end
         _fill(store, clock, range(100, 600, 10))
         cache.poll()
         _same(cache, data, [(A, 0, 1_000)])
         assert cache.newest == 590
 
 
-def test_a_torn_tail_is_left_and_read_once_the_restart_cuts_it(data):
+def test_a_torn_tail_is_left_and_read_once_the_restart_cuts_it(data: Path) -> None:
     clock = Clock()
     store = _ingest(data, clock, retention=False)
     _fill(store, clock, range(0, 300, 10))
-    active = data / store._log.segments()[-1].name
+    active = data / tenant_log(store).segments()[-1].name
     store.close()
     with open(active, "ab") as tail:
         tail.write(b"\x01\x02\x03")
@@ -312,7 +320,7 @@ def test_a_torn_tail_is_left_and_read_once_the_restart_cuts_it(data):
         _same(cache, data, [(A, 0, 1_000), (B, 250, 350)])
 
 
-def test_a_restart_while_followed_is_followed(data):
+def test_a_restart_while_followed_is_followed(data: Path) -> None:
     clock = Clock()
     with open_series_cache(data.parent) as _:
         pass  # the parent exists: an empty directory is no log, and no error
@@ -327,12 +335,12 @@ def test_a_restart_while_followed_is_followed(data):
         assert cache.problem is None
 
 
-def test_the_cache_writes_nothing_and_takes_no_lock_beside_the_writer(data):
+def test_the_cache_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock) as store:
         _fill(store, clock, range(0, 3_000, 10))
         assert compact_inline(store) is not None
-        with open(data / store._log.segments()[-1].name, "ab") as tail:
+        with open(data / tenant_log(store).segments()[-1].name, "ab") as tail:
             tail.write(b"\x01\x02\x03")  # a torn tail, which a start would cut
         with pytest.raises(DirectoryLocked):
             DiskMedium(data, base_of)
@@ -358,7 +366,8 @@ class _Counting(FileOps):
     def __init__(self) -> None:
         self.preads = 0
 
-    def pread(self, fd, n, offset):
+    @override
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
         self.preads += 1
         return super().pread(fd, n, offset)
 
@@ -378,7 +387,7 @@ def _preads_of_one_scrape(data: Path, history: int) -> int:
             return ops.preads
 
 
-def test_a_poll_costs_the_new_records_not_the_log(tmp_path):
+def test_a_poll_costs_the_new_records_not_the_log(tmp_path: Path) -> None:
     short = _preads_of_one_scrape(tmp_path / "short", 200)
     long = _preads_of_one_scrape(tmp_path / "long", 4_000)
     assert short == long and short < 20
@@ -390,18 +399,20 @@ def test_a_poll_costs_the_new_records_not_the_log(tmp_path):
 class _Decodes:
     """A follower's `columns`, counted, each call held long enough to overlap."""
 
-    def __init__(self, follower) -> None:
-        self.calls: list = []
+    def __init__(self, follower: LogFollower) -> None:
+        self.calls: list[Any] = []
         self._columns = follower.columns
-        follower.columns = self
+        vars(follower)["columns"] = self
 
-    def __call__(self, start, series_ids=None):
+    def __call__(
+        self, start: int, series_ids: Collection[int] | None = None
+    ) -> Mapping[int, Columns]:
         self.calls.append((start, series_ids))
         time.sleep(0.05)
         return self._columns(start, series_ids)
 
 
-def test_concurrent_first_readers_of_a_cold_seg_decode_it_once(data):
+def test_concurrent_first_readers_of_a_cold_seg_decode_it_once(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         _fill(store, clock, range(0, 900, 10))
@@ -411,7 +422,7 @@ def test_concurrent_first_readers_of_a_cold_seg_decode_it_once(data):
         cache = SeriesCache(follower)
         cache.poll()
         start = threading.Barrier(8)
-        answers: list = []
+        answers: list[Any] = []
 
         def reader() -> None:
             start.wait()
@@ -427,7 +438,7 @@ def test_concurrent_first_readers_of_a_cold_seg_decode_it_once(data):
         assert answers == [_oracle(data, A, 0, 100)] * 8
 
 
-def test_a_seg_bigger_than_the_budget_is_decoded_for_the_wanted_series_only(data):
+def test_a_seg_bigger_than_the_budget_is_decoded_for_the_wanted_series_only(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         _fill(store, clock, range(0, 900, 10))
@@ -443,7 +454,7 @@ def test_a_seg_bigger_than_the_budget_is_decoded_for_the_wanted_series_only(data
         assert cache.cold_bytes <= 1
 
 
-def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data):
+def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data: Path) -> None:
     # A budget below a segment's bytes keeps a .seg's series one at a time;
     # once the segment is compacted and its .seg retired, a series not read
     # yet is read from the .col, not from the file that is gone.
@@ -455,7 +466,8 @@ def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data):
             cache = SeriesCache(follower, cache_bytes=400)
             cache.poll()
             _same(cache, data, [(A, 0, 100)])  # one segment's, kept in part
-            assert [entry.whole for entry in cache._state.cold.values()] == [False]
+            [entry] = cache._state.cold.values()
+            assert isinstance(entry, Cold.Seg) and not entry.whole
             while compact_inline(store) is not None:
                 pass
             cache.poll()
@@ -463,14 +475,16 @@ def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data):
             # segments first, and the budget evict the part-read entry.
             manifest = cache._state.manifest
             before, kept = list(manifest)[1:3]
-            window = (manifest[before].newest_timestamp + 1, manifest[kept].newest_timestamp + 1)
+            older, newer = manifest[before].newest_timestamp, manifest[kept].newest_timestamp
+            assert older is not None and newer is not None
+            window = (older + 1, newer + 1)
             _same(cache, data, [(B, *window), (A, *window), (B, 0, 10**6)])
 
 
 # --- the budget -----------------------------------------------------------------------------
 
 
-def test_eviction_under_a_tiny_budget_changes_no_answer(data):
+def test_eviction_under_a_tiny_budget_changes_no_answer(data: Path) -> None:
     clock = Clock()
     with _ingest(data, clock, retention=False) as store:
         _fill(store, clock, range(0, 2_000, 10))
@@ -485,17 +499,17 @@ def test_eviction_under_a_tiny_budget_changes_no_answer(data):
         assert big.cold_bytes > 0
 
 
-def test_the_default_budget_is_documented():
+def test_the_default_budget_is_documented() -> None:
     assert DEFAULT_CACHE_BYTES == 256 << 20
 
 
-def test_the_bytes_counted_are_the_bytes_held(data):
+def test_the_bytes_counted_are_the_bytes_held(data: Path) -> None:
     # Honest accounting: what the cache counts is within a quarter of what
     # Python allocated for it, for the hot tail and for decoded cold segments.
     clock = Clock()
     with _ingest(data, clock, retention=False, segment_size=200_000) as store:
         _fill(store, clock, range(0, 60_000, 10), hosts="abcdefgh")
-        assert len(store._log.segments()) >= 5
+        assert len(tenant_log(store).segments()) >= 5
     tracemalloc.start()
     try:
         before = tracemalloc.get_traced_memory()[0]
@@ -525,7 +539,7 @@ def _chart_preads(data: Path, history: int) -> tuple[int, tuple[int, int, int]]:
         _fill(store, clock, range(0, history, 10))
         while compact_inline(store) is not None:
             pass
-        compacted = sum(s.compacted for s in store._log.segments())
+        compacted = sum(s.compacted for s in tenant_log(store).segments())
     ops = _Counting()
     medium, follower = _follower(data, ops)
     with medium:
@@ -542,7 +556,7 @@ def _chart_preads(data: Path, history: int) -> tuple[int, tuple[int, int, int]]:
         return compacted, (first, again, ops.preads)
 
 
-def test_a_chart_reads_its_window_not_the_history(tmp_path):
+def test_a_chart_reads_its_window_not_the_history(tmp_path: Path) -> None:
     """Op counts, which carry over to another machine and to the Rust version,
     where milliseconds would not (published measures are bytes, I/O
     operations and scaling curves). One chart of a fixed window in an old

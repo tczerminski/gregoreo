@@ -10,7 +10,9 @@ only in how many flaps they hold.
 """
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -60,7 +62,7 @@ class _Flapping:
     """A store fed alternating samples, one write per call, and what each
     write grew the WAL and the audit by."""
 
-    def __init__(self, checks) -> None:
+    def __init__(self, checks: list[Check]) -> None:
         self.medium = MemoryMedium()
         self.store = _store(self.medium, Clock(1_000), checks)
         self.t = 0
@@ -83,7 +85,7 @@ class _Flapping:
         return after[0] - before[0], after[1] - before[1]
 
 
-def test_a_flap_costs_what_the_codec_says():
+def test_a_flap_costs_what_the_codec_says() -> None:
     flapping, quiet = _Flapping([_check()]), _Flapping([])
     try:
         # The first write defines the series: kept out of the measure.
@@ -114,7 +116,9 @@ def test_a_flap_costs_what_the_codec_says():
     assert {e.edge for e in edges} == {PhaseEdge.PENDING_ENTERED, PhaseEdge.PENDING_CANCELLED}
 
 
-def test_the_bench_counts_an_edge_for_every_sample_of_every_series(tmp_path, capsys):
+def test_the_bench_counts_an_edge_for_every_sample_of_every_series(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     # `python -m bench.flapping --series N --samples S`: pretty JSON, with
     # one edge per sample of every series (each sample alternates).
     from bench import flapping
@@ -135,11 +139,14 @@ def test_the_bench_counts_an_edge_for_every_sample_of_every_series(tmp_path, cap
 AUDIT_RECORD = 17 + 1
 
 
-def _bench(directory: Path, series: int, samples: int, capsys) -> dict:
+def _bench(
+    directory: Path, series: int, samples: int, capsys: pytest.CaptureFixture[str]
+) -> dict[str, Any]:
     from bench import flapping
 
     flapping.main(["--series", str(series), "--samples", str(samples), "--data", str(directory)])
-    return json.loads(capsys.readouterr().out)
+    report: dict[str, Any] = json.loads(capsys.readouterr().out)
+    return report
 
 
 def _segments(directory: Path) -> list[int]:
@@ -147,12 +154,14 @@ def _segments(directory: Path) -> list[int]:
     return sorted(int(p.name.removesuffix(".seg")) for p in (directory / "wal").glob("*.seg"))
 
 
-def _per_flap_is_two_edges(figures: dict) -> None:
+def _per_flap_is_two_edges(figures: Mapping[str, Any]) -> None:
     # Both rounded to 3 places from the same total: at most a unit apart.
     assert figures["per_flap"] == pytest.approx(2 * figures["per_edge"], abs=0.0011)
 
 
-def test_the_bench_s_seg_and_audit_bytes_per_edge_are_the_codec_s(tmp_path, capsys):
+def test_the_bench_s_seg_and_audit_bytes_per_edge_are_the_codec_s(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     # One series, no roll: two runs that differ only by 40 scrapes differ by
     # 40 edges of 53 B in the log (beyond the same samples) and by 40 audit
     # records of 115 + 18 B. Whatever both runs hold alike (the config the
@@ -175,7 +184,9 @@ def test_the_bench_s_seg_and_audit_bytes_per_edge_are_the_codec_s(tmp_path, caps
         _per_flap_is_two_edges(report["audit_bytes"])
 
 
-def test_the_bench_compacts_the_closed_segments_alone(tmp_path, capsys):
+def test_the_bench_compacts_the_closed_segments_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     # 200 series a scrape: the check's store rolls every ~34 scrapes, the
     # other every ~105. Runs of 110 and 120 scrapes have the same closed
     # segments in both stores; the last 10 scrapes stay in the active one,
@@ -208,7 +219,9 @@ def test_the_bench_compacts_the_closed_segments_alone(tmp_path, capsys):
     _per_flap_is_two_edges(col)
 
 
-def test_the_bench_refuses_a_data_directory_that_holds_something(tmp_path, capsys):
+def test_the_bench_refuses_a_data_directory_that_holds_something(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     # Kept runs never mix: a directory with anything in it is refused as a
     # usage error, before anything is written.
     (tmp_path / "note").write_text("kept")
@@ -224,7 +237,7 @@ def test_the_bench_refuses_a_data_directory_that_holds_something(tmp_path, capsy
     assert (tmp_path / "note").read_text() == "kept"
 
 
-def test_the_bench_has_no_segment_size_option(capsys):
+def test_the_bench_has_no_segment_size_option(capsys: pytest.CaptureFixture[str]) -> None:
     # Every published figure uses the default segments; an option nothing
     # uses is not offered.
     from bench import flapping

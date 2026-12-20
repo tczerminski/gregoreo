@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from typing import Protocol, runtime_checkable
 
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
@@ -25,7 +25,7 @@ class RecordFile(Protocol):
 
     def recover(
         self, *, strict: bool = False, cut: bool = True
-    ) -> Iterator[tuple[int, int, bytes]]:
+    ) -> Generator[tuple[int, int, bytes]]:
         """Every valid record, then cut a torn tail; `strict` refuses one instead.
 
         Strict is for a file nobody writes to any more (a closed segment):
@@ -161,17 +161,23 @@ class MemoryRecordFile:
         self._closed = True
 
     def append(self, rtype: int, payload: bytes) -> int:
+        def _maybe_fail() -> None:
+            if self._medium._fails_now():
+                if self._medium._torn_failure:
+                    _tear(self._file)
+                self._medium._die()
+
         lsn = self.end
         if len(payload) > MAX_PAYLOAD_SIZE:
             raise ValueError("WAL - payload too large")
-        self._medium._maybe_fail(self._file)
+        _maybe_fail()
         self._file.entries.append((lsn, rtype, payload))
         self._end = lsn + HEADER_SIZE + len(payload)
         return lsn
 
     def recover(
         self, *, strict: bool = False, cut: bool = True
-    ) -> Iterator[tuple[int, int, bytes]]:
+    ) -> Generator[tuple[int, int, bytes]]:
         self._check_open()
         self._end = self._torn_at = None
         entries = self._file.entries
@@ -364,12 +370,6 @@ class MemoryMedium:
         # is the restart, not the dead process.
         self._alive = False
         raise SimulatedCrash
-
-    def _maybe_fail(self, file: _File) -> None:
-        if self._fails_now():
-            if self._torn_failure:
-                _tear(file)
-            self._die()
 
     @property
     def failure_pending(self) -> bool:

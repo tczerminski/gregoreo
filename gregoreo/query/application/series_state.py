@@ -29,8 +29,18 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
 )
+from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
+from gregoreo.facts.domain.delivery import Delivered
+from gregoreo.facts.domain.events import (
+    CheckQuarantined,
+    ConfigApplied,
+    DeliveryFailing,
+    DeliveryRestored,
+    HAConfigApplied,
+    HALeaderChanged,
+)
 from gregoreo.facts.domain.snapshot import ManifestEntry
-from gregoreo.query.application.series_feed import Block, Cataloged, Change, Columns, Rolled
+from gregoreo.query.application.series_feed import Block, Cataloged, Columns, Rolled
 
 # What a series' entry costs beside its two arrays' own (sys.getsizeof counts
 # their buffers): the tuple that pairs them, and its slot and key in the
@@ -50,29 +60,33 @@ def block_bytes(block: Block) -> int:
     return sys.getsizeof(block) + 7 * sys.getsizeof(2**40) + 2 * sys.getsizeof(0.5) + 8
 
 
-@dataclass
-class _Hot:
-    """A segment of the hot tail: its samples by series, and the definitions and
-    drops it holds (LSN first, as the catalog's)."""
-
-    series: dict[int, Columns] = field(default_factory=dict)
-    definitions: list[tuple[int, int, Labels]] = field(default_factory=list)
-    drops: list[tuple[int, tuple[int, ...]]] = field(default_factory=list)
-    newest: int | None = None
-
-
-@dataclass
 class Cold:
-    """A cold segment in the LRU: a `.seg`'s series (`series`; every one when
-    `whole`, else those asked for so far), or a `.col`'s index (`blocks`) and
-    the blocks decoded from it (`decoded`, by their place); `size`, the bytes
-    counted for it."""
+    """A cold segment in the LRU, in one of two forms (`Cold.Variant`): a `.seg`'s
+    series (`Seg`), or a `.col`'s index and the blocks decoded from it (`Col`).
 
-    series: dict[int, Columns] | None = None
-    whole: bool = True
-    blocks: Mapping[int, tuple[Block, ...]] | None = None
-    decoded: dict[tuple[int, int], Columns] = field(default_factory=dict)
-    size: int = 0
+    Two variants, not one class with both forms as `x | None` fields: an entry is one form
+    from its load to its eviction, so a reader matches the form and holds its
+    fields as there, where `| None` fields left a "neither" no load makes."""
+
+    @dataclass
+    class Seg:
+        """A `.seg`'s series: every one when `whole`, else those asked for so far;
+        `size`, the bytes counted for it."""
+
+        series: dict[int, Columns]
+        whole: bool = True
+        size: int = 0
+
+    @dataclass
+    class Col:
+        """A `.col`'s index (`blocks`) and the blocks decoded from it (`decoded`, by
+        their place); `size`, the bytes counted for it."""
+
+        blocks: Mapping[int, tuple[Block, ...]]
+        decoded: dict[tuple[int, int], Columns] = field(default_factory=dict)
+        size: int = 0
+
+    type Variant = Seg | Col
 
 
 class State:
@@ -92,15 +106,24 @@ class State:
     few KB. A `.seg` read whole holds every series the `.col` does: it stays.
     """
 
+    @dataclass
+    class Hot:
+        """A segment of the hot tail: its samples by series, and the definitions and
+        drops it holds (LSN first, as the catalog's)."""
+
+        series: dict[int, Columns] = field(default_factory=dict)
+        definitions: list[tuple[int, int, Labels]] = field(default_factory=list)
+        drops: list[tuple[int, tuple[int, ...]]] = field(default_factory=list)
+        newest: int | None = None
+
     def __init__(self, budget: int) -> None:
         self.budget = budget
         self.catalog_definitions: list[tuple[int, int, Labels]] = []
         self.catalog_drops: list[tuple[int, tuple[int, ...]]] = []
         self.manifest: dict[int, ManifestEntry] = {}
         # The hot tail, oldest first: at most two segments, the last active.
-        self.hot: dict[int, _Hot] = {}
-        self.active: int | None = None
-        self.cold: OrderedDict[int, Cold] = OrderedDict()
+        self.hot: dict[int, State.Hot] = {}
+        self.cold: OrderedDict[int, Cold.Variant] = OrderedDict()
         self.cold_bytes = 0
         # The oldest retained segment's newest time per series before it
         # (what retention deleted of each), by that segment's start.
@@ -108,6 +131,15 @@ class State:
         # The newest sample time folded into this state: the shard's data-time
         # "now", which an open alert's chart ends at (chart.py, `chart_window`).
         self.newest: int | None = None
+
+    @property
+    def active(self) -> int | None:
+        """The active segment's start: the hot tail's last (a dict keeps insertion
+        order), None before the first roll. Read from `hot`, never kept beside it:
+        a second field could name a segment `hot` no longer holds. `hot` never
+        loses its last: a RetentionForced of the active segment is refused
+        (`apply`)."""
+        return next(reversed(self.hot), None)
 
     def with_catalog(self) -> State:
         """A new state holding this one's catalog only: what a fold starts from
@@ -117,73 +149,101 @@ class State:
         state.catalog_drops = list(self.catalog_drops)
         return state
 
-    def apply(self, change: Change) -> None:
+    # What `apply` takes: every change but a Reset, which the cache answers
+    # with a new state instead (SeriesCache.poll).
+    type Applied = Rolled | Cataloged | Recorded[DomainEvent]
+
+    def apply(self, change: State.Applied) -> None:
+        # `start` and `manifest` are passed: the match below binds them after
+        # this def, and a closure reading them would depend on that order.
+        def _roll(start: int, manifest: tuple[ManifestEntry, ...]) -> None:
+            """A new active segment: the newest closed one before it leaves the hot
+            tail, its samples into the LRU as they are (a read of its file would
+            give the same), its definitions to the catalog, which holds them."""
+            self.manifest = {entry.start: entry for entry in manifest}
+            if len(self.hot) == 2:
+                old = next(iter(self.hot))
+                series = self.hot.pop(old).series
+                if old in self.manifest:
+                    self.insert(
+                        old, Cold.Seg(series, size=sum(map(columns_bytes, series.values())))
+                    )
+            self.hot[start] = State.Hot()
+
         match change:
             case Rolled(start, manifest):
-                self._roll(start, manifest)
+                _roll(start, manifest)
             case Cataloged(definitions, drops, fresh):
                 if fresh:
                     self.catalog_definitions, self.catalog_drops = [], []
                 self.catalog_definitions += definitions
                 self.catalog_drops += drops
-            case _:
-                assert isinstance(change, Recorded)
-                self._record(change.lsn, change.event)
-
-    def _roll(self, start: int, manifest: tuple[ManifestEntry, ...]) -> None:
-        """A new active segment: the newest closed one before it leaves the hot
-        tail, its samples into the LRU as they are (a read of its file would
-        give the same), its definitions to the catalog, which holds them."""
-        self.manifest = {entry.start: entry for entry in manifest}
-        if len(self.hot) == 2:
-            old = next(iter(self.hot))
-            series = self.hot.pop(old).series
-            if old in self.manifest:
-                self.insert(old, Cold(series, size=sum(map(columns_bytes, series.values()))))
-        self.hot[start] = _Hot()
-        self.active = start
-
-    def _record(self, lsn: int, event: DomainEvent) -> None:
-        assert self.active is not None
-        hot = self.hot[self.active]
-        match event:
-            case SampleAppended(series_id, sample):
-                columns = hot.series.get(series_id)
-                if columns is None:
-                    columns = hot.series[series_id] = (array("Q"), array("d"))
-                columns[0].append(sample.timestamp)
-                columns[1].append(sample.value)
-                if hot.newest is None or sample.timestamp > hot.newest:
-                    hot.newest = sample.timestamp
-                if self.newest is None or sample.timestamp > self.newest:
-                    self.newest = sample.timestamp
-            case SeriesDefined(series_id, labels):
-                hot.definitions.append((lsn, series_id, labels))
-            case SeriesDropped(series_ids=series_ids):
-                hot.drops.append((lsn, series_ids))
-            case RetentionForced(start=start):
-                # Out of the manifest, the hot tail and the LRU: retention owns
-                # it from its fact on, though its file may wait for the delete.
-                self.manifest.pop(start, None)
-                self.hot.pop(start, None)
-                self.drop_cold(start)
-            case SegmentCompacted(start=start, physical_hash=physical_hash, size=size):
-                entry = self.manifest[start]
-                self.manifest[start] = replace(
-                    entry, compacted=True, physical_hash=physical_hash, size=size
-                )
-                # The invariant of a .seg read in part (the class docstring).
-                cold = self.cold.get(start)
-                if cold is not None and not cold.whole:
-                    self.drop_cold(start)
+            case Recorded():  # pragma: no branch (State.Applied's three are every case)
+                lsn, event = change.lsn, change.event
+                # A LogFeed rolls into a segment before any of its events (the port's
+                # contract); a feed that doesn't is refused rather than guessed at.
+                if (active := self.active) is None:
+                    raise ValueError("an event before any segment")
+                hot = self.hot[active]
+                match event:
+                    case SampleAppended(series_id, sample):
+                        columns = hot.series.get(series_id)
+                        if columns is None:
+                            columns = hot.series[series_id] = (array("Q"), array("d"))
+                        columns[0].append(sample.timestamp)
+                        columns[1].append(sample.value)
+                        if hot.newest is None or sample.timestamp > hot.newest:
+                            hot.newest = sample.timestamp
+                        if self.newest is None or sample.timestamp > self.newest:
+                            self.newest = sample.timestamp
+                    case SeriesDefined(series_id, labels):
+                        hot.definitions.append((lsn, series_id, labels))
+                    case SeriesDropped(series_ids=series_ids):
+                        hot.drops.append((lsn, series_ids))
+                    case RetentionForced(start=start):
+                        # Retention never names the active segment; a feed that
+                        # does is broken. Refused before any change, not folded:
+                        # dropped, the hot tail's other segment would become the
+                        # active one and the next sample would land in a closed
+                        # segment. An illegal transition is refused, never remapped.
+                        if start == active:
+                            raise ValueError(f"retention of the active segment {start}")
+                        # Out of the manifest, the hot tail and the LRU: retention owns
+                        # it from its fact on, though its file may wait for the delete.
+                        self.manifest.pop(start, None)
+                        self.hot.pop(start, None)
+                        self.drop_cold(start)
+                    case SegmentCompacted(start=start, physical_hash=physical_hash, size=size):
+                        entry = self.manifest[start]
+                        self.manifest[start] = replace(
+                            entry, compacted=True, physical_hash=physical_hash, size=size
+                        )
+                        # The invariant of a .seg read in part (the class docstring).
+                        cold = self.cold.get(start)
+                        if isinstance(cold, Cold.Seg) and not cold.whole:
+                            self.drop_cold(start)
+                    # Every other fact moves no series' samples: named, not a default,
+                    # so a fact kind added later is a type error here until placed.
+                    case (  # pragma: no branch (every event kind is a case)
+                        Delivered()
+                        | ConfigApplied()
+                        | HALeaderChanged()
+                        | HAConfigApplied()
+                        | CheckQuarantined()
+                        | DeliveryFailing()
+                        | DeliveryRestored()
+                        | SeriesPhaseChanged()
+                        | AlertChanged()
+                    ):
+                        pass
 
     # The LRU.
 
-    def insert(self, segment: int, entry: Cold) -> None:
+    def insert(self, segment: int, entry: Cold.Variant) -> None:
         """Hold `entry` as segment's, the newest used, and evict down to the
         budget, least recently used first. Never a `.seg` read in part into a
         compacted segment: the invariant in the class docstring."""
-        if not entry.whole and self.manifest[segment].compacted:
+        if isinstance(entry, Cold.Seg) and not entry.whole and self.manifest[segment].compacted:
             return
         self.drop_cold(segment)
         self.cold[segment] = entry
@@ -200,7 +260,7 @@ class State:
             _, entry = self.cold.popitem(last=False)
             self.cold_bytes -= entry.size
 
-    def used(self, segment: int) -> Cold | None:
+    def used(self, segment: int) -> Cold.Variant | None:
         entry = self.cold.get(segment)
         if entry is not None:
             self.cold.move_to_end(segment)

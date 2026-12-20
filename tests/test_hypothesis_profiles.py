@@ -16,7 +16,7 @@ from tests.hypothesis_profiles import DEEP, DEEP_EXAMPLES, ENV, examples, profil
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_the_deep_profile_runs_at_least_300_examples_without_a_deadline():
+def test_the_deep_profile_runs_at_least_300_examples_without_a_deadline() -> None:
     deep = settings.get_profile(DEEP)
     assert DEEP_EXAMPLES >= 300
     assert deep.max_examples >= 300
@@ -37,22 +37,22 @@ def test_the_deep_profile_runs_at_least_300_examples_without_a_deadline():
         ({ENV: "ci"}, "ci"),
     ],
 )
-def test_the_environment_selects_the_profile(environ, profile):
+def test_the_environment_selects_the_profile(environ: dict[str, str], profile: str | None) -> None:
     assert profile_for(environ) == profile
 
 
 @pytest.mark.parametrize("name", ["Deep", "deeper", "default", " deep"])
-def test_an_unknown_profile_name_is_refused_not_ignored(name):
+def test_an_unknown_profile_name_is_refused_not_ignored(name: str) -> None:
     # A typo in the pre-PR gate must not quietly run the fast gate.
     with pytest.raises(ValueError, match=f"{ENV}="):
         profile_for({ENV: name})
 
 
-def test_the_loaded_profile_is_the_one_the_environment_names():
+def test_the_loaded_profile_is_the_one_the_environment_names() -> None:
     assert settings.get_current_profile_name() == (profile_for(os.environ) or "default")
 
 
-def test_a_run_with_the_variable_set_loads_the_deep_profile():
+def test_a_run_with_the_variable_set_loads_the_deep_profile() -> None:
     """The whole path, as the pre-PR gate runs it: pytest's conftest reads the
     variable, and a machine's own count rises to the deep one. Two tests of
     this file, run again in a child pytest with the variable set (they
@@ -80,7 +80,7 @@ def test_a_run_with_the_variable_set_loads_the_deep_profile():
     assert "2 passed" in done.stdout, done.stdout
 
 
-def test_examples_keeps_the_fast_count_outside_the_deep_run():
+def test_examples_keeps_the_fast_count_outside_the_deep_run() -> None:
     if settings.get_current_profile_name() == DEEP:
         assert settings().max_examples >= 300
         assert examples(25) == DEEP_EXAMPLES
@@ -89,7 +89,7 @@ def test_examples_keeps_the_fast_count_outside_the_deep_run():
         assert examples(25) == 25
 
 
-def test_the_explorer_machines_deepen_with_the_profile():
+def test_the_explorer_machines_deepen_with_the_profile() -> None:
     """The machines that set their own count take it through `examples`, or the
     deep run would leave them at their fast count (an explicit max_examples
     wins over any profile)."""
@@ -117,7 +117,7 @@ print(json.dumps({
 """
 
 
-def test_under_a_ci_environment_the_deep_profile_stays_random():
+def test_under_a_ci_environment_the_deep_profile_stays_random() -> None:
     """Hypothesis loads a CI profile of its own when it sees a CI variable,
     derandomized, before this module registers `deep`; a profile that does
     not say `derandomize` inherits it, and the nightly deep run then repeats

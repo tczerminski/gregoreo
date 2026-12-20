@@ -28,10 +28,12 @@ and add in a flex or grid parent, with its row gap.
 """
 
 import re
+from collections.abc import Callable
 
 from tests.board_tools import Node, one, tree
 from tests.test_page_layout import _rules_for, _tokens
 from tests.test_status_board import (
+    Board,
     _selector_matches,
     board,  # noqa: F401  (the module's fixture)
     main_of,
@@ -90,12 +92,13 @@ def _box(name: str, value: str) -> dict[str, str]:
     base, _, rest = name.partition("-")
     parts = _tokens(value)
     if rest == "":
-        top, right, bottom, left = {
+        spread: dict[int, Callable[[list[str]], tuple[str, ...]]] = {
             1: lambda p: (p[0], p[0], p[0], p[0]),
             2: lambda p: (p[0], p[1], p[0], p[1]),
             3: lambda p: (p[0], p[1], p[2], p[1]),
             4: lambda p: tuple(p),
-        }[len(parts)](parts)
+        }
+        top, right, bottom, left = spread[len(parts)](parts)
         return {
             f"{base}-top": top,
             f"{base}-right": right,
@@ -275,7 +278,7 @@ def _edge_margins(node: Node, side: str, screen: int) -> list[float]:
 
 def gap(above: Node, below: Node, screen: int) -> float:
     """The vertical gap between two consecutive sibling blocks, CSS px."""
-    parent = above.parent
+    parent = above.up()
     siblings = _elements(parent)
     assert below.parent is parent, (above.tag, below.tag)
     assert siblings.index(below) == siblings.index(above) + 1, (above.tag, below.tag)
@@ -293,7 +296,7 @@ def gap(above: Node, below: Node, screen: int) -> float:
 # The pages.
 
 
-def _pages(board) -> dict[str, str]:  # noqa: F811
+def _pages(board: Board) -> dict[str, str]:  # noqa: F811
     return {
         "board": board.status_html,
         **{f"check {name}": html for name, (_, html) in board.checks.items()},
@@ -324,13 +327,14 @@ def _logo_box(logo: Node, screen: int) -> tuple[float, float]:
     if height is None and "height" not in declared_auto:
         height = float(logo.attrs["height"])
     if width is None:
+        assert height is not None, "a logo auto in both directions"
         width = height * float(logo.attrs["width"]) / float(logo.attrs["height"])
     if height is None:
         height = width * float(logo.attrs["height"]) / float(logo.attrs["width"])
     return width, height
 
 
-def test_the_header_bar_carries_a_logo_about_28_px_and_a_16_px_wordmark(board):  # noqa: F811
+def test_the_header_bar_carries_a_logo_about_28_px_and_a_16_px_wordmark(board: Board) -> None:  # noqa: F811
     """The logo was 22 × 20 px and the wordmark the body's 13 px, the same
     size as the breadcrumb under them. On every page, at every width: the
     logo at least LOGO px high, its shape kept, and the wordmark (`<b>` in
@@ -372,7 +376,7 @@ AS_OF = re.compile(r"(?:· )?as of LSN \d+")
 separator the markup or the stylesheet draws."""
 
 
-def test_the_header_says_as_of_which_lsn_right_after_the_wordmark(board):  # noqa: F811
+def test_the_header_says_as_of_which_lsn_right_after_the_wordmark(board: Board) -> None:  # noqa: F811
     """`[logo] gregoreo · as of LSN 767`. On the check and alert pages
     the element right after the home link says "as of LSN n"; on every
     page, at every width, the header is a flex row and nothing from the
@@ -408,7 +412,7 @@ def test_the_header_says_as_of_which_lsn_right_after_the_wordmark(board):  # noq
             assert colour == "var(--muted)", (kind, screen, colour)
 
 
-def test_the_header_bar_is_padded_and_ruled_off_from_the_page(board):  # noqa: F811
+def test_the_header_bar_is_padded_and_ruled_off_from_the_page(board: Board) -> None:  # noqa: F811
     """The header had no padding and no line under it: the breadcrumb sat
     right under the logo. At every width: at least BAR_PADDING px above
     and below its content (`padding-block`, so its left edge stays the
@@ -442,7 +446,7 @@ def _own_text(node: Node) -> str:
     return " ".join(c for c in node.children if isinstance(c, str)).strip()
 
 
-def test_an_alert_pages_h1_names_the_episode_by_its_opening_and_state(board):  # noqa: F811
+def test_an_alert_pages_h1_names_the_episode_by_its_opening_and_state(board: Board) -> None:  # noqa: F811
     """The h1 said "cpu_high · (one group)", the check the breadcrumb had
     just named. It names the episode: its opening time (a `<time>` of the
     opening's moment) and its state chip, never the check. Above the chart
@@ -462,7 +466,7 @@ def test_an_alert_pages_h1_names_the_episode_by_its_opening_and_state(board):  #
         assert said == 1 == _check_mentions(crumbs.text(), e["check"]), (e["check"], said)
 
 
-def test_a_check_pages_h1_still_names_the_check(board):  # noqa: F811
+def test_a_check_pages_h1_still_names_the_check(board: Board) -> None:  # noqa: F811
     for name, (_, html) in board.checks.items():
         h1 = one(main_of(tree(html)).tagged("h1"), "h1")
         assert _check_mentions(h1.text(), name) == 1, (name, h1.text())
@@ -478,14 +482,14 @@ def _layers(page: Node) -> tuple[Node, Node, Node, Node]:
     assert h1.inside(lambda n: n is nav), "the h1 is not on the path"
     cards = one([n for n in main.walk() if "cards" in n.classes()], ".cards")
     assert _elements(main)[:2] == [nav, cards], [n.tag for n in _elements(main)[:2]]
-    body = _elements(header.parent)
+    body = _elements(header.up())
     assert body.index(main) == body.index(header) + 1, [n.tag for n in body]
     order = list(page.walk())
     assert order.index(cards) < order.index(page.by_id("chart"))
     return header, nav, h1, cards
 
 
-def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board):  # noqa: F811
+def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board: Board) -> None:  # noqa: F811
     """At 16 px the h1 was the size of the wordmark and barely above the
     cards' 13. At every width the path is one heading: the h1 and every
     crumb's text H1 px (from PHONE_H1 on a phone), no crumb larger than
@@ -522,7 +526,7 @@ def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board):  # noqa
             assert _logo_box(logo, screen)[1] > largest_card, (i, screen, largest_card)
 
 
-def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(board):  # noqa: F811
+def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(board: Board) -> None:  # noqa: F811
     """At every width the layers come in order (header, path, cards) in the
     flow (none taken out of it, none moved), with no negative gap, and at
     least TO_CONTENT px from the path to the cards."""
@@ -543,7 +547,7 @@ def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(boar
             assert to_cards >= TO_CONTENT, (i, screen, to_cards)
 
 
-def test_an_alert_pages_status_card_says_current_status_only_while_open(board):  # noqa: F811
+def test_an_alert_pages_status_card_says_current_status_only_while_open(board: Board) -> None:  # noqa: F811
     """ "status" alone did not say whether it was the state now or the state
     the episode ended in. While the episode is open the card is headed
     "current status"; once it is resolved or removed, "status": its state
@@ -560,7 +564,7 @@ def test_an_alert_pages_status_card_says_current_status_only_while_open(board): 
     assert seen >= {"open", "sample"}, seen
 
 
-def test_a_definitions_source_is_in_its_tooltip_not_a_line_under_it(board):  # noqa: F811
+def test_a_definitions_source_is_in_its_tooltip_not_a_line_under_it(board: Board) -> None:  # noqa: F811
     """Under each definition's JSON stood a line "config": the audit records
     no definitions yet, so every one came from the config, and the line said
     nothing. The source moves into the identity line's tooltip ("<identity>
@@ -598,7 +602,7 @@ def _colour(node: Node, screen: int) -> str | None:
     return None
 
 
-def test_an_alert_pages_h1_says_its_time_in_the_texts_colour(board):  # noqa: F811
+def test_an_alert_pages_h1_says_its_time_in_the_texts_colour(board: Board) -> None:  # noqa: F811
     """The h1's time was muted (`time { color: var(--muted) }`): the largest
     text above the chart was the least emphasised, and only its state chip
     read strongly. Its `<time>` is drawn in the text's colour, at every

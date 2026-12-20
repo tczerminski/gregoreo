@@ -99,14 +99,13 @@ import logging
 import os
 import queue
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Any
+from typing import Protocol
 
 from gregoreo.facts.domain.problems import StatusView
-from gregoreo.ingest.application import TimeSeriesStore
-from gregoreo.ingest.application.store import BatchResult
+from gregoreo.ingest.application.admission import BatchResult
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +129,8 @@ MAX_QUEUE = 64
 # one request. Higher shares more syncs per answer; lower answers sooner.
 MAX_BATCH_SAMPLES = 50_000
 
-type Samples = Sequence[tuple[Any, int, float]]
+# A request's samples, as the store's append_batch takes them: (labels, time, value).
+type Samples = Sequence[tuple[Mapping[str, str], int, float]]
 # What `post` takes: one step of work, run on the writer thread.
 type Work = Callable[[], None]
 # `Writer.post` as a value: what the Compactor is given to reach the writer.
@@ -170,25 +170,39 @@ def exit_process() -> None:  # pragma: no cover (it would end the test run)
     os._exit(70)
 
 
-@dataclass(slots=True)
-class _Request:
-    samples: Samples
-    future: Future[BatchResult]
-
-
-@dataclass(slots=True)
-class _Posted:
-    """A posted item on the queue: told from a request by its type."""
-
-    work: Work
-
-
 class Writer:
     """The one thread that calls the store. See the module docstring."""
 
+    class Store(Protocol):
+        """The port the writer reads its store through: the four members it
+        calls. A Protocol, not TimeSeriesStore itself: the store satisfies it
+        structurally, and a test's double needs only these four, not a whole
+        store. Nested: it is the writer's view of its store, no one else's."""
+
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult: ...
+
+        def close(self) -> None: ...
+
+        def on_durable(self, callback: Callable[[int], None]) -> None: ...
+
+        def status_view(self) -> StatusView: ...
+
+    @dataclass(slots=True)
+    class Request:
+        samples: Samples
+        future: Future[BatchResult]
+
+    @dataclass(slots=True)
+    class Posted:
+        """A posted item on the queue: told from a request by its type."""
+
+        work: Work
+
     def __init__(
         self,
-        store: TimeSeriesStore,
+        store: Writer.Store,
         max_queue: int = MAX_QUEUE,
         max_batch_samples: int = MAX_BATCH_SAMPLES,
         on_fatal: Callable[[], None] = exit_process,
@@ -232,7 +246,7 @@ class Writer:
         # refused or block when requests fill it) or a second queue for
         # items (the writer then waits on two queues, and "in order with
         # batches" needs a sequence number across them).
-        self._queue: queue.Queue[_Request | _Posted] = queue.Queue()
+        self._queue: queue.Queue[Writer.Request | Writer.Posted] = queue.Queue()
         # Requests on the queue: counted when submitted, uncounted when the
         # writer (or a drain) takes one off. Under `_lock`.
         self._waiting = 0
@@ -241,8 +255,9 @@ class Writer:
         # Taken only to check the refusal and the bound and to enqueue, and
         # once per request taken off, never around a write.
         self._lock = threading.Lock()
-        self._refusal: type[Unavailable] | None = None  # set: every new request gets one
-        self._reason = ""
+        # The refusal in force and its reason, one value: set, every new
+        # request gets one.
+        self._refused: tuple[type[Unavailable], str] | None = None
         self._thread: threading.Thread | None = None
         self._stopped = False
         # What stop() puts on the queue to wake a writer blocked waiting for
@@ -251,7 +266,7 @@ class Writer:
         # as a request it needs no case of its own there (it adds no samples
         # and its answer goes nowhere). A marker would need a branch in each
         # place, taken only when stop() races the writer, so untestable.
-        self._wake = _Request((), Future())
+        self._wake = Writer.Request((), Future())
         # The view /status reads, the last one published: None until start()
         # (or the first pump_once) publishes one. See the module docstring.
         self.status: StatusView | None = None
@@ -273,12 +288,13 @@ class Writer:
         self._before_submit()
         future: Future[BatchResult] = Future()
         with self._lock:
-            if self._refusal is not None:
-                raise self._refusal(self._reason)
+            if self._refused is not None:
+                refusal, reason = self._refused
+                raise refusal(reason)
             if self._waiting >= self.max_queue:
                 raise QueueFull(f"the writer's queue is full ({self.max_queue} requests wait)")
             self._waiting += 1
-            self._queue.put_nowait(_Request(samples, future))
+            self._queue.put_nowait(Writer.Request(samples, future))
         return future
 
     def post(self, work: Work) -> None:
@@ -293,8 +309,8 @@ class Writer:
         to be, and an unfinished compaction is recovery's to clean up.
         """
         with self._lock:
-            if self._refusal is None:
-                self._queue.put_nowait(_Posted(work))
+            if self._refused is None:
+                self._queue.put_nowait(Writer.Posted(work))
 
     def start(self) -> None:
         """Start the writer thread; returns once it has published the first view
@@ -306,10 +322,38 @@ class Writer:
         store from here on. If computing it raises (a bug), the thread
         closes the store and ends, every request is refused, and so is this
         call: a process that cannot say its status does not start serving."""
+
+        def _run() -> None:
+            try:
+                self._watch()
+                self._publish()
+            except Exception as error:
+                self._refuse(Stopped, f"the writer could not start ({error!r})")
+                self._start_error = error
+                # Closed before start() hears of it: it must not return while
+                # this thread still holds the store.
+                try:
+                    self._store.close()
+                finally:
+                    self._started.set()
+                return
+            self._started.set()
+            try:
+                # Checked before each wait, so a stop() or a failure during a batch
+                # ends the loop after it; a stop() while waiting wakes it up.
+                while self._refused is None:
+                    item = self._take(block=True)
+                    if item is self._wake:
+                        break
+                    # A request taken while stop() drains: written and answered as usual.
+                    self._handle(item)
+            finally:
+                self._store.close()
+
         # Daemon: a process that exits without stop() (a crash in main) must not
         # hang on a writer waiting for work. Killed mid-write, the WAL recovers
         # as from any crash.
-        self._thread = threading.Thread(target=self._run, name="gregoreo-writer", daemon=True)
+        self._thread = threading.Thread(target=_run, name="gregoreo-writer", daemon=True)
         self._thread.start()
         self._started.wait()
         if self._start_error is not None:
@@ -321,11 +365,11 @@ class Writer:
         if self._stopped:
             return
         self._stopped = True
-        self._refuse(Stopped, "gregoreo is stopping")
+        refused = self._refuse(Stopped, "gregoreo is stopping")
         # Drained here, before the join: a request waiting behind a long batch
         # hears 503 now, not after it. The writer may take some of them first,
         # and then writes and answers them: either answer is a true one.
-        self._drain()
+        self._drain(refused)
         # Counted as the request it is, so taking it off uncounts it like any.
         with self._lock:
             self._waiting += 1
@@ -353,12 +397,15 @@ class Writer:
         writes: the writer thread, or a test's pumping one. Not in __init__,
         which runs on the caller's thread: the store is the writer's only
         from start() on."""
+        # The closure is made under the `if`: a pump calls this per item
+        # taken, and only the first call hands one to the store.
         if not self._watching:
-            self._watching = True
-            self._store.on_durable(self._durable)
 
-    def _durable(self, lsn: int) -> None:
-        self.durable_lsn = lsn
+            def _durable(lsn: int) -> None:
+                self.durable_lsn = lsn
+
+            self._watching = True
+            self._store.on_durable(_durable)
 
     def _publish(self) -> None:
         view = self._store.status_view()
@@ -366,71 +413,83 @@ class Writer:
         self.durable_lsn = max(self.durable_lsn, view.durable_lsn)
         self.status = view
 
-    def _run(self) -> None:
-        try:
-            self._watch()
-            self._publish()
-        except Exception as error:
-            self._refuse(Stopped, f"the writer could not start ({error!r})")
-            self._start_error = error
-            # Closed before start() hears of it: it must not return while
-            # this thread still holds the store.
-            try:
-                self._store.close()
-            finally:
-                self._started.set()
-            return
-        self._started.set()
-        try:
-            # Checked before each wait, so a stop() or a failure during a batch
-            # ends the loop after it; a stop() while waiting wakes it up.
-            while self._refusal is None:
-                item = self._take(block=True)
-                if item is self._wake:
-                    break
-                # A request taken while stop() drains: written and answered as usual.
-                self._handle(item)
-        finally:
-            self._store.close()
-
-    def _take(self, *, block: bool) -> _Request | _Posted:
+    def _take(self, *, block: bool) -> Writer.Request | Writer.Posted:
         """The next item off the queue (queue.Empty if none and not `block`); a
         request taken is no longer counted against `max_queue`."""
         item = self._queue.get(block=block)
-        if isinstance(item, _Request):
+        if isinstance(item, Writer.Request):
             with self._lock:
                 self._waiting -= 1
         return item
 
-    def _handle(self, item: _Request | _Posted) -> None:
-        if isinstance(item, _Posted):
-            self._run_posted(item)
-        else:
-            self._write(item)
+    def _handle(self, item: Writer.Request | Writer.Posted) -> None:
+        """A posted item, run; or a request and whatever else waits, as one
+        batch, every request answered, then `after_batch`, then the posted
+        item the batch stopped at, if any."""
 
-    def _gather(self, batch: list[_Request]) -> _Posted | None:
-        """Add to `batch` whatever else waits, until it reaches the cap or meets a
-        posted item, which it returns: that item runs after this batch and
-        before anything queued behind it (in order with batches).
+        # The phases: the closures (a failure, a posted item; a batch's two
+        # below the posted item's return), then the item run or the batch
+        # written and answered.
+        def _fail(requests: list[Writer.Request], error: Exception) -> None:
+            logger.critical(
+                "the writer failed under a batch or a posted item; exiting", exc_info=error
+            )
+            refused = self._refuse(
+                LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later"
+            )
+            for request in requests:
+                if not request.future.done():  # those answered before the error keep theirs
+                    request.future.set_exception(self._unavailable(refused, error))
+            self._drain(refused, error)
+            self._on_fatal()
 
-        In place, so that if this raises, every request already taken off the
-        queue is still in `batch` and gets its 503."""
-        count = sum(len(r.samples) for r in batch)
-        while count < self.max_batch_samples:
+        def _run_posted(posted: Writer.Posted) -> None:
+            # The same rule as a batch's: what an item raises is a log failure
+            # (it may have changed the medium halfway), never a writer thread
+            # that dies quietly. Then a view, as after a batch: an item may
+            # write (a compaction's fact), and /status must not fall behind.
             try:
-                item = self._take(block=False)
-            except queue.Empty:
-                break
-            if isinstance(item, _Posted):
-                return item
-            batch.append(item)
-            count += len(item.samples)
-        return None
+                posted.work()
+                self._publish()
+            except Exception as error:
+                _fail([], error)
 
-    def _write(self, first: _Request) -> None:
-        """`first` and whatever else waits, as one batch; every request answered.
-        Then `after_batch`, then the posted item the batch stopped at, if any."""
-        batch = [first]
+        if isinstance(item, Writer.Posted):
+            _run_posted(item)
+            return
+
+        # Below the posted item's return: only a batch pays for the closures.
+
+        def _gather() -> Writer.Posted | None:
+            """Add to `batch` whatever else waits, until it reaches the cap or meets a
+            posted item, which it returns: that item runs after this batch and
+            before anything queued behind it (in order with batches).
+
+            In place, so that if this raises, every request already taken off the
+            queue is still in `batch` and gets its 503."""
+            count = sum(len(r.samples) for r in batch)
+            while count < self.max_batch_samples:
+                # `taken`, not `item`: `item` is `_handle`'s, the batch's first.
+                try:
+                    taken = self._take(block=False)
+                except queue.Empty:
+                    break
+                if isinstance(taken, Writer.Posted):
+                    return taken
+                batch.append(taken)
+                count += len(taken.samples)
+            return None
+
+        def _part(start: int, end: int) -> BatchResult:
+            """The `result` of samples [start, end) of a merged batch, indexed as their request."""
+            return BatchResult(
+                result.lsns[start:end],
+                tuple((i - start, e) for i, e in result.rejected if start <= i < end),
+                tuple(i - start for i in result.duplicates if start <= i < end),
+                tuple(i - start for i in result.not_leader if start <= i < end),
+            )
+
+        batch = [item]
         # Everything in here, not only append_batch: an error in gathering,
         # splitting or answering (a bug) would otherwise end the writer thread
         # with no refusal set, and every later request would wait for ever.
@@ -438,7 +497,7 @@ class Writer:
         # of the batch, the same half-applied memory as a failed write) or
         # to treat it as one (this): fail-stop, and recovery from the WAL.
         try:
-            posted = self._gather(batch)
+            posted = _gather()
             result = self._store.append_batch([s for r in batch for s in r.samples])
             # Published before any request hears back: a sender that got its
             # answer and then reads /status sees its batch in the view.
@@ -446,50 +505,38 @@ class Writer:
             start = 0
             for request in batch:
                 end = start + len(request.samples)
-                request.future.set_result(_part(result, start, end))
+                request.future.set_result(_part(start, end))
                 start = end
             # After the answers: a compaction it starts holds up none of them.
             self._after_batch()
         except Exception as error:
-            self._fail(batch, error)
+            _fail(batch, error)
             return
         if posted is not None:
-            self._run_posted(posted)
+            _run_posted(posted)
 
-    def _run_posted(self, posted: _Posted) -> None:
-        # The same rule as a batch's: what an item raises is a log failure
-        # (it may have changed the medium halfway), never a writer thread
-        # that dies quietly. Then a view, as after a batch: an item may
-        # write (a compaction's fact), and /status must not fall behind.
-        try:
-            posted.work()
-            self._publish()
-        except Exception as error:
-            self._fail([], error)
-
-    def _fail(self, batch: list[_Request], error: Exception) -> None:
-        logger.critical("the writer failed under a batch or a posted item; exiting", exc_info=error)
-        self._refuse(LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later")
-        for request in batch:
-            if not request.future.done():  # those answered before the error keep their answer
-                request.future.set_exception(self._unavailable(error))
-        self._drain(error)
-        self._on_fatal()
-
-    def _refuse(self, refusal: type[Unavailable], reason: str) -> None:
+    def _refuse(self, refusal: type[Unavailable], reason: str) -> tuple[type[Unavailable], str]:
+        """Refuse every new request from now on; the refusal in force, returned:
+        what the caller answers the waiting requests with, so it is known to be
+        there rather than read back from a `| None` field."""
         with self._lock:
-            if self._refusal is None:  # the first refusal stands: a failure, then a stop
-                self._refusal, self._reason = refusal, reason
+            if self._refused is None:  # the first refusal stands: a failure, then a stop
+                self._refused = refusal, reason
+            return self._refused
 
-    def _unavailable(self, cause: Exception | None = None) -> Unavailable:
+    def _unavailable(
+        self, refused: tuple[type[Unavailable], str], cause: Exception | None = None
+    ) -> Unavailable:
         # One per request: an exception raised in several threads at once
         # would have its traceback rewritten by each.
-        assert self._refusal is not None
-        error = self._refusal(self._reason)
+        refusal, reason = refused
+        error = refusal(reason)
         error.__cause__ = cause
         return error
 
-    def _drain(self, cause: Exception | None = None) -> None:
+    def _drain(
+        self, refused: tuple[type[Unavailable], str], cause: Exception | None = None
+    ) -> None:
         """Answer every waiting request with the refusal in force; posted items are
         dropped (nobody waits for one, see `post`)."""
         while True:
@@ -497,15 +544,5 @@ class Writer:
                 item = self._take(block=False)
             except queue.Empty:
                 return
-            if isinstance(item, _Request):
-                item.future.set_exception(self._unavailable(cause))
-
-
-def _part(result: BatchResult, start: int, end: int) -> BatchResult:
-    """The result of samples [start, end) of a merged batch, indexed as their request."""
-    return BatchResult(
-        result.lsns[start:end],
-        tuple((i - start, e) for i, e in result.rejected if start <= i < end),
-        tuple(i - start for i in result.duplicates if start <= i < end),
-        tuple(i - start for i in result.not_leader if start <= i < end),
-    )
+            if isinstance(item, Writer.Request):
+                item.future.set_exception(self._unavailable(refused, cause))

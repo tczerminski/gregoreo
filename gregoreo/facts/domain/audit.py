@@ -183,7 +183,15 @@ class PhaseEntry:
             raise ValueError("a sample is there exactly when a sample decided")
         if (self.drop is not None) is not (self.cause is Cause.SERIES_DROPPED):
             raise ValueError("a drop is there exactly when a drop decided")
-        cause = self.sample.labels if self.sample is not None else self.drop.series
+        # Neither gets here (the table and the checks above refuse it); were it
+        # to, it would name no series and be refused all the same.
+        cause = (
+            self.sample.labels
+            if self.sample is not None
+            else self.drop.series
+            if self.drop is not None
+            else None
+        )
         if self.series != cause:
             raise ValueError("the series is the one its cause names")
         if self.sample is not None and math.isnan(self.sample.value):

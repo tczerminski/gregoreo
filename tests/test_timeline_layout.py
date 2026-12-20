@@ -21,7 +21,9 @@ the samples' times and `zoneinfo`.
 
 import json
 import threading
+from collections.abc import Mapping
 from datetime import datetime
+from typing import Any
 
 import pytest
 
@@ -50,7 +52,7 @@ BAD = "9" * 120
 
 
 @pytest.fixture(scope="module")
-def laid_out(tmp_path_factory) -> dict:
+def laid_out(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     """The harness's measures of the newest timeline page and of the bad
     address (`measured`), with the board: its timeline facts' ids, newest
     first (`ids`), and its newest sample's time (`newest`)."""
@@ -105,7 +107,9 @@ def laid_out(tmp_path_factory) -> dict:
     }
 
 
-def test_a_moment_off_the_day_of_the_logs_newest_sample_says_its_day(laid_out):
+def test_a_moment_off_the_day_of_the_logs_newest_sample_says_its_day(
+    laid_out: Mapping[str, Any],
+) -> None:
     """Every drop and the failing delivery are on the wall clock, 400 days
     before the newest sample: on the status page each says its day, and on
     the timeline's own page, the same rows, the same way."""
@@ -126,7 +130,7 @@ def test_a_moment_off_the_day_of_the_logs_newest_sample_says_its_day(laid_out):
     assert not found, "\n".join(map(str, sorted(set(found))[:20]))
 
 
-def test_the_older_facts_button_appends_the_older_rows(laid_out):
+def test_the_older_facts_button_appends_the_older_rows(laid_out: Mapping[str, Any]) -> None:
     """The newest PAGE_ROWS facts, then, the button pressed, the rest below
     them, newest first: every fact of the timeline, each once."""
     [older] = [m["older"] for m in laid_out["measured"] if "older" in m]
@@ -138,7 +142,7 @@ def test_the_older_facts_button_appends_the_older_rows(laid_out):
     )
 
 
-def test_a_long_bad_position_stays_on_a_phones_screen(laid_out):
+def test_a_long_bad_position_stays_on_a_phones_screen(laid_out: Mapping[str, Any]) -> None:
     """At 320 and 375 px, in UTC and in the local zone, nothing on the
     bad-address page is wider than its box, the page included: the value it
     echoes wraps or is cut, never scrolled to."""

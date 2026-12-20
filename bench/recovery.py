@@ -52,8 +52,11 @@ import tempfile
 import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Any, override
 
 import gregoreo
+from gregoreo.facts.domain.checks.base import Notification
+from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
@@ -92,10 +95,12 @@ class CountingOps(FileOps):
         self.preads = 0
         self.opens = 0
 
-    def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
+    @override
+    def open(self, path: str | os.PathLike[str], flags: int, mode: int = 0o644) -> int:
         self.opens += 1
         return super().open(path, flags, mode)
 
+    @override
     def pread(self, fd: int, n: int, offset: int) -> bytes:
         data = super().pread(fd, n, offset)
         self.preads += 1
@@ -106,7 +111,7 @@ class CountingOps(FileOps):
 class _Nobody:
     """The notifier: no checks run, so nothing is ever delivered."""
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> Sequence[Receipt]:
         raise RuntimeError("the recovery bench runs no checks")
 
 
@@ -129,14 +134,14 @@ def scrape(i: int, series: int) -> list[tuple[dict[str, str], int, float]]:
     ]
 
 
-def summary(runs: Sequence[dict], measures: Sequence[str]) -> dict:
+def summary(runs: Sequence[dict[str, Any]], measures: Sequence[str]) -> dict[str, Any]:
     """Each measure's median over `runs`, and its spread as [min, max].
 
     The median, not the mean: one run slowed by the machine's other work
     (a run here is under a second) moves the mean, not the median. The
     spread is reported whole, so a reader sees the noise the median hides.
     """
-    out: dict = {}
+    out: dict[str, Any] = {}
     for key in measures:
         values = [r[key] for r in runs]
         out[key] = statistics.median(values)
@@ -166,7 +171,7 @@ def build(data: Path, closed: int, series: int, segment_size: int) -> int:
     return i
 
 
-def child(data: Path, at: int, series: int, segment_size: int) -> dict:
+def child(data: Path, at: int, series: int, segment_size: int) -> dict[str, Any]:
     """One start of the log in `data` and one scrape written (the `at`th), measured."""
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     ops = CountingOps()
@@ -199,7 +204,7 @@ def run(
     repeat: int = 3,
     segment_size: int = SEGMENT_SIZE,
     scratch: Path | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """Builds the log, starts it `repeat` times in children; prints and returns the line."""
     with tempfile.TemporaryDirectory(dir=scratch) as d:
         data = Path(d)

@@ -1,23 +1,34 @@
+from abc import ABCMeta
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, override
+
 import pytest
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
     DeliveryRestored,
+    DomainEvent,
     ErrorValue,
     Labels,
+    Recorded,
     SampleAppended,
     SeriesDefined,
+    SeriesId,
 )
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertChanged,
     Check,
+    DecidingProjection,
     SeriesPhase,
     SeriesPhaseChanged,
 )
+from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.phases import Window
-from tests.stores import disk_events, open_disk_store
+from gregoreo.ingest.application import TimeSeriesStore
+from tests.stores import disk_events, holds, open_disk_store
 
 FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -26,7 +37,7 @@ MEM = {"__name__": "mem", "host": "a"}
 
 
 @pytest.fixture
-def path(tmp_path):
+def path(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
@@ -39,33 +50,36 @@ class Counting:
         self.definitions = 0
         self.samples: list[int] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         match entry.event:
             case SeriesDefined():
                 self.definitions += 1
             case SampleAppended(series_id, _):
                 self.samples.append(series_id)
+            case _:
+                pass  # what else a projection is given: not counted here
 
 
 class CountingCheck(Check):
-    def __init__(self, name: str, matcher) -> None:
+    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
         super().__init__(name, matcher, threshold=0.9)
         self.samples = 0
 
-    def apply(self, entry) -> None:
+    @override
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         if isinstance(entry.event, SampleAppended):
             self.samples += 1
         super().apply(entry)
 
 
-def write(store) -> None:
+def write(store: TimeSeriesStore) -> None:
     for ts in range(3):
         store.append(CPU_A, timestamp=ts, value=1.0)
         store.append(CPU_B, timestamp=ts, value=0.1)
         store.append(MEM, timestamp=ts, value=1.0)
 
 
-def test_a_check_only_gets_samples_of_series_it_tracks(path):
+def test_a_check_only_gets_samples_of_series_it_tracks(path: Path) -> None:
     host_a = CountingCheck("host_a", {"host": "a"})
     cpu_b = CountingCheck("cpu_b", CPU_B)
     with open_disk_store(path, projections=[host_a, cpu_b]) as store:
@@ -74,7 +88,7 @@ def test_a_check_only_gets_samples_of_series_it_tracks(path):
     assert cpu_b.samples == 3
 
 
-def test_definitions_reach_every_projection_and_plain_ones_get_every_sample(path):
+def test_definitions_reach_every_projection_and_plain_ones_get_every_sample(path: Path) -> None:
     plain, cpu_only = Counting(), Counting("cpu")
     with open_disk_store(path, projections=[plain, cpu_only]) as store:
         write(store)
@@ -86,15 +100,15 @@ def test_definitions_reach_every_projection_and_plain_ones_get_every_sample(path
 class Unrouted:
     """Hides a check behind a plain projection: no observes, so every sample reaches it."""
 
-    def __init__(self, check) -> None:
+    def __init__(self, check: Check) -> None:
         self.check = check
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         self.check.apply(entry)
 
 
-def test_routing_changes_no_decision(path):
-    def checks():
+def test_routing_changes_no_decision(path: Path) -> None:
+    def checks() -> list[Check]:
         return [Check("cpu", {"__name__": "cpu"}, 0.9), Check("all", {}, 0.9)]
 
     routed, unrouted = checks(), checks()
@@ -106,7 +120,7 @@ def test_routing_changes_no_decision(path):
     assert routed[0].states() and len(routed[1].states()) == 3
 
 
-def test_routes_are_rebuilt_on_restart(path):
+def test_routes_are_rebuilt_on_restart(path: Path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=0, value=0.1)
         store.append(MEM, timestamp=0, value=0.1)
@@ -115,10 +129,11 @@ def test_routes_are_rebuilt_on_restart(path):
         store.append(CPU_A, timestamp=1, value=1.0)
         store.append(MEM, timestamp=1, value=1.0)
     assert check.samples == 2  # one replayed, one live; never mem
-    assert check.state(1).firing
+    state = check.state(SeriesId(1))
+    assert state is not None and state.firing
 
 
-def test_a_subscribed_check_is_routed_for_old_and_new_series(path):
+def test_a_subscribed_check_is_routed_for_old_and_new_series(path: Path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=0, value=0.1)
         store.append(MEM, timestamp=0, value=0.1)
@@ -137,19 +152,20 @@ class BrokenSelects(Counting):
         super().__init__()
         self.observes = self._observes
 
-    def _observes(self, labels) -> bool:
+    def _observes(self, labels: Labels) -> bool:
         if dict(labels.pairs)["__name__"] == "mem":
             raise KeyError("bug in observes")
         return True
 
 
-def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path):
+def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path: Path) -> None:
     healthy = Counting()
     with open_disk_store(path, projections=[BrokenSelects(), healthy]) as store:
         cpu_lsn = store.append(CPU_A, timestamp=0, value=1.0)
         mem_lsn = store.append(MEM, timestamp=0, value=1.0)
         store.append(CPU_A, timestamp=1, value=1.0)
         [quarantine] = store.quarantined
+    assert cpu_lsn is not None and mem_lsn is not None
     assert cpu_lsn < quarantine.lsn < mem_lsn  # at mem's definition, before its sample
     assert len(healthy.samples) == 3
 
@@ -160,16 +176,17 @@ def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path)
 
 
 class CountingDrains(Check):
-    def __init__(self, name: str, matcher) -> None:
+    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
         super().__init__(name, matcher, threshold=0.9)
         self.drains = 0
 
-    def drain(self):
+    @override
+    def drain(self) -> list[AlertTransition]:
         self.drains += 1
         return super().drain()
 
 
-def test_only_checks_that_got_an_event_are_drained(path):
+def test_only_checks_that_got_an_event_are_drained(path: Path) -> None:
     cpu, disk = (
         CountingDrains("cpu", {"__name__": "cpu"}),
         CountingDrains("disk", {"__name__": "disk"}),
@@ -189,19 +206,20 @@ class Facts:
     def __init__(self, name: str | None = None) -> None:
         if name is not None:
             self.observes = lambda labels: dict(labels.pairs)["__name__"] == name
-        self.facts: list = []
+        self.facts: list[Any] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
             self.facts.append(entry.event)
 
 
 class FactsCheck(CountingCheck):
-    def __init__(self, name: str, matcher) -> None:
+    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
         super().__init__(name, matcher)
-        self.facts: list = []
+        self.facts: list[Any] = []
 
-    def apply(self, entry) -> None:
+    @override
+    def apply(self, entry: Recorded) -> None:
         if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
             self.facts.append(entry.event)
         super().apply(entry)
@@ -209,20 +227,25 @@ class FactsCheck(CountingCheck):
 
 # The quarantine after another record: a fact is refused unless its failed
 # LSN (0) is below its own.
-PROBLEMS = [
-    DeliveryFailing("cpu", "1", Labels(()), 0, ErrorValue("OSError", "down"), 2),
-    CheckQuarantined("cpu@1", 0, None, ErrorValue("KeyError", "'x'"), 1),
-    DeliveryRestored(3),
-]
+FAILING = DeliveryFailing("cpu", "1", Labels(()), 0, ErrorValue("OSError", "down"), 2)
+QUARANTINED = CheckQuarantined("cpu@1", 0, None, ErrorValue("KeyError", "'x'"), 1)
+RESTORED = DeliveryRestored(3)
+PROBLEMS: list[DomainEvent] = [FAILING, QUARANTINED, RESTORED]
 
 
-def test_problem_facts_reach_plain_projections_only(path):
+def _append_problems(store: TimeSeriesStore) -> None:
+    """PROBLEMS written to the store's log, each as the fact of its kind."""
+    store._log.append(FAILING)
+    store._log.append(QUARANTINED)
+    store._log.append(RESTORED)
+
+
+def test_problem_facts_reach_plain_projections_only(path: Path) -> None:
     # As a Delivered: about the store, not about series, so never to an
     # Observer, and so never to a check (checks are Observers).
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=0, value=1.0)
-        for fact in PROBLEMS:
-            store._log.append(fact)
+        _append_problems(store)
     plain, observer, check = Facts(), Facts("cpu"), FactsCheck("cpu", {"__name__": "cpu"})
     with open_disk_store(path, projections=[plain, observer, check]) as store:  # replay
         assert plain.facts == PROBLEMS
@@ -231,35 +254,10 @@ def test_problem_facts_reach_plain_projections_only(path):
         late_plain, late_observer = Facts(), Facts("cpu")
         store.subscribe(late_plain)  # warm-up
         store.subscribe(late_observer)
+        late_check = FactsCheck("late", {"__name__": "cpu"})
+        store.subscribe(late_check)  # a check's warm-up: no facts either
         assert late_plain.facts == PROBLEMS
-        assert late_observer.facts == []
-        assert store.quarantined == ()
-
-
-class UnobservingCheck(FactsCheck):
-    """A check that isn't an Observer: no observes, so routing gives it everything.
-
-    No check is like this today; it pins that "never to a check" doesn't rest
-    on every check being an Observer. It ignores definitions and samples, so
-    the missing `observes` is never called.
-    """
-
-    observes = None
-
-    def apply(self, entry) -> None:
-        if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
-            self.facts.append(entry.event)
-
-
-def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path):
-    with open_disk_store(path) as store:
-        for fact in PROBLEMS:
-            store._log.append(fact)
-    configured = UnobservingCheck("configured", {})
-    with open_disk_store(path, projections=[configured]) as store:  # replay
-        subscribed = UnobservingCheck("subscribed", {})
-        store.subscribe(subscribed)  # warm-up
-        assert configured.facts == subscribed.facts == []
+        assert late_observer.facts == late_check.facts == []
         assert store.quarantined == ()
 
 
@@ -278,19 +276,22 @@ class IdentityCounting(Check):
     `version` and `identity` reads (the base computes the version from the
     definition, and the identity from the version)."""
 
-    def __init__(self, name: str, matcher) -> None:
+    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
         super().__init__(name, matcher, threshold=0.9)
         self.definitions = self.versions = self.identities = 0
 
-    def definition(self) -> dict[str, object]:
+    @override
+    def definition(self) -> Check.Definition:
         self.definitions += 1
         return super().definition()
 
+    @override
     @property
     def version(self) -> str:
         self.versions += 1
         return super().version
 
+    @override
     @property
     def identity(self) -> str:
         self.identities += 1
@@ -305,7 +306,9 @@ class IdentityCounting(Check):
 VALUES = [1.0, 1.0, 0.1, 0.1, 1.0, 1.0]
 
 
-def _run(directory, configured: int):
+def _run(
+    directory: Path, configured: int
+) -> tuple[list[IdentityCounting], IdentityCounting, list[tuple[int, int, int]]]:
     """`configured` checks, the last one on series `a` (CPU_A), the others on
     host b, which no sample has; each check's counts after the store opened
     and after the first sample (which defines `a`), and the routed check's."""
@@ -321,7 +324,9 @@ def _run(directory, configured: int):
 
 
 @pytest.mark.parametrize("configured", [2, 50])
-def test_a_sample_computes_no_identity_of_a_check_it_is_not_routed_to(tmp_path, configured):
+def test_a_sample_computes_no_identity_of_a_check_it_is_not_routed_to(
+    tmp_path: Path, configured: int
+) -> None:
     # Series `a` is defined at the first sample, and a definition goes to
     # every projection (wants): that is setup. Every later sample of `a`
     # reaches the routed check only.
@@ -330,14 +335,16 @@ def test_a_sample_computes_no_identity_of_a_check_it_is_not_routed_to(tmp_path, 
     assert after == set_up[:-1]
 
 
-def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_path):
+def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_path: Path) -> None:
     one = _run(tmp_path / "one", 1)
     fifty = _run(tmp_path / "fifty", 50)
     # The routed check alike, whatever is configured beside it.
     assert one[1].counts() == fifty[1].counts()
 
     # And the whole store's, past setup: the same with 1 check or 50.
-    def per_samples(run) -> tuple[int, ...]:
+    def per_samples(
+        run: tuple[list[IdentityCounting], IdentityCounting, list[tuple[int, int, int]]],
+    ) -> tuple[int, ...]:
         others, routed, set_up = run
         after = [c.counts() for c in [*others, routed]]
         return tuple(sum(a[i] - b[i] for a, b in zip(after, set_up, strict=True)) for i in range(3))
@@ -345,7 +352,7 @@ def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_p
     assert per_samples(one) == per_samples(fifty)
 
 
-def test_a_routed_check_computes_its_definition_once(tmp_path):
+def test_a_routed_check_computes_its_definition_once(tmp_path: Path) -> None:
     # At most once over the whole run, the store's start included, whatever
     # the number of samples: a check's definition is fixed when it is built
     # (its name, matcher and parameters, and the release's evaluation
@@ -355,21 +362,56 @@ def test_a_routed_check_computes_its_definition_once(tmp_path):
     assert routed.definitions <= 1
 
 
+def test_a_sample_asks_no_protocol_whether_its_route_decides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Which projections of a route are checks is known by identity: the store
+    # holds its checks. An isinstance against a runtime-checkable Protocol
+    # (DecidingProjection has eight members) looks up every member on every
+    # call, so asking it per routed check per sample costs eight lookups each
+    # time: 104 a sample routed to 13 checks. Counted, not timed: past the
+    # series' definition, no sample asks any Protocol anything, in a batch
+    # of many samples or in batches of one, and no check computes its
+    # definition (its version) again.
+    checks = [IdentityCounting(f"cpu{i}", CPU_A) for i in range(13)]
+    meta = type(DecidingProjection)
+    asked: list[str] = []
+
+    def counting(cls: ABCMeta, instance: object) -> bool:
+        asked.append(cls.__name__)
+        return original(cls, instance)
+
+    original = meta.__instancecheck__
+    with open_disk_store(tmp_path / "data", projections=checks) as store:
+        store.append(CPU_A, timestamp=0, value=VALUES[0])
+        set_up = [c.definitions for c in checks]
+        monkeypatch.setattr(meta, "__instancecheck__", counting)
+        store.append_batch([(CPU_A, ts, value) for ts, value in enumerate(VALUES, start=1)])
+        for ts, value in enumerate(VALUES, start=1 + len(VALUES)):
+            store.append(CPU_A, timestamp=ts, value=value)
+        during = list(asked)
+        monkeypatch.undo()
+    assert during == []
+    assert [c.definitions for c in checks] == set_up
+
+
 @pytest.mark.parametrize("configured", [1, 50])
-def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(tmp_path, configured):
+def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(
+    tmp_path: Path, configured: int
+) -> None:
     _run(tmp_path / "data", configured)
     events = disk_events(tmp_path / "data")
-    at = {e.lsn: e.event.sample.timestamp for e in events if isinstance(e.event, SampleAppended)}
+    at = {e.lsn: e.event.sample.timestamp for e in events if holds(e, SampleAppended)}
     recorded = [
         (at[e.cause], e.event)
         for e in events
-        if isinstance(e.event, SeriesPhaseChanged | AlertChanged)
+        if isinstance(e.event, SeriesPhaseChanged | AlertChanged) and e.cause is not None
     ]
     # By hand, from the transition table: no debounce, so each crossing of
     # 0.9 is one edge with a window of its sample alone, and the alert
     # (one group: no independent_by) follows the series' only FIRING.
     version = Check("cpu_a", CPU_A, threshold=0.9).version
-    a, group = 1, Labels(())
+    a, group = SeriesId(1), Labels(())
     ok, firing = SeriesPhase.OK, SeriesPhase.FIRING
     assert recorded == [
         (0, SeriesPhaseChanged("cpu_a", version, a, ok, firing, Window(0, 1))),

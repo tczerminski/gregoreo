@@ -43,7 +43,7 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
 
@@ -51,15 +51,16 @@ from gregoreo.facts.domain.checks import SeriesPhase
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.check import Check
 from gregoreo.query import open_live_shard
-from gregoreo.query.adapters.http.query_http import respond
 from gregoreo.query.adapters.http.static_files import DIRECTORY
+from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.domain.episodes import ClosedBy
 from tests.board_tools import Node, badges, css_blocks, one, tree
 from tests.explain_store import WALL, A, B, NanBuggy, Receipts, hot, tenant, warm
 from tests.marble import _PHASES as MARBLE_PHASES
+from tests.page_tools import answered
 from tests.stores import open_disk_store
-from tests.test_status_board import board, under_quarantine  # noqa: F401  (the board's module fixture)
+from tests.test_status_board import Board, board, under_quarantine  # noqa: F401  (the board's module fixture)
 
 ROOT = Path(__file__).resolve().parent.parent
 GLOSSARY = ROOT / "docs" / "glossary.md"
@@ -101,13 +102,13 @@ def assert_closings_cover_the_domain() -> None:
 # The pages.
 
 
-def _get(live, path: str) -> str:
-    reply = respond(live, "GET", path)
+def _get(live: LiveShard, path: str) -> str:
+    reply = answered(live, "GET", path)
     assert reply.status == 200, (path, reply.status)
     return reply.body.decode()
 
 
-def _caught_up(live) -> None:
+def _caught_up(live: LiveShard) -> None:
     for _ in range(10_000):
         live.tick()
         if live.shard()["reader"]["caught_up"]:
@@ -119,13 +120,13 @@ class Closings:
     """A shard with an episode closed by each `closed_by` value, an open one,
     and a dead check: its pages by path, and each episode's `closed_by`."""
 
-    def __init__(self, live) -> None:
+    def __init__(self, live: LiveShard) -> None:
         self.by_path: dict[str, str] = {"/": _get(live, "/")}
         self.closed_by: dict[str, str | None] = {}
         """Each episode's alert page path: its `closed_by` (None while open)."""
         for name in ("hot", "warm"):
             self.by_path[check_href(name)] = _get(live, check_href(name))
-            episodes, _, _ = live.snapshot(lambda view, n=name: list(view.episodes(n)))
+            episodes, _, _ = live.snapshot(lambda view: list(view.episodes(name)))  # noqa: B023 (called at once)
             for e in episodes:
                 href = alert_href(name, e.group_key, e.opening_lsn)
                 self.by_path[href] = _get(live, href)
@@ -138,7 +139,7 @@ class Closings:
 
 
 @pytest.fixture(scope="module")
-def closings(tmp_path_factory) -> Closings:
+def closings(tmp_path_factory: pytest.TempPathFactory) -> Closings:
     """hot and warm on hosts a, b and c: a's episodes closed by a drop, b's by
     a sample, c's open; then a config without hot closes hot's c episode by
     its removal (hot is dead from there on), while warm's stays open."""
@@ -158,7 +159,7 @@ def closings(tmp_path_factory) -> Closings:
     return found
 
 
-def every_page(board, closings) -> dict[str, str]:  # noqa: F811
+def every_page(board: Board, closings: Closings) -> dict[str, str]:  # noqa: F811
     pages = {f"board {path}": html for path, html in board.by_path.items()}
     pages |= {f"closings {path}": html for path, html in closings.by_path.items()}
     assert any("/timeline?" in path for path in pages), "no timeline page among the pages"
@@ -205,7 +206,7 @@ def said(root: Node) -> list[tuple[str, str]]:
 # 1. One spelling.
 
 
-def test_no_page_spells_a_state_in_capitals(board, closings):  # noqa: F811
+def test_no_page_spells_a_state_in_capitals(board: Board, closings: Closings) -> None:  # noqa: F811
     """Every state word a reader reads (text, SVG titles, tooltips, fact
     sentences, strip labels, a chart marker's decision) is lowercase, as
     the domain's enums spell it."""
@@ -217,7 +218,7 @@ def test_no_page_spells_a_state_in_capitals(board, closings):  # noqa: F811
     assert found == [], found[:10]
 
 
-def test_a_transition_sentence_spells_its_states_as_the_domain_does(board):  # noqa: F811
+def test_a_transition_sentence_spells_its_states_as_the_domain_does(board: Board) -> None:  # noqa: F811
     """A transition fact reads `from → to (cause)` with the evidence's own
     values (`ok → firing (sample)`) in an alert page's episode timeline (the
     shard timeline lists no transitions: they are per episode), and a chart
@@ -239,7 +240,7 @@ def test_a_transition_sentence_spells_its_states_as_the_domain_does(board):  # n
     assert sentences >= 10, sentences
 
 
-def test_a_strip_before_its_opening_says_its_state_in_lowercase(board):  # noqa: F811
+def test_a_strip_before_its_opening_says_its_state_in_lowercase(board: Board) -> None:  # noqa: F811
     """The episode strip's lead-in segment, before the opening's LSN, reads
     `ok before LSN …`: the state the alert was in, spelled as the domain
     spells it."""
@@ -255,7 +256,7 @@ def test_a_strip_before_its_opening_says_its_state_in_lowercase(board):  # noqa:
     assert seen, "no strip has a segment before its opening"
 
 
-def marbles(board) -> list[tuple[str, Node]]:  # noqa: F811
+def marbles(board: Board) -> list[tuple[str, Node]]:  # noqa: F811
     found = [
         (f"{alert['check']} {alert['evidence']['opened']['lsn']}", figure)
         for alert in board.alerts
@@ -266,7 +267,7 @@ def marbles(board) -> list[tuple[str, Node]]:  # noqa: F811
     return found
 
 
-def test_a_marble_columns_title_says_its_phase_in_the_domains_word(board):  # noqa: F811
+def test_a_marble_columns_title_says_its_phase_in_the_domains_word(board: Board) -> None:  # noqa: F811
     """A column's tooltip names its phase as `SeriesPhase` spells it
     (`· ok ·`, `· pending ·`), not by its notation code (`OK`, `PEND`), which
     only its `data-phase` seam and the legend carry."""
@@ -282,7 +283,7 @@ def test_a_marble_columns_title_says_its_phase_in_the_domains_word(board):  # no
     assert {"ok", "pending", "firing"} <= seen, seen
 
 
-def test_a_marble_diagram_explains_each_code_it_uses_in_a_legend(board):  # noqa: F811
+def test_a_marble_diagram_explains_each_code_it_uses_in_a_legend(board: Board) -> None:  # noqa: F811
     """Each diagram's legend has one entry per phase code its columns use,
     saying the code and its domain word."""
     for where, figure in marbles(board):
@@ -298,7 +299,7 @@ def test_a_marble_diagram_explains_each_code_it_uses_in_a_legend(board):  # noqa
 # 2. No page-only words.
 
 
-def test_frozen_and_resolved_appear_nowhere_on_any_page(board, closings):  # noqa: F811
+def test_frozen_and_resolved_appear_nowhere_on_any_page(board: Board, closings: Closings) -> None:  # noqa: F811
     """Neither word, in any case, as a word, a `data-badge` value, a class,
     a `data-*` name or a title, on any page, nor in a selector of the
     stylesheet the pages link."""
@@ -311,7 +312,7 @@ def test_frozen_and_resolved_appear_nowhere_on_any_page(board, closings):  # noq
     assert [s for s in selectors if PAGE_ONLY.search(s)] == []
 
 
-def test_the_evidence_and_the_glossary_say_quarantined_never_frozen(board):  # noqa: F811
+def test_the_evidence_and_the_glossary_say_quarantined_never_frozen(board: Board) -> None:  # noqa: F811
     """The evidence answer's derived claim is `quarantined_since` (it was
     `frozen_since`), and the glossary, which defines every word an answer
     shows, never says frozen. Python's `frozen=True` (an immutable
@@ -331,7 +332,7 @@ RESOLVED_USED = re.compile(r'(?<!")\bresolved\b(?!")')
 """"resolved" used as a state word; quoted, it is a word named, not used."""
 
 
-def test_the_glossary_spells_a_state_as_the_domain_does():
+def test_the_glossary_spells_a_state_as_the_domain_does() -> None:
     """The glossary defines the words the pages show, so its prose spells a
     state as they do: lowercase (`ok → firing`), never `OK → FIRING`, and
     a closed episode is closed, never "resolved". A code span keeps its
@@ -360,7 +361,7 @@ def identifier_words(name: str) -> list[str]:
     ]
 
 
-def test_no_name_in_the_code_says_frozen():
+def test_no_name_in_the_code_says_frozen() -> None:
     """The one-language rule covers code names: a quarantine's alerts are
     quarantined in every identifier under gregoreo/ (functions, classes,
     arguments, variables, attributes, keyword names). The one exception is
@@ -381,6 +382,11 @@ def test_no_name_in_the_code_says_frozen():
                 names = [node.name.rpartition(".")[2], node.asname or ""]
             elif isinstance(node, ast.keyword) and node.arg != "frozen":
                 names = [node.arg or ""]
+            if not names:
+                continue
+            # Every kind above has a line: an expression, a statement, an
+            # argument, an import's alias or a keyword argument.
+            assert isinstance(node, ast.expr | ast.stmt | ast.arg | ast.alias | ast.keyword)
             for name in names:
                 if "frozen" in identifier_words(name):
                     found.append(f"{path.relative_to(ROOT)}:{node.lineno}: {name}")
@@ -398,7 +404,7 @@ def symbols(node: Node) -> list[str]:
     return [u.attrs.get("href", "").rpartition("#")[2] for u in node.tagged("use")]
 
 
-def test_a_quarantine_is_drawn_paused_never_frozen(board):  # noqa: F811
+def test_a_quarantine_is_drawn_paused_never_frozen(board: Board) -> None:  # noqa: F811
     """The quarantined badge, the quarantine banner's line and a quarantine
     fact's icon (in a facts list, `svg.i.st-quarantined`) draw
     `circle-pause`; no page draws a snowflake."""
@@ -420,7 +426,7 @@ def test_a_quarantine_is_drawn_paused_never_frozen(board):  # noqa: F811
     assert all(seen.values()), seen
 
 
-def test_the_sprite_holds_circle_pause_and_no_snowflake():
+def test_the_sprite_holds_circle_pause_and_no_snowflake() -> None:
     """The symbol is vendored as the others are: a symbol of the sprite (a
     subset of lucide-static's, only the symbols the pages use), whose sha256
     and licence static_files.VENDORED pins (tests/test_status_board.py holds
@@ -430,7 +436,7 @@ def test_the_sprite_holds_circle_pause_and_no_snowflake():
     assert '<symbol id="snowflake"' not in sprite  # only the symbols the pages use
 
 
-def quarantined_episodes(board) -> list[dict]:  # noqa: F811
+def quarantined_episodes(board: Board) -> list[Board.Alert]:  # noqa: F811
     held = [
         a
         for a in board.alerts
@@ -445,7 +451,9 @@ def cell(row: Node, name: str) -> Node:
     return one([n for n in row.walk() if name in n.classes()], f"{name} cells")
 
 
-def test_a_quarantined_checks_alert_is_firing_its_marker_beside_the_checks_name(board):  # noqa: F811
+def test_a_quarantined_checks_alert_is_firing_its_marker_beside_the_checks_name(
+    board: Board,  # noqa: F811
+) -> None:
     """Quarantine is the check's state (the check axis), never the alert's:
     an alert is ok or firing. So the quarantined marker stands beside the
     check's name, never in a place that says the alert's state. On the
@@ -502,7 +510,7 @@ def check_crumb(page: Node, name: str) -> Node:
     )
 
 
-def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path):
+def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path: Path) -> None:
     """A quarantine holds an episode until the episode closes
     (`quarantined_since`'s `until`). nanny fires on a, then raises on a NaN
     (quarantined); a config without nanny closes the episode (`removed`),
@@ -519,7 +527,9 @@ def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path):
         _caught_up(live)
         [episode], _, _ = live.snapshot(lambda view: list(view.episodes("nanny")))
         assert episode.closed_by == "removed", episode.closed_by
-        evidence, _ = live.alert_chart("nanny", episode.group_key, episode.opening_lsn)
+        charted = live.alert_chart("nanny", episode.group_key, episode.opening_lsn)
+        assert charted is not None
+        evidence, _ = charted
         html = _get(live, alert_href("nanny", episode.group_key, episode.opening_lsn))
     held = evidence["quarantined_since"]
     assert held is not None and held["until"] is not None, held
@@ -531,7 +541,7 @@ def closed_badge(node: Node) -> Node:
 
 
 @pytest.mark.parametrize("closed_by", sorted(CAUSE_WORDS))
-def test_a_closed_episode_shows_closed_and_its_cause(closings, closed_by):
+def test_a_closed_episode_shows_closed_and_its_cause(closings: Closings, closed_by: str) -> None:
     """Its alert page's h1 and its item on its check's page: one `closed`
     badge whose words, on screen and in its title, are `closed · <cause>`;
     no state badge beside it."""
@@ -553,7 +563,7 @@ def test_a_closed_episode_shows_closed_and_its_cause(closings, closed_by):
         assert closed_badge(item).text() == want, (href, item.text())
 
 
-def test_an_open_episode_beside_closed_ones_shows_its_alerts_state(closings):
+def test_an_open_episode_beside_closed_ones_shows_its_alerts_state(closings: Closings) -> None:
     [href] = [h for h, c in closings.closed_by.items() if c is None]
     h1 = one(tree(closings.by_path[href]).tagged("h1"), "h1")
     assert [b.attrs["data-badge"] for b in badges(h1)] == ["firing"]
@@ -565,7 +575,7 @@ def test_an_open_episode_beside_closed_ones_shows_its_alerts_state(closings):
 def state_values(root: Node) -> list[tuple[str, str]]:
     """Every state a page carries as a seam: `data-badge` and `data-state`
     values, `st-*` classes, and strip segments' `s-*` classes."""
-    out = []
+    out: list[tuple[str, str]] = []
     for node in root.walk():
         for name in ("data-badge", "data-state"):
             if name in node.attrs:
@@ -578,7 +588,7 @@ def state_values(root: Node) -> list[tuple[str, str]]:
     return out
 
 
-def test_every_state_on_every_page_is_a_value_of_one_axis(board, closings):  # noqa: F811
+def test_every_state_on_every_page_is_a_value_of_one_axis(board: Board, closings: Closings) -> None:  # noqa: F811
     seen = set()
     stray = []
     for path, html in every_page(board, closings).items():
@@ -590,7 +600,7 @@ def test_every_state_on_every_page_is_a_value_of_one_axis(board, closings):  # n
     assert {"ok", "firing", "closed", "quarantined", "dead"} <= seen, seen
 
 
-def test_each_seam_says_a_state_of_its_own_axis(board, closings):  # noqa: F811
+def test_each_seam_says_a_state_of_its_own_axis(board: Board, closings: Closings) -> None:  # noqa: F811
     """The union above let a word of one axis stand where another's belongs:
     a series row said `quarantined`, its check's state. Each seam takes its
     words from its own axis: a series row (its `data-state` and its state
@@ -601,7 +611,7 @@ def test_each_seam_says_a_state_of_its_own_axis(board, closings):  # noqa: F811
     `Check.State`."""
     axes = {"series": PHASES, "alert": ALERT_STATES | {EPISODE_CLOSED}, "marker": CHECK_STATES}
     seen: dict[str, set[str]] = {seam: set() for seam in axes}
-    stray = []
+    stray: list[tuple[str, str, str]] = []
 
     def take(path: str, seam: str, values: list[str]) -> None:
         seen[seam] |= set(values)
@@ -646,7 +656,7 @@ def glossary_terms() -> list[set[str]]:
 
 
 @pytest.mark.parametrize("value", sorted(ALLOWED))
-def test_every_state_value_has_its_glossary_entry(value):
+def test_every_state_value_has_its_glossary_entry(value: str | Any) -> None:
     """A word shown is a term: some entry's bold term names it with its
     exact code spelling, as a code span (`` `quarantined` ``). A term that
     merely contains the word does not count: `all_firing` is an operator,
@@ -698,14 +708,15 @@ MUTED = ("removed", "dead")
 SEMANTIC = ("green", "red", "yellow", "problem")
 
 
-def test_a_settled_states_badge_is_filled_in_its_colour():
+def test_a_settled_states_badge_is_filled_in_its_colour() -> None:
     for state, colour in SOLID.items():
         background = declared(f".badge.st-{state}", "background")
+        assert background is not None, state
         assert var_names(background) == [colour], (state, background)
         assert "gradient" not in background, (state, background)
 
 
-def test_a_transitional_phases_badge_is_hatched_in_its_destinations_hue():
+def test_a_transitional_phases_badge_is_hatched_in_its_destinations_hue() -> None:
     for state, colour in HATCHED.items():
         background = declared(f".badge.st-{state}", "background")
         assert background is not None and "repeating-linear-gradient" in background, state
@@ -713,7 +724,7 @@ def test_a_transitional_phases_badge_is_hatched_in_its_destinations_hue():
         assert not set(var_names(background)) & (set(SEMANTIC) - {colour}), background
 
 
-def test_a_closed_episodes_badge_is_a_muted_outline():
+def test_a_closed_episodes_badge_is_a_muted_outline() -> None:
     background = declared(".badge.st-closed", "background")
     assert background in ("none", "transparent"), background
     border = declared(".badge.st-closed", "border")
@@ -721,21 +732,21 @@ def test_a_closed_episodes_badge_is_a_muted_outline():
     assert var_names(declared(".badge.st-closed", "color")) == ["muted"]
 
 
-def test_a_removed_or_dead_badge_is_muted():
+def test_a_removed_or_dead_badge_is_muted() -> None:
     for state in MUTED:
         assert var_names(declared(f".badge.st-{state}", "color")) == ["muted"], state
         background = declared(f".badge.st-{state}", "background")
         assert not set(var_names(background)) & set(SEMANTIC), (state, background)
 
 
-def test_yellow_means_a_quarantine_only():
+def test_yellow_means_a_quarantine_only() -> None:
     """Every rule in yellow is about a quarantine."""
     for selector, body in css_rules():
         if "var(--yellow)" in body:
             assert "quarantin" in selector, selector
 
 
-def test_each_state_has_one_colour_across_its_rules():
+def test_each_state_has_one_colour_across_its_rules() -> None:
     """Every rule for a state's class (its badge, its glyph `.g.st-*`) uses at
     most one state hue, and it is the state's."""
     expected = {**SOLID, **HATCHED}
@@ -761,7 +772,10 @@ def segment_fills(root: Node) -> list[tuple[str, str]]:
     return out
 
 
-def test_strip_segments_and_hatches_are_drawn_in_the_stylesheets_colours(board, closings):  # noqa: F811
+def test_strip_segments_and_hatches_are_drawn_in_the_stylesheets_colours(
+    board: Board,  # noqa: F811
+    closings: Closings,
+) -> None:
     """A segment of a settled state is filled with its palette colour (the
     stylesheet's token), a transitional one with its hatch, whose stripes
     are its destination's hue; removed and dead segments in a neutral."""

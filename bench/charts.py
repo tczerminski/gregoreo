@@ -14,18 +14,24 @@ commit, sync method, Python and machine.
 import csv
 import json
 import textwrap
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.axes import Axes  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.ticker import FuncFormatter, NullFormatter  # noqa: E402
 
 from bench.summary import write_summary  # noqa: E402
+
+type Row = dict[str, Any]
+"""A row of results.csv, timeline.csv or meta.json, its numbers parsed."""
 
 POLL_MARKERS = {1: "o", 15: "s", 60: "D"}
 
@@ -76,7 +82,8 @@ def use(theme: Theme) -> None:
 
 
 def poll_colour(interval: int) -> str:
-    return C.poll.get(interval, C.poll[15])
+    colour: str = C.poll.get(interval, C.poll[15])
+    return colour
 
 
 @dataclass(frozen=True)
@@ -91,9 +98,9 @@ BLOG = Format("", (8.0, 5.0), 200, 1.0)  # 1600 x 1000 px: 2x of an 800 px colum
 SLIDE = Format("-slide", (13.333, 7.5), 144, 1.55)  # 1920 x 1080 px
 
 
-def load(results: Path) -> tuple[list[dict], list[dict], dict, dict | None]:
-    def typed(row: dict) -> dict:
-        out = {}
+def load(results: Path) -> tuple[list[Row], list[Row], Row, Row | None]:
+    def typed(row: dict[str, str]) -> Row:
+        out: Row = {}
         for key, value in row.items():
             if value in ("", None):
                 out[key] = None
@@ -108,21 +115,21 @@ def load(results: Path) -> tuple[list[dict], list[dict], dict, dict | None]:
     with open(results / "results.csv") as f:
         rows = [typed(r) for r in csv.DictReader(f)]
     timeline_path = results / "timeline.csv"
-    timeline = []
+    timeline: list[Row] = []
     if timeline_path.exists():
         with open(timeline_path) as f:
             timeline = [typed(r) for r in csv.DictReader(f)]
-    meta = json.loads((results / "meta.json").read_text())
+    meta: Row = json.loads((results / "meta.json").read_text())
     validate_path = results / "validate.json"
     validation = json.loads(validate_path.read_text()) if validate_path.exists() else None
     return rows, timeline, meta, validation
 
 
-def select(rows: list[dict], **where) -> list[dict]:
+def select(rows: list[Row], **where: object) -> list[Row]:
     return [r for r in rows if r.get("repeat", 0) == 0 and all(r[k] == v for k, v in where.items())]
 
 
-def one(rows: list[dict], **where) -> dict | None:
+def one(rows: list[Row], **where: object) -> Row | None:
     found = select(rows, **where)
     return found[0] if found else None
 
@@ -130,7 +137,7 @@ def one(rows: list[dict], **where) -> dict | None:
 # ---------------------------------------------------------------- figure frame
 
 
-def _footer(meta: dict) -> str:
+def _footer(meta: Mapping[str, Any]) -> str:
     return (
         f"gregoreo {meta['commit']} · {meta['sync_method']} · Python {meta['python']} · "
         f"{meta['cpu']} · {meta['os']} · preset {meta['preset']['name']}"
@@ -141,11 +148,11 @@ def _frame(
     fmt: Format,
     title: str,
     subtitle: str,
-    meta: dict,
+    meta: Mapping[str, Any],
     note: str | None = None,
     left: float = 0.12,
     right: float = 0.76,
-):
+) -> tuple[Figure, Axes]:
     """A figure with a wrapped takeaway title, a subtitle, an optional note and a footer."""
     s = fmt.scale
     width, height = fmt.size
@@ -195,7 +202,7 @@ class Label:
     colour: str
 
 
-def _place(fig, ax, fmt: Format, labels: list[Label]) -> None:
+def _place(fig: Figure, ax: Axes, fmt: Format, labels: list[Label]) -> None:
     """Draw end-of-line labels, nudged apart vertically so none overlap."""
     if not labels:
         return
@@ -216,11 +223,9 @@ def _place(fig, ax, fmt: Format, labels: list[Label]) -> None:
             ys[i] = min(ys[i], ys[i + 1] - gap)
     for (y0, lb), y in zip(placed, ys, strict=True):
         dy = (y - y0) / px_per_pt
-        common = dict(textcoords="offset points", va="center", annotation_clip=False)
-        ax.annotate("■", (lb.x, lb.y), xytext=(8, dy), color=lb.colour,
-                    fontsize=9 * fmt.scale, **common)  # fmt: skip
-        ax.annotate(lb.text, (lb.x, lb.y), xytext=(8 + 11 * fmt.scale, dy), color=C.ink,
-                    fontsize=9 * fmt.scale, **common)  # fmt: skip
+        for text, dx, colour in (("■", 8, lb.colour), (lb.text, 8 + 11 * fmt.scale, C.ink)):
+            ax.annotate(text, (lb.x, lb.y), xytext=(dx, dy), color=colour, fontsize=9 * fmt.scale,
+                        textcoords="offset points", va="center", annotation_clip=False)  # fmt: skip
 
 
 def _times(ratio: float) -> str:
@@ -229,7 +234,14 @@ def _times(ratio: float) -> str:
 
 
 def _value(
-    ax, fmt: Format, x, y, text: str, dy: float = 7, ha: str = "center", dx: float = 0
+    ax: Axes,
+    fmt: Format,
+    x: float,
+    y: float,
+    text: str,
+    dy: float = 7,
+    ha: str = "center",
+    dx: float = 0,
 ) -> None:
     ax.annotate(
         text,
@@ -243,7 +255,7 @@ def _value(
     )
 
 
-def _save(fig, out: Path, name: str, fmt: Format, title: str) -> None:
+def _save(fig: Figure, out: Path, name: str, fmt: Format, title: str) -> None:
     for ax in fig.axes:
         ax.xaxis.set_minor_formatter(NullFormatter())
         ax.yaxis.set_minor_formatter(NullFormatter())
@@ -263,7 +275,7 @@ def _ms(value: float) -> str:
     return f"{value * 1000:.3g} µs"
 
 
-def _log_ms_axis(ax) -> None:
+def _log_ms_axis(ax: Axes) -> None:
     ax.set_yscale("log")
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _ms(v)))
 
@@ -271,7 +283,7 @@ def _log_ms_axis(ax) -> None:
 # ---------------------------------------------------------------- the charts
 
 
-def reference_n(rows: list[dict], min_ticks: int = 5) -> int | None:
+def reference_n(rows: list[Row], min_ticks: int = 5) -> int | None:
     """The N whose steady memory run gives every poll interval enough ticks for
     latency and miss statistics (the longest data time wins)."""
     candidates = []
@@ -289,16 +301,17 @@ LOWER_BOUND = (
 )
 
 
-def _marker(ax, x, y, colour: str, marker: str = "o", size: float = 8) -> None:
+def _marker(ax: Axes, x: float, y: float, colour: str, marker: str = "o", size: float = 8) -> None:
     ax.plot(x, y, marker, color=colour, ms=size, mec=C.surface, mew=1.5, zorder=4)
 
 
-def chart_latency(rows, meta, fmt):
+def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     n = reference_n(rows)
     if n is None:
         return None
     k = min(r["k"] for r in select(rows, scenario="steady", mode="memory", n=n))
     push = one(rows, scenario="steady", mode="memory", n=n, k=k, model="push")
+    assert push is not None  # the reference N has its push run
     polls = sorted(
         select(rows, scenario="steady", mode="memory", n=n, k=k, model="poll"),
         key=lambda r: r["interval"],
@@ -350,7 +363,7 @@ def chart_latency(rows, meta, fmt):
     return fig, title
 
 
-def chart_cost(rows, meta, fmt):
+def chart_cost(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     ks = sorted({r["k"] for r in select(rows, scenario="steady", mode="memory")})
     ns = sorted({r["n"] for r in select(rows, scenario="steady", mode="memory")})
     complete = [
@@ -410,7 +423,7 @@ def chart_cost(rows, meta, fmt):
     return fig, title
 
 
-def chart_utilization(rows, meta, fmt):
+def chart_utilization(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     sel = select(rows, scenario="steady", mode="memory")
     if not sel:
         return None
@@ -485,7 +498,7 @@ def chart_utilization(rows, meta, fmt):
     return fig, title
 
 
-def _timeline_config(timeline, scenario):
+def _timeline_config(timeline: list[Row], scenario: str) -> tuple[int, int, list[Row]] | None:
     sel = [t for t in timeline if t["scenario"] == scenario and t["mode"] == "memory"]
     if not sel:
         return None
@@ -496,7 +509,9 @@ def _timeline_config(timeline, scenario):
     return n, k, [t for t in sel if t["n"] == n and t["k"] == k]
 
 
-def chart_timeline(rows, timeline, meta, fmt, scenario):
+def chart_timeline(
+    rows: list[Row], timeline: list[Row], meta: Row, fmt: Format, scenario: str
+) -> tuple[Figure, str] | None:
     config = _timeline_config(timeline, scenario)
     if config is None:
         return None
@@ -511,6 +526,7 @@ def chart_timeline(rows, timeline, meta, fmt, scenario):
     at = {t["t"]: t for t in push}
     poll_at = {t["t"]: t for t in poll}
     run = one(rows, scenario=scenario, mode="memory", n=n, k=k, model="push")
+    assert run is not None  # a timeline is written by its run
     duration = run["duration_s"]
     highlights = []
     if scenario == "spike":
@@ -570,12 +586,13 @@ def chart_timeline(rows, timeline, meta, fmt, scenario):
     return fig, title
 
 
-def chart_missed(rows, meta, fmt):
+def chart_missed(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     n = reference_n(rows)
     if n is None:
         return None
     k = min(r["k"] for r in select(rows, scenario="steady", mode="memory", n=n))
     push = one(rows, scenario="steady", mode="memory", n=n, k=k, model="push")
+    assert push is not None  # the reference N has its push run
     polls = sorted(
         select(rows, scenario="steady", mode="memory", n=n, k=k, model="poll"),
         key=lambda r: r["interval"],
@@ -631,7 +648,7 @@ def chart_missed(rows, meta, fmt):
     return fig, title
 
 
-def chart_mixed(rows, meta, fmt):
+def chart_mixed(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     sel = select(rows, scenario="mixed", mode="memory")
     if not sel:
         return None
@@ -689,7 +706,7 @@ def chart_mixed(rows, meta, fmt):
     return fig, title
 
 
-def chart_wal(rows, meta, fmt):
+def chart_wal(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     wal_rows = select(rows, scenario="steady", mode="wal")
     if not wal_rows:
         return None
@@ -738,7 +755,7 @@ def chart_wal(rows, meta, fmt):
     return fig, title
 
 
-def chart_group_commit(rows, meta, fmt):
+def chart_group_commit(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
     batch = sorted(
         select(rows, scenario="steady", mode="wal-batch", model="push", k=1), key=lambda r: r["n"]
     )
@@ -750,8 +767,9 @@ def chart_group_commit(rows, meta, fmt):
     single = one(rows, scenario="steady", mode="wal", model="push", k=1)
     first, last = batch[0], batch[-1]
 
-    def per_sample(r):
-        return r["write_us_per_sample"] / 1000  # ms
+    def per_sample(r: Row) -> float:
+        ms: float = r["write_us_per_sample"] / 1000
+        return ms
 
     title = "Syncing once per scrape"
     if single:
@@ -809,7 +827,7 @@ def render(results: Path) -> list[tuple[str, str]]:
     """Render every chart the data supports; write SUMMARY.md. Returns (name, title)."""
     rows, timeline, meta, validation = load(results)
     out = results / "charts"
-    charts: list[tuple[str, Callable]] = [
+    charts: list[tuple[str, Callable[..., Any]]] = [
         ("latency", lambda fmt: chart_latency(rows, meta, fmt)),
         ("mixed", lambda fmt: chart_mixed(rows, meta, fmt)),
         # "cost" and "utilization" compared push with an in-process poll; that

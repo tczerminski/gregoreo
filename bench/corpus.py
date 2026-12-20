@@ -189,12 +189,14 @@ class Corpus:
 
 def value_of(bits: int) -> float:
     """The float64 whose IEEE 754 bit pattern is `bits`."""
-    return struct.unpack("<d", struct.pack("<Q", bits))[0]
+    value: float = struct.unpack("<d", struct.pack("<Q", bits))[0]
+    return value
 
 
 def bits_of(value: float) -> int:
     """The IEEE 754 bit pattern of a float64, as a u64."""
-    return struct.unpack("<Q", struct.pack("<d", value))[0]
+    bits: int = struct.unpack("<Q", struct.pack("<d", value))[0]
+    return bits
 
 
 def corpus_digest(corpus: Corpus) -> str:

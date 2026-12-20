@@ -19,32 +19,39 @@ Expected values come from the boards and entries built here.
 import contextlib
 import re
 import urllib.parse
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, override
 
 import pytest
 
 from gregoreo.facts.domain import CheckQuarantined, DeliveryFailing, SampleAppended
-from gregoreo.facts.domain.audit import CheckQuarantinedEntry
+from gregoreo.facts.domain.audit import AuditEntry, CheckQuarantinedEntry
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import Notification
+from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.events import DomainEvent, Recorded
+from gregoreo.ingest.application import Notifier
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_live_shard
-from gregoreo.query.adapters.http.query_http import respond
 from gregoreo.query.application import fragments
 from gregoreo.query.application.fragments import delta_fragments, page_renderers
+from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
-from tests.page_tools import apply_swaps, shown
+from tests.page_tools import answered, apply_swaps, shown
 from tests.stores import audit_writes, open_disk_store
 from tests.test_deltas import rows_after
 from tests.test_fragments import folded, page_of
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 FACT_ID = re.compile(r"f-(\d+)-(\d+)")
 
 
 @pytest.fixture(scope="module")
-def changed(tmp_path_factory):
+def changed(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
     """hot fires on host a, then its config changes (a new threshold): the
     change's record holds two facts, the new version applied and the old
     one removed. Every page of the board: status, the check, the alert."""
@@ -56,19 +63,19 @@ def changed(tmp_path_factory):
     with open_live_shard(data, None) as live:
         while live.tick():
             pass
-        status = respond(live, "GET", "/").body.decode()
-        check = respond(live, "GET", "/checks/hot").body.decode()
+        status = answered(live, "GET", "/").body.decode()
+        check = answered(live, "GET", "/checks/hot").body.decode()
         alerts = sorted(set(re.findall(r'href="(/alerts/hot/[^"#]+)"', status + check)))
         assert alerts, "no alert page linked"
         pages = {"/": status, "/checks/hot": check}
         for path in alerts:
-            reply = respond(live, "GET", path)
+            reply = answered(live, "GET", path)
             assert reply.status == 200, path
             pages[path] = reply.body.decode()
         return pages
 
 
-def fact_rows(html: str) -> list:
+def fact_rows(html: str) -> list[Any]:
     """Every fact row: `li.fact` with its record's LSN in its title."""
     return [
         n
@@ -79,14 +86,21 @@ def fact_rows(html: str) -> list:
     ]
 
 
-def test_every_id_on_every_page_is_unique(changed):
+def _lsn_titled(title: str) -> int:
+    """The LSN a fact row's title starts with (fact_rows keeps only those)."""
+    found = re.match(r"LSN (\d+)", title)
+    assert found is not None, title
+    return int(found[1])
+
+
+def test_every_id_on_every_page_is_unique(changed: dict[str, str]) -> None:
     for path, html in changed.items():
         ids = [n.attrs["id"] for n in tree(html).walk() if "id" in n.attrs]
         twice = sorted({i for i in ids if ids.count(i) > 1})
         assert not twice, (path, twice)
 
 
-def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed):
+def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed: dict[str, str]) -> None:
     """On every page, every fact row's id is `f-<lsn>-<index>`, the LSN its
     title says, the indices of one LSN's rows distinct; on the check page
     the change's two facts, at one LSN, are indices 0 and 1. An alert
@@ -99,10 +113,10 @@ def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed):
         by_lsn: dict[int, list[int]] = {}
         for row in fact_rows(html):
             if path.startswith("/alerts/") and "k-transition" in row.classes():
-                lsn = int(re.match(r"LSN (\d+)", row.attrs["title"])[1])
+                lsn = _lsn_titled(row.attrs["title"])
                 assert row.attrs.get("id") == f"d-{lsn}", (path, row.attrs.get("id"), lsn)
                 continue
-            lsn = int(re.match(r"LSN (\d+)", row.attrs["title"])[1])
+            lsn = _lsn_titled(row.attrs["title"])
             found = FACT_ID.fullmatch(row.attrs.get("id", ""))
             assert found and int(found[1]) == lsn, (path, row.attrs.get("id"), lsn)
             by_lsn.setdefault(lsn, []).append(int(found[2]))
@@ -114,14 +128,14 @@ def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed):
     assert shared, "no record with two facts on the check page"
 
 
-def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch):
+def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """PAGE_ROWS of 3: two newer facts push two rows out of the status
     page's live list. The delta deletes each by the id it was drawn with,
     `f-<lsn>-<index>` (by LSN alone, a record's second fact would stay),
     and the page patched by it is the fresh render. (The shard timeline
     lists one fact per LSN, so this pins the rule, not a collision.)"""
     monkeypatch.setattr(fragments, "PAGE_ROWS", 3)
-    entries = (config(1, "cpu@v1"), *(leader(lsn) for lsn in range(2, 7)))
+    entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *(leader(lsn) for lsn in range(2, 7)))
     before = fold(*entries[:4])
     drawn = [
         n.attrs["id"]
@@ -137,7 +151,7 @@ def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch):
     assert shown(page) == shown(page_of(view))
 
 
-def test_every_banner_link_reaches_its_fact(board):  # noqa: F811
+def test_every_banner_link_reaches_its_fact(board: Board) -> None:  # noqa: F811
     """A problem banner links to the fact it began with: on the status page
     (`#f-…`) or on its check's page (`/checks/<name>#f-…`); the id is there.
     Not always its record's first fact: see the test below."""
@@ -158,14 +172,15 @@ class HalfBuggy(Check):
     def __init__(self) -> None:
         super().__init__("nanny", TEMP, 0.9, independent_by=["host"])
 
-    def apply(self, entry) -> None:
+    @override
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         event = entry.event
         if isinstance(event, SampleAppended) and event.sample.value == 0.5:
             raise ZeroDivisionError("bug in nanny")
         super().apply(entry)
 
 
-def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_path):
+def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_path: Path) -> None:
     """hot and nanny on one series: 0.95 to 0.98 fire hot, then 0.5 resolves
     hot and crashes nanny. That sample's audit write holds hot's lifecycle
     edge and then its transition (both at the sample's LSN), and nanny's
@@ -192,8 +207,8 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
     with open_live_shard(data, None) as live:
         while live.tick():
             pass
-        status = respond(live, "GET", "/").body.decode()
-        reply = respond(live, "GET", "/checks/nanny")
+        status = answered(live, "GET", "/").body.decode()
+        reply = answered(live, "GET", "/checks/nanny")
         assert reply.status == 200
         nanny_page = reply.body.decode()
     [banner] = [
@@ -212,7 +227,7 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
 
 
 @contextlib.contextmanager
-def _walked(data):
+def _walked(data: Path) -> Iterator[LiveShard]:
     """The live shard over `data`, caught up."""
     with open_live_shard(data, None) as live:
         while live.tick():
@@ -220,21 +235,21 @@ def _walked(data):
         yield live
 
 
-def _banner_links(live) -> list[str]:
-    status = tree(respond(live, "GET", "/").body.decode())
+def _banner_links(live: LiveShard) -> list[str]:
+    status = tree(answered(live, "GET", "/").body.decode())
     return [
         a.attrs["href"]
         for a in status.by_id("problems").all(lambda n: n.tag == "a" and "act" in n.classes())
     ]
 
 
-def _lands(live, href: str) -> bool:
+def _lands(live: LiveShard, href: str) -> bool:
     """Whether `href`, followed from the status page as a browser does (its
     path and its query asked, its fragment looked for in the answer),
     reaches an element of the page it names."""
     parts = urllib.parse.urlsplit(urllib.parse.urljoin("/", href))
     target = parts.path + (f"?{parts.query}" if parts.query else "")
-    reply = respond(live, "GET", target)
+    reply = answered(live, "GET", target)
     if reply.status != 200:
         return False
     ids = {n.attrs["id"] for n in tree(reply.body.decode()).walk() if "id" in n.attrs}
@@ -248,14 +263,17 @@ class Once(Receipts):
     def __init__(self) -> None:
         self.calls = 0
 
-    def notify(self, notification):
+    @override
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         self.calls += 1
         if self.calls > 1:
             raise NotifierUnavailable("the pager went down")
         return super().notify(notification)
 
 
-def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_first(tmp_path):
+def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_first(
+    tmp_path: Path,
+) -> None:
     """hot and warm fire on one sample: two notifications in one round. The
     first is delivered, the second fails. The round's audit write holds the
     delivery first and the failing delivery second, at index 1, on the
@@ -271,7 +289,7 @@ def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_fir
         assert _lands(live, href), href
 
 
-def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_path):
+def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_path: Path) -> None:
     """The notifier is down from hot's first firing on, and the operator then
     drops more than PAGE_ROWS series: each drop a timeline fact newer than
     the failing delivery. The status page lists the timeline's newest
@@ -297,7 +315,7 @@ def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_
         assert not dangling, f"no element at {dangling} on the page each names"
 
 
-def _drop_many(data, notifier, count: int, start: int = 0) -> None:
+def _drop_many(data: Path, notifier: Notifier, count: int, start: int = 0) -> None:
     """`count` series written and dropped: each drop a timeline fact."""
     with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
         for i in range(start, start + count):
@@ -314,7 +332,7 @@ def _dead_fragments(html: str) -> list[str]:
     return sorted(wanted - ids)
 
 
-def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path):
+def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path: Path) -> None:
     """A status page open during an outage (the notifier down since hot
     fired), patched by the stream while more than PAGE_ROWS drops come, each
     read after it lands (a live delta, not a catch-up's reset): after every
@@ -325,7 +343,7 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    options = {"writes_per_poll": 1, "kept_deltas": 10_000, **page_renderers()}
+    options: LiveShard.Options = {"writes_per_poll": 1, "kept_deltas": 10_000, **page_renderers()}
     with open_live_shard(data, None, **options) as live:
         while live.tick():
             pass
@@ -362,7 +380,7 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
         assert shown(page) == shown(page_of(live._explorer.view))
 
 
-def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_path):
+def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_path: Path) -> None:
     """hot fires on a with the notifier down: the delivery fails. More than
     PAGE_ROWS drops follow, then hot fires on b, its decision waiting
     behind that failing delivery, a fact older than its episode, which its
@@ -375,7 +393,7 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
     with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
         store.append(B, 100_000, 0.95)
     with _walked(data) as live:
-        status = tree(respond(live, "GET", "/").body.decode())
+        status = tree(answered(live, "GET", "/").body.decode())
         alerts = sorted(
             {
                 a.attrs["href"]
@@ -386,7 +404,7 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
         assert len(alerts) == 2, alerts
         dangling, seen = [], 0
         for alert in alerts:
-            reply = respond(live, "GET", alert)
+            reply = answered(live, "GET", alert)
             assert reply.status == 200, alert
             cards = tree(reply.body.decode()).all(lambda n: "card" in n.classes())
             for card in cards:
@@ -399,7 +417,9 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
         assert not dangling, dangling
 
 
-def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_listed(tmp_path):
+def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_listed(
+    tmp_path: Path,
+) -> None:
     """The notifier is down from hot's first firing on, then a few drops
     come: the failing delivery is no longer the timeline's newest fact,
     but still among the status page's PAGE_ROWS. Its banner links to its
@@ -416,18 +436,20 @@ def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_liste
         assert _lands(live, href), href
 
 
-def _card_links(live, alert: str) -> list[tuple[str, str]]:
+def _card_links(live: LiveShard, alert: str) -> list[tuple[str, str]]:
     """Each link of an alert page's cards: (its card, its href as written)."""
-    reply = respond(live, "GET", alert)
+    reply = answered(live, "GET", alert)
     assert reply.status == 200, alert
     return [
-        (card.attrs.get("data-card"), a.attrs["href"])
+        (card.attrs["data-card"], a.attrs["href"])
         for card in tree(reply.body.decode()).all(lambda n: "card" in n.classes())
         for a in card.all(lambda n: n.tag == "a" and "href" in n.attrs)
     ]
 
 
-def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(tmp_path):
+def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
+    tmp_path: Path,
+) -> None:
     """An alert page is evidence as of one LSN, and is kept open: a closed
     episode's page opens no stream, an open one only offers a reload. hot
     fires on a with the notifier down (the delivery fails); 5 drops follow,
@@ -447,7 +469,7 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(tm
     with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
         store.append(B, 100_000, 0.95)
     with _walked(data) as live:
-        status = tree(respond(live, "GET", "/").body.decode())
+        status = tree(answered(live, "GET", "/").body.decode())
         alerts = sorted(
             {
                 a.attrs["href"]
@@ -477,7 +499,7 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(tm
 URL_REF = re.compile(r"url\(\s*['\"]?#([^)'\"\s]+)")
 
 
-def test_every_reference_within_a_page_reaches_an_element_on_it(board):  # noqa: F811
+def test_every_reference_within_a_page_reaches_an_element_on_it(board: Board) -> None:  # noqa: F811
     """On every page of the board (status, check, alert; each holds its wide
     and its phone layout): every `url(#id)`, in an attribute or a style, and
     every `href="#id"` names an element of that page. A row strip that

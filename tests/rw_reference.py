@@ -14,6 +14,8 @@ Imports nothing from pytest. The benchmark has its own copy
 one byte for byte by tests/test_stack.py.
 """
 
+from typing import Any
+
 import cramjam
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
@@ -22,7 +24,9 @@ from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 _F = descriptor_pb2.FieldDescriptorProto
 
 
-def _build_classes():
+def _build_classes() -> dict[str, Any]:
+    # Any: the classes are built at run time from the descriptor below, so
+    # their fields (`timeseries`, `labels`, ...) exist for no type checker.
     proto = descriptor_pb2.FileDescriptorProto(
         name="rw_reference.proto", package="rwref", syntax="proto3"
     )
@@ -81,8 +85,8 @@ def encode_write_request(series: list[TimeSeries], *, snappy: bool = True) -> by
         out = request.timeseries.add()
         for name, value in item.labels:
             out.labels.append(_CLASSES["Label"](name=name, value=value))
-        for timestamp, value in item.samples:
-            out.samples.append(_CLASSES["Sample"](value=value, timestamp=timestamp))
+        for timestamp, number in item.samples:
+            out.samples.append(_CLASSES["Sample"](value=number, timestamp=timestamp))
         for _ in range(item.histograms):
             out.histograms.append(_CLASSES["Histogram"]())
     body = request.SerializeToString()

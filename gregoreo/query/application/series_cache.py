@@ -93,6 +93,7 @@ import threading
 from array import array
 from bisect import bisect_left
 from collections.abc import Callable, Mapping
+from functools import partial
 
 from gregoreo.facts.domain.layout import Layout
 from gregoreo.query.application.chart import (
@@ -102,7 +103,7 @@ from gregoreo.query.application.chart import (
     SeriesPass,
     series_selected,
 )
-from gregoreo.query.application.series_feed import Block, Change, Columns, LogFeed, Reset
+from gregoreo.query.application.series_feed import Block, Columns, LogFeed, Reset
 from gregoreo.query.application.series_state import Cold, State, block_bytes, columns_bytes
 from gregoreo.query.application.single_flight import Flights
 
@@ -114,16 +115,6 @@ blocks of a month of `.col` windows. Beside the hot tail's two segments."""
 NOT_CREATED = "the log is not created yet"
 
 _NO_SAMPLES: Columns = (array("Q"), array("d"))
-
-
-def _window(columns: Columns | None, start: int, end: int) -> tuple[list, int | None]:
-    """The samples with start <= timestamp < end, and the newest sample's time
-    (None for none): two bisects, and a copy of what is between them."""
-    if columns is None or not columns[0]:
-        return [], None
-    ts, values = columns
-    i, j = bisect_left(ts, start), bisect_left(ts, end)
-    return list(zip(ts[i:j], values[i:j], strict=True)), ts[-1]
 
 
 class SeriesCache:
@@ -150,10 +141,13 @@ class SeriesCache:
         # state, under the lock, so a read sees the two of one poll.
         self._doubt: str | None = None
         self._state = State(cache_bytes)
-        # Loads under way, by (state, segment, what): what is the series of a
-        # `.seg` read in part, a `.col`'s block place, "head", or None for a
-        # segment's own load.
-        self._flights: Flights[tuple[State, int, object]] = Flights()
+        # Loads under way, by (state, segment, what), one map per kind of
+        # value so a waiter's value is typed as its leader's: a segment's own
+        # load (what: None), a series of a `.seg` read in part or a `.col`'s
+        # block place (columns), and the oldest segment's newest times ("head").
+        self._flights: Flights[tuple[State, int, None], Cold.Variant] = Flights()
+        self._column_flights: Flights[tuple[State, int, object], Columns] = Flights()
+        self._head_flights: Flights[tuple[State, int, str], Mapping[int, int]] = Flights()
 
     @property
     def problem(self) -> str | None:
@@ -201,7 +195,7 @@ class SeriesCache:
         """
         with self._poll_lock:
             aside = self._state.with_catalog() if self._state.active is None else None
-            pending: list[Change] = []
+            pending: list[State.Applied] = []
             for change in self._feed.poll():
                 if isinstance(change, Reset):
                     aside, pending = State(self._state.budget), []
@@ -216,14 +210,6 @@ class SeriesCache:
                     self._state.apply(change)
                 self._problem = self._feed.problem
                 self._doubt = self._feed.doubt
-
-    def _keep(self, state: State, segment: int, keep: Callable[[], None]) -> None:
-        """Hold what a read loaded, unless the segment's retention came meanwhile.
-        A state swapped out meanwhile may take it too: nothing references that
-        state but the read that holds it, so the keep is unobservable."""
-        with self._lock:
-            if segment in state.manifest:
-                keep()
 
     # Reading: the SeriesLog port.
 
@@ -253,6 +239,16 @@ class SeriesCache:
         `lost_up_to`: the oldest retained segment's snapshot's newest time of
         the series, when a segment was ever deleted (its start is not 0).
         """
+
+        def _window(columns: Columns | None) -> tuple[list[tuple[int, float]], int | None]:
+            """The samples in the window, start <= timestamp < end, and the newest sample's time
+            (None for none): two bisects, and a copy of what is between them."""
+            if columns is None or not columns[0]:
+                return [], None
+            ts, values = columns
+            i, j = bisect_left(ts, start), bisect_left(ts, end)
+            return list(zip(ts[i:j], values[i:j], strict=True)), ts[-1]
+
         with self._lock:
             state, active = self._check()
             doubt = self._doubt
@@ -283,26 +279,156 @@ class SeriesCache:
             retained.append((active, False, state.hot[active].newest))
             # Each segment the window may reach: the hot tail's points taken
             # now (a copy, under the lock), a cold one's read below, without it.
-            plan: list[tuple[int, bool, tuple[list, int | None] | None]] = []
+            plan: list[tuple[int, bool, tuple[list[tuple[int, float]], int | None] | None]] = []
             for segment, compacted, newest in retained:
                 if newest is None or newest < start:
                     continue
                 in_hot = state.hot.get(segment)
-                found = (
-                    None if in_hot is None else _window(in_hot.series.get(series_id), start, end)
-                )
+                found = None if in_hot is None else _window(in_hot.series.get(series_id))
                 plan.append((segment, compacted, found))
             oldest, oldest_compacted, _ = retained[0]
+
+        def _keep(segment: int, keep: Callable[[], None]) -> None:
+            """Hold what a read loaded, unless the segment's retention came meanwhile.
+            A state swapped out meanwhile may take it too: nothing references that
+            state but the read that holds it, so the keep is unobservable."""
+            with self._lock:
+                if segment in state.manifest:
+                    keep()
+
+        def _entry(segment: int, compacted: bool) -> Cold.Variant:
+            """The segment's entry, from the LRU, or loaded once and kept: a `.col`'s
+            index, a `.seg` whole when it fits the budget, else its one series."""
+
+            def load() -> Cold.Variant:
+                # Looked up as the load's leader, not before: a load that ended
+                # between a look and becoming leader has kept what it read.
+                with self._lock:
+                    found = state.used(segment)
+                if found is not None:
+                    return found
+                if compacted:
+                    blocks = self._feed.blocks(segment)
+                    size = sum(block_bytes(b) for found in blocks.values() for b in found)
+                    entry: Cold.Variant = Cold.Col(blocks, size=size)
+                else:
+                    whole = state.fits(segment)
+                    series = dict(self._feed.columns(segment, None if whole else {series_id}))
+                    if not whole:
+                        # Its absence too: a series not in the segment isn't read again.
+                        series.setdefault(series_id, _NO_SAMPLES)
+                    entry = Cold.Seg(series, whole, size=sum(map(columns_bytes, series.values())))
+                _keep(segment, lambda: state.insert(segment, entry))
+                return entry
+
+            return self._flights.once((state, segment, None), load)
+
+        # The segment is passed: the loop below rebinds `segment` and `compacted`.
+        def _cold_window(
+            segment: int, compacted: bool
+        ) -> tuple[list[tuple[int, float]], int | None]:
+            """A cold segment's samples of the series in the window, and its newest
+            time of the series: from the LRU, or read through the feed and kept.
+
+            An entry in the LRU answers whatever form the manifest says now: a
+            `.seg` decoded before its compaction holds the same samples as the
+            `.col` after it. Not decoded yet, by the manifest's form."""
+            entry = _entry(segment, compacted)
+            if isinstance(entry, Cold.Seg):
+                with self._lock:
+                    columns = entry.series.get(series_id)
+                if columns is None and not entry.whole:
+                    columns = self._column_flights.once(
+                        (state, segment, series_id), partial(_series, segment, entry)
+                    )
+                return _window(columns)
+            blocks = entry.blocks.get(series_id, ())
+            window_points: list[tuple[int, float]] = []
+            for block in blocks:
+                if block.max_ts < start or block.min_ts >= end:
+                    continue
+                place = (block.offset, block.within)
+                with self._lock:
+                    columns = entry.decoded.get(place)
+                if columns is None:
+                    # The block bound now (partial), as the loop rebinds it.
+                    columns = self._column_flights.once(
+                        (state, segment, place), partial(_block, segment, entry, block)
+                    )
+                window_points += _window(columns)[0]
+            return window_points, blocks[-1].max_ts if blocks else None
+
+        def _grow(segment: int, entry: Cold.Variant, add: Callable[[], int]) -> None:
+            """Add to an entry still in the LRU (`add` returns the bytes it added)."""
+
+            def keep() -> None:
+                if state.cold.get(segment) is entry:
+                    size = add()
+                    entry.size += size
+                    state.cold_bytes += size
+                    state.cold.move_to_end(segment)
+                    state.evict()
+
+            _keep(segment, keep)
+
+        def _series(segment: int, entry: Cold.Seg) -> Columns:
+            """One more series of a `.seg` read in part (its absence kept too)."""
+            # Looked up again as the leader: a load for it may have ended and kept
+            # it since this reader looked (read once, counted once).
+            with self._lock:
+                found = entry.series.get(series_id)
+            if found is not None:
+                return found
+            columns = self._feed.columns(segment, {series_id}).get(series_id, _NO_SAMPLES)
+
+            def add() -> int:
+                entry.series[series_id] = columns
+                return columns_bytes(columns)
+
+            _grow(segment, entry, add)
+            return columns
+
+        def _block(segment: int, entry: Cold.Col, block: Block) -> Columns:
+            with self._lock:  # looked up again as the leader, as `_series` does
+                found = entry.decoded.get((block.offset, block.within))
+            if found is not None:
+                return found
+            columns = self._feed.block(segment, block)
+
+            def add() -> int:
+                entry.decoded[(block.offset, block.within)] = columns
+                return columns_bytes(columns)
+
+            _grow(segment, entry, add)
+            return columns
+
         points: list[tuple[int, float]] = []
         for segment, compacted, found in plan:
             if found is None:
-                found = self._cold_window(state, segment, compacted, series_id, start, end)
+                found = _cold_window(segment, compacted)
             points += found[0]
             if found[1] is not None and found[1] >= end:
                 break
+
+        def _last_timestamps() -> Mapping[int, int]:
+            """The oldest retained segment's snapshot's newest time per series: read
+            once per oldest segment (a retention changes it), then from memory."""
+            with self._lock:
+                if state.lost is not None and state.lost[0] == oldest:
+                    return state.lost[1]
+
+            def load() -> Mapping[int, int]:
+                found = self._feed.last_timestamps(oldest, oldest_compacted)
+                with self._lock:
+                    if self._state is state:
+                        state.lost = (oldest, found)
+                return found
+
+            return self._head_flights.once((state, oldest, "head"), load)
+
         lost_up_to = None
         if oldest > 0:
-            lost_up_to = self._last_timestamps(state, oldest, oldest_compacted).get(series_id)
+            lost_up_to = _last_timestamps().get(series_id)
         # A held series answers what is held, with why it may end short: a page
         # is a snapshot, and a chart drawn in the doubt stays on screen.
         note = None
@@ -312,127 +438,3 @@ class SeriesCache:
                 " the chart may end short"
             )
         return SeriesPass((labels,), tuple(points), lost_up_to, {}, note)
-
-    def _entry(self, state: State, segment: int, compacted: bool, series_id: int) -> Cold:
-        """The segment's entry, from the LRU, or loaded once and kept: a `.col`'s
-        index, a `.seg` whole when it fits the budget, else its one series."""
-
-        def load() -> Cold:
-            # Looked up as the load's leader, not before: a load that ended
-            # between a look and becoming leader has kept what it read.
-            with self._lock:
-                found = state.used(segment)
-            if found is not None:
-                return found
-            if compacted:
-                blocks = self._feed.blocks(segment)
-                size = sum(block_bytes(b) for found in blocks.values() for b in found)
-                entry = Cold(blocks=blocks, size=size)
-            else:
-                whole = state.fits(segment)
-                series = dict(self._feed.columns(segment, None if whole else {series_id}))
-                if not whole:
-                    # Its absence too: a series not in the segment isn't read again.
-                    series.setdefault(series_id, _NO_SAMPLES)
-                entry = Cold(series, whole, size=sum(map(columns_bytes, series.values())))
-            self._keep(state, segment, lambda: state.insert(segment, entry))
-            return entry
-
-        return self._flights.once((state, segment, None), load)
-
-    def _cold_window(
-        self, state: State, segment: int, compacted: bool, series_id: int, start: int, end: int
-    ) -> tuple[list, int | None]:
-        """A cold segment's samples of the series in the window, and its newest
-        time of the series: from the LRU, or read through the feed and kept.
-
-        An entry in the LRU answers whatever form the manifest says now: a
-        `.seg` decoded before its compaction holds the same samples as the
-        `.col` after it. Not decoded yet, by the manifest's form."""
-        entry = self._entry(state, segment, compacted, series_id)
-        if entry.series is not None:
-            with self._lock:
-                columns = entry.series.get(series_id)
-            if columns is None and not entry.whole:
-                columns = self._flights.once(
-                    (state, segment, series_id),
-                    lambda: self._series(state, segment, entry, series_id),
-                )
-            return _window(columns, start, end)
-        assert entry.blocks is not None
-        blocks = entry.blocks.get(series_id, ())
-        points: list = []
-        for block in blocks:
-            if block.max_ts < start or block.min_ts >= end:
-                continue
-            place = (block.offset, block.within)
-            with self._lock:
-                columns = entry.decoded.get(place)
-            if columns is None:
-                columns = self._flights.once(
-                    (state, segment, place), lambda b=block: self._block(state, segment, entry, b)
-                )
-            points += _window(columns, start, end)[0]
-        return points, blocks[-1].max_ts if blocks else None
-
-    def _grow(self, state: State, segment: int, entry: Cold, add: Callable[[], int]) -> None:
-        """Add to an entry still in the LRU (`add` returns the bytes it added)."""
-
-        def keep() -> None:
-            if state.cold.get(segment) is entry:
-                size = add()
-                entry.size += size
-                state.cold_bytes += size
-                state.cold.move_to_end(segment)
-                state.evict()
-
-        self._keep(state, segment, keep)
-
-    def _series(self, state: State, segment: int, entry: Cold, series_id: int) -> Columns:
-        """One more series of a `.seg` read in part (its absence kept too)."""
-        assert entry.series is not None
-        # Looked up again as the leader: a load for it may have ended and kept
-        # it since this reader looked (read once, counted once).
-        with self._lock:
-            found = entry.series.get(series_id)
-        if found is not None:
-            return found
-        columns = self._feed.columns(segment, {series_id}).get(series_id, _NO_SAMPLES)
-
-        def add() -> int:
-            assert entry.series is not None
-            entry.series[series_id] = columns
-            return columns_bytes(columns)
-
-        self._grow(state, segment, entry, add)
-        return columns
-
-    def _block(self, state: State, segment: int, entry: Cold, block: Block) -> Columns:
-        with self._lock:  # looked up again as the leader, as `_series` does
-            found = entry.decoded.get((block.offset, block.within))
-        if found is not None:
-            return found
-        columns = self._feed.block(segment, block)
-
-        def add() -> int:
-            entry.decoded[(block.offset, block.within)] = columns
-            return columns_bytes(columns)
-
-        self._grow(state, segment, entry, add)
-        return columns
-
-    def _last_timestamps(self, state: State, oldest: int, compacted: bool) -> Mapping[int, int]:
-        """The oldest retained segment's snapshot's newest time per series: read
-        once per oldest segment (a retention changes it), then from memory."""
-        with self._lock:
-            if state.lost is not None and state.lost[0] == oldest:
-                return state.lost[1]
-
-        def load() -> Mapping[int, int]:
-            found = self._feed.last_timestamps(oldest, compacted)
-            with self._lock:
-                if self._state is state:
-                    state.lost = (oldest, found)
-            return found
-
-        return self._flights.once((state, oldest, "head"), load)

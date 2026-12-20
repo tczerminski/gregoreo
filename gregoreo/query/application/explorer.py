@@ -13,12 +13,13 @@ composition function beside `open_tenant_store` that does (this), which
 also owns the medium and closes it, as the opener of a medium always does.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.facts.domain.checks import DecidingProjection
+from gregoreo.facts.domain.checks.check import Check
 from gregoreo.query.domain.shard_view import ShardView
 
 
@@ -64,15 +65,15 @@ class AuditRead:
     behind: bool
 
 
-def config_definitions(config: ConfiguredChecks | None) -> dict[str, Mapping[str, object]]:
+def config_definitions(config: ConfiguredChecks | None) -> dict[str, Check.Definition]:
     """Each check's identity (name@version) in `config` to its definition.
-    `definition()` is SeriesCheck's, which every check a config builds is;
-    the DecidingProjection protocol doesn't name it."""
+    `definition()` is Check's, which every check a config builds is (one
+    kind of check, ADR 0066); the DecidingProjection protocol the config
+    holds doesn't name it, so the checks are taken as what they are. Options
+    were `definition()` on the protocol (a facts-wide contract for one
+    reader) or a cast (an unchecked claim); the filter keeps nothing out."""
     checks = () if config is None else config.checks
-    return {
-        check.identity: check.definition()  # type: ignore[attr-defined]
-        for check in checks
-    }
+    return {check.identity: check.definition() for check in checks if isinstance(check, Check)}
 
 
 class Explorer:
@@ -132,7 +133,7 @@ class Explorer:
         """`read`, then `apply`: the whole writes appended since the last read."""
         return self.apply(self.read(max_writes))
 
-    def definition(self, identity: str) -> Mapping[str, object] | None:
+    def definition(self, identity: str) -> Check.Definition | None:
         """The definition of the config's check whose identity is `identity`
         (name@version), None if the config has none (or there is no config).
 

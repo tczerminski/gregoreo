@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import example, given, settings
@@ -41,7 +42,7 @@ SCRIPT = ROOT / "gregoreo" / "query" / "adapters" / "http" / "static" / "chart.j
 RUNNER = ROOT / "tests" / "js" / "wrapped_runner.js"
 
 
-def run(cases: list[dict]) -> list[dict]:
+def run(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
     done = subprocess.run(
         ["node", str(RUNNER)],
         input=json.dumps({"script": str(SCRIPT), "cases": cases}),
@@ -51,7 +52,8 @@ def run(cases: list[dict]) -> list[dict]:
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    ran: list[dict[str, Any]] = json.loads(done.stdout)
+    return ran
 
 
 PARTS = [
@@ -103,7 +105,9 @@ def bare(text: str) -> str:
 @example([{"texts": ["\U00010000" * 3], "room": 0.0, "advance": 6.62}])  # never half a character
 @example([{"texts": ["a · b"], "room": math.nan, "advance": 6.62}])
 @example([{"texts": ["a b c"], "room": 10.0, "advance": 0.0}])
-def test_wrapping_ends_fits_its_room_keeps_its_text_and_its_parts(batch):
+def test_wrapping_ends_fits_its_room_keeps_its_text_and_its_parts(
+    batch: list[dict[str, Any]],
+) -> None:
     answers = run([{**c, "room": None if math.isnan(c["room"]) else c["room"]} for c in batch])
     for case, answer in zip(batch, answers, strict=True):
         assert "timeout" not in answer, ("never ends", case)

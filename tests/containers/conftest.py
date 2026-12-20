@@ -41,9 +41,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from email.message import Message
+from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -71,7 +72,7 @@ from gregoreo.facts.domain.audit import (
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
+from gregoreo.facts.domain.checks import AlertChanged, Cause, Notification, SeriesPhaseChanged
 from gregoreo.facts.domain.delivery import Delivered, Receipt
 from gregoreo.facts.domain.events import ConfigApplied, Recorded
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
@@ -82,7 +83,10 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     decode_write_request,
     serve,
 )
+from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.application.config import Config, load_config
+from gregoreo.ingest.application.delivery import Notifier
+from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.compactor import disk_compactor
 from gregoreo.ingest.infrastructure.writer import Unavailable
 from tests.containers.targets import MetricsTarget
@@ -246,7 +250,7 @@ class WALContents:
             type(r.event).__name__ for r in self.events if not isinstance(r.event, SeriesDefined)
         )
 
-    def of(self, kind: type) -> list:
+    def of(self, kind: type) -> list[Any]:
         return [r.event for r in self.events if isinstance(r.event, kind)]
 
 
@@ -296,7 +300,7 @@ class Recorder:
     def __init__(self) -> None:
         self.sent: list[Any] = []
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> tuple[Receipt]:
         self.sent.append(notification)
         return (Receipt("it", "test", "recorder"),)
 
@@ -307,7 +311,7 @@ class Down:
     nothing and the store writes nothing. With something owed, that round
     would fail and write a DeliveryFailing (docs/adr/0038)."""
 
-    def notify(self, notification):
+    def notify(self, notification: Notification) -> tuple[Receipt]:
         raise RuntimeError("down: a store opened to read back delivers nothing")
 
 
@@ -346,8 +350,8 @@ class Gregoreo:
         directory: Path,
         host_alias: str,
         *,
-        checks: tuple[dict, ...] = (),
-        ha: dict | None = None,
+        checks: tuple[dict[str, Any], ...] = (),
+        ha: Mapping[str, Any] | None = None,
         answer: Callable[[Message, str], tuple[int, bytes] | None] | None = None,
         segment_size: int = 2048,
         compact: bool = False,
@@ -386,7 +390,7 @@ class Gregoreo:
     def write_url(self) -> str:
         return f"http://{self.host_alias}:{self.port}{WRITE_PATH}"
 
-    def _open(self, medium: DiskMedium, notifier):
+    def _open(self, medium: DiskMedium, notifier: Notifier) -> TimeSeriesStore:
         # The config loaded again for each store, as each process would: a
         # check holds its alerts' state, so two stores must never share one.
         return open_tenant_store(medium, load_config(self.directory), notifier)
@@ -399,7 +403,7 @@ class Gregoreo:
         """Answer every write 503 for `seconds`, before it reaches the store."""
         self.unavailable_until = time.monotonic() + seconds
 
-    def _after_write(self, result) -> None:
+    def _after_write(self, result: BatchResult) -> None:
         self._written.result = result
         if time.monotonic() < self.drop_answers_until:
             raise Unavailable("written, but the answer is dropped by a test")
@@ -423,7 +427,9 @@ class Gregoreo:
             raise
         started = threading.Event()
 
-        def ready(server) -> None:
+        def ready(server: HTTPServer) -> None:
+            # Typed a factory; serve passes its handler class, which is subclassed.
+            assert isinstance(server.RequestHandlerClass, type)
             server.RequestHandlerClass = _logging(server.RequestHandlerClass, self)
             self._server = server
             started.set()
@@ -432,7 +438,7 @@ class Gregoreo:
             target=serve,
             args=(store,),
             kwargs={
-                "host": "0.0.0.0",
+                "host": "0.0.0.0",  # noqa: S104 (the sender's container reaches it through the host gateway)
                 "port": self.port,
                 "ready": ready,
                 "on_fatal": self.fatal.set,
@@ -523,16 +529,24 @@ class Gregoreo:
                 log.close()
 
 
-def _logging(base: type, gregoreo: Gregoreo) -> type:
+def _logging(Handler: type, gregoreo: Gregoreo) -> type:
     """The request-log hook: gregoreo's own handler, recording each answer.
 
     A subclass set in `serve`'s `ready` callback, so production code has no
     hook for it. It keeps the body that `_read_body` read, and in `_reply`
     (every answer goes through it, once) records the request with its
     status; a write answered 204 is decoded again here, so a test knows
-    exactly which samples gregoreo acknowledged."""
+    exactly which samples gregoreo acknowledged.
 
-    class Logged(base):  # type: ignore[misc, valid-type]
+    `Handler` is the class `http_ingest.handler` made (the server's
+    RequestHandlerClass), named as it is named there: tests/test_code_style.py
+    matches bases by simple name, so it sees that `_read_body` and `_reply`
+    are overridden here and keeps them methods."""
+    # The hooks below override the handler's own methods: if `_read_body` were
+    # ever folded away, the override would silently stop running.
+    assert "_read_body" in vars(Handler) and "_reply" in vars(Handler), Handler
+
+    class Logged(Handler):  # type: ignore[misc]
         _body: bytes | None = None
 
         def do_POST(self) -> None:  # noqa: N802 (http.server's name)
@@ -546,10 +560,11 @@ def _logging(base: type, gregoreo: Gregoreo) -> type:
             super().do_POST()
 
         def _read_body(self) -> bytes:
-            self._body = super()._read_body()
-            return self._body
+            body: bytes = super()._read_body()
+            self._body = body
+            return body
 
-        def _reply(self, status: int, body: bytes, headers=()) -> None:
+        def _reply(self, status: int, body: bytes, headers: Iterable[tuple[str, str]] = ()) -> None:
             path, _, query = self.path.partition("?")
             encoding = self.headers.get("Content-Encoding")
             logged = LoggedRequest(path, query, encoding, status, len(self._body or b""))
@@ -567,11 +582,11 @@ def _logging(base: type, gregoreo: Gregoreo) -> type:
 
 
 @pytest.fixture
-def gregoreo_server(tmp_path, host_alias) -> Iterator[Callable[..., Gregoreo]]:
+def gregoreo_server(tmp_path: Path, host_alias: str) -> Iterator[Callable[..., Gregoreo]]:
     """`gregoreo_server(**options) -> Gregoreo`, started; see `Gregoreo` for the options."""
     made: list[Gregoreo] = []
 
-    def make(**options) -> Gregoreo:
+    def make(**options: Any) -> Gregoreo:
         directory = tmp_path / f"gregoreo{len(made)}"
         directory.mkdir()
         server = Gregoreo(directory, host_alias, **options)
@@ -585,7 +600,7 @@ def gregoreo_server(tmp_path, host_alias) -> Iterator[Callable[..., Gregoreo]]:
 
 
 @pytest.fixture
-def metrics_target(host_alias) -> Iterator[MetricsTarget]:
+def metrics_target(host_alias: str) -> Iterator[MetricsTarget]:
     target = MetricsTarget()
     yield target
     target.close()
@@ -605,7 +620,8 @@ class Sender:
     def get(self, path: str, **params: str) -> bytes:
         url = self.api + path + ("?" + urllib.parse.urlencode(params) if params else "")
         with urllib.request.urlopen(url, timeout=5) as response:
-            return response.read()
+            body: bytes = response.read()
+            return body
 
     def metric(self, name: str, **labels: str) -> float:
         """The sum of a metric of the sender's own, from its `/metrics`."""
@@ -640,7 +656,7 @@ class Exporter:
 
 
 @pytest.fixture
-def node_exporter(senders) -> Exporter:
+def node_exporter(senders: list[Sender]) -> Exporter:
     """node_exporter, started and answering `/metrics`; scraped through the host's port."""
     sender = _start(NODE_EXPORTER_IMAGE, 9100, {}, None)
     senders.append(sender)
@@ -695,7 +711,7 @@ def _scrape_config(target: MetricsTarget, host: str) -> str:
 
 
 @pytest.fixture
-def senders(host_alias) -> Iterator[list[Sender]]:
+def senders(host_alias: str) -> Iterator[list[Sender]]:
     made: list[Sender] = []
     yield made
     for sender in made:
@@ -720,7 +736,7 @@ def _start(image: str, port: int, files: dict[str, str], command: list[str] | No
 
 
 @pytest.fixture
-def prometheus(senders) -> Callable[[str], Sender]:
+def prometheus(senders: list[Sender]) -> Callable[[str], Sender]:
     """`prometheus(config) -> Sender`, ready (its `/-/ready` answers 200)."""
 
     def start(config: str) -> Sender:
@@ -733,7 +749,7 @@ def prometheus(senders) -> Callable[[str], Sender]:
 
 
 @pytest.fixture
-def vmagent(senders, host_alias) -> Callable[..., Sender]:
+def vmagent(senders: list[Sender], host_alias: str) -> Callable[..., Sender]:
     """`vmagent(target, gregoreo, *args, image=VMAGENT_IMAGE) -> Sender`, ready."""
 
     def start(
@@ -782,7 +798,9 @@ def prometheus_raw_samples(
 # --- assertions shared by the tests ----------------------------------------------------
 
 
-def assert_wal_equals_prometheus(contents: WALContents, oracle: dict) -> int:
+def assert_wal_equals_prometheus(
+    contents: WALContents, oracle: dict[LabelKey, list[tuple[int, float]]]
+) -> int:
     """gregoreo's samples equal Prometheus' own, exactly, over the steady window.
 
     The window is (start, cut]: `start` is the first scrape of the series
@@ -895,7 +913,9 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
         for r in contents.events
         if not isinstance(r.event, SeriesDefined | SeriesPhaseChanged | AlertChanged)
     ]
-    audited_facts, decisions, phases = [], [], []
+    audited_facts: list[tuple[int, Any]] = []
+    decisions: list[TransitionEntry] = []
+    phases: list[PhaseEntry] = []
     for entry in contents.audit:
         if isinstance(entry, TransitionEntry):
             decisions.append(entry)
@@ -927,7 +947,8 @@ def assert_audit_agrees_with_the_wal(contents: WALContents) -> None:
     assert recorded_alerts == [
         (d.lsn, d.check, d.version, d.group, d.from_state, d.to_state) for d in decisions
     ]
-    for decision in [*phases, *decisions]:
+    both: list[PhaseEntry | TransitionEntry] = [*phases, *decisions]
+    for decision in both:
         assert decision.cause is Cause.SAMPLE  # no config announced and nothing dropped here
         series, timestamp, value = contents.sample_at[decision.lsn]
         assert decision.sample is not None

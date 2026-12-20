@@ -141,81 +141,77 @@ class _Reader:
         return tag >> 3, tag & 0b111
 
 
-def _expect(wire_type: int, expected: int, what: str) -> None:
-    # A known field with the wrong wire type is not "unknown, skip it": the
-    # sender and we disagree about the schema, and guessing would store junk.
-    if wire_type != expected:
-        raise ProtobufError(f"protobuf {what} has wire type {wire_type}, expected {expected}")
-
-
-def _string(chunk: memoryview) -> str:
-    try:
-        return str(chunk, "utf-8")
-    except UnicodeDecodeError as error:
-        raise ProtobufError("protobuf label is not valid UTF-8") from error
-
-
-# NAME(1, string) | VALUE(2, string)
-def _label(reader: _Reader) -> tuple[str, str]:
-    name = value = ""  # proto3: an absent field is its default
-    while not reader.at_end():
-        number, wire_type = reader.field()
-        if number == 1:
-            _expect(wire_type, _LENGTH_DELIMITED, "label name")
-            name = _string(reader.length_delimited())
-        elif number == 2:
-            _expect(wire_type, _LENGTH_DELIMITED, "label value")
-            value = _string(reader.length_delimited())
-        else:
-            reader.skip(wire_type)
-    return name, value
-
-
-# VALUE(1, fixed64 double) | TIMESTAMP(2, varint int64)
-def _sample(reader: _Reader) -> tuple[int, float]:
-    timestamp = 0
-    value = 0.0
-    while not reader.at_end():
-        number, wire_type = reader.field()
-        if number == 1:
-            _expect(wire_type, _FIXED64, "sample value")
-            (value,) = struct.unpack("<d", reader.fixed64())
-        elif number == 2:
-            _expect(wire_type, _VARINT, "sample timestamp")
-            timestamp = reader.varint()
-            # int64 is sent as the uint64 with the same bits (two's complement)
-            if timestamp >= _INT64_SIGN:
-                timestamp -= _UINT64
-        else:
-            reader.skip(wire_type)
-    return timestamp, value
-
-
-# LABELS(1, Label) | SAMPLES(2, Sample) | EXEMPLARS(3, skipped) | HISTOGRAMS(4, counted)
-def _time_series(reader: _Reader) -> TimeSeries:
-    labels: list[tuple[str, str]] = []
-    samples: list[tuple[int, float]] = []
-    histograms = 0
-    while not reader.at_end():
-        number, wire_type = reader.field()
-        if number == 1:
-            _expect(wire_type, _LENGTH_DELIMITED, "labels")
-            labels.append(_label(_Reader(reader.length_delimited())))
-        elif number == 2:
-            _expect(wire_type, _LENGTH_DELIMITED, "samples")
-            samples.append(_sample(_Reader(reader.length_delimited())))
-        elif number == 4:
-            _expect(wire_type, _LENGTH_DELIMITED, "histograms")
-            reader.length_delimited()
-            histograms += 1
-        else:
-            reader.skip(wire_type)  # exemplars (3) and anything newer
-    return TimeSeries(tuple(labels), tuple(samples), histograms)
-
-
 # TIMESERIES(1, TimeSeries) | METADATA(3, skipped)
 def decode(data: bytes) -> list[TimeSeries]:
     """Decode one WriteRequest (already un-snappied) into its time series."""
+
+    def _expect(wire_type: int, expected: int, what: str) -> None:
+        # A known field with the wrong wire type is not "unknown, skip it": the
+        # sender and we disagree about the schema, and guessing would store junk.
+        if wire_type != expected:
+            raise ProtobufError(f"protobuf {what} has wire type {wire_type}, expected {expected}")
+
+    # VALUE(1, fixed64 double) | TIMESTAMP(2, varint int64)
+    def _sample(reader: _Reader) -> tuple[int, float]:
+        timestamp = 0
+        value = 0.0
+        while not reader.at_end():
+            number, wire_type = reader.field()
+            if number == 1:
+                _expect(wire_type, _FIXED64, "sample value")
+                (value,) = struct.unpack("<d", reader.fixed64())
+            elif number == 2:
+                _expect(wire_type, _VARINT, "sample timestamp")
+                timestamp = reader.varint()
+                # int64 is sent as the uint64 with the same bits (two's complement)
+                if timestamp >= _INT64_SIGN:
+                    timestamp -= _UINT64
+            else:
+                reader.skip(wire_type)
+        return timestamp, value
+
+    # LABELS(1, Label) | SAMPLES(2, Sample) | EXEMPLARS(3, skipped) | HISTOGRAMS(4, counted)
+    def _time_series(reader: _Reader) -> TimeSeries:
+        labels: list[tuple[str, str]] = []
+        samples: list[tuple[int, float]] = []
+        histograms = 0
+        while not reader.at_end():
+            number, wire_type = reader.field()
+            if number == 1:
+                _expect(wire_type, _LENGTH_DELIMITED, "labels")
+                labels.append(_label(_Reader(reader.length_delimited())))
+            elif number == 2:
+                _expect(wire_type, _LENGTH_DELIMITED, "samples")
+                samples.append(_sample(_Reader(reader.length_delimited())))
+            elif number == 4:
+                _expect(wire_type, _LENGTH_DELIMITED, "histograms")
+                reader.length_delimited()
+                histograms += 1
+            else:
+                reader.skip(wire_type)  # exemplars (3) and anything newer
+        return TimeSeries(tuple(labels), tuple(samples), histograms)
+
+    # NAME(1, string) | VALUE(2, string)
+    def _label(reader: _Reader) -> tuple[str, str]:
+        name = value = ""  # proto3: an absent field is its default
+        while not reader.at_end():
+            number, wire_type = reader.field()
+            if number == 1:
+                _expect(wire_type, _LENGTH_DELIMITED, "label name")
+                name = _string(reader.length_delimited())
+            elif number == 2:
+                _expect(wire_type, _LENGTH_DELIMITED, "label value")
+                value = _string(reader.length_delimited())
+            else:
+                reader.skip(wire_type)
+        return name, value
+
+    def _string(chunk: memoryview) -> str:
+        try:
+            return str(chunk, "utf-8")
+        except UnicodeDecodeError as error:
+            raise ProtobufError("protobuf label is not valid UTF-8") from error
+
     reader = _Reader(memoryview(data))
     series: list[TimeSeries] = []
     while not reader.at_end():

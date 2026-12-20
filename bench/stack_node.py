@@ -24,7 +24,8 @@ import time
 
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
-from gregoreo.facts.domain.checks import Alert, Check, Debounce, Duration
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Check, Debounce, Duration
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
@@ -43,8 +44,12 @@ class _Fired:
     def __init__(self) -> None:
         self.fired: list[tuple[int, int, float]] = []  # (series, timestamp ms, wall time)
 
-    def notify(self, notification) -> tuple[()]:
-        if notification.check == REFERENCE_CHECK and notification.to_state is Alert.State.FIRING:
+    def notify(self, notification: Notification) -> tuple[()]:
+        if (
+            isinstance(notification, AlertTransition)
+            and notification.check == REFERENCE_CHECK
+            and notification.to_state is Alert.State.FIRING
+        ):
             series = int(dict(notification.labels.pairs)["series"])
             self.fired.append((series, notification.timestamp, time.time()))
         return ()
@@ -61,23 +66,21 @@ def _in_ms(debounce: Debounce | None, ms_per_scrape: int) -> Debounce | None:
     return debounce
 
 
-def scaled(rule: Rule, ms_per_scrape: int):
+def scaled(rule: Rule, ms_per_scrape: int) -> Check:
     """The rule's check with durations in milliseconds instead of scrapes."""
     check = rule.check
-    if isinstance(check, Check):
-        return Check(
-            check.name,
-            rule.matcher,
-            threshold=check.threshold,
-            debounce=_in_ms(check.debounce, ms_per_scrape),
-            resolve_debounce=_in_ms(check.resolve_debounce, ms_per_scrape),
-            max_gap=None if check.max_gap is None else check.max_gap * ms_per_scrape,
-            independent_by=check.independent_by,
-        )
-    raise TypeError(f"cannot scale {type(check).__name__}")
+    return Check(
+        check.name,
+        rule.matcher,
+        threshold=check.threshold,
+        debounce=_in_ms(check.debounce, ms_per_scrape),
+        resolve_debounce=_in_ms(check.resolve_debounce, ms_per_scrape),
+        max_gap=None if check.max_gap is None else check.max_gap * ms_per_scrape,
+        independent_by=check.independent_by,
+    )
 
 
-def _stop(*_) -> None:
+def _stop(signum: int, frame: object) -> None:
     raise SystemExit(0)
 
 

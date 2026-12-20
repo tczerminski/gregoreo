@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, override
 
 from gregoreo.facts.domain.checks import AlertTransition, CheckRemoved, Notification
 from gregoreo.facts.domain.delivery import Receipt
@@ -18,6 +18,7 @@ class Notifier(Protocol):
 
 
 class Silent(Notifier):
+    @override
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         return ()
 
@@ -40,6 +41,7 @@ class Refusing(Notifier):
     notifier exists.
     """
 
+    @override
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         raise NotifierUnavailable("no notifier is configured")
 

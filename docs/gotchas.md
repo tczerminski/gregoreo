@@ -51,7 +51,7 @@ entry that spans packages stays here.
 - **Watch out:** the log's own `TenantLog.read_series` is a plain read with
   no clock, so it does return those samples until the files go. Read through
   the store (`TimeSeriesStore.read_series`) unless you want what is on disk.
-- **Where:** `TimeSeriesStore.latest`, `read_series`, `_retain` and `_delete_segment` in
+- **Where:** `TimeSeriesStore.latest`, `read_series`, `deliver`'s `_retain` and `_delete_segment` in
   `gregoreo/ingest/application/store.py`, ADR [0029](adr/0029-retention-ttl-per-tenant.md);
   the cases were found by the compaction time-lapse
   (`tests/test_compaction_store.py`) and fixed as ADR 0029's amendment
@@ -273,7 +273,7 @@ entry that spans packages stays here.
   every earlier decision of its identity, owed or not, so `ingest` will
   send only the closing. Counting the superseded ones would promise
   notifications that never go out.
-- **Where:** `ShardView._owe` in `gregoreo/query/domain/shard_view.py`; the rule
+- **Where:** `ShardView.apply`'s `_owe` in `gregoreo/query/domain/shard_view.py`; the rule
   it mirrors, where `TimeSeriesStore.__init__` rebuilds `_pending` in
   `gregoreo/ingest/application/store.py`.
 
@@ -362,6 +362,23 @@ test here, and to the Rust port, which is tested against this version.
   copied half old, half new.
 - **Where:** the entrypoint in `compose.yaml`.
 
+### Never bind-mount into /work: the entrypoint clears it
+
+- **What happens:** a run with an extra mount at or under `/work` (`docker
+  compose run -v ./gregoreo:/work/gregoreo dev ...`) is refused before its
+  command: `refused: /work/gregoreo is mounted at or under /work, which this
+  entrypoint clears`, exit 1.
+- **Why:** the entrypoint starts by clearing `/work` (`rm -rf /work/*`) and
+  then copies the worktree there. Through a writable bind mount the clearing
+  deletes the host's files; once it deleted a worktree's `gregoreo/` until it
+  was restored from git. The worktree is already in the container, read-only,
+  at `/src`, and every run gets a fresh copy of it, so a change on the host
+  needs no mount: run again.
+- **How it is checked:** the entrypoint reads the kernel's mount table
+  (`/proc/self/mountinfo`) before the clearing; `tests/test_compose_guard.py`
+  runs that guard on mount tables of its own.
+- **Where:** the entrypoint in `compose.yaml`.
+
 ### A seam can hide a call that skips the poison check
 
 - **What happened:** the poison tests failed `FileOps.fsync`, the seam, and
@@ -415,7 +432,7 @@ test here, and to the Rust port, which is tested against this version.
   one, so the test passed while no longer damaging what it was written for.
   A review caught it.
 - **Rule:** build damaged inputs with the builder's own code (here
-  `compacted._stream_records`), not with a second copy of its layout, and
+  `compacted.build`'s `_stream_records`), not with a second copy of its layout, and
   check that the damage actually reaches the decoder.
 - **Where:** `tests/test_fuzz_decoders.py`.
 
@@ -470,7 +487,7 @@ test here, and to the Rust port, which is tested against this version.
   identity, so the same n). `>=` stays because it states the rule ("at
   least n") rather than relying on that argument.
 - **Rule:** before adding a test for a surviving mutant, ask whether any
-  input can tell it apart; if none can for that check type, record why
+  input can tell it apart; if none can, record why
   rather than write a test that can't fail.
 - **Where:** the time-lapse in `tests/test_compaction_store.py`
   (`_against_full_read`, whose comment says what each comparison catches).
@@ -747,3 +764,58 @@ test here, and to the Rust port, which is tested against this version.
   `lazyfs-o0000000` and checks that the working directory plus the argument
   resolve to the config written.
 - **Where:** `tests/lazyfs/driver.py`; `tests/test_lazyfs_driver.py`.
+
+### The closure guard resolves references through mypy, and follows a test class's base by its simple name
+
+- **You might expect:** `tests/test_code_style.py` matches a helper's name
+  wherever it appears.
+- **What happens instead:** it reads the targets mypy resolves
+  (`mypy --export-ref-info`), so `self._run` in one class and another
+  module's `_run` are told apart. An attribute mypy cannot resolve (an
+  `Any` or untyped receiver) reaches nothing and is listed as unresolved,
+  which a test refuses: a new untyped receiver fails the guard, not only
+  the type gate. An annotation holds no reference.
+- **And:** a method a class in `tests/` overrides is a hook, found by
+  inheritance with each base matched by its simple name. A base given by a
+  variable is followed only when the variable carries the class's name
+  (`def _logging(Handler, …): class Logged(Handler)` in
+  `tests/containers/conftest.py`); rename it and the override is unseen,
+  the hook reads as single-use, and the guard asks for a fold a test
+  would break.
+- **And:** the exemption counts are pinned at the fixpoint, after every
+  fold; a fold can still move them (a helper whose callers become one
+  closure's turns from "two callers" into a fold of its own).
+- **Where:** `tests/test_code_style.py`; ADR
+  [0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md)
+  (both amendments of 2026-12-19).
+
+### mypy's narrowing has edges the type gate meets
+
+- **You might expect:** a check the code already makes is a check mypy
+  sees.
+- **What happens instead,** each met while the gate was set up (mypy
+  2.5.0, ADR [0068](adr/0068-types-are-checked-at-the-strictest-level.md)):
+  - narrowing does not reach a closure defined before it, nor one where
+    the variable is assigned after the `def`. Arrange no reassignment after
+    the closure, or bind a new local; else pass the value, with a comment;
+  - a class pattern does not narrow a generic: `match entry: case
+    Recorded(event=SampleAppended())` leaves `entry` a
+    `Recorded[DomainEvent]`. `holds(entry, SampleAppended)` (a `TypeIs`)
+    does;
+  - `state.phase is SeriesPhase.FIRING` does not narrow `state` to
+    `SeriesState.Firing`: match on the variant's class;
+  - `row["kind"] == "x"` narrows a union of `TypedDict`s to the first
+    member of that kind only, and `"key" in row` narrows only `@final`
+    `TypedDict`s in a flat union (an alias nested inside the union blocks
+    it);
+  - a `TypedDict` built with `**` is refused when one of its `NotRequired`
+    keys is in no `**` item: spell such a row out;
+  - a field first assigned in a closure that `__init__` runs before it
+    assigns the field breaks the field's inference: assign fields first;
+  - a constrained type variable (`E: (A, B)`) takes no union of its
+    constraints;
+  - the zstd stubs type `decompressed_size` as `int`, though it is `None`
+    for a streamed frame.
+- **And:** ruff's B023 flags a loop variable a lambda catches even where
+  the lambda runs at once; `functools.partial` binds it and says so.
+- **Where:** `gregoreo/`, everywhere the gate checks.

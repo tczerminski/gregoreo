@@ -64,28 +64,28 @@ _UNKNOWN = (
 
 
 @given(st.lists(_SERIES, max_size=4))
-def test_matches_the_official_protobuf_decoder(series):
+def test_matches_the_official_protobuf_decoder(series: list[TimeSeries]) -> None:
     assert decode(encode_write_request(series, snappy=False)) == series
 
 
-def test_reference_encoder_snappy_body_decodes_after_decompress():
+def test_reference_encoder_snappy_body_decodes_after_decompress() -> None:
     series = [TimeSeries((("__name__", "up"),), ((1_700_000_000_000, 1.0),), 0)]
     body = encode_write_request(series)
     assert decode(snappy.decompress(body, limit=1024)) == series
 
 
-def test_an_empty_request_has_no_series():
+def test_an_empty_request_has_no_series() -> None:
     assert decode(b"") == []
 
 
-def test_an_absent_field_reads_as_its_default():
+def test_an_absent_field_reads_as_its_default() -> None:
     # proto3 leaves out zero values on the wire: timestamp 0, value 0.0, "" labels
     assert decode(_ld(1, _ld(1, b""))) == [TimeSeries((("", ""),), (), 0)]
     sample = _ld(1, _ld(2, b""))
     assert decode(sample) == [TimeSeries((), ((0, 0.0),), 0)]
 
 
-def test_keeps_the_stale_marker_nan_bits_and_infinities():
+def test_keeps_the_stale_marker_nan_bits_and_infinities() -> None:
     # Prometheus marks a stale series with one particular NaN; the bits matter.
     stale = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
     data = _ld(1, b"".join(_ld(2, _field(1, 1, _double(v))) for v in (stale, math.inf, -math.inf)))
@@ -95,7 +95,7 @@ def test_keeps_the_stale_marker_nan_bits_and_infinities():
     assert series.samples[2][1] == -math.inf
 
 
-def test_skips_unknown_fields_of_every_wire_type():
+def test_skips_unknown_fields_of_every_wire_type() -> None:
     label = _ld(1, b"a") + _ld(2, b"b")
     sample = _field(1, 1, _double(2.5)) + _field(2, 0, _varint(7))
     series = _ld(1, label) + _ld(2, sample) + _ld(4, b"")
@@ -119,7 +119,7 @@ def test_skips_unknown_fields_of_every_wire_type():
     assert decode(_UNKNOWN + wrapped + _ld(3, b"metadata") + _UNKNOWN) == expected
 
 
-def test_accepts_fields_in_any_order():
+def test_accepts_fields_in_any_order() -> None:
     sample = _field(2, 0, _varint(7)) + _field(1, 1, _double(2.5))  # timestamp before value
     label = _ld(2, b"b") + _ld(1, b"a")  # value before name
     data = _ld(1, _ld(2, sample) + _ld(1, label))  # samples before labels
@@ -162,14 +162,14 @@ _SAMPLE = _field(1, 1, _double(2.5)) + _field(2, 0, _varint(7))
         ),
     ],
 )
-def test_matches_the_official_parser_on_hand_built_bytes(data):
+def test_matches_the_official_parser_on_hand_built_bytes(data: bytes) -> None:
     # The generated test above only feeds what the official encoder writes:
     # canonical order, no unknown fields, no repeats. These are bytes it
     # never writes but any parser must read, given to both.
     assert decode(data) == decode_write_request(data)
 
 
-def test_a_singular_field_sent_twice_is_the_last_one():
+def test_a_singular_field_sent_twice_is_the_last_one() -> None:
     # protobuf's rule for a non-repeated scalar seen twice: the last wins.
     label = _ld(1, b"x") + _ld(2, b"y") + _ld(1, b"a") + _ld(2, b"b")
     sample = _field(1, 1, _double(1.0)) + _field(2, 0, _varint(3)) + _SAMPLE
@@ -178,7 +178,7 @@ def test_a_singular_field_sent_twice_is_the_last_one():
     ]
 
 
-def test_a_varint_may_carry_bits_past_64_which_are_dropped():
+def test_a_varint_may_carry_bits_past_64_which_are_dropped() -> None:
     # the 10th byte holds one useful bit; protobuf's uint64 drops the rest
     all_ones = b"\xff" * 9 + b"\x7f"
     assert decode(_ld(1, _ld(2, _field(2, 0, all_ones)))) == [TimeSeries((), ((-1, 0.0),), 0)]
@@ -197,24 +197,24 @@ def test_a_varint_may_carry_bits_past_64_which_are_dropped():
         (_ld(1, _ld(2, _field(2, 1, b"12345678"))), "sample timestamp has wire type 1"),
     ],
 )
-def test_refuses_the_wrong_wire_type_for_a_known_field(data, text):
+def test_refuses_the_wrong_wire_type_for_a_known_field(data: bytes, text: str) -> None:
     with pytest.raises(ProtobufError, match=text):
         decode(data)
 
 
-def test_refuses_a_truncated_varint():
+def test_refuses_a_truncated_varint() -> None:
     with pytest.raises(ProtobufError, match="varint is truncated"):
         decode(b"\x80")  # the tag itself
     with pytest.raises(ProtobufError, match="varint is truncated"):
         decode(_ld(1, _ld(2, _field(2, 0, b"\x80"))))  # a value, deep inside
 
 
-def test_refuses_a_varint_over_10_bytes():
+def test_refuses_a_varint_over_10_bytes() -> None:
     with pytest.raises(ProtobufError, match="varint is longer than 10 bytes"):
         decode(_field(15, 0, b"\x80" * 10 + b"\x01"))
 
 
-def test_refuses_a_length_past_the_end():
+def test_refuses_a_length_past_the_end() -> None:
     with pytest.raises(ProtobufError, match="runs past the end of its message"):
         decode(_field(1, 2, _varint(5) + b"ab"))
     # and a nested one, past the end of its own message though not of the request
@@ -222,23 +222,23 @@ def test_refuses_a_length_past_the_end():
         decode(_ld(1, _field(1, 2, _varint(9))) + b"123456789")
 
 
-def test_refuses_a_huge_length_without_allocating():
+def test_refuses_a_huge_length_without_allocating() -> None:
     with pytest.raises(ProtobufError, match="runs past the end of its message"):
         decode(_field(1, 2, _varint(2**63)))
 
 
 @pytest.mark.parametrize("wire_type", [1, 5])
-def test_refuses_a_truncated_fixed_width_unknown_field(wire_type):
+def test_refuses_a_truncated_fixed_width_unknown_field(wire_type: int) -> None:
     with pytest.raises(ProtobufError, match="runs past the end of its message"):
         decode(_field(15, wire_type, b"123"))
 
 
-def test_refuses_a_truncated_double():
+def test_refuses_a_truncated_double() -> None:
     with pytest.raises(ProtobufError, match="runs past the end of its message"):
         decode(_ld(1, _ld(2, _field(1, 1, b"1234567"))))
 
 
-def test_refuses_a_non_utf8_label():
+def test_refuses_a_non_utf8_label() -> None:
     with pytest.raises(ProtobufError, match="label is not valid UTF-8"):
         decode(_ld(1, _ld(1, _ld(1, b"\xff\xfe"))))
     with pytest.raises(ProtobufError, match="label is not valid UTF-8"):
@@ -246,13 +246,13 @@ def test_refuses_a_non_utf8_label():
 
 
 @pytest.mark.parametrize("wire_type", [3, 4])
-def test_refuses_the_group_wire_types(wire_type):
+def test_refuses_the_group_wire_types(wire_type: int) -> None:
     with pytest.raises(ProtobufError, match="group wire types are not supported"):
         decode(_field(15, wire_type, b""))
 
 
 @pytest.mark.parametrize("wire_type", [6, 7])
-def test_refuses_wire_types_that_do_not_exist(wire_type):
+def test_refuses_wire_types_that_do_not_exist(wire_type: int) -> None:
     with pytest.raises(ProtobufError, match=f"wire type {wire_type} does not exist"):
         decode(_field(15, wire_type, b""))
 
@@ -266,11 +266,11 @@ def test_refuses_wire_types_that_do_not_exist(wire_type):
         _ld(1, _ld(2, _field(0, 0, b"\x00"))),  # in a sample
     ],
 )
-def test_refuses_field_number_0_at_every_level(data):
+def test_refuses_field_number_0_at_every_level(data: bytes) -> None:
     with pytest.raises(ProtobufError, match="field number 0 is invalid"):
         decode(data)
 
 
-def test_refuses_zero_padding_instead_of_reading_it_as_an_empty_request():
+def test_refuses_zero_padding_instead_of_reading_it_as_an_empty_request() -> None:
     with pytest.raises(ProtobufError, match="field number 0 is invalid"):
         decode(b"\x00")

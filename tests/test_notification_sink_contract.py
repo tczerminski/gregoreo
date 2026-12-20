@@ -13,70 +13,86 @@ refuses the next notify until a reopen.
 
 import errno
 import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
 from gregoreo.deliver.adapters.journal.journal import Journal
+from gregoreo.deliver.application.ports import NotificationSink
 from gregoreo.deliver.domain.lifecycle import IllegalTransition
 from tests.deliver_fakes import JOURNAL_OPEN, MemorySink, WriteFailure, removal, transition
 
 
 class _Fake:
-    def open(self):
+    # Sinks typed by the port both kinds share, so a test drives either alike.
+    def open(self) -> NotificationSink:
         return MemorySink()
 
-    def reopen(self, sink):
+    def reopen(self, sink: NotificationSink) -> NotificationSink:
+        assert isinstance(sink, MemorySink)
         return MemorySink(sink.lines)
 
-    def fail_next(self, sink):
+    def fail_next(self, sink: NotificationSink) -> None:
+        assert isinstance(sink, MemorySink)
         sink.fail_after = 0
 
-    def fail_next_write(self, sink):
+    def fail_next_write(self, sink: NotificationSink) -> None:
+        assert isinstance(sink, MemorySink)
         sink.fail_after, sink.fails = 0, "write"
 
 
 class _Real:
-    def __init__(self, path, monkeypatch):
+    def __init__(self, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.path = path
         self.monkeypatch = monkeypatch
         self.writes = WriteFailure()
         monkeypatch.setattr(JOURNAL_OPEN, self.writes.open, raising=False)
 
-    def open(self):
-        return Journal(self.path)
+    def open(self) -> Journal:
+        self.last = Journal(self.path)
+        return self.last
 
-    def reopen(self, sink):
+    def reopen(self, sink: NotificationSink) -> Journal:
+        assert isinstance(sink, Journal)
         sink.close()
-        return Journal(self.path)
+        return self.open()
 
-    def fail_next(self, sink):
+    def fail_next(self, sink: NotificationSink) -> None:
         real = os.fsync
 
-        def failing(fd):
+        def failing(fd: int) -> NoReturn:
             # Once: the sync after the next line's write.
             self.monkeypatch.setattr(os, "fsync", real)
             raise OSError(errno.EIO, "Input/output error")
 
         self.monkeypatch.setattr(os, "fsync", failing)
 
-    def fail_next_write(self, sink):
+    def fail_next_write(self, sink: NotificationSink) -> None:
         self.writes.armed = True
 
 
 @pytest.fixture(params=["fake", "real"])
-def kind(request, tmp_path, monkeypatch):
+def kind(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[_Fake | _Real]:
     if request.param == "fake":
-        return _Fake()
-    return _Real(tmp_path / "journal", monkeypatch)
+        yield _Fake()
+        return
+    real = _Real(tmp_path / "journal", monkeypatch)
+    yield real
+    # The journal a test opened last is closed here, not left to the collector.
+    real.last.close()
 
 
-def test_a_new_sink_has_no_last_position(kind):
+def test_a_new_sink_has_no_last_position(kind: _Fake | _Real) -> None:
     sink = kind.open()
     assert sink.last_position() is None
     assert kind.reopen(sink).last_position() is None
 
 
-def test_the_last_position_is_the_last_notified(kind):
+def test_the_last_position_is_the_last_notified(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     assert sink.last_position() == (10, 0)
@@ -85,7 +101,7 @@ def test_the_last_position_is_the_last_notified(kind):
     assert sink.last_position() == (250, 0)
 
 
-def test_a_reopened_sink_reports_the_last_position_it_holds(kind):
+def test_a_reopened_sink_reports_the_last_position_it_holds(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     sink.notify(removal(2), (40, 2))
@@ -95,7 +111,7 @@ def test_a_reopened_sink_reports_the_last_position_it_holds(kind):
     assert kind.reopen(sink).last_position() == (90, 0)
 
 
-def test_a_failed_notify_holds_nothing_new(kind):
+def test_a_failed_notify_holds_nothing_new(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     kind.fail_next(sink)
@@ -113,7 +129,7 @@ def test_a_failed_notify_holds_nothing_new(kind):
     assert kind.reopen(sink).last_position() == (40, 0)
 
 
-def test_a_failed_write_holds_nothing_new(kind):
+def test_a_failed_write_holds_nothing_new(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     kind.fail_next_write(sink)

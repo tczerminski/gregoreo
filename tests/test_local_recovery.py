@@ -17,7 +17,10 @@ import contextlib
 import dataclasses
 import functools
 from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, override
 
 import pytest
 from hypothesis import event, settings
@@ -25,14 +28,22 @@ from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
-from gregoreo.facts.domain import Labels, Sample, SeriesDefined
+from gregoreo.facts.domain import Labels, Projection, Recorded, Sample, SeriesDefined
 from gregoreo.facts.domain.checks import Check, Duration
+from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
-from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import (
+    MemoryMedium,
+    MemoryRecordFile,
+    RecordFile,
+    SimulatedCrash,
+    _File,
+)
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
@@ -45,11 +56,16 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.verify import verify_log
 from tests.stores import (
+    bounds,
     compact_inline,
     copied,
+    holds,
     open_disk_store,
     open_full_read_store,
     read_segment,
+    series_checks,
+    tenant_log,
+    whole_records,
 )
 from tests.test_snapshots import _down, _files
 
@@ -71,9 +87,9 @@ class Clock:
 def _store(
     m: MemoryMedium,
     *,
-    clock=None,
+    clock: Callable[[], int] | None = None,
     retention: Retention | None = None,
-    projections=(),
+    projections: Iterable[Projection] = (),
     full_read: bool = False,
     log_id: bytes = LOG,
     segment_size: int = SIZE,
@@ -88,17 +104,19 @@ def _store(
         raise
 
 
-def _resend(store: TimeSeriesStore, labels: dict, t: int, value: float) -> str:
+def _resend(store: TimeSeriesStore, labels: Mapping[str, Any], t: int, value: float) -> str:
     """What the store would answer a resend, decided as append_batch decides it but
     not written: "new", "duplicate", or why it is refused."""
     try:
-        events = store._registry.batch(*store._bounds()).record(Labels.of(labels), Sample(t, value))
+        events = store._registry.batch(*bounds(store)).record(Labels.of(labels), Sample(t, value))
     except (OutOfOrderSample, SampleConflict, TooOld, TooFarInFuture) as error:
         return type(error).__name__
     return "duplicate" if not events else "new"
 
 
-def _answers(store: TimeSeriesStore, resends=()) -> tuple:
+def _answers(
+    store: TimeSeriesStore, resends: Iterable[tuple[Mapping[str, Any], int, float]] = ()
+) -> tuple[Any, ...]:
     return (
         store.latest({}),
         store.read_series({}, -(2**62), 2**62),
@@ -109,7 +127,9 @@ def _answers(store: TimeSeriesStore, resends=()) -> tuple:
 class Built:
     """A store written through rolls, two hosts per batch, one ms per batch."""
 
-    def __init__(self, *, log_id: bytes = LOG, value: float = 1.0, retention=None) -> None:
+    def __init__(
+        self, *, log_id: bytes = LOG, value: float = 1.0, retention: Retention | None = None
+    ) -> None:
         self.m = MemoryMedium()
         self.clock = Clock()
         self.value = value
@@ -117,9 +137,9 @@ class Built:
 
     @property
     def log(self) -> TenantLog:
-        return self.store._log
+        return tenant_log(self.store)
 
-    def write(self, labels: dict = CPU) -> None:
+    def write(self, labels: Mapping[str, Any] = CPU) -> None:
         t = self.clock.now
         self.store.append_batch([({**labels, "host": h}, t, self.value) for h in "ab"])
         self.clock.now += 1
@@ -133,7 +153,7 @@ class Built:
 
 
 @functools.cache
-def _base(log_id: bytes = LOG, value: float = 1.0, fork: float | None = None):
+def _base(log_id: bytes = LOG, value: float = 1.0, fork: float | None = None) -> SimpleNamespace:
     """A log of eight closed segments after a TTL pass, two of them compacted, and
     twins of it taken along the way. The same writes whatever the arguments,
     so every twin's segments start at the same LSNs and have the same sizes:
@@ -158,7 +178,9 @@ def _base(log_id: bytes = LOG, value: float = 1.0, fork: float | None = None):
         b.roll()
     before_ttl = copied(b.m)
     # Past the TTL for the two oldest segments: the next roll's pass deletes them.
-    b.clock.now = b.log.segments()[1].newest_timestamp + TTL + 1
+    newest = b.log.segments()[1].newest_timestamp
+    assert newest is not None  # the segment holds samples
+    b.clock.now = newest + TTL + 1
     b.roll()
     before_compaction = copied(b.m)
     compacted_starts = [compact_inline(b.store), compact_inline(b.store)]
@@ -185,7 +207,7 @@ def _base(log_id: bytes = LOG, value: float = 1.0, fork: float | None = None):
     )
 
 
-def _config(**retention) -> Config:
+def _config(**retention: Any) -> Config:
     return Config(Retention(ttl_ms=TTL, **retention), SIZE, ())
 
 
@@ -196,18 +218,21 @@ class _Spying(MemoryMedium):
     """A medium over `files` that records which files are read (`read` and
     `recover`) and how many records each gave."""
 
-    def __init__(self, files) -> None:
+    def __init__(self, files: dict[str, _File]) -> None:
         super().__init__()
         self._files = files
         self.reads: set[str] = set()
         self.records: Counter[str] = Counter()
 
-    def open(self, name: str, base: int = 0):
+    @override
+    def open(self, name: str, base: int = 0) -> MemoryRecordFile:
         file = super().open(name, base)
         for method in ("read", "recover"):
             real = getattr(file, method)
 
-            def spied(*args, real=real, name=name, **kwargs):
+            def spied(
+                *args: Any, real: Callable[..., Any] = real, name: str = name, **kwargs: Any
+            ) -> Iterator[Any]:
                 self.reads.add(name)
                 for record in real(*args, **kwargs):
                     self.records[name] += 1
@@ -217,7 +242,7 @@ class _Spying(MemoryMedium):
         return file
 
 
-def test_a_start_reads_only_the_hot_tail():
+def test_a_start_reads_only_the_hot_tail() -> None:
     base = _base()
     m = _Spying(copied(base.m)._files)
     catalogs = {n for n in m.names() if n.startswith("series.")}
@@ -245,7 +270,7 @@ def _reads_at_start(closed: int) -> int:
     return sum(count for name, count in m.records.items() if name.startswith("wal/"))
 
 
-def test_start_reads_constant_in_the_ttl():
+def test_start_reads_constant_in_the_ttl() -> None:
     # Segment records only: the audit is read whole at every start, and it
     # grows with the log's lifetime, not with the TTL (out of scope here).
     assert _reads_at_start(4) == _reads_at_start(40)
@@ -261,13 +286,13 @@ def _refused(m: MemoryMedium, match: str) -> None:
     assert _files(m) == before
 
 
-def test_the_base_log_starts():
+def test_the_base_log_starts() -> None:
     # Every refusal below is of one change to this log, which starts as it is.
     m = copied(_base().m)
     open_tenant_store(m, _config(), _down(), Clock()).close()
 
 
-def test_refuses_a_segment_missing_from_the_middle():
+def test_refuses_a_segment_missing_from_the_middle() -> None:
     base = _base()
     m = copied(base.m)
     middle = base.older[3]
@@ -275,14 +300,14 @@ def test_refuses_a_segment_missing_from_the_middle():
     _refused(m, f"segment {middle}: the manifest lists")
 
 
-def test_refuses_a_segment_missing_from_the_front():
+def test_refuses_a_segment_missing_from_the_front() -> None:
     base = _base()
     m = copied(base.m)
     m.delete(compacted_name(base.older[0]))
     _refused(m, f"segment {base.older[0]}: the manifest lists")
 
 
-def test_refuses_an_extra_segment():
+def test_refuses_an_extra_segment() -> None:
     # The oldest segment the TTL deleted, put back: its fact lies outside the
     # hot tail, so no crash leaves it, and the manifest doesn't list it.
     base = _base()
@@ -293,7 +318,7 @@ def test_refuses_an_extra_segment():
     _refused(m, "segment 0 is on the medium, yet the manifest doesn't list it")
 
 
-def test_refuses_a_col_replaced_by_its_seg():
+def test_refuses_a_col_replaced_by_its_seg() -> None:
     base = _base()
     m = copied(base.m)
     start = base.older[0]
@@ -303,7 +328,7 @@ def test_refuses_a_col_replaced_by_its_seg():
 
 
 @pytest.mark.parametrize("form", ["seg", "col"])
-def test_refuses_an_older_segment_of_another_size(form):
+def test_refuses_an_older_segment_of_another_size(form: str) -> None:
     # Cut short by its last record, every record left valid: a local start
     # reads nothing of it, its size alone differs from the manifest's. (The
     # full read would say where it ends, or that the `.col` is unfinished.)
@@ -316,7 +341,7 @@ def test_refuses_an_older_segment_of_another_size(form):
     _refused(m, f"segment {start}: the manifest lists {name} of {size} bytes")
 
 
-def test_refuses_a_seg_replaced_by_its_col():
+def test_refuses_a_seg_replaced_by_its_col() -> None:
     base = _base()
     m = copied(base.m)
     start = base.older[2]
@@ -325,7 +350,7 @@ def test_refuses_a_seg_replaced_by_its_col():
     _refused(m, f"segment {start} is only a .col, yet no fact says it was compacted")
 
 
-def test_refuses_a_manifest_from_another_log():
+def test_refuses_a_manifest_from_another_log() -> None:
     # The active segment, so its snapshot's manifest, of another log: the
     # same writes, another id. Refused by its header.
     base, other = _base(), _base(log_id=OTHER)
@@ -336,7 +361,7 @@ def test_refuses_a_manifest_from_another_log():
     _refused(m, f"segment {base.active} belongs to another log")
 
 
-def test_refuses_a_manifest_from_a_fork_of_this_log():
+def test_refuses_a_manifest_from_a_fork_of_this_log() -> None:
     # The same id, a history that parts from this one inside H: the active
     # segment's manifest names a hot tail this log doesn't hold.
     base, fork = _base(), _base(fork=2.0)
@@ -347,7 +372,7 @@ def test_refuses_a_manifest_from_a_fork_of_this_log():
     _refused(m, f"segment {base.active} does not follow the one before it")
 
 
-def _rewrite_head(m: MemoryMedium, start: int, payloads) -> None:
+def _rewrite_head(m: MemoryMedium, start: int, payloads: Sequence[bytes]) -> None:
     """Segment `start`, which holds no event, written again with these snapshot
     payloads: each record valid, the LSNs its own (as a writer would have)."""
     reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
@@ -369,7 +394,7 @@ def _head_payloads(m: MemoryMedium, start: int) -> list[bytes]:
     return reader.snapshot
 
 
-def test_refuses_a_truncated_manifest():
+def test_refuses_a_truncated_manifest() -> None:
     # The active head without its manifest's first entry, CRC-valid: the
     # oldest file would be extra, and the manifest isn't the hot tail's.
     base = _base()
@@ -380,7 +405,7 @@ def test_refuses_a_truncated_manifest():
     _refused(m, f"the manifest in segment {base.active}'s snapshot disagrees")
 
 
-def test_refuses_a_cut_snapshot():
+def test_refuses_a_cut_snapshot() -> None:
     # The snapshot's bytes cut, every record still valid: the codec refuses them.
     base = _base()
     m = copied(base.m)
@@ -389,25 +414,31 @@ def test_refuses_a_cut_snapshot():
     _refused(m, "snapshot")
 
 
-def _in_place(m: MemoryMedium, start: int, header=None, snapshot=None) -> None:
+def _in_place(
+    m: MemoryMedium,
+    start: int,
+    header: SegmentHeader | None = None,
+    snapshot: Snapshot | None = None,
+) -> None:
     """Segment `start`'s head rewritten in place, each record valid and of the same
     size as before, so no LSN after it moves."""
     entries = m._files[segment_name(start)].entries
+    whole = whole_records(m, segment_name(start))
     if header is not None:
-        lsn, rtype, payload = entries[0]
+        lsn, rtype, payload = whole[0]
         new = encode_segment_header(header)
         assert len(new) == len(payload)
         entries[0] = (lsn, rtype, new)
     if snapshot is not None:
         payloads = snapshot_codec.encode(snapshot)
-        old = entries[1 : 1 + len(payloads)]
+        old = whole[1 : 1 + len(payloads)]
         assert [(t, len(p)) for _, t, p in old] == [(RecordType.SNAPSHOT, len(p)) for p in payloads]
         entries[1 : 1 + len(payloads)] = [
             (e[0], e[1], p) for e, p in zip(old, payloads, strict=True)
         ]
 
 
-def test_refuses_a_hot_tail_whose_prev_hash_is_not_its_manifest_s():
+def test_refuses_a_hot_tail_whose_prev_hash_is_not_its_manifest_s() -> None:
     # H's PREV_HASH against the chain hash its own snapshot lists for the
     # segment before it: the one link of the chain into what a local start
     # doesn't read. (A's PREV_HASH would refuse H's new hash too, later.)
@@ -419,7 +450,7 @@ def test_refuses_a_hot_tail_whose_prev_hash_is_not_its_manifest_s():
     _refused(m, f"segment {base.hot} does not follow the one before it")
 
 
-def test_refuses_a_hot_tail_whose_manifest_does_not_end_at_it():
+def test_refuses_a_hot_tail_whose_manifest_does_not_end_at_it() -> None:
     base = _base()
     m = copied(base.m)
     head = snapshot_codec.decode(_head_payloads(m, base.hot))
@@ -431,7 +462,7 @@ def test_refuses_a_hot_tail_whose_manifest_does_not_end_at_it():
     _refused(m, f"segment {base.hot}'s snapshot does not list the segment before it")
 
 
-def test_replay_starts_at_a_segment_or_below_the_log():
+def test_replay_starts_at_a_segment_or_below_the_log() -> None:
     # What recover read and checked is what the store replays; below the
     # oldest segment, the whole retained log, as a full read recovers it; a
     # start inside a segment is no start.
@@ -453,7 +484,7 @@ def test_replay_starts_at_a_segment_or_below_the_log():
         log.close()
 
 
-def test_an_older_segment_of_another_log_is_found_by_its_first_reader():
+def test_an_older_segment_of_another_log_is_found_by_its_first_reader() -> None:
     # Another log's segment of the same start and size, put in place of an
     # older one: a local start checks name, form and size only, so it
     # starts; the first read checks the header and refuses it. (Its records
@@ -473,7 +504,26 @@ def test_an_older_segment_of_another_log_is_found_by_its_first_reader():
     assert _files(m) == before
 
 
-def test_a_damaged_older_segment_is_found_by_its_first_reader(tmp_path):
+def test_an_older_segment_emptied_after_the_start_is_refused_by_its_first_reader() -> None:
+    # A local start checks an older segment's size against the manifest and
+    # does not read it. Emptied afterwards (no record left where the
+    # manifest has a segment), its first read refuses it rather than serve
+    # nothing for it, and changes nothing.
+    base = _base()
+    start = next(s for s in base.older if segment_name(s) in base.m.names())
+    m = copied(base.m)
+    store = _store(m)
+    try:
+        m._files[segment_name(start)].entries.clear()
+        before = _files(m)
+        with pytest.raises(WALCorrupted, match="no record where the manifest has a segment"):
+            list(store.read_series({}, -(2**62), 2**62))
+        assert _files(m) == before
+    finally:
+        store.close()
+
+
+def test_a_damaged_older_segment_is_found_by_its_first_reader(tmp_path: Path) -> None:
     # A local start doesn't read an older segment, so a byte flipped in one
     # (its size unchanged) passes it; the first read of the segment recovers
     # it strictly, as a closed segment, and refuses it, cutting nothing.
@@ -497,7 +547,7 @@ def test_a_damaged_older_segment_is_found_by_its_first_reader(tmp_path):
     assert path.read_bytes() == bytes(data)
 
 
-def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone():
+def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone() -> None:
     # An older `.seg` swapped for another history's of the same size: a start
     # checks its name, form and size only, so it starts. `verify` reads it.
     base, other = _base(), _base(value=3.0)
@@ -512,7 +562,7 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone(
     assert _files(m) == before
 
 
-def test_a_same_size_replacement_inside_the_hot_tail_is_refused():
+def test_a_same_size_replacement_inside_the_hot_tail_is_refused() -> None:
     base, other = _base(), _base(value=3.0)
     m = copied(base.m)
     name = segment_name(base.hot)
@@ -524,7 +574,11 @@ def test_a_same_size_replacement_inside_the_hot_tail_is_refused():
 # --- the review focus cases, local ------------------------------------------------------
 
 
-def _full_read_answers(m: MemoryMedium, resends=(), **kwargs) -> tuple:
+def _full_read_answers(
+    m: MemoryMedium,
+    resends: Iterable[tuple[Mapping[str, Any], int, float]] = (),
+    **kwargs: Any,
+) -> tuple[Any, ...]:
     store = _store(copied(m), full_read=True, **kwargs)
     try:
         return _answers(store, resends)
@@ -532,7 +586,7 @@ def _full_read_answers(m: MemoryMedium, resends=(), **kwargs) -> tuple:
         store.close()
 
 
-def test_crash_inside_a_roll_starts_locally():
+def test_crash_inside_a_roll_starts_locally() -> None:
     # The newest segment has a header and no whole snapshot: a crash inside
     # a roll. It is set aside, the hot tail moves back one segment, the
     # manifest is the one before's, and the partial file is no "extra".
@@ -561,7 +615,7 @@ def test_crash_inside_a_roll_starts_locally():
 X = {"__name__": "x"}
 
 
-def test_redefined_series_after_local_start():
+def test_redefined_series_after_local_start() -> None:
     # x defined and dropped long before the hot tail (both only in the
     # catalog for a local start), then written again: a new ID, defined in
     # the hot tail. The labels map to the new ID, as on the full read.
@@ -574,9 +628,7 @@ def test_redefined_series_after_local_start():
     b.roll()
     hot = b.log.hot_tail_start()
     definitions = [
-        r
-        for r in b.log.replay(0)
-        if isinstance(r.event, SeriesDefined) and r.event.labels == Labels.of(X)
+        r for r in b.log.replay(0) if holds(r, SeriesDefined) and r.event.labels == Labels.of(X)
     ]
     assert [r.lsn < hot for r in definitions] == [True, False]
     m = copied(b.m)
@@ -593,7 +645,7 @@ def test_redefined_series_after_local_start():
         store.close()
 
 
-def test_idle_past_the_ttl_restarts_alike():
+def test_idle_past_the_ttl_restarts_alike() -> None:
     # Idle past the whole TTL, the hot tail included: nothing to answer, and
     # a resend is too old, live, after a local start and after a full read.
     b = Built(retention=Retention(ttl_ms=TTL))
@@ -605,7 +657,7 @@ def test_idle_past_the_ttl_restarts_alike():
     assert live == ([], [], ("TooOld",))
     m = copied(b.m)
     b.store.close()
-    kwargs = {"clock": b.clock, "retention": Retention(ttl_ms=TTL)}
+    kwargs: dict[str, Any] = {"clock": b.clock, "retention": Retention(ttl_ms=TTL)}
     assert _full_read_answers(m, resends, **kwargs) == live
     store = _store(m, **kwargs)
     try:
@@ -614,7 +666,7 @@ def test_idle_past_the_ttl_restarts_alike():
         store.close()
 
 
-def test_forced_delete_of_the_newest_closed_local_start():
+def test_forced_delete_of_the_newest_closed_local_start() -> None:
     # A disk limit below any segment: every roll deletes every closed one,
     # the newest closed too, so the hot tail is the active segment alone and
     # a local start replays it alone, as the full read does.
@@ -629,19 +681,20 @@ def test_forced_delete_of_the_newest_closed_local_start():
     live = _answers(store, resends)
     assert live == ([], [], ("OutOfOrderSample",) * 3)
     store.close()
-    kwargs = {"clock": clock, "retention": retention, "segment_size": 32}
+    kwargs: dict[str, Any] = {"clock": clock, "retention": retention, "segment_size": 32}
     crashed = m.crash()
     assert _full_read_answers(crashed, resends, **kwargs) == live
     store = _store(crashed, **kwargs)
     try:
         assert store._log.replay_starts() == [active.start]
-        assert store._log.first_snapshot().lsn == active.start
+        first = store._log.first_snapshot()
+        assert first is not None and first.lsn == active.start
         assert _answers(store, resends) == live
     finally:
         store.close()
 
 
-def test_a_local_start_seeds_each_series_newest_from_the_hot_tail_s_snapshot():
+def test_a_local_start_seeds_each_series_newest_from_the_hot_tail_s_snapshot() -> None:
     # mem's only sample lies in the first segment, long before the hot tail:
     # a local start never reads it, and holds it only because H's snapshot
     # seeds each series' newest (SeriesRegistry.restore_newest). Rolled
@@ -668,7 +721,7 @@ def test_a_local_start_seeds_each_series_newest_from_the_hot_tail_s_snapshot():
         store.close()
 
 
-def test_local_start_equals_full_read_in_the_log():
+def test_local_start_equals_full_read_in_the_log() -> None:
     # The log's own view after a start: what retention, compaction and new
     # series are decided by. A compaction committed in the active segment
     # too, so the hot tail's facts name a segment the start doesn't read.
@@ -678,7 +731,7 @@ def test_local_start_equals_full_read_in_the_log():
     assert compact_inline(store) == base.older[2]
     store.close()
 
-    def view(log: TenantLog) -> tuple:
+    def view(log: TenantLog) -> tuple[Any, ...]:
         return (
             log.manifest(),
             log.segments(),
@@ -691,7 +744,7 @@ def test_local_start_equals_full_read_in_the_log():
     for full_read in (False, True):
         store = _store(copied(m), full_read=full_read)
         try:
-            views.append(view(store._log))
+            views.append(view(tenant_log(store)))
         finally:
             store.close()
     local, full = views
@@ -709,11 +762,11 @@ class Seen:
     def __init__(self) -> None:
         self.entries: list[tuple[int, str]] = []
 
-    def apply(self, entry) -> None:
+    def apply(self, entry: Recorded) -> None:
         self.entries.append((entry.lsn, type(entry.event).__name__))
 
 
-def test_live_subscribe_warms_from_the_hot_tail_like_a_restart():
+def test_live_subscribe_warms_from_the_hot_tail_like_a_restart() -> None:
     b = Built()
     b.store.append(X, b.clock.now, 1.0)
     b.store.drop_series(X, "")
@@ -749,7 +802,8 @@ class Poisoned(Check):
         super().__init__(f"poisoned{VALUES.index(poison)}", CPU, threshold=0.5)
         self.poison = poison
 
-    def evaluate(self, current, sample):
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
         if sample.value == self.poison:
             raise ZeroDivisionError("a bug in the check")
         return super().evaluate(current, sample)
@@ -760,7 +814,7 @@ def _hot() -> Check:
 
 
 # The check sets a `config` step moves between: none, one, one more.
-CHECK_SETS = (
+CHECK_SETS: tuple[Callable[[], list[Check]], ...] = (
     lambda: [],
     lambda: [_hot()],
     lambda: [_hot(), Check("warm", CPU, threshold=0.2)],
@@ -790,13 +844,13 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         self.poison: float | None = None
         self.limit: int | None = None
         # Every sample written: what a resend is drawn from.
-        self.history: list[tuple[dict, int, float]] = []
+        self.history: list[tuple[dict[str, Any], int, float]] = []
         self.lsns: list[int] = []  # each one's LSN, for the hot tail's boundary
         # Which sample of the history the invariant resends: drawn (`pick`).
         self.picked = 0
         # A compaction begun and not finished: (start, its records, how many
         # were written, its physical hash).
-        self.job: tuple[int, list, int, bytes] | None = None
+        self.job: tuple[int, list[Any], int, bytes] | None = None
         self.store = self._open(self.m)
 
     def _config(self) -> Config:
@@ -820,13 +874,18 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         value=st.sampled_from(VALUES),
         resend=st.data(),
     )
-    def write(self, hosts, value, resend):
+    def write(self, hosts: list[str], value: float, resend: st.DataObject) -> None:
         extra = None
-        if self.history and resend.draw(st.booleans()):
+        if self.history and bool(resend.draw(st.booleans())):
             extra = resend.draw(st.sampled_from(self.history))
         self._append(hosts, value, extra)
 
-    def _append(self, hosts, value: float, extra=None) -> None:
+    def _append(
+        self,
+        hosts: Iterable[str],
+        value: float,
+        extra: tuple[dict[str, str], int, float] | None = None,
+    ) -> None:
         t = self.clock.now
         batch = [({**CPU, "host": h}, t, value) for h in hosts]
         if extra is not None:
@@ -838,7 +897,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         self.clock.now += 1
 
     @rule(value=st.sampled_from(VALUES))
-    def roll(self, value):
+    def roll(self, value: float) -> None:
         active = self.store._log.segments()[-1].start
         for _ in range(50):
             if self.store._log.segments()[-1].start != active:
@@ -847,14 +906,14 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
     @precondition(lambda self: self.job is None)
     @rule(inline=st.booleans(), slices=st.integers(1, 3))
-    def compact(self, inline, slices):
+    def compact(self, inline: bool, slices: int) -> None:
         start = self.store.compactable()
         if start is None:
             return
         if inline:
             compact_inline(self.store, start)
             return
-        log = self.store._log
+        log = tenant_log(self.store)
         built = compacted.build(log.log_id, start, read_segment(log._medium, start))
         assert self.store.compaction_begin(start)
         records = list(built.records)
@@ -864,7 +923,8 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
     @precondition(lambda self: self.job is not None)
     @rule(commit=st.booleans())
-    def finish(self, commit):
+    def finish(self, commit: bool) -> None:
+        assert self.job is not None  # the precondition
         start, records, written, physical = self.job
         self.job = None
         if not self.store.compaction_write(start, records[written:]):
@@ -875,51 +935,51 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
             self.store.compaction_abort(start)
 
     @rule(ms=st.sampled_from([TTL // 2, TTL, 2 * TTL]))
-    def advance_clock(self, ms):
+    def advance_clock(self, ms: int) -> None:
         self.clock.now += ms
 
     @rule(on=st.booleans())
-    def forced(self, on):
+    def forced(self, on: bool) -> None:
         self.limit = self.store._log.size() - 1 if on else None
         self._reopen()
 
     @rule(host=st.sampled_from(HOSTS))
-    def drop(self, host):
+    def drop(self, host: str) -> None:
         self.store.drop_series({"host": host}, "")
 
     @rule(checks=st.integers(0, len(CHECK_SETS) - 1))
-    def config(self, checks):
+    def config(self, checks: int) -> None:
         self.checks = checks
         self._reopen()
 
     @rule(poison=st.sampled_from(VALUES))
-    def quarantine(self, poison):
+    def quarantine(self, poison: float) -> None:
         self.poison = poison
         self._reopen()
 
     @rule()
-    def restart(self):
+    def restart(self) -> None:
         self._reopen()
 
     @rule(index=st.integers(0, 10**6))
-    def pick(self, index):
+    def pick(self, index: int) -> None:
         self.picked = index
 
-    def _answers(self, store: TimeSeriesStore) -> tuple:
+    def _answers(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         """What the store answers: reads, check states, problems, what it owes."""
         return (
             store.latest({}),
             store.read_series({}, -(2**62), 2**62),
-            {c.identity: c.snapshot() for c in store._checks},
+            {c.identity: c.snapshot() for c in series_checks(store)},
             store.problems(),
             store.pending,
         )
 
-    def _live_answers(self, store: TimeSeriesStore) -> tuple:
+    def _live_answers(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         """What live and a restart are compared on: every answer."""
         return self._answers(store)
 
-    def _log_view(self, store: TimeSeriesStore) -> tuple:
+    def _log_view(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         """Where its log stands, and what it decides for resends of the history: a
         drawn sample, and the first one at or after the live hot tail's start
         (the boundary a resend is refused as late below)."""
@@ -933,7 +993,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         )
 
     @invariant()
-    def local_equals_full_read(self):
+    def local_equals_full_read(self) -> None:
         log_id = self.store._log.log_id
         local = self._open(copied(self.m))
         try:
@@ -944,7 +1004,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
                 if currently_in_test_context():
                     skipped = len(local._log.segments()) - len(local._log.replay_starts())
                     event(f"older segments a local start skipped: {min(skipped, 3)}")
-                    event(f"of them compacted: {min(len(local._log._cols), 2)}")
+                    event(f"of them compacted: {min(len(tenant_log(local)._cols), 2)}")
                 assert self._answers(local) == self._answers(full)
                 assert self._log_view(local) == self._log_view(full)
                 assert local._registry.held() == full._registry.held()
@@ -958,6 +1018,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         finally:
             local.close()
 
+    @override
     def teardown(self) -> None:
         self.store.close()
 
@@ -977,17 +1038,19 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
     starts of each copy are still compared on everything, `read_series`
     included, and live with them on every other answer."""
 
-    def _live_answers(self, store: TimeSeriesStore) -> tuple:
+    @override
+    def _live_answers(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         # Built here, not taken from _answers with its read dropped: calling
         # it would run the read anyway (what this machine first did, so the
         # live store read every segment at the first step after a restart).
         return (
             store.latest({}),
-            {c.identity: c.snapshot() for c in store._checks},
+            {c.identity: c.snapshot() for c in series_checks(store)},
             store.problems(),
             store.pending,
         )
 
+    @override
     def _open(self, m: MemoryMedium) -> TimeSeriesStore:
         store = super()._open(m)
         if m is self.m:
@@ -995,16 +1058,23 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
             # log may delete or compact an unread segment, never read one.
             # An assertion, not an event: a machine that read them would
             # otherwise lose its purpose without a word.
-            def first_read(file, start: int) -> None:
-                raise AssertionError(f"the live store read unread segment {start}")
+            # Every read of a segment's file goes through `_file`, which
+            # recovers an unread one first.
+            log = tenant_log(store)
+            file_of = log._file
 
-            store._log._recover_unread = first_read  # type: ignore[method-assign]
+            def first_read(start: int) -> RecordFile:
+                if start in log._unread:
+                    raise AssertionError(f"the live store read unread segment {start}")
+                return file_of(start)
+
+            vars(log)["_file"] = first_read
         return store
 
     @invariant()
-    def older_segments_stay_unread(self):
+    def older_segments_stay_unread(self) -> None:
         if currently_in_test_context():
-            unread = len(self.store._log._unread)
+            unread = len(tenant_log(self.store)._unread)
             event(f"live segments never read: {min(unread, 3)}")
 
 
@@ -1014,7 +1084,7 @@ TestLocalEqualsFullReadUnread.settings = settings(
 )
 
 
-def test_a_restart_after_facts_filled_the_segment_answers_as_live():
+def test_a_restart_after_facts_filled_the_segment_answers_as_live() -> None:
     # Retention's deletion facts, written right after a roll, fill the
     # segment that roll began; live rolls it at its next batch. A start used
     # to roll it at once: a roll ahead of live, with another durable LSN,
@@ -1034,7 +1104,7 @@ def test_a_restart_after_facts_filled_the_segment_answers_as_live():
         before = machine.store._log.segments()[-1].start
         machine.roll(0.0)
         # The facts filled it: the active segment is past its size, unrolled.
-        log = machine.store._log
+        log = tenant_log(machine.store)
         assert log.segments()[-1].start != before
         active = log.segments()[-1].start
         assert log._files[active].end - active >= MACHINE_SIZE
@@ -1050,12 +1120,12 @@ def test_a_restart_after_facts_filled_the_segment_answers_as_live():
 # --- a damaged older segment meets retention ----------------------------------
 
 
-def _damaged_older(write_more) -> tuple[int, int]:
+def _damaged_older(write_more: Callable[[int], list[int]]) -> tuple[int, int]:
     """Segments written through `write_more(t)` until five are retained; then the
     oldest one's middle byte flipped, its size unchanged. Its start, and the
     next timestamp."""
     t = 1
-    while (starts := write_more(t)) is None or len(starts) < 5:
+    while len(starts := write_more(t)) < 5:
         t += 1
     return starts[0], t + 1
 
@@ -1065,7 +1135,9 @@ def _flip_middle(data: bytearray) -> bytes:
     return bytes(data)
 
 
-def test_retention_deletes_a_damaged_older_segment_without_reading_it(tmp_path, monkeypatch):
+def test_retention_deletes_a_damaged_older_segment_without_reading_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # A segment older than the hot tail, damaged inside at its name, form
     # and size: a local start passes it, unread. Retention's delete reads no
     # segment a start didn't (its catalog check is the full read's, `verify`'s),
@@ -1078,12 +1150,12 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(tmp_path, 
     clock = Clock(1)
     retention = Retention(ttl_ms=100)
 
-    def opened():
+    def opened() -> TimeSeriesStore:
         return open_disk_store(tmp_path, clock=clock, segment_size=256, retention=retention)
 
     store = opened()
 
-    def write(t):
+    def write(t: int) -> list[int]:
         clock.now = t
         store.append(CPU, t, 0.5)
         return [s.start for s in store._log.segments()]
@@ -1093,11 +1165,11 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(tmp_path, 
     path = tmp_path / "wal" / f"{oldest:020d}.seg"
     path.write_bytes(_flip_middle(bytearray(path.read_bytes())))
     store = opened()
-    assert oldest in store._log._unread
+    assert oldest in tenant_log(store)._unread
     # The next roll's TTL pass names it; its delete "crashes" after the fact.
     real = DiskMedium.delete
 
-    def crashing(self, name):
+    def crashing(self: DiskMedium, name: str) -> None:
         if name == f"wal/{oldest:020d}.seg":
             raise SimulatedCrash
         real(self, name)
@@ -1126,7 +1198,7 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(tmp_path, 
     opened().close()
 
 
-def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch):
+def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPatch) -> None:
     # A start's repairs (finish_recovery) run before the deletions a fact
     # left owed (_delete_up_to): so no refusal may come after them. None
     # can: what the start deletes and didn't replay, it doesn't read. Here a
@@ -1136,7 +1208,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch):
     retention = Retention(ttl_ms=100)
     store = _store(m, clock=clock, retention=retention)
 
-    def write(t):
+    def write(t: int) -> list[int]:
         clock.now = t
         store.append(CPU, t, 0.5)
         return [s.start for s in store._log.segments()]
@@ -1145,7 +1217,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch):
     name = segment_name(oldest)
     entries = m._files[name].entries
     i = len(entries) // 2
-    lsn, rtype, payload = entries[i]
+    lsn, rtype, payload = whole_records(m, name)[i]
     entries[i] = (lsn, rtype, _flip_middle(bytearray(payload)))
     store.close()
     m = m.crash()
@@ -1153,7 +1225,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch):
     t = clock.now = t + 10_000
     real = MemoryMedium.delete
 
-    def crashing(self, deleted):
+    def crashing(self: MemoryMedium, deleted: str) -> None:
         if deleted == name:
             raise SimulatedCrash
         real(self, deleted)

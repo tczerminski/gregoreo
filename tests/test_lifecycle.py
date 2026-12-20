@@ -20,8 +20,11 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Callable, Sequence
+from enum import Enum
 from itertools import product
 from pathlib import Path
+from typing import Any, TypeIs, override
 from unittest import mock
 
 import pytest
@@ -32,8 +35,9 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, pr
 from gregoreo.deliver.adapters.journal.journal import Journal
 from gregoreo.deliver.application.deliverer import AuditDamaged, Deliverer
 from gregoreo.deliver.domain.lifecycle import IllegalTransition, step
+from gregoreo.deliver.domain.owed import AuditedNotification, AuditPosition
 from gregoreo.facts.domain import DropReason, Labels
-from gregoreo.facts.domain.audit import CheckRemovedEntry, DropCause, TransitionEntry
+from gregoreo.facts.domain.audit import AuditEntry, CheckRemovedEntry, DropCause, TransitionEntry
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from tests.deliver_fakes import (
     JOURNAL_OPEN,
@@ -48,8 +52,10 @@ from tests.hypothesis_profiles import examples
 from tests.test_journal import UNICODE, line_of
 
 ROOT = Path(__file__).resolve().parent.parent
-D, DE = Deliverer.State, Deliverer.Event
-J, JE = Journal.Tail, Journal.Event
+D = Deliverer.State
+DE = Deliverer.Event
+J = Journal.Tail
+JE = Journal.Event
 
 DELIVERER_TABLE = {
     (D.RESUMING, DE.POLLED): D.FOLLOWING,
@@ -68,7 +74,7 @@ JOURNAL_TABLE = {
 FINAL = (D.STOPPED, D.FAILED)
 
 
-def test_the_tables_are_exactly():
+def test_the_tables_are_exactly() -> None:
     assert dict(Deliverer.TRANSITIONS) == DELIVERER_TABLE
     assert dict(Journal.TRANSITIONS) == JOURNAL_TABLE
     assert set(Deliverer.State) == {D.RESUMING, D.FOLLOWING, D.STOPPED, D.FAILED}
@@ -77,10 +83,13 @@ def test_the_tables_are_exactly():
     assert set(Journal.Event) == {JE.SEALED, JE.APPENDED, JE.SYNCED}
 
 
-def test_step_follows_the_table():
-    for table in (DELIVERER_TABLE, JOURNAL_TABLE):
+def test_step_follows_the_table() -> None:
+    def follows[S, E](table: dict[tuple[S, E], S]) -> None:
         for (state, happened), after in table.items():
             assert step(table, state, happened) is after
+
+    follows(DELIVERER_TABLE)
+    follows(JOURNAL_TABLE)
 
 
 # --- refusals ----------------------------------------------------------------------
@@ -103,11 +112,11 @@ def _failed() -> tuple[Deliverer, ScriptedAuditSource, MemorySink]:
     return deliverer, source, sink
 
 
-def _fsync_failing_once():
+def _fsync_failing_once() -> Callable[[int], None]:
     real = os.fsync
-    calls = []
+    calls: list[int] = []
 
-    def fsync(fd):
+    def fsync(fd: int) -> None:
         calls.append(fd)
         if len(calls) == 1:
             raise OSError(errno.EIO, "Input/output error")
@@ -116,11 +125,10 @@ def _fsync_failing_once():
     return fsync
 
 
-def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path):
-    for table, states, events in (
-        (DELIVERER_TABLE, Deliverer.State, Deliverer.Event),
-        (JOURNAL_TABLE, Journal.Tail, Journal.Event),
-    ):
+def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path: Path) -> None:
+    def refuses[S: Enum, E: Enum](
+        table: dict[tuple[S, E], S], states: type[S], events: type[E]
+    ) -> None:
         outside = [pair for pair in product(states, events) if pair not in table]
         assert outside
         for state, happened in outside:
@@ -128,6 +136,9 @@ def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path):
                 step(table, state, happened)
             assert state.name in str(refused.value) and happened.name in str(refused.value)
             assert isinstance(refused.value, ValueError)
+
+    refuses(DELIVERER_TABLE, Deliverer.State, Deliverer.Event)
+    refuses(JOURNAL_TABLE, Journal.Tail, Journal.Event)
 
     # Through the public API: a final Deliverer refuses poll and stop, and
     # calls nothing (the source is not polled, the sink holds what it held).
@@ -159,14 +170,16 @@ def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path):
 EDGE = re.compile(r"^\s*(\w+)\s*-->\s*(\w+)\s*:\s*(\w+)\s*$")
 
 
-def test_the_diagrams_draw_exactly_the_tables():
+def test_the_diagrams_draw_exactly_the_tables() -> None:
     text = (ROOT / "gregoreo" / "deliver" / "docs" / "lifecycle.md").read_text(encoding="utf-8")
     blocks = re.findall(r"```mermaid\n(.*?)```", text, flags=re.DOTALL)
     drawn = []
     for block in blocks:
         arrows = [line for line in block.splitlines() if "-->" in line]
-        assert all(EDGE.match(line) for line in arrows), arrows  # only `A --> B : EVENT`
-        drawn.append(frozenset(EDGE.match(line).groups() for line in arrows))
+        edges = [EDGE.match(line) for line in arrows]
+        matched = [m for m in edges if m is not None]
+        assert len(matched) == len(arrows), arrows  # only `A --> B : EVENT`
+        drawn.append(frozenset(m.groups() for m in matched))
     tables = [
         frozenset((s.name, t.name, e.name) for (s, e), t in table.items())
         for table in (DELIVERER_TABLE, JOURNAL_TABLE)
@@ -177,45 +190,51 @@ def test_the_diagrams_draw_exactly_the_tables():
 # --- reach -------------------------------------------------------------------------
 
 
-def test_every_edge_is_reached_through_the_public_api(tmp_path):
+def _state(deliverer: Deliverer) -> Deliverer.State:
+    """The deliverer's state, read anew: a call may have moved it, which the
+    type checker, narrowing by the assert before the call, can't see."""
+    return deliverer.state
+
+
+def test_every_edge_is_reached_through_the_public_api(tmp_path: Path) -> None:
     reached = set()
 
     # Deliverer: RESUMING -POLLED-> FOLLOWING -POLLED-> FOLLOWING -STOP_ASKED-> STOPPED.
     deliverer = Deliverer(ScriptedAuditSource([[((10, 0), transition(1))]]), MemorySink())
-    assert deliverer.state is D.RESUMING
+    assert _state(deliverer) is D.RESUMING
     deliverer.poll()
-    assert deliverer.state is D.FOLLOWING
+    assert _state(deliverer) is D.FOLLOWING
     reached.add((D.RESUMING, DE.POLLED))
     deliverer.poll()
-    assert deliverer.state is D.FOLLOWING
+    assert _state(deliverer) is D.FOLLOWING
     reached.add((D.FOLLOWING, DE.POLLED))
     deliverer.stop()
-    assert deliverer.state is D.STOPPED
+    assert _state(deliverer) is D.STOPPED
     reached.add((D.FOLLOWING, DE.STOP_ASKED))
     # RESUMING -STOP_ASKED-> STOPPED.
     deliverer = Deliverer(ScriptedAuditSource([]), MemorySink())
     deliverer.stop()
-    assert deliverer.state is D.STOPPED
+    assert _state(deliverer) is D.STOPPED
     reached.add((D.RESUMING, DE.STOP_ASKED))
     # RESUMING -FAILED-> FAILED: the first poll's sink fails.
     deliverer, _, _ = _failed()
-    assert deliverer.state is D.FAILED
+    assert _state(deliverer) is D.FAILED
     reached.add((D.RESUMING, DE.FAILED))
     # RESUMING -POLLED-> FOLLOWING -FAILED-> FAILED: damage after the first poll.
     deliverer = Deliverer(ScriptedAuditSource([[((10, 0), transition(1))]], 1), MemorySink())
     with pytest.raises(AuditDamaged):
         deliverer.poll()
-    assert deliverer.state is D.FAILED
+    assert _state(deliverer) is D.FAILED
     reached.add((D.FOLLOWING, DE.FAILED))
     assert reached == set(DELIVERER_TABLE)
 
     # Journal: the tail at each sync is UNSYNCED (APPENDED taken), COMPLETE after (SYNCED).
-    reached = set()
-    at_sync = []
-    holder = {}
+    journal_reached: set[tuple[Journal.Tail, Journal.Event]] = set()
+    at_sync: list[Journal.Tail] = []
+    holder: dict[str, Journal] = {}
     real = os.fsync
 
-    def watching(fd):
+    def watching(fd: int) -> None:
         at_sync.append(holder["journal"].tail)
         real(fd)
 
@@ -225,20 +244,20 @@ def test_every_edge_is_reached_through_the_public_api(tmp_path):
     with mock.patch.object(os, "fsync", watching):
         journal.notify(transition(1), (10, 0))
     assert (at_sync[-1], journal.tail) == (J.UNSYNCED, J.COMPLETE)
-    reached |= {(J.EMPTY, JE.APPENDED), (J.UNSYNCED, JE.SYNCED)}
+    journal_reached |= {(J.EMPTY, JE.APPENDED), (J.UNSYNCED, JE.SYNCED)}
     with mock.patch.object(os, "fsync", watching):
         journal.notify(removal(2), (20, 0))
     assert (at_sync[-1], journal.tail) == (J.UNSYNCED, J.COMPLETE)
-    reached.add((J.COMPLETE, JE.APPENDED))
+    journal_reached.add((J.COMPLETE, JE.APPENDED))
     journal.close()
     # TORN -SEALED-> COMPLETE, at open.
     path.write_bytes(path.read_bytes() + line_of(transition(3), (30, 0)).encode()[:9])
     journal = Journal(path)
     assert journal.tail is J.COMPLETE
     assert path.read_bytes().endswith(b"\n")
-    reached.add((J.TORN, JE.SEALED))
+    journal_reached.add((J.TORN, JE.SEALED))
     journal.close()
-    assert reached == set(JOURNAL_TABLE)
+    assert journal_reached == set(JOURNAL_TABLE)
 
 
 # --- biased entries ----------------------------------------------------------------
@@ -261,7 +280,7 @@ KINDS = ("sample", "config", "dropped", "removed", "unowed")
 
 
 @st.composite
-def notifications(draw, kinds=KINDS):
+def notifications(draw: st.DrawFn, kinds: Sequence[str] = KINDS) -> AuditEntry:
     """A transition of each cause, a removal, or an entry that is no notification."""
     lsn = draw(st.integers(0, 2**40))
     kind = draw(st.sampled_from(kinds))
@@ -285,7 +304,7 @@ def notifications(draw, kinds=KINDS):
     )  # fmt: skip
 
 
-def _is_notification(entry) -> bool:
+def _is_notification(entry: AuditEntry) -> TypeIs[AuditedNotification]:
     return isinstance(entry, TransitionEntry | CheckRemovedEntry)
 
 
@@ -300,16 +319,22 @@ class DelivererMachine(RuleBasedStateMachine):
         fail_after=st.one_of(st.none(), st.integers(0, 2)),
         first=st.lists(notifications(), max_size=4),
     )
-    def start(self, held, fail_after, first):
+    def start(
+        self, held: tuple[int, int] | None, fail_after: int | None, first: list[AuditEntry]
+    ) -> None:
         # Writes land at offsets 0, 10, 20, ...; the sink may already hold one of them.
         held = None if held is None else (held[0] * 10, held[1])
         self.start_after = self.after = held
-        self.lines = [] if held is None else [(held, removal(0))]
+        self.lines: list[tuple[AuditPosition, AuditedNotification]] = (
+            [] if held is None else [(held, removal(0))]
+        )
         self.sink = MemorySink(self.lines)
-        self.script: list[list] = []
+        self.script: list[list[Any]] = []
         self.source = ScriptedAuditSource(self.script)
         self.deliverer = Deliverer(self.source, self.sink)
-        self.state, self.bucket, self.offset = D.RESUMING, [], 0
+        self.state = D.RESUMING
+        self.bucket: list[tuple[AuditPosition, AuditEntry]] = []
+        self.offset = 0
         self.damaged = self.source_raises = False
         # A sink that fails from the start: its first poll is RESUMING -FAILED-> FAILED.
         self.sink.fail_after = self.fail_after = fail_after
@@ -321,29 +346,29 @@ class DelivererMachine(RuleBasedStateMachine):
         self.state = to
 
     @rule(entries=st.lists(notifications(), min_size=1, max_size=4))
-    def audit_write(self, entries):
+    def audit_write(self, entries: list[AuditEntry]) -> None:
         self.bucket += [((self.offset, i), entry) for i, entry in enumerate(entries)]
         self.offset += 10
 
     @precondition(lambda self: not self.damaged)
     @rule()
-    def damage(self):
+    def damage(self) -> None:
         self.source.problem_after = self.source.polled + 1
         self.damaged = True
 
     @precondition(lambda self: self.fail_after is None)
     @rule(n=st.integers(0, 2))
-    def sink_fails(self, n):
+    def sink_fails(self, n: int) -> None:
         self.sink.fail_after = self.fail_after = n
 
     @precondition(lambda self: not self.source_raises)
     @rule()
-    def source_fails(self):
+    def source_fails(self) -> None:
         self.source.raises = OSError(errno.EIO, "Input/output error")
         self.source_raises = True
 
     @rule()
-    def poll(self):
+    def poll(self) -> None:
         items, self.bucket = self.bucket, []
         if self.state in FINAL:
             event(f"deliverer: refused poll in {self.state.name}")
@@ -357,7 +382,8 @@ class DelivererMachine(RuleBasedStateMachine):
                 self.deliverer.poll()
             return
         self.script.append(items)
-        count, raised = 0, None
+        count = 0
+        raised: type[Exception] | None = None
         for position, entry in items:
             if not _is_notification(entry) or (self.after is not None and position <= self.after):
                 continue
@@ -380,7 +406,7 @@ class DelivererMachine(RuleBasedStateMachine):
             assert self.deliverer.poll() == count
 
     @rule()
-    def stop(self):
+    def stop(self) -> None:
         if self.state in FINAL:
             event(f"deliverer: refused stop in {self.state.name}")
             with pytest.raises(IllegalTransition):
@@ -390,7 +416,7 @@ class DelivererMachine(RuleBasedStateMachine):
         self.deliverer.stop()
 
     @invariant()
-    def same(self):
+    def same(self) -> None:
         assert self.deliverer.state is self.state
         assert self.sink.lines == self.lines
         new = [position for position, _ in self.lines[1 if self.start_after else 0 :]]
@@ -416,14 +442,14 @@ TORN_FROM = line_of(transition(2, series=UNICODE), (6, 0)).encode()
 class JournalMachine(RuleBasedStateMachine):
     """The real Journal on a file, against a model: its tail, the file's bytes."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.directory = Path(tempfile.mkdtemp())
         self.failing = False
         self.writes = WriteFailure()
         real = os.fsync
 
-        def fsync(fd):
+        def fsync(fd: int) -> None:
             if self.failing:
                 self.failing = False
                 raise OSError(errno.EIO, "Input/output error")
@@ -434,7 +460,8 @@ class JournalMachine(RuleBasedStateMachine):
         self.open_patch = mock.patch(JOURNAL_OPEN, self.writes.open, create=True)
         self.open_patch.start()
 
-    def teardown(self):
+    @override
+    def teardown(self) -> None:
         self.patch.stop()
         self.open_patch.stop()
         if hasattr(self, "journal"):
@@ -445,7 +472,7 @@ class JournalMachine(RuleBasedStateMachine):
         start=st.sampled_from(["missing", "empty", "whole", "torn"]),
         cut=st.integers(1, len(TORN_FROM) - 1),
     )
-    def begin(self, start, cut):
+    def begin(self, start: str, cut: int) -> None:
         self.path = self.directory / "journal"
         initial = {
             "missing": None,
@@ -470,7 +497,7 @@ class JournalMachine(RuleBasedStateMachine):
         event(f"journal: {self.tail.name} -{happened.name}-> {to.name}")
         self.tail = to
 
-    def _notify(self, entry, fails: str | None) -> None:
+    def _notify(self, entry: TransitionEntry | CheckRemovedEntry, fails: str | None) -> None:
         position = (self.offset, 0)
         self.offset += 10
         if self.tail is J.UNSYNCED:
@@ -495,21 +522,21 @@ class JournalMachine(RuleBasedStateMachine):
             self.last = position
 
     @rule(entry=notifications(KINDS[:-1]))
-    def notify(self, entry):
+    def notify(self, entry: AuditedNotification) -> None:
         self._notify(entry, None)
 
     @rule(entry=notifications(KINDS[:-1]))
-    def notify_and_the_sync_fails(self, entry):
+    def notify_and_the_sync_fails(self, entry: AuditedNotification) -> None:
         self._notify(entry, "sync")
         self.failing = False
 
     @rule(entry=notifications(KINDS[:-1]))
-    def notify_and_the_write_fails(self, entry):
+    def notify_and_the_write_fails(self, entry: AuditedNotification) -> None:
         self._notify(entry, "write")
         self.writes.armed = False
 
     @rule()
-    def reopen(self):
+    def reopen(self) -> None:
         self.journal.close()
         self.journal = Journal(self.path)
         if self.bytes and not self.bytes.endswith(b"\n"):
@@ -519,7 +546,7 @@ class JournalMachine(RuleBasedStateMachine):
         assert self.journal.last_position() == self.last
 
     @invariant()
-    def same(self):
+    def same(self) -> None:
         assert self.journal.tail is self.tail
         raw = self.path.read_bytes()
         assert raw == self.bytes

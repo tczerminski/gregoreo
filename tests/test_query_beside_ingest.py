@@ -4,9 +4,9 @@ segments by retention: no exception, and no wrong state.
 One thread drives both sides and interleaves them explicitly: a tick of the
 `LiveShard` after every store call, between the steps of a compaction
 (begin, each write, commit), and inside the writer between a roll's
-RetentionForced and the delete of its segments (the store's `_retain`,
-hooked). No sleep and no thread: each interleaving is placed, so a failure
-replays exactly. Options were a writer thread and a reader thread racing
+RetentionForced and the delete of its segments (the log's `roll` and
+`delete_segment`, hooked). No sleep and no thread: each interleaving is
+placed, so a failure replays exactly. Options were a writer thread and a reader thread racing
 (real, but a failure seen once may never come back) or this, with the
 places where the two meet chosen from what each does: the writer's
 multi-step changes of files, and the reader's poll between them.
@@ -18,7 +18,7 @@ episodes' and closed ones', the chart a fresh read of the files gives
 the segments an old episode's chart reads.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -27,11 +27,17 @@ import pytest
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_live_shard, open_series_log
-from gregoreo.query.application.chart import episode_chart
+from gregoreo.query.application.chart import SeriesAnswer, episode_chart
 from gregoreo.query.application.evidence import shard
-from gregoreo.query.application.live_shard import LiveShard
+from gregoreo.query.application.live_shard import LiveShard, ReadShardAnswer
 from tests.explain_store import Receipts, hot, tenant
-from tests.stores import open_disk_store, read_segment
+from tests.stores import (
+    after_each_roll,
+    before_each_delete,
+    open_disk_store,
+    read_segment,
+    tenant_log,
+)
 from tests.test_live_shard import fresh
 from tests.test_retention import Clock
 
@@ -42,7 +48,7 @@ TTL = 4_000
 TEMP = {"__name__": "temp"}
 
 
-def _clean(answer: dict) -> None:
+def _clean(answer: ReadShardAnswer) -> None:
     assert answer["reader"] == {
         "caught_up": True,
         "audit_problem": None,
@@ -58,18 +64,19 @@ def _same_as_a_query_started_now(live: LiveShard, data: Path) -> int:
     checked against a fresh read."""
     answer = live.shard()
     _clean(answer)
-    del answer["reader"]
-    assert answer == shard(fresh(data).view)
+    assert answer == ReadShardAnswer(**shard(fresh(data).view), reader=answer["reader"])
     charts = 0
     newest = live._series.newest
     with open_series_log(data) as log:
-        for summary in live.check("hot")["episodes"]:
+        checked = live.check("hot")
+        assert checked is not None
+        for summary in checked["episodes"]:
             key, opened = summary["group_key"], summary["opened"]["lsn"]
             found = live.alert_chart("hot", key, opened)
             assert found is not None
             evidence, chart = found
-            del chart["lsn"]
-            assert chart == episode_chart(log, evidence, newest), summary
+            fresh_chart = episode_chart(log, evidence, newest)
+            assert chart == SeriesAnswer(**fresh_chart, lsn=chart["lsn"]), summary
             charts += 1
     return charts
 
@@ -78,7 +85,7 @@ class Ingest:
     """A store in `data` with one check, a clock in data time, and `query`
     ticked at every place the test names."""
 
-    def __init__(self, data: Path, live_ticks) -> None:
+    def __init__(self, data: Path, live_ticks: Callable[[], None]) -> None:
         self.clock = Clock(1_000)
         self.store = open_disk_store(
             data,
@@ -89,19 +96,17 @@ class Ingest:
             retention=Retention(ttl_ms=TTL),
         )
         self.tick = live_ticks
-        self.retentions = 0  # retention passes run (after a roll)
-        retain = self.store._retain
+        self.retentions = 0  # retention passes run (one after each roll)
 
-        def retained(settings, retain=retain):
+        def rolled() -> None:
             # Inside the writer: the roll is written, the retention's facts
             # and deletes not yet.
             self.tick()
-            done = retain(settings)
             self.retentions += 1
-            self.tick()
-            return done
 
-        self.store._retain = retained
+        after_each_roll(tenant_log(self.store), rolled)
+        # And between each deletion's RetentionForced and the delete of its segment.
+        before_each_delete(tenant_log(self.store), self.tick)
 
     def scrape(self, values: dict[str, float]) -> None:
         self.clock.now += 250
@@ -115,7 +120,7 @@ class Ingest:
         start = self.store.compactable()
         if start is None:
             return False
-        log = self.store._log
+        log = tenant_log(self.store)
         built = compacted.build(log.log_id, start, read_segment(log._medium, start))
         assert self.store.compaction_begin(start)
         self.tick()
@@ -158,7 +163,9 @@ def _values(step: int) -> dict[str, float]:
 
 
 @pytest.mark.parametrize("writes_per_poll", [1, 1000])
-def test_query_follows_appends_rolls_compactions_and_retention(tmp_path, writes_per_poll):
+def test_query_follows_appends_rolls_compactions_and_retention(
+    tmp_path: Path, writes_per_poll: int
+) -> None:
     data = tmp_path / "data"
     with beside(data, writes_per_poll) as (ingest, live):
         compactions = 0
@@ -177,7 +184,7 @@ def test_query_follows_appends_rolls_compactions_and_retention(tmp_path, writes_
         assert charted >= 6
 
 
-def test_query_started_mid_history_catches_up_beside_ingest(tmp_path):
+def test_query_started_mid_history_catches_up_beside_ingest(tmp_path: Path) -> None:
     """A `query` that starts while `ingest` has history and goes on writing:
     its first fold, in chunks, interleaved with writes, ends where a fresh
     one does."""

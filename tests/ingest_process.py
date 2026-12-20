@@ -16,6 +16,7 @@ import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 from gregoreo.ingest.adapters.remote_write.http_ingest import WRITE_PATH
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
@@ -71,12 +72,15 @@ class IngestProcess:
 
     def _read(self) -> None:
         assert self.proc.stderr is not None
-        for line in self.proc.stderr:
-            self.lines.append(line)
-            match = _LISTENING.fullmatch(line)
-            if match is not None and self.url is None:
-                self.url = f"http://{match[1]}:{match[2]}"
-                self._listening.set()
+        # The drain owns the pipe: it reads to EOF, then closes it, so no
+        # unclosed file is left to the collector (warnings are errors).
+        with self.proc.stderr:
+            for line in self.proc.stderr:
+                self.lines.append(line)
+                match = _LISTENING.fullmatch(line)
+                if match is not None and self.url is None:
+                    self.url = f"http://{match[1]}:{match[2]}"
+                    self._listening.set()
         self._listening.set()  # the process ended: stop waiting
 
     def kill9(self) -> None:
@@ -99,7 +103,7 @@ class IngestProcess:
         assert self.url is not None
         return write(self.url, series, timeout)
 
-    def status(self) -> tuple[int, dict]:
+    def status(self) -> tuple[int, dict[str, Any]]:
         assert self.url is not None
         return status(self.url)
 
@@ -117,21 +121,24 @@ def write(url: str, series: list[TimeSeries], timeout: float = 10.0) -> int:
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as answer:
-            return answer.status
+            code: int = answer.status
+            return code
     except urllib.error.HTTPError as error:
-        return error.code
+        with error:  # its body is a temporary file: closed, not left to the collector
+            return error.code
 
 
-def status(url: str) -> tuple[int, dict]:
+def status(url: str) -> tuple[int, dict[str, Any]]:
     """GET `url`/status: the HTTP status and the JSON body."""
     try:
         with urllib.request.urlopen(url + "/status", timeout=10) as answer:
             return answer.status, json.loads(answer.read())
     except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read())
+        with error:
+            return error.code, json.loads(error.read())
 
 
-def run_ingest(config: Path, data: Path, timeout: float = 20.0) -> subprocess.CompletedProcess:
+def run_ingest(config: Path, data: Path, timeout: float = 20.0) -> subprocess.CompletedProcess[Any]:
     """An `ingest` expected to refuse before binding: its exit code and output."""
     return subprocess.run(
         [sys.executable, "-m", "gregoreo", "ingest", "--config", str(config)]

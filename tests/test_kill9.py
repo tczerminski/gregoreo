@@ -43,15 +43,17 @@ import os
 import random
 import threading
 import time
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefined
+from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.facts.domain.checks import SeriesPhase, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import Window
 from tests.ingest_process import IngestProcess
 from tests.kill_rule import CHECK, check, recovered, sent_batches, write_config
-from tests.stores import disk_events
+from tests.stores import disk_events, holds
 
 KILLS = 20
 # Killed without waiting for the bind: the first at once after Popen, so before
@@ -67,11 +69,11 @@ SEED = 20261212
 WAIT_S = 30.0  # for a `.col` to appear: only ever reached when the test fails
 
 
-def _cols(data) -> list[str]:
+def _cols(data: Path) -> list[str]:
     return [name for name in os.listdir(data / "wal") if name.endswith(".col")]
 
 
-def decisions_whole(kill: int, data, out: dict) -> None:
+def decisions_whole(kill: int, data: Path, out: dict[str, Any]) -> None:
     """Every sample with its decisions, and no check quarantined (docs/adr/0049).
 
     The check fires on every host at its first sample above its threshold
@@ -81,13 +83,14 @@ def decisions_whole(kill: int, data, out: dict) -> None:
     record cut by the kill is whole or gone, so the rule holds after every
     kill; and the record replays as it was written, so no start quarantined
     the check (a DecisionMismatch would be a fact in the log)."""
-    first = {}  # phase -> the value of its first batch above the threshold
+    first: dict[int, int] = {}  # phase -> the value of its first batch above the threshold
     for n, (_, phase) in sorted(out["sent"].items()):
         if n > CHECK["threshold"]:
             first.setdefault(phase, n)
     events = disk_events(data)
-    hosts: dict = {}
-    expected, found = [], []
+    hosts: dict[SeriesId, str] = {}
+    expected: list[tuple[int, SeriesId, int]] = []
+    found: list[tuple[int | None, SeriesId, int]] = []
     for i, recorded in enumerate(events):
         event = recorded.event
         assert not isinstance(event, CheckQuarantined), f"kill {kill}: {event}"
@@ -100,6 +103,7 @@ def decisions_whole(kill: int, data, out: dict) -> None:
         elif isinstance(event, SeriesPhaseChanged):
             sample = events[i - 1] if events[i - 1].lsn == recorded.cause else None
             assert sample is not None, f"kill {kill}: a decision away from its sample"
+            assert holds(sample, SampleAppended), f"kill {kill}: a decision caused by no sample"
             assert (event.from_phase, event.to_phase) == (SeriesPhase.OK, SeriesPhase.FIRING)
             assert event.window == Window(sample.event.sample.timestamp, 1)
             found.append((recorded.cause, event.series_id, event.window.since))
@@ -107,7 +111,7 @@ def decisions_whole(kill: int, data, out: dict) -> None:
     out["decided"] = out.get("decided", 0) + len(found)
 
 
-def _until_a_new_col(data, process, before: set[str]) -> None:
+def _until_a_new_col(data: Path, process: IngestProcess, before: set[str]) -> None:
     deadline = time.monotonic() + WAIT_S
     while not set(_cols(data)) - before:
         assert time.monotonic() < deadline, f"no .col in {WAIT_S} s: {''.join(process.lines)}"
@@ -115,13 +119,13 @@ def _until_a_new_col(data, process, before: set[str]) -> None:
 
 
 @pytest.mark.process
-def test_kill9_at_random_points_recovers(tmp_path):
+def test_kill9_at_random_points_recovers(tmp_path: Path) -> None:
     config = tmp_path / "config"
     write_config(config)
     data = tmp_path / "data"
     data.mkdir()
     rng = random.Random(SEED)
-    out: dict = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
+    out: dict[str, Any] = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
     deleted_any = False
     startup = 0.1  # seconds from Popen to bound, measured at every start that waits
     unbound_kills = 0

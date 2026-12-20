@@ -17,6 +17,8 @@ Imports of `gregoreo.ingest.application.admission` sit inside the helpers, so th
 file collects before the module exists.
 """
 
+from typing import Any
+
 from gregoreo.facts.domain import (
     HALeaderChanged,
     Labels,
@@ -31,6 +33,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.audit import DecidingSample
 from gregoreo.facts.domain.ha import HAConfig, HALeaders, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest.application.admission import Admitted
 from gregoreo.ingest.domain.registry import SeriesRegistry
 
 CPU = {"__name__": "cpu"}
@@ -66,7 +69,13 @@ def _leaders(config: HAConfig | None = HA, *changes: HALeaderChanged) -> HALeade
     return leaders
 
 
-def _admit(samples, registry=None, leaders=None, oldest=None, newest=None):
+def _admit(
+    samples: list[tuple[dict[str, str], int, float]],
+    registry: SeriesRegistry | None = None,
+    leaders: HALeaders | None = None,
+    oldest: int | None = None,
+    newest: int | None = None,
+) -> Admitted:
     from gregoreo.ingest.application.admission import admit
 
     registry = SeriesRegistry() if registry is None else registry
@@ -74,15 +83,15 @@ def _admit(samples, registry=None, leaders=None, oldest=None, newest=None):
     return admit(samples, registry.batch(oldest, newest), leaders.batch(), TenantLog.encode)
 
 
-def _accepted(admitted) -> list[tuple[int, list]]:
+def _accepted(admitted: Admitted) -> list[tuple[int, list[Any]]]:
     return [(index, events) for index, events, _ in admitted.accepted]
 
 
-def _refused(admitted) -> list[tuple[int, type, str]]:
+def _refused(admitted: Admitted) -> list[tuple[int, type, str]]:
     return [(i, type(e), str(e)) for i, e in admitted.rejected]
 
 
-def _outcomes(admitted) -> tuple[list, list, list, int]:
+def _outcomes(admitted: Admitted) -> tuple[list[Any], list[Any], list[Any], int]:
     """Everything `Admitted` says besides the accepted samples and their encodings."""
     return (
         [(i, type(e)) for i, e in admitted.rejected],
@@ -92,17 +101,19 @@ def _outcomes(admitted) -> tuple[list, list, list, int]:
     )
 
 
-def _encoded_as_the_log_encodes(admitted) -> None:
+def _encoded_as_the_log_encodes(admitted: Admitted) -> None:
     """One encoding per accepted sample, in order, each the log's own of its events."""
     assert list(admitted.encoded) == [TenantLog.encode(e) for _, e, _ in admitted.accepted]
 
 
-def test_admitted_is_a_frozen_value_with_the_outcome_fields():
+def test_admitted_is_a_frozen_value_with_the_outcome_fields() -> None:
     import dataclasses
 
     from gregoreo.ingest.application.admission import Admitted
 
-    assert dataclasses.is_dataclass(Admitted) and Admitted.__dataclass_params__.frozen
+    assert dataclasses.is_dataclass(Admitted)
+    # The class's own parameters: typeshed declares no __dataclass_params__.
+    assert vars(Admitted)["__dataclass_params__"].frozen
     assert [f.name for f in dataclasses.fields(Admitted)] == [
         "accepted",
         "encoded",
@@ -113,13 +124,13 @@ def test_admitted_is_a_frozen_value_with_the_outcome_fields():
     ]
 
 
-def test_an_empty_batch_admits_nothing():
+def test_an_empty_batch_admits_nothing() -> None:
     admitted = _admit([])
     assert admitted.accepted == [] and admitted.encoded == []
     assert _outcomes(admitted) == ([], [], [], 0)
 
 
-def test_every_sample_is_counted_and_the_good_ones_carry_their_cause():
+def test_every_sample_is_counted_and_the_good_ones_carry_their_cause() -> None:
     admitted = _admit([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
     assert _accepted(admitted) == [
         (
@@ -151,7 +162,7 @@ def test_every_sample_is_counted_and_the_good_ones_carry_their_cause():
 # --- an empty label value (docs/adr/0037; tests/test_store.py) ----------------
 
 
-def test_an_empty_label_value_is_refused_and_defines_nothing():
+def test_an_empty_label_value_is_refused_and_defines_nothing() -> None:
     admitted = _admit(
         [
             ({"__name__": "m", "a": "1"}, 1, 1.0),
@@ -181,7 +192,7 @@ def test_an_empty_label_value_is_refused_and_defines_nothing():
     assert _outcomes(admitted)[1:] == ([], [], 3)
 
 
-def test_an_empty_label_value_is_refused_before_ha_decides():
+def test_an_empty_label_value_is_refused_before_ha_decides() -> None:
     # An empty HA label is an empty label first (tests/test_ha_store.py):
     # the refusal elects nothing, so the replica's next sample still elects.
     admitted = _admit(
@@ -202,7 +213,7 @@ def test_an_empty_label_value_is_refused_before_ha_decides():
 # --- one of the two HA labels alone (docs/adr/0034; tests/test_ha_store.py) ------
 
 
-def test_a_sample_with_one_of_the_two_ha_labels_is_refused():
+def test_a_sample_with_one_of_the_two_ha_labels_is_refused() -> None:
     admitted = _admit(
         [
             ({**CPU, "__replica__": "a"}, 1, 1.0),
@@ -230,14 +241,14 @@ def test_a_sample_with_one_of_the_two_ha_labels_is_refused():
 # --- not the leader (docs/adr/0034; tests/test_ha_store.py) -------------------------
 
 
-def test_a_non_leader_s_sample_is_dropped_and_answered_as_accepted():
+def test_a_non_leader_s_sample_is_dropped_and_answered_as_accepted() -> None:
     leaders = _leaders(HA, HALeaderChanged("eu", None, "a", 1))
     admitted = _admit([(_pair("eu", "b"), 2, 1.0)], leaders=leaders)
     assert admitted.accepted == [] and admitted.encoded == []
     assert _outcomes(admitted) == ([], [], [0], 1)
 
 
-def test_a_leader_change_goes_before_its_sample_and_the_other_replica_is_dropped():
+def test_a_leader_change_goes_before_its_sample_and_the_other_replica_is_dropped() -> None:
     admitted = _admit([(_pair("eu", "a"), 1, 1.0), (_pair("eu", "b"), 2, 1.0)])
     assert _accepted(admitted) == [
         (
@@ -258,7 +269,7 @@ def test_a_leader_change_goes_before_its_sample_and_the_other_replica_is_dropped
 # --- out of order, and the registry's other refusals (tests/test_batch.py) ---------
 
 
-def test_out_of_order_samples_are_refused_one_by_one():
+def test_out_of_order_samples_are_refused_one_by_one() -> None:
     registry = _registry((CPU_A, 5, 0.1))
     admitted = _admit(
         [
@@ -293,7 +304,7 @@ def test_out_of_order_samples_are_refused_one_by_one():
     assert _outcomes(admitted)[1:] == ([], [], 4)
 
 
-def test_a_conflict_and_a_sample_past_the_bounds_are_refused():
+def test_a_conflict_and_a_sample_past_the_bounds_are_refused() -> None:
     registry = _registry((CPU_A, 5, 0.1))
     admitted = _admit(
         [(CPU_A, 5, 0.2), (CPU_B, 1, 0.3), (CPU_B, 6, 0.4)], registry=registry, oldest=2
@@ -311,7 +322,7 @@ def test_a_conflict_and_a_sample_past_the_bounds_are_refused():
     assert _outcomes(admitted)[1:] == ([], [], 3)
 
 
-def test_a_takeover_whose_sample_is_refused_is_undone():
+def test_a_takeover_whose_sample_is_refused_is_undone() -> None:
     # The leader a at 10, timeout 1; series y got a sample at 30 while HA was
     # off. b's sample at 20 would take over, but is out of order on y: the
     # takeover is undone, so b's next sample at 21 takes over from a, a
@@ -332,7 +343,7 @@ def test_a_takeover_whose_sample_is_refused_is_undone():
 # --- a duplicate (docs/adr/0033, "Idempotent retries"; tests/test_batch.py) ---------
 
 
-def test_a_duplicate_is_accepted_and_admits_nothing():
+def test_a_duplicate_is_accepted_and_admits_nothing() -> None:
     registry = _registry((CPU_A, 5, 0.1))
     admitted = _admit([(CPU_A, 5, 0.1), (CPU_B, 1, 0.2), (CPU_B, 1, 0.2)], registry=registry)
     assert _accepted(admitted) == [
@@ -349,7 +360,7 @@ def test_a_duplicate_is_accepted_and_admits_nothing():
     assert _outcomes(admitted) == ([], [0, 2], [], 3)
 
 
-def test_a_duplicate_elects_no_leader():
+def test_a_duplicate_elects_no_leader() -> None:
     # eu's series was written while HA was off: no leader. Replica a sends
     # that same sample: a duplicate, so its election is undone, and b's next
     # sample elects b (tests/test_ha_store.py; replay never sees a duplicate).
@@ -370,7 +381,7 @@ def test_a_duplicate_elects_no_leader():
 # --- a sample the log can't encode, and its undo (tests/test_batch.py) --------------
 
 
-def test_an_unencodable_sample_is_refused_and_its_definition_undone():
+def test_an_unencodable_sample_is_refused_and_its_definition_undone() -> None:
     admitted = _admit(
         [
             (TOO_LONG, 1, 0.5),
@@ -393,7 +404,7 @@ def test_an_unencodable_sample_is_refused_and_its_definition_undone():
     assert _outcomes(admitted)[1:] == ([], [], 3)
 
 
-def test_an_unencodable_sample_leaves_its_series_clock_alone():
+def test_an_unencodable_sample_leaves_its_series_clock_alone() -> None:
     # A timestamp past u64 passes the order check but not the encoder; the
     # series' newest time goes back, or later samples would be refused
     # against one never written.
@@ -410,7 +421,7 @@ def test_an_unencodable_sample_leaves_its_series_clock_alone():
     _encoded_as_the_log_encodes(admitted)
 
 
-def test_an_unencodable_sample_elects_no_leader():
+def test_an_unencodable_sample_elects_no_leader() -> None:
     # The election rides in the refused sample's events: undone with it, so
     # the other replica's next sample elects (no leader before), and the
     # refused definition's ID is handed out again.
@@ -435,7 +446,7 @@ def test_an_unencodable_sample_elects_no_leader():
     assert _outcomes(admitted)[1:] == ([], [], 2)
 
 
-def test_admission_changes_neither_the_registry_nor_the_leaders():
+def test_admission_changes_neither_the_registry_nor_the_leaders() -> None:
     # Decided, not applied: the store applies after the batch is durable.
     registry = _registry((CPU_A, 5, 0.1))
     leaders = _leaders(HA, HALeaderChanged("eu", None, "a", 1))
@@ -444,6 +455,7 @@ def test_admission_changes_neither_the_registry_nor_the_leaders():
         registry=registry,
         leaders=leaders,
     )
-    assert registry.get(Labels.of(CPU_A)).samples == [Sample(5, 0.1)]
+    held = registry.get(Labels.of(CPU_A))
+    assert held is not None and held.samples == [Sample(5, 0.1)]
     assert registry.get(Labels.of(CPU_B)) is None
     assert leaders.table() == {"eu": ("a", 1)}

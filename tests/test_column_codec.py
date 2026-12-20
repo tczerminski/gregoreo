@@ -6,6 +6,7 @@ payload or a zero's sign.
 """
 
 import struct
+from collections.abc import Callable, Iterable
 from compression import zstd
 
 import pytest
@@ -31,17 +32,17 @@ _FLOATS = st.floats(allow_nan=True, allow_infinity=True, allow_subnormal=True) |
 ).map(lambda bits: struct.unpack("<d", struct.pack("<Q", bits))[0])
 
 
-def _bits(values) -> list[bytes]:
+def _bits(values: Iterable[float]) -> list[bytes]:
     return [struct.pack("<d", v) for v in values]
 
 
 @given(st.lists(_FLOATS, max_size=50))
-def test_values_round_trip_bit_for_bit(values):
+def test_values_round_trip_bit_for_bit(values: list[float]) -> None:
     data = encode_values(values)
     assert _bits(decode_values(data, len(values))) == _bits(values)
 
 
-def test_special_values_round_trip_bit_for_bit():
+def test_special_values_round_trip_bit_for_bit() -> None:
     staleness = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
     values = [-0.0, 0.0, float("inf"), float("-inf"), staleness, 5e-324, 1.7976931348623157e308]
     assert _bits(decode_values(encode_values(values), len(values))) == _bits(values)
@@ -52,12 +53,12 @@ def test_special_values_round_trip_bit_for_bit():
     [[0.1 * i for i in range(1000)], [float(i) for i in range(1000)]],
     ids=["tenths", "integers"],
 )
-def test_decimal_values_are_smaller(values):
+def test_decimal_values_are_smaller(values: list[float]) -> None:
     # Raw, a value is 8 bytes: under 3 proves the decimal path was taken.
     assert len(encode_values(values)) < 3 * len(values)
 
 
-def test_a_value_too_large_for_the_common_exponent_is_kept_raw():
+def test_a_value_too_large_for_the_common_exponent_is_kept_raw() -> None:
     # 1e-300 sets the exponent to -300; 1.5 as a mantissa at 10**-300 does
     # not fit in 64 bits, so it goes raw and still comes back exactly.
     values = [1e-300, 1.5, 2.5]
@@ -65,16 +66,16 @@ def test_a_value_too_large_for_the_common_exponent_is_kept_raw():
 
 
 @given(st.lists(_INT64, max_size=50))
-def test_timestamps_round_trip(timestamps):
+def test_timestamps_round_trip(timestamps: list[int]) -> None:
     assert decode_timestamps(encode_timestamps(timestamps), len(timestamps)) == timestamps
 
 
-def test_timestamps_round_trip_at_the_int64_edges():
+def test_timestamps_round_trip_at_the_int64_edges() -> None:
     edges = [-(2**63), 2**63 - 1, -(2**63), 0, 2**63 - 1]
     assert decode_timestamps(encode_timestamps(edges), len(edges)) == edges
 
 
-def test_a_regular_scrape_takes_one_byte_per_timestamp():
+def test_a_regular_scrape_takes_one_byte_per_timestamp() -> None:
     start = 1_765_500_000_000
     timestamps = [start + 15_000 * i for i in range(1000)]
     head = len(encode_timestamps(timestamps[:2]))
@@ -86,19 +87,19 @@ def test_a_regular_scrape_takes_one_byte_per_timestamp():
         lambda pairs: ([t for t, _ in pairs], [v for _, v in pairs])
     )
 )
-def test_block_round_trip(columns):
+def test_block_round_trip(columns: tuple[list[int], list[float]]) -> None:
     timestamps, values = columns
     decoded_timestamps, decoded_values = decode_block(encode_block(timestamps, values))
     assert decoded_timestamps == timestamps
     assert _bits(decoded_values) == _bits(values)
 
 
-def test_a_block_needs_columns_of_one_length():
+def test_a_block_needs_columns_of_one_length() -> None:
     with pytest.raises(ValueError, match="2 timestamps, 1 values"):
         encode_block([1, 2], [1.0])
 
 
-def test_a_block_over_the_limit_is_refused_both_ways(monkeypatch):
+def test_a_block_over_the_limit_is_refused_both_ways(monkeypatch: pytest.MonkeyPatch) -> None:
     # Decoding: a frame whose content is one byte over, refused while it is
     # decoded (a zstd bomb stops there, whatever its frame declares).
     with pytest.raises(WALCorrupted, match="more than"):
@@ -110,7 +111,7 @@ def test_a_block_over_the_limit_is_refused_both_ways(monkeypatch):
         encode_block([1, 2, 3], [1.0, 2.0, 3.0])
 
 
-def test_a_block_over_its_sample_bound_is_refused_before_it_is_inflated():
+def test_a_block_over_its_sample_bound_is_refused_before_it_is_inflated() -> None:
     # A caller that bounds a block's samples (the `.col` format's
     # MAX_BLOCK_SAMPLES) bounds what its frame may inflate to as well: the
     # most bytes that many samples can take (a 10-byte varint per timestamp
@@ -133,7 +134,7 @@ def test_a_block_over_its_sample_bound_is_refused_before_it_is_inflated():
     assert len(zstd.decompress(payload)) <= bound
 
 
-def test_a_timestamp_outside_int64_is_refused_on_encode():
+def test_a_timestamp_outside_int64_is_refused_on_encode() -> None:
     with pytest.raises(ValueError, match="int64"):
         encode_timestamps([2**63])
 
@@ -181,6 +182,6 @@ _VALUES = encode_values([1.5, float("nan"), 2.5])
         lambda: decode_block(zstd.compress(b"\x05\x02")),
     ],
 )
-def test_malformed_raises_walcorrupted(decode):
+def test_malformed_raises_walcorrupted(decode: Callable[[], object]) -> None:
     with pytest.raises(WALCorrupted):
         decode()

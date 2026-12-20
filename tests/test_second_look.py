@@ -14,6 +14,8 @@ Held edge by edge (`TRANSITIONS`, every edge through `judge`), then against
 a reference over drawn runs of outcomes, then through both followers.
 """
 
+from pathlib import Path
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -26,6 +28,7 @@ from gregoreo.facts.infrastructure.second_look import (
     SecondLook,
     judge,
 )
+from tests.stores import tenant_log
 
 F, D, S = Look.FOLLOWING, Look.DOUBTING, Look.STOPPED
 CLEAN, IO, DAMAGE, CHANGED = Outcome.CLEAN, Outcome.UNREADABLE, Outcome.DAMAGED, Outcome.CHANGED
@@ -46,7 +49,7 @@ EDGES = {
 """The machine's every edge. No edge leaves STOPPED."""
 
 
-def test_the_table_is_the_machines_every_edge():
+def test_the_table_is_the_machines_every_edge() -> None:
     assert dict(TRANSITIONS) == EDGES
     assert set(Look) == {F, D, S} and set(Outcome) == {CLEAN, IO, DAMAGE, CHANGED}
 
@@ -58,8 +61,10 @@ def _state(look: Look) -> SecondLook:
 
 
 @pytest.mark.parametrize(("edge", "to"), list(EDGES.items()), ids=str)
-def test_each_edge_through_judge(edge, to):
+def test_each_edge_through_judge(edge: tuple[Look, Outcome, bool], to: Look) -> None:
     look, outcome, repeated = edge
+    where: str | None
+    verdict: str | None
     where, verdict = ("here", "the verdict") if repeated else ("there", "another verdict")
     if outcome is CLEAN:
         where, verdict = None, None
@@ -73,7 +78,7 @@ def test_each_edge_through_judge(edge, to):
         assert after.where is None and after.verdict == verdict  # a problem, never a doubt too
 
 
-def test_the_same_verdict_at_another_place_is_a_new_doubt():
+def test_the_same_verdict_at_another_place_is_a_new_doubt() -> None:
     """The place counts, not the text alone: a poll that moved on and failed
     with the same words met a new failure."""
     doubted = SecondLook(D, "here", "the verdict")
@@ -84,15 +89,19 @@ def test_the_same_verdict_at_another_place_is_a_new_doubt():
 
 
 @pytest.mark.parametrize("outcome", list(Outcome))
-def test_a_stopped_follower_is_never_judged_again(outcome):
+def test_a_stopped_follower_is_never_judged_again(outcome: Outcome) -> None:
     stopped = SecondLook(S, None, "damage")
     with pytest.raises(IllegalLook):
         judge(stopped, outcome, "here", "damage")
 
 
-def _reference(runs):
+def _reference(
+    runs: list[tuple[Outcome, str | None, str | None]],
+) -> tuple[Look, object, str | None]:
     """The rule in words, for a run of (outcome, place, verdict)."""
-    look, where, verdict = F, None, None
+    look = F
+    where: str | None = None
+    verdict: str | None = None
     for outcome, place, said in runs:
         if look is S:
             break
@@ -116,31 +125,35 @@ def _reference(runs):
         max_size=12,
     )
 )
-def test_judge_agrees_with_the_rule_over_any_run(runs):
+def test_judge_agrees_with_the_rule_over_any_run(runs: list[tuple[Outcome, str, str]]) -> None:
     state = SecondLook(F)
-    for outcome, place, said in runs:
+    for outcome, a_place, a_verdict in runs:
+        place: str | None = a_place
+        said: str | None = a_verdict
         if state.look is S:
             break
         if outcome is CLEAN:
             place, said = None, None
         state = judge(state, outcome, place, said)
-    clean = [(o, *((None, None) if o is CLEAN else (p, v))) for o, p, v in runs]
+    clean: list[tuple[Outcome, str | None, str | None]] = [
+        (o, None, None) if o is CLEAN else (o, p, v) for o, p, v in runs
+    ]
     assert (state.look, state.where, state.verdict) == _reference(clean)
 
 
-def test_a_judgement_is_a_new_state():
+def test_a_judgement_is_a_new_state() -> None:
     """Immutable: a follower swaps its state, never edits it."""
     state = SecondLook(F)
     after = judge(state, IO, "here", "EIO")
     assert state == SecondLook(F) and after is not state
     with pytest.raises(AttributeError):
-        after.look = F  # type: ignore[misc]
+        after.look = F  # type: ignore[misc]  # frozen: refused at run time too
 
 
 # Both followers are this machine: their state is a SecondLook, judged once per poll.
 
 
-def test_the_audit_follower_is_the_machine(tmp_path):
+def test_the_audit_follower_is_the_machine(tmp_path: Path) -> None:
     from gregoreo.facts.infrastructure.audit_follower import AuditFollower
     from gregoreo.facts.infrastructure.disk_medium import DiskMedium
     from tests.test_audit_follower import EMFILE, _facts, _NoOpen, _writer
@@ -159,7 +172,7 @@ def test_the_audit_follower_is_the_machine(tmp_path):
     medium.close()
 
 
-def test_the_series_follower_is_the_machine(tmp_path):
+def test_the_series_follower_is_the_machine(tmp_path: Path) -> None:
     from tests.test_chart_reads import _fill, _ingest
     from tests.test_retention import Clock
     from tests.test_series_cache import _follower
@@ -175,7 +188,7 @@ def test_the_series_follower_is_the_machine(tmp_path):
             list(follower.poll())
             assert follower.look == SecondLook(F)
             # Fails from where the log ends now: the new record is past it.
-            ops.at = _ends(data, store._log.segments()[-1].name)
+            ops.at = _ends(data, tenant_log(store).segments()[-1].name)
             _fill(store, clock, [30], hosts="a")
             for _ in range(2):
                 list(follower.poll())

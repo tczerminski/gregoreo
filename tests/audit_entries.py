@@ -8,6 +8,7 @@ scanner's ordering rule or the test that builds it fails at once.
 """
 
 from collections.abc import Sequence
+from typing import TypeGuard, override
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -34,7 +35,9 @@ from gregoreo.facts.domain.audit import (
 )
 from gregoreo.facts.domain.checks.base import Alert, Cause
 from gregoreo.facts.domain.checks.phases import SeriesPhase, Window
-from gregoreo.facts.infrastructure.audit_log import AuditScanner
+from gregoreo.facts.infrastructure.audit_codec import write_records
+from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
+from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.query.domain.shard_view import ShardView
 
 WEB = Labels.of({"instance": "web-1"})
@@ -51,7 +54,11 @@ def config(lsn: int, *identities: str) -> ConfigEntry:
 
 
 def firing(
-    lsn: int, check: str = "cpu", version: str = "v1", group: Labels = WEB, cause=Cause.SAMPLE
+    lsn: int,
+    check: str = "cpu",
+    version: str = "v1",
+    group: Labels = WEB,
+    cause: Cause = Cause.SAMPLE,
 ) -> TransitionEntry:
     sample = DecidingSample(group, 0.97) if cause is Cause.SAMPLE else None
     return TransitionEntry(
@@ -69,7 +76,11 @@ def firing(
 
 
 def resolved(
-    lsn: int, check: str = "cpu", version: str = "v1", group: Labels = WEB, cause=Cause.SAMPLE
+    lsn: int,
+    check: str = "cpu",
+    version: str = "v1",
+    group: Labels = WEB,
+    cause: Cause = Cause.SAMPLE,
 ) -> TransitionEntry:
     sample = DecidingSample(group, 0.12) if cause is Cause.SAMPLE else None
     drop = DropCause(DropReason.OPERATOR, "gone", group) if cause is Cause.SERIES_DROPPED else None
@@ -94,16 +105,11 @@ def phase(
     series: Labels = WEB,
     dropped: DropReason | None = None,
     note: str = "gone",
-):
+) -> PhaseEntry:
     """A series' lifecycle edge (PhaseEntry): a sample's OK -> FIRING with no wait,
     the sample's time and a window of that one sample; or, with `dropped`, the
     drop's closing of a FIRING series, with no window (`note` only for an
     operator's drop)."""
-    # Imported here, not above: every test module that builds entries imports
-    # this one, and a name the code does not have yet must fail only the
-    # tests that use it.
-    from gregoreo.facts.domain.audit import PhaseEntry
-
     ok, fired = SeriesPhase.OK, SeriesPhase.FIRING
     if dropped is None:
         sample = DecidingSample(series, 0.97)
@@ -150,7 +156,7 @@ def delivered(lsn: int, *deliveries: Delivery, up_to: int | None = None) -> Deli
 
 def quarantined(
     lsn: int, identity: str = "cpu@v1", failed_lsn: int | None = None, sampled: bool = True
-):
+) -> CheckQuarantinedEntry:
     """A quarantine; `sampled=False` for a check that raised on no sample (on a
     config's announcement), whose fact carries no failing sample."""
     failed = lsn - 1 if failed_lsn is None else failed_lsn
@@ -171,9 +177,10 @@ class CheckedView(ShardView):
     writes (AuditLog.append: no two writes share one). So a shape the store
     can't write fails the test that builds it, at once.
 
-    `_order` is the scanner's private rule, called directly: the public path
-    (`feed`) takes encoded records, and the rule is what this guards, not the
-    codec, which tests/test_audit_log.py covers.
+    Each entry reaches the rule through the scanner's public path, `feed`, as
+    one write of its own, encoded by the audit's own codec: the rule is what
+    this guards, and the round trip through the codec costs nothing a test
+    here asserts on (tests/test_audit_log.py covers the codec).
     """
 
     def __init__(self) -> None:
@@ -182,6 +189,7 @@ class CheckedView(ShardView):
         self._write_of: dict[int, int] = {}
         self._last: AuditEntry | None = None
 
+    @override
     def apply(self, entry: AuditEntry, offset: int) -> None:
         if _unphased(entry, self._last):
             # The store writes a sample's alert transition right after its
@@ -190,8 +198,8 @@ class CheckedView(ShardView):
             # entry a fixture leaves out: the series crossing FIRING with no
             # wait, which the transition says happened. The view is not given
             # it: what the view makes of phase entries has tests of its own.
-            self._scanner._order(_phase_of(entry))
-        self._scanner._order(entry)
+            self._order(_phase_of(entry))
+        self._order(entry)
         self._last = entry
         assert offset >= self.offset, "writes come in file order"
         assert self._write_of.setdefault(entry.lsn, offset) == offset, (
@@ -199,8 +207,12 @@ class CheckedView(ShardView):
         )
         super().apply(entry, offset)
 
+    def _order(self, entry: AuditEntry) -> None:
+        for payload in write_records([entry]):
+            self._scanner.feed(entry.lsn, RecordType.AUDIT, payload)
 
-def _unphased(entry: AuditEntry, last: AuditEntry | None) -> bool:
+
+def _unphased(entry: AuditEntry, last: AuditEntry | None) -> TypeGuard[TransitionEntry]:
     return (
         isinstance(entry, TransitionEntry)
         and entry.cause is Cause.SAMPLE

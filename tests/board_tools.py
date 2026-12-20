@@ -12,8 +12,10 @@ parse (this), after which a rule reads like the sentence it pins.
 
 import json
 import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from typing import Any, override
 
 VOID = {"meta", "link", "br", "img", "input", "hr", "wbr", "source"}
 """HTML elements with no end tag. SVG shapes close themselves (`<rect/>`),
@@ -39,17 +41,17 @@ class Node:
 
     tag: str
     attrs: dict[str, str]
-    children: list = field(default_factory=list)
+    children: list[Any] = field(default_factory=list)
     parent: Node | None = field(default=None, repr=False)
 
-    def walk(self):
+    def walk(self) -> Iterator[Node]:
         """This element and every element under it, in document order."""
         yield self
         for child in self.children:
             if isinstance(child, Node):
                 yield from child.walk()
 
-    def all(self, predicate) -> list[Node]:
+    def all(self, predicate: Callable[[Node], object]) -> list[Node]:
         return [node for node in self.walk() if predicate(node)]
 
     def having(self, name: str, value: str | None = None) -> list[Node]:
@@ -60,16 +62,21 @@ class Node:
     def tagged(self, tag: str) -> list[Node]:
         return self.all(lambda n: n.tag == tag)
 
+    def up(self) -> Node:
+        """The parent of an element that has one: every element but the root."""
+        assert self.parent is not None, f"<{self.tag}> is the root"
+        return self.parent
+
     def classes(self) -> set[str]:
         return set(self.attrs.get("class", "").split())
 
-    def ancestors(self):
+    def ancestors(self) -> Iterator[Node]:
         node = self.parent
         while node is not None:
             yield node
             node = node.parent
 
-    def inside(self, predicate) -> bool:
+    def inside(self, predicate: Callable[[Node], object]) -> bool:
         return any(predicate(node) for node in self.ancestors())
 
     def text(self) -> str:
@@ -98,23 +105,27 @@ class _Builder(HTMLParser):
         self.root = Node("#document", {})
         self.at = self.root
 
-    def handle_starttag(self, tag, attrs):
+    @override
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         node = Node(tag, {k: v or "" for k, v in attrs}, parent=self.at)
         self.at.children.append(node)
         if tag not in VOID:
             self.at = node
 
-    def handle_startendtag(self, tag, attrs):
+    @override
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.at.children.append(Node(tag, {k: v or "" for k, v in attrs}, parent=self.at))
 
-    def handle_endtag(self, tag):
-        node = self.at
+    @override
+    def handle_endtag(self, tag: str) -> None:
+        node: Node | None = self.at
         while node is not None and node.tag != tag:
             node = node.parent
         assert node is not None, f"</{tag}> closes nothing"
         self.at = node.parent or self.root
 
-    def handle_data(self, data):
+    @override
+    def handle_data(self, data: str) -> None:
         self.at.children.append(data)
 
 
@@ -125,7 +136,7 @@ def tree(html: str) -> Node:
     return builder.root
 
 
-def as_json(node: Node) -> dict:
+def as_json(node: Node) -> dict[str, Any]:
     """An element as the node harness builds its DOM from (tests/js/chart_harness.js)."""
     return {
         "tag": node.tag,
@@ -368,7 +379,7 @@ def font_sizes(svg: Node) -> list[float]:
     units: its own `font-size`, else the nearest ancestor's within the SVG."""
     sizes = []
     for text in svg.tagged("text"):
-        node = text
+        node: Node | None = text
         size = None
         while node is not None and size is None:
             size = node.attrs.get("font-size")
@@ -427,12 +438,12 @@ def css_blocks(css: str) -> list[tuple[list[str], str]]:
     return out
 
 
-def one(found: list, what: str):
+def one[T](found: list[T], what: str) -> T:
     """The one element of `found`; a failure naming `what` otherwise."""
     assert len(found) == 1, f"{len(found)} of {what}, not one"
     return found[0]
 
 
-def pretty(value) -> str:
+def pretty(value: object) -> str:
     """JSON for a failure message: pretty, as the docs write it."""
     return json.dumps(value, indent=2, ensure_ascii=False)

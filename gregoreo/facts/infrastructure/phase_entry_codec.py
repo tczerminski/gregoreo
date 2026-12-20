@@ -28,6 +28,7 @@ labels are written once, in its cause (PhaseEntry checks they are its
 """
 
 import struct
+from typing import Any
 
 from gregoreo.facts.domain.audit import (
     Audited,
@@ -56,13 +57,11 @@ _VALUE = struct.Struct("<d")
 _REASON = struct.Struct("<B")
 
 
-def phase_entry(audited: Audited) -> PhaseEntry:
+def phase_entry(audited: Audited, change: SeriesPhaseChanged) -> PhaseEntry:
     """A series' lifecycle edge as the audit keeps it. A sample's needs that
     sample (labels, value) and its time; a drop's needs the drop (reason,
     note, `at`) and the dropped series' labels, exactly one. ValueError
     for one missing what its entry needs."""
-    change = audited.event
-    assert isinstance(change, SeriesPhaseChanged)
     if change.cause is Cause.SAMPLE:
         if audited.sample is None or audited.timestamp is None:
             raise ValueError(f"a phase change at LSN {audited.lsn} without its sample and time")
@@ -87,15 +86,13 @@ def phase_entry(audited: Audited) -> PhaseEntry:
     )
 
 
-def alert_entry(audited: Audited) -> TransitionEntry:
+def alert_entry(audited: Audited, alert: AlertChanged) -> TransitionEntry:
     """A recorded alert change as the same TransitionEntry (kind 0) its
     delivered AlertTransition makes, byte for byte: the audit says what was
     recorded, in the entry a reader already knows. Options were a kind of
     its own (two entries for one decision, and every reader of kind 0
     changed) or this. Only a sample's decisions are recorded, so the cause
     is SAMPLE and the sample and its time are needed."""
-    alert = audited.event
-    assert isinstance(alert, AlertChanged)
     if audited.sample is None or audited.timestamp is None:
         raise ValueError(f"an alert change at LSN {audited.lsn} without its sample and time")
     return TransitionEntry(
@@ -146,9 +143,15 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
     """The PhaseEntry `encode_phase_body` wrote; WALCorrupted for a layout
     it never writes, ValueError for an entry that breaks its own rules (the
     audit's decode_body turns that into WALCorrupted, as for its other kinds)."""
+
+    def _unpack(layout: struct.Struct, pos: int) -> tuple[Any, ...]:
+        if pos + layout.size > len(body):
+            raise WALCorrupted("truncated phase entry")
+        return layout.unpack_from(body, pos)
+
     check, pos = _decode_str(body, 0)
     version, pos = _decode_str(body, pos)
-    frm, to, cause_code, has_window, timestamp, since, count = _unpack(_PHASE_ENTRY, body, pos)
+    frm, to, cause_code, has_window, timestamp, since, count = _unpack(_PHASE_ENTRY, pos)
     pos += _PHASE_ENTRY.size
     if has_window > 1 or (not has_window and (since or count)):
         raise WALCorrupted("a phase entry's window not as we write it")
@@ -156,11 +159,11 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
     sample = drop = None
     if cause is Cause.SAMPLE:
         labels, pos = decode_labels(body, pos)
-        (value,) = _unpack(_VALUE, body, pos)
+        (value,) = _unpack(_VALUE, pos)
         pos += _VALUE.size
         sample = DecidingSample(labels, value)
     elif cause is Cause.SERIES_DROPPED:
-        (reason,) = _unpack(_REASON, body, pos)
+        (reason,) = _unpack(_REASON, pos)
         note, pos = _decode_str(body, pos + _REASON.size)
         series, pos = decode_labels(body, pos)
         drop = DropCause(_code(_CODE_REASON, reason), note, series)
@@ -181,9 +184,3 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
         sample,
         drop,
     )
-
-
-def _unpack(layout: struct.Struct, body: bytes, pos: int) -> tuple:
-    if pos + layout.size > len(body):
-        raise WALCorrupted("truncated phase entry")
-    return layout.unpack_from(body, pos)

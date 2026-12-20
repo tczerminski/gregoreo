@@ -69,7 +69,9 @@ and changes an older one is not caught, which `verify` is for).
 import copy
 
 from gregoreo.facts.domain.audit import AuditEntry
-from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditScanner, decode_audit_header
+from gregoreo.facts.infrastructure.audit_codec import decode_audit_header
+from gregoreo.facts.infrastructure.audit_log import AUDIT
+from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.medium import Medium
 from gregoreo.facts.infrastructure.second_look import Look, Outcome, SecondLook, judge
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
@@ -151,9 +153,67 @@ class AuditFollower:
         entries: list[AuditEntry] = []
         offsets: list[int] = []
         outcome, verdict = Outcome.CLEAN, None
+
+        # The phases: the read (its header check beside it, a sibling), then
+        # its outcome judged and the scanner kept or rolled back.
+        def _check_header(rtype: int, payload: bytes, end: int) -> None:
+            try:
+                log_id = decode_audit_header(rtype, payload)
+            except WALCorrupted as error:
+                raise _Changed(str(error)) from None
+            if self._log_id is None:
+                self._log_id = log_id
+                self._offset = end
+                self._anchor = (0, rtype, payload)
+            elif log_id != self._log_id:
+                raise _Changed("audit.log belongs to another log than the one followed")
+
+        def _read() -> None:
+            anchor_lsn, anchor_type, anchor_payload = self._anchor
+            if known and self._medium.size(AUDIT) < anchor_lsn + HEADER_SIZE + len(anchor_payload):
+                raise _Changed("audit.log is shorter than what was already read")
+            file = self._medium.open(AUDIT)
+            try:
+                if known and anchor_lsn != 0:
+                    # The header, again: a replaced file is another log at once.
+                    first = next(file.follow(0), None)
+                    if first is None:
+                        raise _Changed("audit.log has no header any more")
+                    _check_header(first[1], first[2], 0)
+                found_anchor = False
+                write_start = self._offset
+                writes = 0
+                for lsn, rtype, payload in file.follow(anchor_lsn if known else 0):
+                    end = lsn + HEADER_SIZE + len(payload)
+                    if lsn == 0:  # the header
+                        _check_header(rtype, payload, end)
+                    if known and lsn == anchor_lsn:
+                        found_anchor = True
+                        if (rtype, payload) != (anchor_type, anchor_payload):
+                            raise _Changed("audit.log changed where it was already read")
+                    if lsn < self._offset:
+                        continue  # the header and the anchor: seen, not returned again
+                    if self._scanner.unfinished_at is None:
+                        write_start = lsn
+                    done = self._scanner.feed(lsn, rtype, payload)
+                    if done:
+                        entries.extend(done)
+                        offsets.extend([write_start] * len(done))
+                        self._offset = end
+                        self._anchor = (lsn, rtype, payload)
+                        self._checkpoint = copy.copy(self._scanner)
+                        writes += 1
+                        if writes == max_writes:
+                            self.behind = True
+                            break
+                if known and not found_anchor:
+                    raise _Changed("audit.log is shorter than what was already read")
+            finally:
+                file.close()
+
         self._checkpoint = copy.copy(self._scanner)
         try:
-            self._read(known, entries, offsets, max_writes)
+            _read()
         except FileNotFoundError:
             # Not there yet is the writer's first start still to come; gone
             # after it was read is a file somebody deleted (gregoreo never does).
@@ -177,64 +237,3 @@ class AuditFollower:
         self._scanner.forget_unfinished()
         self.last_offsets = offsets
         return entries
-
-    def _read(
-        self,
-        known: bool,
-        entries: list[AuditEntry],
-        offsets: list[int],
-        max_writes: int | None,
-    ) -> None:
-        anchor_lsn, anchor_type, anchor_payload = self._anchor
-        if known and self._medium.size(AUDIT) < anchor_lsn + HEADER_SIZE + len(anchor_payload):
-            raise _Changed("audit.log is shorter than what was already read")
-        file = self._medium.open(AUDIT)
-        try:
-            if known and anchor_lsn != 0:
-                # The header, again: a replaced file is another log at once.
-                first = next(file.follow(0), None)
-                if first is None:
-                    raise _Changed("audit.log has no header any more")
-                self._check_header(first[1], first[2], 0)
-            found_anchor = False
-            write_start = self._offset
-            writes = 0
-            for lsn, rtype, payload in file.follow(anchor_lsn if known else 0):
-                end = lsn + HEADER_SIZE + len(payload)
-                if lsn == 0:  # the header
-                    self._check_header(rtype, payload, end)
-                if known and lsn == anchor_lsn:
-                    found_anchor = True
-                    if (rtype, payload) != (anchor_type, anchor_payload):
-                        raise _Changed("audit.log changed where it was already read")
-                if lsn < self._offset:
-                    continue  # the header and the anchor: seen, not returned again
-                if self._scanner.unfinished_at is None:
-                    write_start = lsn
-                done = self._scanner.feed(lsn, rtype, payload)
-                if done:
-                    entries += done
-                    offsets += [write_start] * len(done)
-                    self._offset = end
-                    self._anchor = (lsn, rtype, payload)
-                    self._checkpoint = copy.copy(self._scanner)
-                    writes += 1
-                    if writes == max_writes:
-                        self.behind = True
-                        break
-            if known and not found_anchor:
-                raise _Changed("audit.log is shorter than what was already read")
-        finally:
-            file.close()
-
-    def _check_header(self, rtype: int, payload: bytes, end: int) -> None:
-        try:
-            log_id = decode_audit_header(rtype, payload)
-        except WALCorrupted as error:
-            raise _Changed(str(error)) from None
-        if self._log_id is None:
-            self._log_id = log_id
-            self._offset = end
-            self._anchor = (0, rtype, payload)
-        elif log_id != self._log_id:
-            raise _Changed("audit.log belongs to another log than the one followed")

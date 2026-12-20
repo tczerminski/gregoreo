@@ -9,7 +9,6 @@ nothing; `Admitted` is what the store then makes durable.
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from gregoreo.facts.domain import DomainEvent, Labels, OutOfOrderSample, Sample
 from gregoreo.facts.domain.audit import DecidingSample
@@ -19,16 +18,19 @@ from gregoreo.ingest.domain.registry import RecordBatch
 
 
 @dataclass(frozen=True)
-class Admitted:
+class Admitted[Encoded = object]:
     """A batch's samples sorted by what admission made of them, by index.
 
     `accepted` holds each written sample's events and the sample as stored,
     `encoded` the log's encoding of each, in the same order; `count` is how
-    many samples the batch held.
+    many samples the batch held. `Encoded` is the log's encoding, whatever
+    its encoder returns; admission only keeps it, in order. A Sequence, read
+    only, so an Admitted of one log's encoding is an Admitted of object too
+    (the default, for a reader that never looks inside).
     """
 
     accepted: list[tuple[int, list[DomainEvent], DecidingSample]]
-    encoded: list[Any]
+    encoded: Sequence[Encoded]
     rejected: list[tuple[int, Exception]]
     duplicates: list[int]
     not_leader: list[int]
@@ -67,14 +69,14 @@ class BatchResult:
     not_leader: tuple[int, ...] = ()
 
 
-def admit(
+def admit[Encoded](
     samples: Iterable[tuple[Mapping[str, str], int, float]],
     batch: RecordBatch,
     ha: HABatch,
-    encode: Callable[[Sequence[DomainEvent]], Any],
+    encode: Callable[[Sequence[DomainEvent]], Encoded],
     decide: Callable[[list[DomainEvent], Labels], list[Decision]] | None = None,
     undo: Callable[[], None] | None = None,
-) -> Admitted:
+) -> Admitted[Encoded]:
     """Admit each sample of a batch, or refuse it, changing no state.
 
     `batch` and `ha` are the registry's and the leaders' batches, which
@@ -92,7 +94,7 @@ def admit(
     # encode. A change goes before its sample, in the same entry list, so
     # both are in one record: durable together or not at all.
     accepted: list[tuple[int, list[DomainEvent], DecidingSample]] = []
-    encoded: list[Any] = []
+    encoded: list[Encoded] = []
     rejected: list[tuple[int, Exception]] = []
     duplicates: list[int] = []
     not_leader: list[int] = []

@@ -22,6 +22,7 @@ windows the rules draw, inverted ones too.
 import shutil
 import tempfile
 from pathlib import Path
+from typing import override
 
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
@@ -36,13 +37,15 @@ from hypothesis.stateful import (
 from gregoreo.facts.domain import Labels
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_log
 from gregoreo.query.application.chart import Selector, series_window
 from gregoreo.query.application.series_cache import SeriesCache
+from gregoreo.query.application.series_state import Cold
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.hypothesis_profiles import examples
-from tests.stores import compact_inline, open_disk_store
+from tests.stores import after_each_roll, compact_inline, open_disk_store, tenant_log
 from tests.test_retention import Clock
 
 SIZE = 200
@@ -78,14 +81,14 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         poll_in_retention=st.booleans(),
         mid=st.integers(350, 2_000),
     )
-    def start(self, disk_limit, poll_in_retention, mid) -> None:
+    def start(self, disk_limit: int | None, poll_in_retention: bool, mid: int) -> None:
         self.retention = Retention(ttl_ms=TTL, max_disk_bytes=disk_limit)
         self.poll_in_retention = poll_in_retention
         self.root = Path(tempfile.mkdtemp(prefix="series-cache-"))
         self.data = self.root / "data"
         self.data.mkdir()
         self.clock = Clock(1_000)
-        self.store = None
+        self.store: TimeSeriesStore | None = None
         self.lsns: list[int] = [0]
         # LSNs at which a series lived only briefly (defined, then dropped
         # right away): asked for at every step after, as its segment rolls,
@@ -101,6 +104,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.mid = Cached(self.data, mid)
         self._open()
 
+    @override
     def teardown(self) -> None:
         if getattr(self, "root", None) is None:
             return
@@ -111,7 +115,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.mid.close()
         shutil.rmtree(self.root)
 
-    def _open(self):
+    def _open(self) -> TimeSeriesStore:
         if self.store is None:
             self.store = open_disk_store(
                 self.data,
@@ -122,14 +126,8 @@ class SeriesCacheMachine(RuleBasedStateMachine):
                 retention=self.retention,
             )
             if self.poll_in_retention:
-                retain = self.store._retain
-
-                def polled(settings, retain=retain):
-                    # Inside the writer: its roll is written, its retention not yet.
-                    self.live.cache.poll()
-                    return retain(settings)
-
-                self.store._retain = polled
+                # Inside the writer: its roll is written, its retention not yet.
+                after_each_roll(tenant_log(self.store), lambda: self.live.cache.poll())
         return self.store
 
     @rule(
@@ -137,7 +135,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         step=st.integers(1, 400),
         scrapes=st.integers(1, 6),
     )
-    def write(self, hosts, step, scrapes) -> None:
+    def write(self, hosts: list[str], step: int, scrapes: int) -> None:
         store = self._open()
         for _ in range(scrapes):
             self.clock.now += step
@@ -148,7 +146,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(steps=st.integers(5, 30), host=st.sampled_from(HOSTS))
-    def sleep(self, steps, host) -> None:
+    def sleep(self, steps: int, host: str) -> None:
         # Many scrapes while the live cache doesn't poll: the segment it
         # followed may be gone by the next poll, which folds again.
         store = self._open()
@@ -158,7 +156,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(host=st.sampled_from(HOSTS))
-    def live_briefly(self, host) -> None:
+    def live_briefly(self, host: str) -> None:
         store = self._open()
         self.clock.now += 1
         store.append_batch([(dict(_labels(host).pairs), self.clock.now, 2.0)])
@@ -167,13 +165,13 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(all_of_them=st.booleans())
-    def compact(self, all_of_them) -> None:
+    def compact(self, all_of_them: bool) -> None:
         store = self._open()
         while compact_inline(store) is not None and all_of_them:
             pass
 
     @rule(host=st.sampled_from(HOSTS))
-    def drop(self, host) -> None:
+    def drop(self, host: str) -> None:
         store = self._open()
         store.drop_series({"host": host}, "machine")
         self.lsns.append(store._log.segments()[-1].end)
@@ -181,16 +179,18 @@ class SeriesCacheMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.store is not None)
     @rule()
     def restart(self) -> None:
+        assert self.store is not None  # the precondition
         self.store.close()
         self.store = None
         self._open()
 
     @precondition(lambda self: self.store is not None)
     @rule(garbage=st.binary(min_size=1, max_size=20), catalog=st.booleans())
-    def crash_with_a_torn_tail(self, garbage, catalog) -> None:
+    def crash_with_a_torn_tail(self, garbage: bytes, catalog: bool) -> None:
         # The writer stops mid-append: bytes of a record that never completed.
         # The next rule that writes restarts it, and its start cuts them.
-        log = self.store._log
+        assert self.store is not None  # the precondition
+        log = tenant_log(self.store)
         name = (
             next(n for n in sorted(self.data.iterdir()) if n.name.endswith(".catalog")).name
             if catalog
@@ -202,7 +202,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             tail.write(b"\x00" + garbage)
 
     @rule(start=st.integers(-100, 40_000), width=st.integers(-3_000, 6_000), at=st.integers(0, 3))
-    def window(self, start, width, at) -> None:
+    def window(self, start: int, width: int, at: int) -> None:
         # Around now too, where the hot tail is.
         if at == 0:
             start = self.clock.now - width
@@ -245,7 +245,8 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             # segments it holds in part, the next read asking for others.
             series_window(self.mid.cache, SELECTORS[0], *self.windows[0])
             held = self.mid.cache._state.cold.values()
-            event(f"part-read .seg held: {any(not e.whole for e in held)}")
+            part_read = any(isinstance(e, Cold.Seg) and not e.whole for e in held)
+            event(f"part-read .seg held: {part_read}")
             layout = self.live.cache.layout()
             assert restarted.cache.layout() == layout
             # What the history reached, for --hypothesis-show-statistics.

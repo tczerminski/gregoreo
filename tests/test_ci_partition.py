@@ -40,7 +40,9 @@ import shlex
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -103,7 +105,7 @@ def _strip_comment(line: str) -> str:
     return line.rstrip()
 
 
-def _scalar(text: str):
+def _scalar(text: str) -> Any:
     text = text.strip()
     if text.startswith("[") and text.endswith("]"):
         return [_scalar(item) for item in text[1:-1].split(",") if item.strip()]
@@ -115,9 +117,9 @@ def _scalar(text: str):
 _KEY = re.compile(r"^([^\s:#'\"][^:]*?|\"[^\"]*\"|'[^']*'):(?:\s+(.*))?$")
 
 
-def _parse(text: str):
+def _parse(text: str) -> Any:
     """The document `text` as dicts, lists and strings."""
-    lines = []
+    lines: list[tuple[int, str, str]] = []
     for raw in text.splitlines():
         stripped = _strip_comment(raw)
         lines.append((len(raw) - len(raw.lstrip(" ")), stripped.strip(), raw))
@@ -125,13 +127,13 @@ def _parse(text: str):
     return value
 
 
-def _next(lines, i):
+def _next(lines: list[tuple[int, str, str]], i: int) -> int:
     while i < len(lines) and not lines[i][1]:
         i += 1
     return i
 
 
-def _block(lines, i, indent):
+def _block(lines: list[tuple[int, str, str]], i: int, indent: int) -> tuple[Any, int]:
     i = _next(lines, i)
     if i >= len(lines) or lines[i][0] < indent:
         return None, i
@@ -141,8 +143,8 @@ def _block(lines, i, indent):
     return _mapping(lines, i, indent)
 
 
-def _sequence(lines, i, indent):
-    items = []
+def _sequence(lines: list[tuple[int, str, str]], i: int, indent: int) -> tuple[list[Any], int]:
+    items: list[Any] = []
     while (i := _next(lines, i)) < len(lines) and lines[i][0] == indent:
         content = lines[i][1]
         assert content.startswith("-"), f"expected a list item: {lines[i][2]!r}"
@@ -161,14 +163,15 @@ def _sequence(lines, i, indent):
     return items, i
 
 
-def _mapping(lines, i, indent):
-    result = {}
+def _mapping(lines: list[tuple[int, str, str]], i: int, indent: int) -> tuple[dict[str, Any], int]:
+    result: dict[str, Any] = {}
     while (i := _next(lines, i)) < len(lines) and lines[i][0] == indent:
         match = _KEY.match(lines[i][1])
         assert match, f"not a key the reader knows: {lines[i][2]!r}"
         key, rest = _scalar(match[1]), (match[2] or "").strip()
         if rest in ("|", "|-", "|+", ">", ">-", ">+"):
-            body, i = [], i + 1
+            body: list[str] = []
+            i += 1
             while i < len(lines) and (not lines[i][2].strip() or lines[i][0] > indent):
                 body.append(lines[i][2])
                 i += 1
@@ -184,7 +187,7 @@ def _mapping(lines, i, indent):
     return result, i
 
 
-def test_the_reader_reads_what_the_workflows_use():
+def test_the_reader_reads_what_the_workflows_use() -> None:
     text = (
         "on:\n"
         "  pull_request:\n"
@@ -227,11 +230,11 @@ def test_the_reader_reads_what_the_workflows_use():
 
 
 @functools.cache
-def _workflows() -> dict[str, dict]:
+def _workflows() -> dict[str, dict[str, Any]]:
     return {path.name: _parse(path.read_text()) for path in sorted(WORKFLOWS.glob("*.yml"))}
 
 
-def _glob(pattern: str) -> re.Pattern:
+def _glob(pattern: str) -> re.Pattern[str]:
     """A GitHub Actions path filter: `**` crosses `/`, `*` and `?` do not."""
     out, i = "", 0
     while i < len(pattern):
@@ -258,7 +261,7 @@ def _path_matches(patterns: list[str], path: str) -> bool:
     return matched
 
 
-def _triggered(on, event: str, changed: str | None = None) -> bool:
+def _triggered(on: Any, event: str, changed: str | None = None) -> bool:
     """Whether a workflow with `on` runs for `event` (a PR to master changing `changed`)."""
     if isinstance(on, str):
         on = {on: None}
@@ -278,7 +281,7 @@ def _triggered(on, event: str, changed: str | None = None) -> bool:
     return True
 
 
-def test_the_path_filter_reads_globs_as_github_does():
+def test_the_path_filter_reads_globs_as_github_does() -> None:
     assert _path_matches(["gregoreo/**"], "gregoreo/facts/infrastructure/wal.py")
     assert not _path_matches(["gregoreo/*"], "gregoreo/facts/infrastructure/wal.py")
     assert _path_matches(["**/wal.py"], "wal.py")
@@ -294,7 +297,7 @@ def _pytest_arguments(command: str) -> list[list[str]]:
         for n, token in enumerate(tokens):
             if " " in token and "pytest" in token:
                 found += _pytest_arguments(token)
-            elif token == "pytest" or token.endswith("/pytest"):
+            elif token == "pytest" or token.endswith("/pytest"):  # noqa: S105 (a command-line token, no secret)
                 rest = []
                 for argument in tokens[n + 1 :]:
                     if argument in {"|", "||", "&&", ";"}:
@@ -304,7 +307,7 @@ def _pytest_arguments(command: str) -> list[list[str]]:
     return found
 
 
-def _jobs(workflow: dict) -> dict[str, list[list[str]]]:
+def _jobs(workflow: Mapping[str, Any]) -> dict[str, list[list[str]]]:
     """Each job of `workflow`, with the arguments of each pytest it runs."""
     assert "PYTEST_ADDOPTS" not in (workflow.get("env") or {}), "PYTEST_ADDOPTS is not modelled"
     jobs = {}
@@ -369,9 +372,9 @@ def _all_container_tests() -> frozenset[str]:
     return _collected(("-m", "containers"))
 
 
-def _runs(event: str, changed: str | None = None) -> Counter:
+def _runs(event: str, changed: str | None = None) -> Counter[Any]:
     """How many jobs run each container test in a run caused by `event`."""
-    counts = Counter()
+    counts: Counter[Any] = Counter()
     for workflow in _workflows().values():
         if _triggered(workflow["on"], event, changed):
             for commands in _jobs(workflow).values():
@@ -380,19 +383,19 @@ def _runs(event: str, changed: str | None = None) -> Counter:
     return counts
 
 
-def _expected(replay: int) -> Counter:
+def _expected(replay: int) -> Counter[Any]:
     counts = Counter(dict.fromkeys(_all_container_tests(), 1))
     counts[REPLAY] = replay
     return +counts
 
 
-def test_the_replay_is_a_container_test():
+def test_the_replay_is_a_container_test() -> None:
     # Its id is spelled out in the workflows; a rename must fail here first.
     assert REPLAY in _all_container_tests()
     assert len(_all_container_tests()) > 1
 
 
-def test_every_deselected_id_names_a_collected_test():
+def test_every_deselected_id_names_a_collected_test() -> None:
     for name, workflow in _workflows().items():
         for job, commands in _jobs(workflow).items():
             for arguments in commands:
@@ -402,23 +405,27 @@ def test_every_deselected_id_names_a_collected_test():
 
 
 @pytest.mark.parametrize("changed", OTHER_PATHS)
-def test_a_pull_request_elsewhere_runs_every_container_test_once_but_not_the_replay(changed):
+def test_a_pull_request_elsewhere_runs_every_container_test_once_but_not_the_replay(
+    changed: str,
+) -> None:
     assert _runs("pull_request", changed) == _expected(replay=0)
 
 
 @pytest.mark.parametrize("changed", REPLAY_PATHS)
-def test_a_pull_request_on_the_codec_the_wal_or_compaction_runs_the_replay_too(changed):
+def test_a_pull_request_on_the_codec_the_wal_or_compaction_runs_the_replay_too(
+    changed: str,
+) -> None:
     assert _runs("pull_request", changed) == _expected(replay=1)
 
 
-def test_a_push_to_master_runs_every_container_test_once():
+def test_a_push_to_master_runs_every_container_test_once() -> None:
     runs = _runs("push", "gregoreo/facts/infrastructure/wal.py")
     assert runs[REPLAY] <= 1
     runs[REPLAY] = 1
     assert runs == _expected(replay=1)
 
 
-def test_the_nightly_schedule_runs_the_replay_once_and_nothing_twice():
+def test_the_nightly_schedule_runs_the_replay_once_and_nothing_twice() -> None:
     runs = _runs("schedule")
     assert runs[REPLAY] == 1
     assert max(runs.values()) == 1

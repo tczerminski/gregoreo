@@ -13,7 +13,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -21,14 +24,17 @@ DRIVER = Path(__file__).resolve().parent / "lazyfs" / "driver.py"
 
 
 @pytest.fixture(scope="module")
-def driver():
+def driver() -> ModuleType:
     spec = importlib.util.spec_from_file_location("lazyfs_driver", DRIVER)
+    assert spec is not None and spec.loader is not None, DRIVER
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def test_a_lazyfs_that_exited_fails_at_once_with_its_code_and_stderr(driver, tmp_path):
+def test_a_lazyfs_that_exited_fails_at_once_with_its_code_and_stderr(
+    driver: ModuleType, tmp_path: Path
+) -> None:
     stderr = tmp_path / "lazyfs.stderr"
     with open(stderr, "wb") as sink:
         process = subprocess.Popen(
@@ -49,7 +55,9 @@ def test_a_lazyfs_that_exited_fails_at_once_with_its_code_and_stderr(driver, tmp
     assert "fuse: device not found" in message
 
 
-def test_a_lazyfs_still_running_at_the_deadline_fails_with_its_output_so_far(driver, tmp_path):
+def test_a_lazyfs_still_running_at_the_deadline_fails_with_its_output_so_far(
+    driver: ModuleType, tmp_path: Path
+) -> None:
     stderr = tmp_path / "lazyfs.stderr"
     stderr.write_text("lazyfs: allocating the cache")
     # Running until its stdin closes: alive for the whole wait, whatever the
@@ -57,6 +65,7 @@ def test_a_lazyfs_still_running_at_the_deadline_fails_with_its_output_so_far(dri
     process = subprocess.Popen(
         [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
     )
+    assert process.stdin is not None  # piped
     try:
         with pytest.raises(AssertionError) as failed:
             driver._wait_mounted(process, tmp_path, stderr, deadline_s=0.05)
@@ -69,7 +78,7 @@ def test_a_lazyfs_still_running_at_the_deadline_fails_with_its_output_so_far(dri
     assert "lazyfs: allocating the cache" in message
 
 
-def test_a_mounted_point_returns_at_once(driver, tmp_path):
+def test_a_mounted_point_returns_at_once(driver: ModuleType, tmp_path: Path) -> None:
     # "/" is a mount point on every Linux system: the wait returns before
     # it looks at the process, which here has already exited.
     process = subprocess.Popen([sys.executable, "-c", "pass"])
@@ -94,15 +103,17 @@ class _Exited:
 
     returncode = 1
 
-    def poll(self):
+    def poll(self) -> int:
         return self.returncode
 
 
-def _started_with(driver, monkeypatch, work: Path) -> tuple[str, Path]:
+def _started_with(
+    driver: ModuleType, monkeypatch: pytest.MonkeyPatch, work: Path
+) -> tuple[str, Path]:
     """The argument after `--config-path` and the directory LazyFS starts in."""
-    recorded = []
+    recorded: list[tuple[list[str], dict[str, Any]]] = []
 
-    def popen(argv, **kwargs):
+    def popen(argv: list[str], **kwargs: Any) -> _Exited:
         recorded.append((argv, kwargs))
         return _Exited()
 
@@ -114,7 +125,7 @@ def _started_with(driver, monkeypatch, work: Path) -> tuple[str, Path]:
 
 
 @pytest.fixture
-def base():
+def base() -> Iterator[Path]:
     # Not tmp_path: pytest's own "pytest-of-<user>" directory contains "-o".
     directory = Path(tempfile.mkdtemp(prefix="base"))
     assert "-o" not in str(directory).lower()
@@ -123,15 +134,17 @@ def base():
 
 
 def test_the_config_path_argument_has_no_dash_o_for_a_work_directory_named_o(
-    driver, base, monkeypatch
-):
+    driver: ModuleType, base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     work = base / "lazyfs-o0000000"
     work.mkdir()
     argument, _ = _started_with(driver, monkeypatch, work)
     assert "-o" not in argument.lower()
 
 
-def test_lazyfs_resolves_the_config_path_to_the_file_the_driver_wrote(driver, base, monkeypatch):
+def test_lazyfs_resolves_the_config_path_to_the_file_the_driver_wrote(
+    driver: ModuleType, base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # LazyFS opens the argument relative to its working directory, so the
     # pair must name the written lazyfs.toml, whatever form the argument has.
     work = base / "lazyfs-o0000000"

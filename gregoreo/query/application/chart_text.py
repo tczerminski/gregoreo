@@ -116,9 +116,50 @@ def axis_ticks(
     On a phone, a start and an end on two days with no event between are
     one tick, the start's, the end said only in its title.
     """
+
+    # `groups` is passed: the loop below rebinds it.
+    def _labels(groups: list[list[int]]) -> list[tuple[float, str, str, str, int]]:
+        """Each tick's label: where it stands, its anchor, its words, the room it
+        takes, and the time it says. It stands at that time. The start's is
+        anchored at its start and the end's at its end; a decision's is centred
+        on it, else, near an edge, starts or ends at it, whichever keeps it
+        inside the picture.
+
+        The room is the label's widest form in any zone: static/zone.js says
+        each label again in the reader's zone, by the same rule, and a label
+        gains a date where that zone's day changes though UTC's does not
+        (23:30 UTC is the next day in Warsaw). So the room holds a date where
+        some zone's midnight (`_ZONES`) falls between this label's time and
+        the one before it. Options were placing the labels in the browser
+        (the script would merge ticks itself, a second copy of this rule in
+        another language) or reserving the room here (this). The cost: ticks
+        merge a little more often, every time still in its tooltip."""
+        labels, day, before = [], None, None
+        for i, times in enumerate(groups):
+            decisions = [t for t in times if t in event_times]
+            shown = min(decisions) if decisions else start if start in times else end
+            iso = iso_time(shown)
+            dated = f"{iso[:10]} {iso[11:19]}"
+            said = iso[11:19] if iso[:10] == day else dated
+            some_zone = before is None or any(
+                (before + o) // _DAY != (shown + o) // _DAY for o in _ZONES
+            )
+            room = dated if some_zone else said
+            last = " data" if i == len(groups) - 1 else ""
+            said, room = said + last, room + last
+            day, before = iso[:10], shown
+            anchors = ("start",) if shown == start else ("end",) if shown == end else _ANCHORS
+            anchor = next(
+                (a for a in anchors if stands_clear(text_box(x(shown), 0, a, room, y), [], width)),
+                anchors[-1],
+            )
+            labels.append((x(shown), anchor, said, room, shown))
+        return labels
+
+    event_times = set(events)
     groups = [[t] for t in sorted({start, end, *events})]
     while True:
-        labels = _labels(groups, set(events), start, end, x, y, width)
+        labels = _labels(groups)
         boxes = [text_box(at, 0, anchor, room, y) for at, anchor, _, room, _ in labels]
         crossing = (
             i for i in range(1, len(boxes)) if not stands_clear(boxes[i], [boxes[i - 1]], width)
@@ -135,53 +176,6 @@ def axis_ticks(
         for times, (at, anchor, label, _, shown) in zip(groups, labels, strict=True)
     )
     return drawn, boxes
-
-
-def _labels(
-    groups: list[list[int]],
-    events: set[int],
-    start: int,
-    end: int,
-    x: Callable[[int], float],
-    y: float,
-    width: int,
-) -> list[tuple[float, str, str, str, int]]:
-    """Each tick's label: where it stands, its anchor, its words, the room it
-    takes, and the time it says. It stands at that time. The start's is
-    anchored at its start and the end's at its end; a decision's is centred
-    on it, else, near an edge, starts or ends at it, whichever keeps it
-    inside the picture.
-
-    The room is the label's widest form in any zone: static/zone.js says
-    each label again in the reader's zone, by the same rule, and a label
-    gains a date where that zone's day changes though UTC's does not
-    (23:30 UTC is the next day in Warsaw). So the room holds a date where
-    some zone's midnight (`_ZONES`) falls between this label's time and
-    the one before it. Options were placing the labels in the browser
-    (the script would merge ticks itself, a second copy of this rule in
-    another language) or reserving the room here (this). The cost: ticks
-    merge a little more often, every time still in its tooltip."""
-    labels, day, before = [], None, None
-    for i, times in enumerate(groups):
-        decisions = [t for t in times if t in events]
-        shown = min(decisions) if decisions else start if start in times else end
-        iso = iso_time(shown)
-        dated = f"{iso[:10]} {iso[11:19]}"
-        said = iso[11:19] if iso[:10] == day else dated
-        some_zone = before is None or any(
-            (before + o) // _DAY != (shown + o) // _DAY for o in _ZONES
-        )
-        room = dated if some_zone else said
-        last = " data" if i == len(groups) - 1 else ""
-        said, room = said + last, room + last
-        day, before = iso[:10], shown
-        anchors = ("start",) if shown == start else ("end",) if shown == end else _ANCHORS
-        anchor = next(
-            (a for a in anchors if stands_clear(text_box(x(shown), 0, a, room, y), [], width)),
-            anchors[-1],
-        )
-        labels.append((x(shown), anchor, said, room, shown))
-    return labels
 
 
 _DAY = 86_400_000

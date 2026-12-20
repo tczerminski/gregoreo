@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import IO, Any
 
 import pytest
 
@@ -36,7 +37,7 @@ TORN = b'{"notification":"alert_transition","audit_off'
 
 
 @pytest.fixture
-def config(tmp_path) -> Path:
+def config(tmp_path: Path) -> Path:
     directory = tmp_path / "config"
     (directory / "checks").mkdir(parents=True)
     (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
@@ -44,13 +45,13 @@ def config(tmp_path) -> Path:
 
 
 @pytest.fixture
-def data(tmp_path) -> Path:
+def data(tmp_path: Path) -> Path:
     directory = tmp_path / "data"
     directory.mkdir()
     return directory
 
 
-def start(*arguments: str) -> subprocess.Popen:
+def start(*arguments: str) -> subprocess.Popen[str]:
     """`python -m gregoreo` with `arguments`, its stderr kept for the report."""
     return subprocess.Popen(
         [sys.executable, "-m", "gregoreo", *arguments],
@@ -62,18 +63,18 @@ def start(*arguments: str) -> subprocess.Popen:
     )
 
 
-def start_deliver(data: Path, journal: Path) -> subprocess.Popen:
+def start_deliver(data: Path, journal: Path) -> subprocess.Popen[str]:
     return start("deliver", "--data", str(data), "--journal", str(journal))
 
 
-def terminate(process: subprocess.Popen) -> tuple[int, str]:
+def terminate(process: subprocess.Popen[str]) -> tuple[int, str]:
     """SIGTERM, then its exit code and what it wrote to stderr."""
     process.send_signal(signal.SIGTERM)
     _, err = process.communicate(timeout=DEADLINE)
     return process.returncode, err
 
 
-def killed(*processes: subprocess.Popen | IngestProcess) -> None:
+def killed(*processes: subprocess.Popen[str] | IngestProcess) -> None:
     """Kill whatever is still running: a failed test leaves no child behind."""
     for process in processes:
         # An IngestProcess's stderr is its drain thread's to close.
@@ -82,7 +83,13 @@ def killed(*processes: subprocess.Popen | IngestProcess) -> None:
             child.kill()
             child.wait(10)
         if not isinstance(process, IngestProcess):
-            child.stderr.close()
+            stderr(child).close()
+
+
+def stderr(process: subprocess.Popen[str]) -> IO[str]:
+    """A child's stderr: `start` always pipes it."""
+    assert process.stderr is not None
+    return process.stderr
 
 
 def lines(journal: Path) -> list[bytes]:
@@ -92,24 +99,24 @@ def lines(journal: Path) -> list[bytes]:
     return journal.read_bytes().split(b"\n")[:-1]
 
 
-def wait_for_lines(journal: Path, count: int, deliver: subprocess.Popen) -> list[bytes]:
+def wait_for_lines(journal: Path, count: int, deliver: subprocess.Popen[str]) -> list[bytes]:
     """Until the journal holds `count` complete lines, at most DEADLINE seconds."""
     deadline = time.monotonic() + DEADLINE
     while len(held := lines(journal)) < count:
         if deliver.poll() is not None:
             raise AssertionError(
-                f"deliver exited with {deliver.returncode}: {deliver.stderr.read()}"
+                f"deliver exited with {deliver.returncode}: {stderr(deliver).read()}"
             )
         assert time.monotonic() < deadline, f"the journal holds {held}, not {count} lines"
         time.sleep(0.05)
     return held
 
 
-def listening(query: subprocess.Popen) -> str:
+def listening(query: subprocess.Popen[str]) -> str:
     """`query`'s URL from the one line it prints once bound, at most DEADLINE seconds."""
-    ready, _, _ = select.select([query.stderr], [], [], DEADLINE)
+    ready, _, _ = select.select([stderr(query)], [], [], DEADLINE)
     assert ready, "query did not print its listening line"
-    line = query.stderr.readline()
+    line = stderr(query).readline()
     assert line.startswith("gregoreo listening on 127.0.0.1:"), line
     return "http://" + line.removeprefix("gregoreo listening on ").strip()
 
@@ -121,19 +128,20 @@ def opening_lsn(url: str) -> int:
         status, _, body = get(url, "/api/checks/hot")
         if status == 200 and (episodes := json.loads(body)["episodes"]):
             [episode] = episodes
-            return episode["opened"]["lsn"]
-        assert time.monotonic() < deadline, f"query shows no episode of hot: {status} {body}"
+            lsn: int = episode["opened"]["lsn"]
+            return lsn
+        assert time.monotonic() < deadline, f"query shows no episode of hot: {status} {body!r}"
         time.sleep(0.05)
 
 
-def transition(line: bytes) -> dict:
+def transition(line: bytes) -> dict[str, Any]:
     """A journal line without its audit position, which no input determines."""
-    held = json.loads(line)
+    held: dict[str, Any] = json.loads(line)
     assert type(held.pop("audit_offset")) is int and type(held.pop("audit_index")) is int
     return held
 
 
-def expected(version: str, states: tuple[str, str], timestamp: int, value: float) -> dict:
+def expected(version: str, states: tuple[str, str], timestamp: int, value: float) -> dict[str, Any]:
     """The line an alert transition of hot must be, from the samples written."""
     return {
         "notification": "alert_transition",
@@ -149,7 +157,9 @@ def expected(version: str, states: tuple[str, str], timestamp: int, value: float
     }
 
 
-def test_a_sample_is_shown_by_query_and_journaled_by_deliver(tmp_path, config, data):
+def test_a_sample_is_shown_by_query_and_journaled_by_deliver(
+    tmp_path: Path, config: Path, data: Path
+) -> None:
     [check] = load_config(config).checks
     journal = tmp_path / "journal.jsonl"
     ingest = IngestProcess(config, data)
@@ -206,19 +216,23 @@ def _restarted(tmp_path: Path, config: Path, data: Path, torn: bytes) -> list[by
         killed(deliver, ingest, *([again] if again is not None else []))
 
 
-def test_a_restarted_deliver_resumes_after_its_last_line(tmp_path, config, data):
+def test_a_restarted_deliver_resumes_after_its_last_line(
+    tmp_path: Path, config: Path, data: Path
+) -> None:
     held = _restarted(tmp_path, config, data, b"")
     assert len(held) == 3
 
 
-def test_deliver_resumes_after_a_torn_last_line(tmp_path, config, data):
+def test_deliver_resumes_after_a_torn_last_line(tmp_path: Path, config: Path, data: Path) -> None:
     held = _restarted(tmp_path, config, data, TORN)
     # The half line stands alone, sealed, and the third notification follows it whole.
     assert len(held) == 4
     assert held[2] == TORN
 
 
-def test_deliver_started_before_ingest_journals_its_first_write(tmp_path, config, data):
+def test_deliver_started_before_ingest_journals_its_first_write(
+    tmp_path: Path, config: Path, data: Path
+) -> None:
     """`deliver` on a data directory no `ingest` has written yet: it follows
     an audit that does not exist, and journals the first firing once
     `ingest` has started and written it."""
@@ -231,7 +245,7 @@ def test_deliver_started_before_ingest_journals_its_first_write(tmp_path, config
         # from then on it is running, before any audit exists.
         deadline = time.monotonic() + DEADLINE
         while not journal.exists():
-            assert deliver.poll() is None, deliver.stderr.read()
+            assert deliver.poll() is None, stderr(deliver).read()
             assert time.monotonic() < deadline, "deliver did not open its journal"
             time.sleep(0.05)
         ingest = IngestProcess(config, data)

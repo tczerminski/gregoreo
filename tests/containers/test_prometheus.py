@@ -6,13 +6,17 @@ what gregoreo's WAL must hold (`prometheus_raw_samples`), and the target's
 counter, one more per scrape, is the oracle that needs no sender API.
 """
 
+from collections.abc import Callable
+
 import pytest
 
 from gregoreo.facts.domain.checks import Alert
 from gregoreo.facts.domain.delivery import Delivered
 from tests.containers.conftest import (
     JOB,
+    Exporter,
     Gregoreo,
+    Sender,
     assert_acked_are_in_the_wal,
     assert_counter_has_no_gap_and_no_repeat,
     assert_events,
@@ -22,7 +26,7 @@ from tests.containers.conftest import (
     prometheus_config,
     prometheus_raw_samples,
 )
-from tests.containers.targets import COUNTER, GAUGE
+from tests.containers.targets import COUNTER, GAUGE, MetricsTarget
 
 pytestmark = pytest.mark.containers
 
@@ -36,7 +40,11 @@ def _acked_counter(gregoreo: Gregoreo) -> int:
     return int(max(gregoreo.acked_values(COUNTER), default=0))
 
 
-def test_prometheus_remote_write_lands_with_its_labels(gregoreo_server, metrics_target, prometheus):
+def test_prometheus_remote_write_lands_with_its_labels(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     gregoreo = gregoreo_server()
     sender = prometheus(prometheus_config(metrics_target, gregoreo, external_labels={"site": "it"}))
     want = {
@@ -55,7 +63,11 @@ def test_prometheus_remote_write_lands_with_its_labels(gregoreo_server, metrics_
     assert_events(contents, {"ConfigApplied": 1})
 
 
-def test_wal_equals_what_prometheus_scraped(gregoreo_server, metrics_target, prometheus):
+def test_wal_equals_what_prometheus_scraped(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     gregoreo = gregoreo_server()
     sender = prometheus(prometheus_config(metrics_target, gregoreo, external_labels={"site": "it"}))
     eventually(lambda: _acked_counter(gregoreo) >= 10, what="10 scrapes acknowledged")
@@ -69,7 +81,11 @@ def test_wal_equals_what_prometheus_scraped(gregoreo_server, metrics_target, pro
     assert sender.metric(FAILED) == 0
 
 
-def test_wal_counter_has_no_gap_and_no_repeat(gregoreo_server, metrics_target, prometheus):
+def test_wal_counter_has_no_gap_and_no_repeat(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     gregoreo = gregoreo_server()
     prometheus(prometheus_config(metrics_target, gregoreo))
     eventually(lambda: _acked_counter(gregoreo) >= 8, what="8 scrapes acknowledged")
@@ -81,8 +97,10 @@ def test_wal_counter_has_no_gap_and_no_repeat(gregoreo_server, metrics_target, p
 
 
 def test_restart_mid_stream_loses_and_duplicates_nothing(
-    gregoreo_server, metrics_target, prometheus
-):
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     gregoreo = gregoreo_server()
     sender = prometheus(prometheus_config(metrics_target, gregoreo))
     eventually(lambda: _acked_counter(gregoreo) >= 5, what="5 scrapes acknowledged")
@@ -105,7 +123,11 @@ def test_restart_mid_stream_loses_and_duplicates_nothing(
     assert sender.metric(RETRIED) > 0
 
 
-def test_prometheus_retries_are_idempotent(gregoreo_server, metrics_target, prometheus):
+def test_prometheus_retries_are_idempotent(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     gregoreo = gregoreo_server()
     sender = prometheus(prometheus_config(metrics_target, gregoreo))
     eventually(lambda: _acked_counter(gregoreo) >= 3, what="3 scrapes acknowledged")
@@ -129,8 +151,10 @@ def test_prometheus_retries_are_idempotent(gregoreo_server, metrics_target, prom
 
 
 def test_prometheus_resends_of_written_batches_are_duplicates(
-    gregoreo_server, metrics_target, prometheus
-):
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     # The answer to a written batch is lost (written, then 503, as after a
     # timeout or a dropped connection), so Prometheus resends samples that
     # gregoreo already has. They are accepted as duplicates (204), written
@@ -162,13 +186,17 @@ def test_prometheus_resends_of_written_batches_are_duplicates(
     assert sender.metric(RETRIED) > 0
 
 
-def test_a_check_fires_from_prometheus_samples(gregoreo_server, metrics_target, prometheus):
+def test_a_check_fires_from_prometheus_samples(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     hot = {"type": "threshold", "name": "hot", "matcher": {"__name__": GAUGE}, "threshold": 1}
     gregoreo = gregoreo_server(checks=(hot,))
     prometheus(prometheus_config(metrics_target, gregoreo))
     eventually(lambda: gregoreo.acked_values(GAUGE) == {0.0}, what="the gauge at 0")
 
-    def states():
+    def states() -> list[Alert.State]:
         return [n.to_state for n in gregoreo.notifier.sent if n.check == "hot"]
 
     metrics_target.gauge = 5.0
@@ -193,7 +221,11 @@ def test_a_check_fires_from_prometheus_samples(gregoreo_server, metrics_target, 
     assert contents.sample_at[resolved.lsn][2] == 0.0
 
 
-def test_prometheus_v2_message_gets_415(gregoreo_server, metrics_target, prometheus):
+def test_prometheus_v2_message_gets_415(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget | Exporter,
+    prometheus: Callable[[str], Sender],
+) -> None:
     # What Prometheus 3.17 does with the 415 (ADR 0033, "What the real senders
     # do"): no fallback to 1.0. Every batch goes as 2.0, is refused, dropped
     # and counted failed; nothing is retried, nothing is written.

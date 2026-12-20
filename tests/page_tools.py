@@ -10,6 +10,7 @@ import math
 import re
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any, override
 
 from gregoreo.facts.domain import (
     Delivered,
@@ -20,6 +21,7 @@ from gregoreo.facts.domain import (
     SegmentCompacted,
 )
 from gregoreo.facts.domain.audit import (
+    AuditEntry,
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
@@ -32,6 +34,9 @@ from gregoreo.facts.domain.audit import (
 from gregoreo.facts.domain.checks.base import Cause
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.series import SeriesId
+from gregoreo.query.adapters.http.query_http import Reply, respond
+from gregoreo.query.application.live_shard import LiveShard
+from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -63,18 +68,22 @@ class Structure(HTMLParser):
         self.texts: list[str] = []
         self.values: list[str] = []
 
-    def handle_starttag(self, tag, attrs):
+    @override
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.tags.append((tag, tuple(name for name, _ in attrs)))
         self.values += [value or "" for _, value in attrs]
 
-    def handle_startendtag(self, tag, attrs):
+    @override
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
         self.tags.append(("/" + tag, ()))
 
-    def handle_endtag(self, tag):
+    @override
+    def handle_endtag(self, tag: str) -> None:
         self.tags.append(("/" + tag, ()))
 
-    def handle_data(self, data):
+    @override
+    def handle_data(self, data: str) -> None:
         self.texts.append(data)
 
 
@@ -93,21 +102,22 @@ class Segments(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.found: list[dict] = []
+        self.found: list[dict[str, Any]] = []
         self.words: dict[str, str] = {}
-        self._in: dict | None = None
+        self._in: dict[str, Any] | None = None
         self._depth = 0
         self._field: str | None = None
         self._word: str | None = None
         self.layout: float | None = None
         """The first viewBox's width seen: what a width in % is a share of."""
 
-    def handle_starttag(self, tag, attrs):
+    @override
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
         if tag == "svg" and self.layout is None and "viewbox" in values:
-            self.layout = float(values["viewbox"].split()[2])
+            self.layout = float((values["viewbox"] or "").split()[2])
         if tag == "text" and self._in is None and "data-seg" in values:
-            self._word = values["data-seg"]
+            self._word = values["data-seg"] or ""
             self.words.setdefault(self._word, "")
         elif tag == "g" and "seg" in (values.get("class") or "").split():
             self._in = {"class": values["class"], "title": "", "text": "", "fill": None}
@@ -125,10 +135,12 @@ class Segments(HTMLParser):
                 self._in["width"] = values.get("width")
                 self._in["x"] = values.get("x")
 
-    def handle_startendtag(self, tag, attrs):
+    @override
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
 
-    def handle_endtag(self, tag):
+    @override
+    def handle_endtag(self, tag: str) -> None:
         if tag == "text":
             self._word = None
         if self._in is None:
@@ -142,14 +154,15 @@ class Segments(HTMLParser):
             else:
                 self._depth -= 1
 
-    def handle_data(self, data):
+    @override
+    def handle_data(self, data: str) -> None:
         if self._word is not None:
             self.words[self._word] += data
         if self._in is not None and self._field is not None:
             self._in[self._field] += data
 
 
-def segments(svg: str) -> list[dict]:
+def segments(svg: str) -> list[dict[str, Any]]:
     parser = Segments()
     parser.feed(svg)
     for seg in parser.found:
@@ -171,7 +184,9 @@ _TAG = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*?(/?)>")
 
 def element(text: str, start: int) -> int:
     """The end of the element whose start tag begins at `start` in `text`."""
-    name = _TAG.match(text, start)[2]
+    tag = _TAG.match(text, start)
+    assert tag is not None, f"no start tag at {start}"
+    name = tag[2]
     depth = 0
     for tag in _TAG.finditer(text, start):
         if tag[2] != name or tag[3]:
@@ -203,7 +218,9 @@ def apply_swaps(page: str, fragments: str) -> str:
         piece = fragments[start:end]
         how = found[2]
         if how in ("true", "delete"):
-            ident = re.search(r'\bid="([^"]*)"', piece)[1]
+            named = re.search(r'\bid="([^"]*)"', piece)
+            assert named is not None, piece
+            ident = named[1]
             swapped = "" if how == "delete" else piece.replace(' hx-swap-oob="true"', "", 1)
             s, e = by_id(page, ident)
             page = page[:s] + swapped + page[e:]
@@ -231,7 +248,7 @@ def shown(page: str) -> str:
 # Views to render.
 
 
-EVERY_KIND = (
+EVERY_KIND: tuple[AuditEntry, ...] = (
     HAConfigEntry(1, HAConfigApplied(HAConfig(), 10)),
     config(2, "cpu@v1", "mem@m1"),
     firing(3),
@@ -260,7 +277,7 @@ an open episode, a failing and restored delivery. A kind added to the union
 fails tests/test_evidence.py until it is here, with a row, or excluded."""
 
 
-def every_kind():
+def every_kind() -> ShardView:
     """A fold of EVERY_KIND."""
     return fold(*EVERY_KIND)
 
@@ -344,3 +361,10 @@ def timeline_lsns(page: str) -> tuple[list[int], list[int]]:
     live = [int(n) for n in re.findall(r'<li id="f-(\d+)-\d+"', section[rs:re_])]
     older = [int(n) for n in re.findall(r'<li id="f-(\d+)-\d+"', section[:rs] + section[re_:])]
     return live, older
+
+
+def answered(live: LiveShard, method: str, target: str, last_event_id: str | None = None) -> Reply:
+    """`respond`'s whole answer: any target but the live stream's."""
+    reply = respond(live, method, target, last_event_id)
+    assert isinstance(reply, Reply), reply
+    return reply

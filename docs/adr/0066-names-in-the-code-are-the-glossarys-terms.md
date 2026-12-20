@@ -52,7 +52,7 @@ drifted apart:
   |---|---|---|
   | 1 | `Check` (the protocol a store tells checks from other projections by, with `isinstance`) | `DecidingProjection` |
   | 2 | `AlertState` (one group's alert: its state and a series of the group that shows it) | `Alert` |
-  | 3 | `SeriesState` (the protocol bounding `SeriesCheck[S]`) | removed; `SeriesCheck`'s type parameter is bound to the concrete series state class |
+  | 3 | `SeriesState` (the protocol bounding `SeriesCheck[S]`) | removed; `SeriesCheck`'s type parameter is bound to the concrete series state class (`SeriesCheck` itself later folded into `Check`: see the third amendment) |
   | 4 | `ThresholdCheck` | `Check` |
   | 4 | `ThresholdPhase` | `SeriesPhase` |
   | 4 | `ThresholdState` | `SeriesState` |
@@ -63,7 +63,8 @@ drifted apart:
   Step 1 frees `Check`, step 3 frees `SeriesState`, and step 4 takes
   both, so no two classes ever share a name in between. The protocol
   stays a protocol: test doubles that decide without being a
-  `SeriesCheck` pass `isinstance` through it. Not renamed: string values
+  `Check` pass `isinstance` through it (`SeriesCheck` when this was
+  written; see the third amendment). Not renamed: string values
   and keys on the wire and on disk (`"ok"`, `"pending"`, `"firing"`,
   `"dead"`, `"section"`, the config's `"type": "threshold"`), the code
   tables `STATE_CODE`/`CODE_STATE` and `PHASE_CODE`/`CODE_PHASE`, and
@@ -133,3 +134,234 @@ drifted apart:
   where the old names map to the new ones.
 - A wrong name found later is renamed everywhere in a change of its own,
   never documented as a synonym.
+
+## Amended 2026-12-19: the closure rule is held by a test
+
+Held by reviewers alone, the closure rule leaked: each single-use helper
+looked harmless on its own, and 169 had accumulated. Decided: a test holds
+it, `tests/test_code_style.py`, an AST scan of every `*.py` under
+`gregoreo/`; every helper it found was folded on the same branch, with no
+allow-list.
+
+- **The rule, exactly.** A candidate is a `def` or `async def` named with
+  one leading underscore (not a dunder), directly in a module body or a
+  class body; a `def` under a module-level `if` or `try` (a definition
+  chosen at import) is not one. A reference is any `ast.Name` or `ast.Attribute` with that
+  name, or an import of it, anywhere in `gregoreo/`; recursion is not a
+  caller. A candidate whose every reference lies in the body of one and the
+  same function F of its own module (a function nested in F counts as F),
+  none at module or class level, in a decorator, a default value or an
+  annotation, is folded into F as a closure. A candidate with no reference
+  is dead code and is removed.
+- **References are resolved, not matched by name** (see the second
+  amendment below). Matching first went by name, conservatively: a
+  same-named attribute anywhere counted as a reference.
+- **Exemptions by rule, never by name:** a decorated candidate; an
+  override, a method another class of its own inheritance tree defines too
+  (a base, a subclass or a Protocol hook; first matched by name across
+  every class, see the amendment "overrides follow inheritance" below); a
+  method a class in `tests/` overrides,
+  directly or through other test classes, found by inheritance with each
+  base matched by its simple name (a seam a test hooks into); a candidate
+  referenced from more than one function, from module or class level, or
+  from another module.
+- **Chains** (a helper whose only caller is another single-use helper)
+  fold into the outermost caller as sibling closures at one level, ordered
+  as the phases the outer reads in, never nested deep; a long outer gets
+  phase comments.
+- **A closure reads the outer scope.** It takes as parameters only what
+  varies per call, not what the outer already holds; `nonlocal` only where
+  the outer truly accumulates. A value is passed, with a comment, only
+  where reading it late would read the wrong one: the closure is defined
+  in a loop, or it runs later than a rebind whose per-iteration value it
+  needs. A closure called at once, while the value it reads is still the
+  one it means, reads it from the outer scope.
+- **The cost: one function object per call of the outer.** On the write
+  path the outers that build closures, and how often:
+  - once per sample: `Deciding.decide`'s two (`_deciding`, `_batch`);
+  - once per event dispatched: `TimeSeriesStore._dispatch`'s three
+    (`_bystanders`, `_touch`, `_apply_to`);
+  - once per remote write request: the decoder's five (`_expect`,
+    `_sample`, `_time_series`, `_label`, `_string`);
+  - once per item the writer takes: `Writer._handle`'s two (`_fail`,
+    `_run_posted`);
+  - once per batch: `Writer._handle`'s two more (`_gather`, `_part`, below
+    its return for a posted item),
+    `TimeSeriesStore.append_batch`'s `_bounds` and `encode_events`'
+    `_encode_entry`;
+  - once per delivery round: `TimeSeriesStore.deliver`'s three (`_forget`,
+    `_retain`, `_snapshot`) and `_deliver_round`'s two (`_record_round`,
+    `_delivery_fact`);
+  - once per compaction job started: `Compactor.maybe_start`'s eight (six
+    steps, the `run` each `_step` wraps, and the build's done callback),
+    defined below its early returns, so a batch that starts no job pays
+    nothing.
+
+  Where only a rare branch calls them they are defined in it, so an
+  in-order sample pays nothing: `CanonicalOrder.place`'s `_fail` and
+  `_check_order` in the decision case, `RecordBatch.record`'s `_is_duplicate` and `_bits` for
+  a sample not after its series' last. Where a closure would run once per
+  sample or per record for little, it is inline instead:
+  `HABatch.decide`'s leader lookup and `TenantLog.append_encoded`'s
+  definitions and catalog append. `tests/test_code_style_scenarios.py`
+  pins the closures of the per-sample outers, the rare-branch ones,
+  `append_encoded` and `maybe_start`. Measured in CPython: about 55 ns a closure, and
+  `Deciding.decide`'s under 0.5% of a sample's cost; the others are not
+  measured on their own. ADR 0022 makes the Python reference readable
+  first and leaves speed to Rust, which this rule does not bind
+  (ADR 0065).
+
+## Amended 2026-12-19: the guard reads its references from mypy
+
+Matching by name was conservative in the wrong direction: `self._run` in
+one class kept another module's `_run` from being flagged, and each fold
+exposed helpers that a same-named attribute had hidden, so the exemption
+counts moved with every fold. Receiver heuristics (`self._x` reaches only
+methods, `<module>._x` only that module) narrowed it and still guessed.
+
+Decided: the guard takes its references from the type checker. `mypy
+--export-ref-info` writes, for every name and attribute expression, the
+fully qualified target it resolves to; a candidate's references are the
+entries that target it (a module function `a._h`, a method `a.C._h`, or
+the method reached through a subclass). The AST is still read for what
+mypy does not report: the candidates, decorators, overrides (test
+classes included), and whether a reference sits at module or class level.
+
+- **No fallback.** An attribute mypy cannot resolve (a receiver typed
+  `Any`, or untyped) is not counted as a reference to anything; it is
+  listed as unresolved, and a test refuses any. Once the type gate is green
+  (ADR 0068) every receiver is typed, so the list is empty and the guard
+  is exact.
+- **One mypy run per test session**, on a copy of the sources in a
+  temporary directory with its own cache, shared by every test that needs
+  references.
+- **A differential.** A second checker, written independently and
+  matching by name and receiver, is kept beside it: once every helper is
+  folded, no collision hides one, and the two must agree exactly on the
+  package.
+
+Options were keeping name matching with receiver rules (cheap, and still
+a guess wherever two classes share a private name) or another resolver
+(pyright exports no resolved references in a stable form; a hand-written
+resolver would be a type checker of its own). The cost: the fast gate runs
+mypy once more, and the guard depends on the gate being green.
+
+## Amended 2026-12-19: one class for the one kind of check, and the inner types it left
+
+`SeriesCheck`, the abstract base of `Check`, was a seam for kinds of check
+whose reason ended with ADR 0043 and this ADR: one subclass in
+`gregoreo/`, a generic parameter no second kind bound, and contract
+docstrings split between the two classes. Decided:
+
+- **`SeriesCheck` is folded into `Check`.** Every use names `Check`
+  (`isinstance(c, Check)` where the store tells a check from another
+  deciding projection); its contract docs moved to `Check` and
+  `gregoreo/facts/docs/checks.md`. A drop's edge is decided in
+  `Check.apply`, beside the sample's, from the same transition table.
+- **The series state is its own module**, `facts/domain/checks/series_state.py`:
+  `SeriesState`'s variants, `SeriesState.Variant`, the window, and its
+  23-byte codec as `SeriesState.encode` and `SeriesState.decode`, so the
+  type owns its bytes. Options were keeping the abstract base to hold
+  `check.py` under the new-module bound (a one-implementation abstraction
+  kept for line count) or splitting along this seam (chosen): the state
+  and its codec change together and apart from the check's decisions.
+  `check.py` stays near 690 lines; moving the per-series automaton out of
+  `Check` is a redesign of its own.
+- **The writer's store is `Writer.Store`**, a Protocol nested in `Writer`
+  (the four members it calls: `append_batch`, `close`, `on_durable`,
+  `status_view`), which `TimeSeriesStore` satisfies structurally: the
+  writer's view of its store, no one else's, so nested as this ADR's
+  inner-types rule asks. A test's double needs those four, not a store.
+
+## Amended 2026-12-20: overrides follow inheritance, each class named in full
+
+The override exemption first read "a name defined as a method in more than
+one class of `gregoreo/`". Matched by name, an unrelated class's method
+hid a helper: `DecisionLedger._opened` had one caller and escaped because
+`TenantLog` also has an `_opened`. Then matched along inheritance but by
+the classes' simple names, two unrelated classes of one simple name still
+exempted each other: two inner `State`s, which this ADR's inner-types rule
+makes the likeliest pair, or two modules' `State`.
+
+Decided: a method is exempt as an override only when another class of its
+own inheritance tree defines it too, a base or a subclass at any depth,
+each class named in full (`a.A.State`, not `State`). The guard takes the
+classes' bases as mypy resolved them; the second checker resolves them
+from the source alone (the module's own classes and its imports, through
+re-exports), so neither trusts a simple name. Options were:
+
+- **by name** (the first rule): any same-named method anywhere exempts; an
+  unrelated class's method hides a helper, and each fold exposed helpers a
+  collision had hidden;
+- **by inheritance, simple names**: closer, but a class's simple name is
+  not its identity, and the inner types this ADR asks for share names by
+  design;
+- **by inheritance, full names** (chosen): exact for the classes of
+  `gregoreo/`. Its cost: the second checker carries a small resolver of
+  its own for bases and imports.
+
+What it found: twelve single-use helpers in `gregoreo/` that a same-named
+method elsewhere had exempted, each folded into its one caller.
+
+The second checker is independent in shape, not in every answer: it
+resolves `self._x` and `cls._x` to the class holding the method and its
+bases, and matches any other receiver by name, so where two unrelated
+classes share a private name reached through another receiver it answers
+"two callers" or "another module" where the guard, by mypy's targets,
+answers "one caller". The package's answer is the same from both (a test
+holds them equal), and the scenario tests pin each checker's answer to
+the same-named-classes shapes separately.
+
+A class's full name is its whole scope. A class anywhere under a function
+is named by the guard as mypy names it, `m.Handler@26` (its line kept: the
+line is what tells it from another `Handler`), and so is an inner class of
+such a class, `m.S@27`, not through its owner; the second checker names it
+by the functions and classes it is defined in, `m.f.Handler`. Named by
+module and simple name alone, two `Handler`s of two functions of one
+module (an HTTP adapter's per-factory handler is the shape) exempted each
+other's helpers in both checkers. Two classes of one name in one function
+cannot occur: the type gate refuses them (mypy: name already defined).
+
+Where mypy exports no reference for a base, a bare name of a class of an
+enclosing function, the guard reads it from the source: the class of that
+name in the nearest enclosing function, in its body or under an `if`, a
+`try`, a `with` or a loop of it (never inside a function or class nested
+in it), outward. So a true override between two local classes is one tree
+in both checkers. A base named before its function's own class is defined
+is refused (`m.py:6 class B: its base A is the function's class of line
+10, named before it is defined (an UnboundLocalError at run time)`): it
+fails at run time, and mypy does not report it. A class of an enclosing
+function defined after the inner function is followed: it is bound by the
+time the inner function runs. The second checker
+follows a dotted base of any length (`a.A.State`, `A.B.State`, and
+`x.A.State` through `import a as x`): its first name is looked up in the
+class's own body, then each enclosing body outward, then the imports, then
+the module. It also takes an import under another name as a use of the
+imported name (`from a import _h as h` is a use of `_h`). A base held in a
+variable (`Base = C`, `class D(Base)`) or made by a call is followed by
+neither: both flag the true override as a helper, a loud failure rather
+than a silent exemption. Not followed either, each loud or held by the
+type gate, none in `gregoreo/`: a parameter or local variable shadowing an
+enclosing function's class used as a base (exempt silently in both
+checkers; mypy refuses the base); a bare base naming both a module class
+and a class the enclosing function defines after the inner function (the
+guard follows mypy's module class, the second checker the function's); in
+the second checker, a relative import (`from .a import _h as h`, reaches
+nothing) and an aliased import never used (a use there, none for the
+guard).
+
+## Amended 2026-12-20: no table of check types
+
+`ingest`'s config loader read a check through a table of check types, per
+type a constructor typed to take any arguments and its keys' tests; one
+row, `threshold`, was left (renamed `_parse_check` above). The table's
+reason, several kinds of check, ended with ADR 0043 and this ADR, and its
+untyped constructor hid the parameters' types from the type gate
+(ADR 0068). Decided: the loader reads the one type's keys one by one, each
+typed exactly, and builds `Check` itself; `_parse_check` and the table are
+gone. Every refusal and its message is as before, in the same key order.
+The two parsers the table named, `parse_duration` and `parse_debounce`,
+are public: the marble diagrams of `gregoreo/facts/docs/checks.md` are
+written in the check files' grammar and read through them, a second user
+outside the package (as private names, the closure rule would fold the
+debounce parser into its one caller in `gregoreo/`).

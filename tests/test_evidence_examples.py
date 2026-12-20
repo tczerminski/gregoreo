@@ -81,16 +81,16 @@ def _is_excerpt(lines: list[str], whole: list[str]) -> bool:
 # --- the examples themselves ---------------------------------------------------------
 
 
-def test_the_fixture_is_what_a_real_store_gives(tmp_path):
+def test_the_fixture_is_what_a_real_store_gives(tmp_path: Path) -> None:
     assert FIXTURE.read_text() == pretty(resolved(tmp_path / "data")) + "\n"
 
 
-def test_the_adrs_example_is_what_a_real_store_gives(tmp_path):
+def test_the_adrs_example_is_what_a_real_store_gives(tmp_path: Path) -> None:
     [block] = _evidence_blocks(ADR.read_text())
     assert block == pretty(version_changed(tmp_path / "data"))
 
 
-def test_the_two_examples_show_what_they_say(tmp_path):
+def test_the_two_examples_show_what_they_say(tmp_path: Path) -> None:
     # What each is chosen to show, so a regenerated example that lost it is seen.
     one = resolved(tmp_path / "one")
     two = version_changed(tmp_path / "two")
@@ -100,7 +100,7 @@ def test_the_two_examples_show_what_they_say(tmp_path):
     assert [d["definition"] is None for d in two["definitions"].values()].count(True) == 1
 
 
-def test_the_docstring_shows_an_excerpt_of_the_fixture_and_points_to_the_adr():
+def test_the_docstring_shows_an_excerpt_of_the_fixture_and_points_to_the_adr() -> None:
     doc = evidence_module.__doc__
     assert doc is not None
     assert "docs/adr/0045" in doc
@@ -123,7 +123,7 @@ WHOLE = ["{", '  "a": 1,', '  "b": {', '    "c": 2', "  },", '  "d": 3', "}"]
         ["{", ELISION, "}"],
     ],
 )
-def test_an_excerpt_is_slices_of_the_whole_in_order(lines):
+def test_an_excerpt_is_slices_of_the_whole_in_order(lines: list[str]) -> None:
     assert _is_excerpt(lines, WHOLE)
 
 
@@ -136,11 +136,11 @@ def test_an_excerpt_is_slices_of_the_whole_in_order(lines):
         ["{", '"a": 1,'],  # indented otherwise
     ],
 )
-def test_what_is_not_an_excerpt(lines):
+def test_what_is_not_an_excerpt(lines: list[str]) -> None:
     assert not _is_excerpt(lines, WHOLE)
 
 
-def test_a_docstrings_examples_are_its_json_shaped_indented_runs():
+def test_a_docstrings_examples_are_its_json_shaped_indented_runs() -> None:
     doc = "\n".join(
         [
             "Prose.",

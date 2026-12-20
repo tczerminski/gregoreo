@@ -19,6 +19,8 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
+from typing import Any
 
 import pytest
 
@@ -30,7 +32,7 @@ from tests.test_decision_mismatch import CPU, Eager33, _log, _open, double, host
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _version(definition: dict) -> str:
+def _version(definition: Mapping[str, Any]) -> str:
     """A version by hand: the sha256 of the canonical JSON, 16 hex digits."""
     canonical = json.dumps(definition, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
@@ -53,14 +55,14 @@ CPU_HIGH = {
 }
 
 
-def _semantics(monkeypatch, number: int) -> None:
+def _semantics(monkeypatch: pytest.MonkeyPatch, number: int) -> None:
     from gregoreo.facts.domain.checks import check
 
     assert isinstance(check.EVALUATION_SEMANTICS, int)
     monkeypatch.setattr(check, "EVALUATION_SEMANTICS", number)
 
 
-def test_the_semantics_number_is_in_the_definition_right_after_its_type():
+def test_the_semantics_number_is_in_the_definition_right_after_its_type() -> None:
     from gregoreo.facts.domain.checks.check import EVALUATION_SEMANTICS
 
     assert EVALUATION_SEMANTICS == 1
@@ -70,7 +72,7 @@ def test_the_semantics_number_is_in_the_definition_right_after_its_type():
     assert _cpu_high().version == _version(CPU_HIGH) == "f28eb6c4bca665e9"
 
 
-def test_another_semantics_number_is_another_identity(monkeypatch):
+def test_another_semantics_number_is_another_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     first = _cpu_high().identity
     _semantics(monkeypatch, 2)
     after = _cpu_high()  # built under the new number
@@ -79,7 +81,9 @@ def test_another_semantics_number_is_another_identity(monkeypatch):
     assert after.version == _version(CPU_HIGH | {"semantics": 2})
 
 
-def test_a_check_built_before_another_number_keeps_its_identity(monkeypatch):
+def test_a_check_built_before_another_number_keeps_its_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The number belongs to the release, so it never changes within a
     # process: a check's identity, asked for once, is its identity for life.
     # Only a test patches it mid-process, and then rebuilds its checks.
@@ -89,7 +93,7 @@ def test_a_check_built_before_another_number_keeps_its_identity(monkeypatch):
     assert built.identity == first == f"cpu_high@{_version(CPU_HIGH)}"
 
 
-def test_the_identity_holds_no_clock_and_no_environment():
+def test_the_identity_holds_no_clock_and_no_environment() -> None:
     # The same code in two processes, with another hash seed, time zone and
     # working directory, gives the identity derived by hand here.
     code = (
@@ -108,7 +112,9 @@ def test_the_identity_holds_no_clock_and_no_environment():
     assert found == {f"cpu_high@{_version(CPU_HIGH)}"}
 
 
-def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(monkeypatch):
+def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # Written under number 1: hot records nothing at 33. A release whose
     # evaluate fires at 33 bumps the number: at its start hot is a new check
     # (its ConfigApplied lists only the new identity), warms up, and nothing
@@ -138,7 +144,9 @@ def test_a_log_of_another_semantics_meets_new_checks_not_their_mismatches(monkey
 
 
 @pytest.mark.parametrize("number", [0, 2, 7])
-def test_every_check_of_a_config_moves_with_the_number(monkeypatch, number):
+def test_every_check_of_a_config_moves_with_the_number(
+    monkeypatch: pytest.MonkeyPatch, number: int
+) -> None:
     def checks() -> list[Check]:
         return [_cpu_high(), Check("hot", CPU, 50.0, independent_by=["host"])]
 

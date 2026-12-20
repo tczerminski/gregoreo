@@ -24,8 +24,9 @@ from gregoreo.query.application.alert_cards import (
     who_knows,
     why,
 )
+from gregoreo.query.application.chart import ChartAnswer, Point
+from gregoreo.query.application.evidence import EvidenceAnswer
 from gregoreo.query.application.fact_text import title, words
-from gregoreo.query.application.facts import JSON
 from gregoreo.query.application.fragments import stream_url
 from gregoreo.query.application.marbles import diagrams
 from gregoreo.query.application.page_parts import (
@@ -56,7 +57,9 @@ PHONE_HEIGHT = 180
 # The alert page.
 
 
-def fitted(evidence: JSON, chart: JSON, newest: int | None = None) -> tuple[int, int]:
+def fitted(
+    evidence: EvidenceAnswer, chart: ChartAnswer, newest: int | None = None
+) -> tuple[int, int]:
     """The chart's window, fitted to the episode: [start, end) of data time.
 
     The chart answer (chart.py) reaches minutes back and to the newest
@@ -73,8 +76,11 @@ def fitted(evidence: JSON, chart: JSON, newest: int | None = None) -> tuple[int,
     opened, closed = evidence["opened"]["at"], evidence["closed"]
     if closed is not None and closed["clock"] != "data":
         return chart["start"], chart["end"]
+    # A closing in data time has a time (a sample's), so `closed_at` is None
+    # exactly when the episode is open; `at` is typed for every closing.
+    closed_at = None if closed is None else closed["at"]
     now = chart["end"] - 1 if newest is None else newest
-    until = now if closed is None else closed["at"]
+    until = now if closed_at is None else closed_at
     lasted = until - opened
     threshold = opening_threshold(evidence)
     waits = [
@@ -87,104 +93,14 @@ def fitted(evidence: JSON, chart: JSON, newest: int | None = None) -> tuple[int,
     return max(opened - lead, chart["start"]), end
 
 
-def _chart_marks(evidence: JSON, end: int):
-    """The chart's threshold lines (per version band, when its definition
-    records one), its decision dots (inputs with a finite value) and, by
-    each dot's time, what the readout's label says of its decision."""
-    facts = placed(evidence)
-    thresholds = []
-    for band in version_spans(evidence, facts, end):
-        definition = evidence["definitions"].get(band.kind, {}).get("definition")
-        value = None if definition is None else definition.get("threshold")
-        if isinstance(value, int | float) and not isinstance(value, bool):
-            thresholds.append(
-                (band.start, band.end, float(value), f"{band.kind}: threshold {value}")
-            )
-    decided = [
-        (s, row)
-        for _, row in facts
-        if row["kind"] == "transition"
-        for s in row["inputs"]
-        if isinstance(s["value"], int | float)
-    ]
-    markers = [
-        (s["timestamp"], float(s["value"]), row["to"], f"{title(row)} · {words(row)}")
-        for s, row in decided
-    ]
-    # The label's decision line: the transition, its fact and its cause, as
-    # the fact's own row says them (an arrow drawn, not typed).
-    decisions = {
-        s["timestamp"]: f"{row['from']} → {row['to']} ({row['cause']}) · LSN {row['lsn']}"
-        for s, row in decided
-    }
-    closed = evidence["closed"]
-    until = end if closed is None or closed["clock"] != "data" else closed["at"]
-    return thresholds, markers, decisions, (evidence["opened"]["at"], until)
-
-
-def _charts(evidence: JSON, chart: JSON, start: int, end: int) -> str:
-    """The chart twice, laid out for a wide screen and for a phone (shard.css
-    shows one): one picture scaled to a phone has unreadable text."""
-    window = {**chart, "start": start, "end": end}
-    window["points"] = [p for p in chart["points"] if start <= p[0] < end]
-    thresholds, markers, decisions, shade = _chart_marks(evidence, end)
-    marks = {"thresholds": thresholds, "markers": markers, "decisions": decisions, "shade": shade}
-    marks["open_end"] = evidence["closed"] is None
-    wide = chart_svg(window, CHART_WIDTH, CHART_HEIGHT, ident="chart-wide", **marks)
-    narrow = chart_svg(window, PHONE_WIDTH, PHONE_HEIGHT, ident="chart-narrow", **marks)
-    # The axis' zone, once, under both layouts: on the last tick's label a
-    # phone's axis has no room for " UTC+01:00" (static/zone.js says it in
-    # the zone chosen, at the chart's start: a chart spans minutes).
-    return (
-        f'<section id="chart"><div class="wide">{wide}</div>'
-        f'<div class="narrow">{narrow}</div>'
-        f'<p class="sub">time axis in <span data-zone-at="{start}">UTC</span></p></section>'
-    )
-
-
-def _changed_inside(evidence: JSON, start: int, end: int) -> bool:
-    """Whether a config changed the episode's version inside [start, end): the
-    only case its strip draws a version lane. Two definitions known is not
-    enough (one may be the identity before the window)."""
-    return any(
-        start <= t < end
-        for t, row in placed(evidence)
-        if row["kind"] == "config_applied"
-        and row.get("change") is not None
-        and row["change"]["from"] != row["change"]["to"]
-    )
-
-
-def _strips(evidence: JSON, start: int, end: int) -> str:
-    """The time strip under each layout of the chart, on its plot's edges: the
-    wide one under the wide chart, the phone's (its text 11 px on a phone)
-    under the phone's."""
-    versions = _changed_inside(evidence, start, end)
-    # The hatches once, in an SVG of their own that both layouts use: each
-    # strip writing its own gave the page every hatch's id twice, and one
-    # layout's is `display: none`, where a browser may not resolve a pattern.
-    wide, narrow = (
-        episode_strip(evidence, start, end, w, versions=versions, ident=ident, hatches=False)
-        for w, ident in ((CHART_WIDTH, "strip-wide"), (PHONE_WIDTH, "strip-narrow"))
-    )
-    # No legend: each segment and each event icon names itself, in its own
-    # title (its tooltip and its accessible name). A legend under the strip
-    # said again what those titles say, and pushed the page down by two
-    # rows; the cost: an icon's meaning is read by pointing at it.
-    return (
-        f'<section id="strip"><svg class="hatches" width="0" height="0" aria-hidden="true">'
-        f'{defs()}</svg><div class="wide">{wide}</div><div class="narrow">{narrow}</div></section>'
-    )
-
-
 def episode_page(
-    evidence: JSON,
-    chart: JSON,
+    evidence: EvidenceAnswer,
+    chart: ChartAnswer,
     assets: Assets = BARE,
     *,
     decisions: Mapping[int, tuple[int, int]] = {},
     newest: int | None = None,
-    lead: Sequence[Sequence[object]] = (),
+    lead: Sequence[Point] = (),
     stream: str | None = None,
 ) -> str:
     """An alert's episode: why it fired, who knows, what happened to it.
@@ -212,6 +128,116 @@ def episode_page(
     rendered per page and per follower) or no sign at all (an open page
     goes stale without a word). A closed episode's facts are all in: its
     page opens no stream."""
+
+    def _changed_inside() -> bool:
+        """Whether a config changed the episode's version inside [start, end): the
+        only case its strip draws a version lane. Two definitions known is not
+        enough (one may be the identity before the window)."""
+        return any(
+            start <= t < end
+            for t, row in placed(evidence)
+            if "change" in row and row["change"]["from"] != row["change"]["to"]
+        )
+
+    def _strips() -> str:
+        """The time strip under each layout of the chart, on its plot's edges: the
+        wide one under the wide chart, the phone's (its text 11 px on a phone)
+        under the phone's."""
+        versions = _changed_inside()
+        # The hatches once, in an SVG of their own that both layouts use: each
+        # strip writing its own gave the page every hatch's id twice, and one
+        # layout's is `display: none`, where a browser may not resolve a pattern.
+        wide, narrow = (
+            episode_strip(evidence, start, end, w, versions=versions, ident=ident, hatches=False)
+            for w, ident in ((CHART_WIDTH, "strip-wide"), (PHONE_WIDTH, "strip-narrow"))
+        )
+        # No legend: each segment and each event icon names itself, in its own
+        # title (its tooltip and its accessible name). A legend under the strip
+        # said again what those titles say, and pushed the page down by two
+        # rows; the cost: an icon's meaning is read by pointing at it.
+        return (
+            f'<section id="strip"><svg class="hatches" width="0" height="0" aria-hidden="true">'
+            f'{defs()}</svg><div class="wide">{wide}</div>'
+            f'<div class="narrow">{narrow}</div></section>'
+        )
+
+    def _charts() -> str:
+        """The chart twice, laid out for a wide screen and for a phone (shard.css
+        shows one): one picture scaled to a phone has unreadable text."""
+        window: ChartAnswer = {
+            **chart,
+            "start": start,
+            "end": end,
+            "points": [p for p in chart["points"] if start <= p[0] < end],
+        }
+        thresholds, markers, readouts, shade = _chart_marks()
+
+        def _drawn(width: int, height: int, ident: str) -> str:
+            return chart_svg(
+                window,
+                width,
+                height,
+                ident=ident,
+                thresholds=thresholds,
+                markers=markers,
+                decisions=readouts,
+                shade=shade,
+                open_end=evidence["closed"] is None,
+            )
+
+        wide = _drawn(CHART_WIDTH, CHART_HEIGHT, "chart-wide")
+        narrow = _drawn(PHONE_WIDTH, PHONE_HEIGHT, "chart-narrow")
+        # The axis' zone, once, under both layouts: on the last tick's label a
+        # phone's axis has no room for " UTC+01:00" (static/zone.js says it in
+        # the zone chosen, at the chart's start: a chart spans minutes).
+        return (
+            f'<section id="chart"><div class="wide">{wide}</div>'
+            f'<div class="narrow">{narrow}</div>'
+            f'<p class="sub">time axis in <span data-zone-at="{start}">UTC</span></p></section>'
+        )
+
+    def _chart_marks() -> tuple[
+        list[tuple[int, int, float, str]],
+        list[tuple[int, float, str, str]],
+        dict[int, str],
+        tuple[int, int],
+    ]:
+        """The chart's threshold lines (per version band, when its definition
+        records one), its decision dots (inputs with a finite value) and, by
+        each dot's time, what the readout's label says of its decision."""
+        facts = placed(evidence)
+        thresholds: list[tuple[int, int, float, str]] = []
+        for band in version_spans(evidence, facts, end):
+            entry = evidence["definitions"].get(band.kind)
+            definition = None if entry is None else entry["definition"]
+            if definition is not None:
+                value = definition["threshold"]
+                thresholds.append((band.start, band.end, value, f"{band.kind}: threshold {value}"))
+        decided = [
+            (s, row)
+            for _, row in facts
+            if row["kind"] == "transition"
+            for s in row["inputs"]
+            if isinstance(s["value"], int | float)
+        ]
+        markers = [
+            (s["timestamp"], float(s["value"]), row["to"], f"{title(row)} · {words(row)}")
+            for s, row in decided
+        ]
+        # The label's decision line: the transition, its fact and its cause, as
+        # the fact's own row says them (an arrow drawn, not typed).
+        readouts = {
+            s["timestamp"]: f"{row['from']} → {row['to']} ({row['cause']}) · LSN {row['lsn']}"
+            for s, row in decided
+        }
+        closed = evidence["closed"]
+        until = (
+            end
+            if closed is None or closed["clock"] != "data" or closed["at"] is None
+            else closed["at"]
+        )
+        return thresholds, markers, readouts, (evidence["opened"]["at"], until)
+
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
     # The path is the heading: status, the check, the group, then the h1,
     # which names the episode by its opening and its state. The check is
@@ -269,8 +295,8 @@ def episode_page(
         + '<div class="cards">'
         f"{why(evidence, href)}"
         f"{status(evidence, href, newest)}{who_knows(evidence, href)}</div>"
-        f"{_charts(evidence, chart, start, end)}"
-        f"{_strips(evidence, start, end)}"
+        f"{_charts()}"
+        f"{_strips()}"
         # The marble diagrams stay full width, between the chart and the two
         # columns; under them, what happened beside what it was checked by.
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
@@ -278,7 +304,13 @@ def episode_page(
         f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
         f'<div class="column">{versions(evidence)}</div></div></main>{listener}'
     )
-    attrs = f' hx-ext="sse" sse-connect="{esc(stream_url(stream))}"' if live else ""
+    # `stream is not None` again: `live` implies it, but mypy does not carry
+    # a narrowing through a boolean variable.
+    attrs = (
+        f' hx-ext="sse" sse-connect="{esc(stream_url(stream))}"'
+        if live and stream is not None
+        else ""
+    )
     return document(
         f"{evidence['check']} · gregoreo",
         body,

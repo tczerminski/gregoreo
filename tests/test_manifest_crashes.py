@@ -24,8 +24,10 @@ answers on a copy of the crashed medium or directory.
 import functools
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, override
 
 import pytest
 
@@ -38,15 +40,20 @@ from gregoreo.facts.domain.series import (
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
+from gregoreo.facts.infrastructure.event_log import RecordType, decode_retention_forced
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, RecordFile
+from gregoreo.facts.infrastructure.tenant_log import (
+    TenantLog,
+    base_of,
+    compacted_name,
+    segment_name,
+)
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import compact_inline, copied
+from tests.stores import bounds, compact_inline, copied, forge_snapshots
 from tests.test_compaction_crashes import _opened
 from tests.test_disk_crashes import _Unsynced
 from tests.test_manifest import _agrees
@@ -60,19 +67,18 @@ _HOSTS = ("a", "b")
 CPU = {"__name__": "cpu"}
 
 
-def _checks() -> list:
+def _checks() -> list[Any]:
     # A check, and a notifier that is always down: `pending` then holds
     # what the store owes, which a restart must owe alike.
     return [Check("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))]
 
 
-class _BadSnapshot(TimeSeriesStore):
+def _bad_snapshot(log: TenantLog, *args: Any, **kwargs: Any) -> TimeSeriesStore:
     """A store whose snapshot the codec refuses (a newest sample of no series):
     every roll raises ValueError before anything of it is written."""
-
-    def _snapshot(self, lsn: int) -> Snapshot:
-        bad = {SeriesId(999): (Sample(0, 0.0), 0)}
-        return replace(super()._snapshot(lsn), newest_samples=bad)
+    bad = {SeriesId(999): (Sample(0, 0.0), 0)}
+    forge_snapshots(log, lambda taken: replace(taken, newest_samples=bad))
+    return TimeSeriesStore(log, *args, **kwargs)
 
 
 # --- the steps ------------------------------------------------------------------------
@@ -138,12 +144,12 @@ Resend = tuple[dict[str, str], int, float]
 class Scenario:
     steps: tuple[Step, ...]
     retention: Retention | None = None
-    store: type[TimeSeriesStore] = TimeSeriesStore
+    store: Callable[..., TimeSeriesStore] = TimeSeriesStore
     # Samples resent at each boundary, their answers compared like `latest`.
     resends: tuple[Resend, ...] = ()
 
 
-def _every_sample_of(host: str, times) -> tuple[Resend, ...]:
+def _every_sample_of(host: str, times: Iterable[int]) -> tuple[Resend, ...]:
     """Resends of a host's samples at `times`, as they were written: where the
     deletion facts' trim and the resend decision meet, at every crash point."""
     return tuple(({**CPU, "host": host}, t, _value(t)) for t in times)
@@ -184,7 +190,7 @@ SCENARIOS: dict[str, Scenario] = {
     # batch goes into the same segment, its roll refused again.
     "roll_refused": Scenario(
         (_clock(1000), _refused_roll(1000), _clock(1001), _refused_roll(1001)),
-        store=_BadSnapshot,
+        store=_bad_snapshot,
     ),
 }
 
@@ -192,18 +198,18 @@ SCENARIOS: dict[str, Scenario] = {
 # --- the models, the run and the rule ------------------------------------------------
 
 
-def _full_read(m) -> TenantLog:
+def _full_read(m: Medium) -> TenantLog:
     return TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID, full_read=True)
 
 
-def _local(m) -> TenantLog:
+def _local(m: Medium) -> TenantLog:
     return TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID)
 
 
 # The restart's log: the full read, and the local start (the default).
-RESTARTS: dict[str, Callable[[object], TenantLog]] = {"full_read": _full_read, "local": _local}
+RESTARTS: dict[str, Callable[[Medium], TenantLog]] = {"full_read": _full_read, "local": _local}
 
-Answers = tuple
+Answers = tuple[Any, ...]
 
 
 def _answers(store: TimeSeriesStore, resends: tuple[Resend, ...] = ()) -> Answers:
@@ -220,7 +226,7 @@ def _resend(store: TimeSeriesStore, labels: dict[str, str], t: int, value: float
     (RecordBatch, with the store's bounds) but not written: a model is taken
     at every boundary of a run, and writing would change the run."""
     try:
-        events = store._registry.batch(*store._bounds()).record(Labels.of(labels), Sample(t, value))
+        events = store._registry.batch(*bounds(store)).record(Labels.of(labels), Sample(t, value))
     except (OutOfOrderSample, SampleConflict, TooOld, TooFarInFuture) as error:
         return type(error).__name__
     return "duplicate" if not events else "new"
@@ -231,11 +237,13 @@ class Models:
     """A scenario's models: the answers at each boundary of an unfaulted run, and
     for each step the index of the boundary that ends it.
 
-    A boundary is the start, the end of each step, and both sides of each
-    retention deletion (`_forget`) inside a step: a deletion is a durable
-    step of its own, between the batch it follows (durable, rolled) and the
-    rest of the roll's retention, so a crash can leave the store between
-    two deletions of one roll. Options were boundaries at steps only (a
+    A boundary is the start, the end of each step, and each retention
+    deletion inside a step, seen at the medium (`_Boundaries`) before its
+    fact. A deletion is a durable step of its
+    own, between the batch it follows (durable, rolled) and the rest of the
+    roll's retention, so a crash can leave the store between two deletions
+    of one roll. A compaction's retired `.seg` is a deleted file too, and
+    changes no answer. Options were boundaries at steps only (a
     forced deletion within the TTL changes what `read_series` answers, so
     the state "the batch rolled, its segment not yet deleted" matched no
     model, though it is what the record-first order means to leave) or
@@ -271,7 +279,13 @@ class State:
         self.clock = Clock()
 
 
-def _open(scenario: Scenario, m, clock: Clock, log=None, store=None) -> TimeSeriesStore:
+def _open(
+    scenario: Scenario,
+    m: Medium,
+    clock: Clock,
+    log: Callable[[Medium], TenantLog] | None = None,
+    store: Callable[..., TimeSeriesStore] | None = None,
+) -> TimeSeriesStore:
     tenant = (log or _local)(m)
     try:
         return (store or scenario.store)(
@@ -282,30 +296,94 @@ def _open(scenario: Scenario, m, clock: Clock, log=None, store=None) -> TimeSeri
         raise
 
 
-def _run(m, state: State, observe: Callable[[TimeSeriesStore], None] | None = None) -> None:
+class _Boundaries:
+    """A Medium that calls `boundary()` where a crash leaves a state of its own:
+    before a segment is created (a batch durable, its roll not begun), and
+    before each retention fact (the roll done, or the deletion before it).
+    Not after a file deleted: a fact whose file is still there is deleted
+    by the next start, so that state is the one before the next fact or the
+    step's end, both boundaries already (a boundary there changes no sweep,
+    measured by removing it). The test's
+    own seam on the store's rolls and deletions, through the medium it is
+    given, never a private method of the store; the mutants below subclass
+    it to put a bug in at the same place.
+
+    `boundary()` runs inside the log's own write (before a RetentionForced
+    is appended, or a segment created), so its observer reads the store
+    re-entrantly and must never write to it."""
+
+    def __init__(self, medium: Medium, boundary: Callable[[], None]) -> None:
+        self.medium, self._boundary = medium, boundary
+
+    def appending(self, rtype: int, payload: bytes) -> None:
+        if rtype == RecordType.RETENTION_FORCED:
+            self._boundary()
+
+    def names(self) -> list[str]:
+        return self.medium.names()
+
+    def open(self, name: str, base: int = 0) -> RecordFile:
+        if name.endswith(".seg") and name not in self.medium.names():
+            self._boundary()
+        return _Boundaries.File(self, self.medium.open(name, base))
+
+    def delete(self, name: str) -> None:
+        self.medium.delete(name)
+
+    def size(self, name: str) -> int:
+        return self.medium.size(name)
+
+    class File:
+        """A file of the medium, telling it each record before it is written."""
+
+        def __init__(self, medium: _Boundaries, file: RecordFile) -> None:
+            self._medium, self._file = medium, file
+
+        @property
+        def end(self) -> int:
+            return self._file.end
+
+        def recover(
+            self, *, strict: bool = False, cut: bool = True
+        ) -> Generator[tuple[int, int, bytes]]:
+            return self._file.recover(strict=strict, cut=cut)
+
+        def cut_tail(self, at: int | None = None) -> None:
+            self._file.cut_tail(at)
+
+        def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
+            return self._file.read(start)
+
+        def follow(self, start: int) -> Iterator[tuple[int, int, bytes]]:
+            return self._file.follow(start)
+
+        def append(self, rtype: int, payload: bytes) -> int:
+            self._medium.appending(rtype, payload)
+            return self._file.append(rtype, payload)
+
+        def close(self) -> None:
+            self._file.close()
+
+
+def _run(
+    m: Medium,
+    state: State,
+    observe: Callable[[TimeSeriesStore], None] | None = None,
+    watched: type[_Boundaries] = _Boundaries,
+) -> None:
+    """`watched`: the medium the store gets, `m` wrapped; a mutant's to put a
+    bug in where the boundaries are seen."""
     state.reset()
-    store = _open(state.scenario, m, state.clock)
+    store: TimeSeriesStore | None = None
 
     def boundary() -> None:
-        state.passed += 1
-        if observe:
-            observe(store)
+        # None while the store opens: its own first segment is no boundary.
+        if store is not None:
+            state.passed += 1
+            if observe:
+                observe(store)
 
-    forget = store._forget
-
-    def forgetting(segment, reason: str, now: int) -> None:
-        boundary()
-        forget(segment, reason, now)
-        boundary()
-
-    store._forget = forgetting  # type: ignore[method-assign]
-    roll = store._log.roll
-
-    def rolling(snapshot) -> bool:
-        boundary()
-        return roll(snapshot)
-
-    store._log.roll = rolling  # type: ignore[method-assign]
+    store = _open(state.scenario, watched(m, boundary), state.clock)
     if observe:
         observe(store)
     for i, step in enumerate(state.scenario.steps, 1):
@@ -321,7 +399,7 @@ def _models(name: str) -> Models:
     """The scenario's models, from an unfaulted run on MemoryMedium."""
     state = State(SCENARIOS[name])
     models = Models()
-    facts: list = []
+    facts: list[Any] = []
 
     def observe(store: TimeSeriesStore) -> None:
         models.answers.append(_answers(store, state.scenario.resends))
@@ -349,7 +427,7 @@ def _models(name: str) -> Models:
     return models
 
 
-def _restarted(open_medium: Callable[[], object], state: State, restart: str) -> Answers:
+def _restarted(open_medium: Callable[[], Medium], state: State, restart: str) -> Answers:
     """What a restart of the medium answers, its log checked against its files."""
     with _opened(open_medium()) as m:
         # A plain store, whatever the scenario ran: a store whose rolls
@@ -364,10 +442,10 @@ def _restarted(open_medium: Callable[[], object], state: State, restart: str) ->
 
 
 def _verify(
-    open_medium: Callable[[], object],
+    open_medium: Callable[[], Medium],
     state: State,
     restart: str,
-    twin: Callable[[], Callable[[], object]] | None = None,
+    twin: Callable[[], Callable[[], Medium]] | None = None,
 ) -> None:
     """`twin` copies the crashed medium, before the restart repairs it, and gives
     what opens the copy: the local start's oracle reads the same state in full."""
@@ -399,14 +477,14 @@ def _models_of(state: State) -> Models:
     return _models(name)
 
 
-def _sweep_cases() -> list:
+def _sweep_cases() -> list[Any]:
     return [(name, restart) for name in SCENARIOS for restart in RESTARTS]
 
 
 # --- MemoryMedium: a failure at every write and delete ---------------------------------
 
 
-def _memory_check(state: State, restart: str):
+def _memory_check(state: State, restart: str) -> Callable[[MemoryMedium], None]:
     def check(m: MemoryMedium) -> None:
         def twin() -> Callable[[], MemoryMedium]:
             copy = copied(m)
@@ -418,7 +496,7 @@ def _memory_check(state: State, restart: str):
 
 
 @pytest.mark.parametrize(("name", "restart"), _sweep_cases())
-def test_manifest_sweep_memory(name, restart):
+def test_manifest_sweep_memory(name: str, restart: str) -> None:
     state = State(SCENARIOS[name])
     _models(name)
     writes = for_each_failure(lambda m: _run(m, state), _memory_check(state, restart), deletes=True)
@@ -428,7 +506,7 @@ def test_manifest_sweep_memory(name, restart):
 # --- CachingOps: a power cut at every system call ----------------------------------
 
 
-def _on_disk(state: State):
+def _on_disk(state: State) -> Callable[[CachingOps], None]:
     def scenario(ops: CachingOps) -> None:
         state.reset()
         with DiskMedium(ops.root, base_of, ops=ops) as m:
@@ -437,8 +515,8 @@ def _on_disk(state: State):
     return scenario
 
 
-def _disk_check(state: State, restart: str):
-    def check(root) -> None:
+def _disk_check(state: State, restart: str) -> Callable[[Path], None]:
+    def check(root: Path) -> None:
         # Without syncs: the restart's own durability is not what is swept here.
         with tempfile.TemporaryDirectory() as scratch:
 
@@ -455,14 +533,14 @@ _CALLS = {"fsync", "sync_directory", "unlink"}
 
 
 @pytest.mark.parametrize(("name", "restart"), _sweep_cases())
-def test_manifest_sweep_syscalls(name, restart):
+def test_manifest_sweep_syscalls(name: str, restart: str) -> None:
     state = State(SCENARIOS[name])
     _models(name)
     calls = for_each_syscall_failure(_on_disk(state), _disk_check(state, restart))
     assert calls > 0
 
 
-def test_every_deleting_sweep_cuts_the_durability_calls(tmp_path):
+def test_every_deleting_sweep_cuts_the_durability_calls(tmp_path: Path) -> None:
     # The kinds of call the sweeps above must cut, on every scenario that
     # deletes: a fact's fsync, a delete's unlink and its directory's sync.
     for name in ("ttl_delete", "forced_delete", "compaction_commit"):
@@ -474,27 +552,47 @@ def test_every_deleting_sweep_cuts_the_durability_calls(tmp_path):
 # --- the mutant: the sweep must fail on the bug it exists for --------------------------
 
 
-def test_the_sweep_catches_a_delete_before_its_fact(monkeypatch):
-    # The file deleted through the medium directly, past the log's guard
-    # (delete_segment refuses a segment still in the manifest, which would
-    # test the guard, not the sweep), and the fact appended after: a crash
-    # in between leaves a log with a segment gone that no fact names.
+class _DeletesFirst(_Boundaries):
+    """The bug the sweep exists for, put in at the medium: as a retention fact is
+    about to be appended, the segment it names is deleted first, so a crash
+    in between leaves a segment gone that no fact names. The log's own
+    delete of it, later, finds nothing left to delete."""
+
+    @override
+    def appending(self, rtype: int, payload: bytes) -> None:
+        super().appending(rtype, payload)
+        if rtype == RecordType.RETENTION_FORCED:
+            start = decode_retention_forced(payload).start
+            for name in (segment_name(start), compacted_name(start)):
+                if name in self.medium.names():
+                    self.medium.delete(name)
+
+    @override
+    def delete(self, name: str) -> None:
+        if name in self.medium.names():
+            super().delete(name)
+
+
+def test_the_sweep_catches_a_delete_before_its_fact() -> None:
     name = "ttl_delete"
     _models(name)
-
-    def delete_first(store: TimeSeriesStore, segment, reason: str, now: int) -> None:
-        log = store._log
-        log._files[segment.start].close()
-        log._medium.delete(segment_name(segment.start))
-        log.append(RetentionForced(segment.start, segment.end, reason, now))
-        store._audit([])
-        del log._files[segment.start]
-        del log._newest[segment.start]
-
-    monkeypatch.setattr(TimeSeriesStore, "_forget", delete_first)
     state = State(SCENARIOS[name])
     with pytest.raises(AssertionError, match="the restart failed"):
-        for_each_failure(lambda m: _run(m, state), _memory_check(state, "full_read"), deletes=True)
+        for_each_failure(
+            lambda m: _run(m, state, watched=_DeletesFirst),
+            _memory_check(state, "full_read"),
+            deletes=True,
+        )
+
+
+class _KeepsFiles(_Boundaries):
+    """A Medium whose segment deletes do nothing: every deletion's fact written,
+    no file deleted, as a crash after the facts and before any unlink leaves it."""
+
+    @override
+    def delete(self, name: str) -> None:
+        if not name.startswith("wal/"):
+            super().delete(name)
 
 
 # --- the restart's own repair: a crash inside _delete_up_to -----------------------------
@@ -506,16 +604,11 @@ def _leftovers() -> MemoryMedium:
     each named by a fact in the active segment, for the restart to delete."""
     state = State(SCENARIOS["ttl_delete"])
     m = MemoryMedium()
-    real = TimeSeriesStore._delete_segment
-    TimeSeriesStore._delete_segment = lambda store, start: None  # type: ignore[method-assign]
-    try:
-        _run(m, state)
-    finally:
-        TimeSeriesStore._delete_segment = real  # type: ignore[method-assign]
+    _run(m, state, watched=_KeepsFiles)
     return m.crash()
 
 
-def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next():
+def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() -> None:
     # The sweeps above restart once, unfaulted. Here the restart itself is
     # cut, at each of its writes and deletes: the repair of leftovers
     # (_delete_up_to) deletes one segment at a time, each delete a crash
@@ -542,10 +635,10 @@ def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next():
         _open(state.scenario, m, state.clock).close()
 
     def check(m: MemoryMedium) -> None:
-        with _opened(m) as m:
-            again = _open(state.scenario, m, state.clock)
+        with _opened(m) as medium:
+            again = _open(state.scenario, medium, state.clock)
             try:
-                _agrees(again._log, m)
+                _agrees(again._log, medium)
                 assert _answers(again) == expected
             finally:
                 again.close()

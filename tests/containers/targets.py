@@ -16,6 +16,7 @@ senders scraping one target would each see every other counter value.
 
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import override
 
 COUNTER = "gregoreo_it_scrapes_total"
 GAUGE = "gregoreo_it_gauge"
@@ -51,10 +52,11 @@ class MetricsTarget:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def log_message(self, *args) -> None:
+            @override
+            def log_message(self, *args: object) -> None:
                 pass
 
-        self._server = ThreadingHTTPServer(("0.0.0.0", 0), Handler)
+        self._server = ThreadingHTTPServer(("0.0.0.0", 0), Handler)  # noqa: S104 (the scraping container reaches it through the host gateway)
         self.port = self._server.server_address[1]
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()

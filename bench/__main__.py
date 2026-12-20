@@ -169,10 +169,12 @@ def main() -> None:
         except ValueError as error:
             parser.error(str(error))
         corpus = collect(args.out, args.interval, duration)
+        gaps, edges = corpus.meta["gaps"], corpus.meta["ragged_edges"]
+        assert isinstance(gaps, list) and isinstance(edges, list)  # as collect writes them
         print(
             f"{args.out}: {len(corpus.series)} series, {corpus.samples()} samples, "
-            f"{corpus.meta['duplicates']} duplicates, {len(corpus.meta['gaps'])} gaps, "
-            f"{len(corpus.meta['ragged_edges'])} ragged edges"
+            f"{corpus.meta['duplicates']} duplicates, {len(gaps)} gaps, "
+            f"{len(edges)} ragged edges"
         )
     elif args.command == "validate":
         from bench.validate import validate

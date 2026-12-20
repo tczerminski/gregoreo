@@ -13,13 +13,44 @@ import.
 
 import math
 from datetime import UTC, datetime
+from typing import TypedDict
 
 from gregoreo.facts.domain.events import ErrorValue
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.domain.problems import Problem, ProblemKind
 
 
-def problem_object(problem: Problem) -> dict[str, object]:
+class ProblemSince(TypedDict):
+    """Where a problem began: its opening fact's LSN and wall time."""
+
+    lsn: int
+    at: str
+
+
+class ProblemCause(TypedDict):
+    """The sample a problem was raised on."""
+
+    lsn: int
+    series: str
+    timestamp: int
+    value: float | str
+
+
+class ProblemRow(TypedDict):
+    """A problem as `problem_object` writes it: the shard answer's problem rows,
+    and `/status`'s before it appends `impact` and `remedy`. A TypedDict, not
+    a dict of objects: an answer is a versioned contract (docs/adr/0036), and
+    its shape is a type the readers are checked against."""
+
+    id: int
+    kind: ProblemKind
+    subject: str
+    since: ProblemSince
+    cause: ProblemCause | None
+    error: str
+
+
+def problem_object(problem: Problem) -> ProblemRow:
     """A problem as its opening fact says it, in `/status`'s keys and order: id,
     kind, subject, since, cause, error. `/status` appends `impact` and
     `remedy`, which it computes from the store's state now.

@@ -26,9 +26,11 @@ import pytest
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.query.application.fragments import checks_section, delta_fragments, page_model
 from gregoreo.query.application.page_parts import clock_text
 from gregoreo.query.application.svg import GLYPH_WIDTH
+from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import DB, config, firing, resolved
 from tests.board_tools import (
     Node,
@@ -47,6 +49,7 @@ from tests.test_fragments import folded
 from tests.test_status_board import (
     MIN_TEXT,
     PHONE_CONTENT,
+    Board,
     attr,
     board,  # noqa: F401  (the module's fixture)
 )
@@ -100,7 +103,7 @@ def plot_edges(chart: Node) -> tuple[float, float]:
 # The alert page: the strip is the chart's axis.
 
 
-def test_the_strip_under_each_chart_shares_its_axis(board):  # noqa: F811
+def test_the_strip_under_each_chart_shares_its_axis(board: Board) -> None:  # noqa: F811
     """For each layout of the chart (wide, phone) a strip of the same width
     sits under it, and the strip's segments run from the chart's left edge
     to its right: the FIRING segment starts where the chart's red span does."""
@@ -125,7 +128,7 @@ def test_the_strip_under_each_chart_shares_its_axis(board):  # noqa: F811
             )
 
 
-def test_a_phone_gets_a_strip_laid_out_for_its_width(board):  # noqa: F811
+def test_a_phone_gets_a_strip_laid_out_for_its_width(board: Board) -> None:  # noqa: F811
     for alert in board.alerts:
         narrow = [s for s in episode_strips(tree(alert["html"])) if box(s)[2] <= PHONE_CONTENT]
         assert narrow, "no phone-sized strip"
@@ -137,7 +140,7 @@ def test_a_phone_gets_a_strip_laid_out_for_its_width(board):  # noqa: F811
 # Row strips: the state now, readable, on one axis.
 
 
-def all_row_strips(served) -> list[tuple[str, Node, Node]]:
+def all_row_strips(served: Board) -> list[tuple[str, Node, Node]]:
     pages = [("/", tree(served.status_html))]
     pages += [(name, tree(html)) for name, (_, html) in served.checks.items()]
     return [(where, row, strip) for where, page in pages for row, strip in row_strips(page)]
@@ -149,7 +152,7 @@ them, so a strip ends in the check's state, its row's badge in the
 series' own."""
 
 
-def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board):  # noqa: F811
+def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board: Board) -> None:  # noqa: F811
     """A row's strip ends in its row's state, but a check page's series row
     under a check that overlays it (quarantined, dead): there it ends in the
     overlay, and the row says the series' own state (firing or ok)."""
@@ -168,7 +171,7 @@ def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board):  # noqa: F
     assert seen >= 10
 
 
-def test_no_glyph_sits_in_a_segment_narrower_than_the_glyph(board):  # noqa: F811
+def test_no_glyph_sits_in_a_segment_narrower_than_the_glyph(board: Board) -> None:  # noqa: F811
     for html in board.pages():
         for svg in tree(html).tagged("svg"):
             for state, _, width, g in segments(svg):
@@ -177,12 +180,14 @@ def test_no_glyph_sits_in_a_segment_narrower_than_the_glyph(board):  # noqa: F81
                     assert width >= GLYPH_ROOM, (state, width, said)
 
 
-def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board):  # noqa: F811
+def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board: Board) -> None:  # noqa: F811
     """One fixed window per page, so rows compare: the same `data-from` and
     `data-to` (LSNs, half-open) on every row strip; the status page's ends
     after its newest entry (`#lsn`), a check page's after its answer's LSN."""
     page = tree(board.status_html)
-    lsn = int(re.search(r"\d+", page.by_id("lsn").text())[0])
+    shown = re.search(r"\d+", page.by_id("lsn").text())
+    assert shown is not None
+    lsn = int(shown[0])
     axes = {(attr(s, "data-from"), attr(s, "data-to")) for _, s in row_strips(page)}
     assert len(axes) == 1, axes
     [(_, to)] = axes
@@ -198,10 +203,10 @@ def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board):  
 # Size: the checks section and a decision's delta stay bounded.
 
 
-def flapping(flaps: int):
+def flapping(flaps: int) -> tuple[ShardView, list[tuple[tuple[int, int], AuditEntry]]]:
     """A view of two checks: cpu fired and resolved `flaps` times on one
     series, then mem fires (the decision whose delta is measured)."""
-    entries = [config(1, "cpu@v1", "mem@v1")]
+    entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1")]
     lsn = 2
     for _ in range(flaps):
         entries += [firing(lsn), resolved(lsn + 1)]
@@ -219,7 +224,7 @@ GROWTH = 512
 
 
 @pytest.mark.parametrize("flaps", [6, 60, 240])
-def test_the_checks_section_and_a_decisions_delta_stay_bounded(flaps):
+def test_the_checks_section_and_a_decisions_delta_stay_bounded(flaps: int) -> None:
     """Measured before bucketing: 21 KB at 6 flaps, 96 KB at 60, 342 KB at 240,
     re-sent with every decision. Bytes and segments are what a client
     receives and draws, the same on any machine."""
@@ -232,7 +237,7 @@ def test_the_checks_section_and_a_decisions_delta_stay_bounded(flaps):
         assert len(segments(strip)) <= STRIP_SEGMENTS, len(segments(strip))
 
 
-def test_a_longer_history_adds_no_bytes_to_the_checks_section():
+def test_a_longer_history_adds_no_bytes_to_the_checks_section() -> None:
     sizes = {}
     for flaps in (60, 240):
         view, rows = flapping(flaps)
@@ -247,7 +252,7 @@ def test_a_longer_history_adds_no_bytes_to_the_checks_section():
 # A column of many LSNs: its worst state.
 
 
-def test_a_row_strip_column_shows_the_worst_state_it_holds():
+def test_a_row_strip_column_shows_the_worst_state_it_holds() -> None:
     """A column shows the worst state among the spans it touches (quarantined,
     then firing, then ok), dead where none does: a flap shorter than a column
     still reads in it, a status board's whole point."""
@@ -266,7 +271,7 @@ def test_a_row_strip_column_shows_the_worst_state_it_holds():
     assert columns([], 0, 10, 1) == [(0, 10, "dead")]
 
 
-def test_a_flapping_rows_every_history_column_reads_firing():
+def test_a_flapping_rows_every_history_column_reads_firing() -> None:
     """cpu fired and resolved 240 times, one LSN apart: each of its history
     columns holds a firing span, so each reads FIRING (the state now, the
     cap, is its own)."""
@@ -309,13 +314,13 @@ def column_counts(strip: Node) -> list[tuple[int, int, int]]:
     return out
 
 
-def strip_of(view, check: str) -> Node:
+def strip_of(view: ShardView, check: str) -> Node:
     section = tree(checks_section(page_model(view)["checks"]))
     [strip] = [s for row, s in row_strips(section) if row.attrs["data-check"] == check]
     return strip
 
 
-def test_a_flapping_rows_columns_count_every_transition_once():
+def test_a_flapping_rows_columns_count_every_transition_once() -> None:
     """flapping(240) by its own entries: cpu decides at LSNs 2 to 481 (a
     firing and a resolve per flap), mem once at 482. Each column claims
     exactly the decisions of its check inside its LSNs; together, every one
@@ -331,12 +336,12 @@ def test_a_flapping_rows_columns_count_every_transition_once():
         assert sum(n for _, _, n in counts) == len(lsns), check
 
 
-def test_one_long_incident_reads_one_transition_and_the_quiet_after_none():
+def test_one_long_incident_reads_one_transition_and_the_quiet_after_none() -> None:
     """cpu fires at LSN 2 and stays open while mem flaps 100 times: cpu's
     columns join into one FIRING segment, which counts its one transition.
     Then cpu resolved at once and mem's flaps after: the FIRING column counts
     two, and the OK stretch after it none (no count in its title)."""
-    entries = [config(1, "cpu@v1", "mem@v1"), firing(2)]
+    entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1"), firing(2)]
     lsn = 3
     for _ in range(100):
         entries += [firing(lsn, "mem", group=DB), resolved(lsn + 1, "mem", group=DB)]
@@ -360,7 +365,7 @@ def test_one_long_incident_reads_one_transition_and_the_quiet_after_none():
 # The chart: ticks inside the plot; an open series' end, said.
 
 
-def test_every_y_tick_lies_inside_the_plot(board):  # noqa: F811
+def test_every_y_tick_lies_inside_the_plot(board: Board) -> None:  # noqa: F811
     """The plot's top and bottom are where the crosshair runs (`data-crosshair`,
     y1 to y2); each tick's grid line (`line.grid`, one per tick, in order)
     lies between them."""
@@ -376,7 +381,7 @@ def test_every_y_tick_lies_inside_the_plot(board):  # noqa: F811
                 assert top - TOLERANCE <= y <= bottom + TOLERANCE, (tick.attrs["data-tick-y"], y)
 
 
-def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board):  # noqa: F811
+def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board: Board) -> None:  # noqa: F811
     """An open alert's chart runs to the log's newest sample; a series whose
     own last sample is older ends mid-chart. Where it ends, a muted label
     `last sample HH:MM:SS data` (`data-last-sample`), and from there to the
@@ -407,7 +412,7 @@ def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board):  # noq
     assert ended >= 2
 
 
-def test_a_closed_episodes_chart_has_no_no_samples_band(board):  # noqa: F811
+def test_a_closed_episodes_chart_has_no_no_samples_band(board: Board) -> None:  # noqa: F811
     """A closed episode's chart ends where its window does, not at the log's
     newest sample: a line that stops before the right edge is the series
     after the episode, not a series gone quiet. No band says otherwise."""
@@ -421,14 +426,15 @@ def test_a_closed_episodes_chart_has_no_no_samples_band(board):  # noqa: F811
 @settings(deadline=None, max_examples=examples(40))
 @given(steps=st.lists(st.booleans(), min_size=5, max_size=150))
 @example(steps=[False] * 4 + [True])  # one decision on the LSN just past a column
-def test_each_column_counts_its_own_transitions_in_any_history(steps):
+def test_each_column_counts_its_own_transitions_in_any_history(steps: list[bool]) -> None:
     """Random histories of many columns: each step is cpu's next decision
     (True: it fires or resolves, alternating) or one flap of mem, which
     stretches the axis. Each column claims exactly cpu's decisions in its
     LSNs, a decision on the first LSN past a column's end included in the
     next column only; together, every decision once. The decisions are the
     fixture's own, never read back from the page."""
-    entries, lsn, cpu, up = [config(1, "cpu@v1", "mem@v1")], 2, [], False
+    entries: list[AuditEntry] = [config(1, "cpu@v1", "mem@v1")]
+    lsn, cpu, up = 2, [], False
     for decides in steps:
         if decides:
             entries.append((resolved if up else firing)(lsn))

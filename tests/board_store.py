@@ -34,10 +34,16 @@ Every data time is a whole second, so the marble engine's `t:` row
 """
 
 import math
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any, override
 
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.domain.checks.debounce import Duration, Samples
+from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.problems import StatusView
+from gregoreo.ingest.application.config import Config
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from tests.explain_store import TEMP, WALL, NanBuggy, Receipts, hot, nanny, tenant, warm
 from tests.stores import open_disk_store
@@ -95,7 +101,7 @@ above with a NaN among them (`patient` fires on the tenth), four below
 (it resolves on the fourth), then, after the gap, one more below."""
 
 
-def board_config():
+def board_config() -> Config:
     """A config that defines every version the board runs."""
     return tenant(hot(), warm(), nanny(), slow(), patient(), minute())
 
@@ -106,13 +112,16 @@ class Pager(Receipts):
     def __init__(self) -> None:
         self.up = True
 
-    def notify(self, notification):
+    @override
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         if not self.up:
             raise NotifierUnavailable("pager down")
         return super().notify(notification)
 
 
-def board_store(data: Path, status: list | None = None) -> dict[str, list[tuple[int, float]]]:
+def board_store(
+    data: Path, status: list[StatusView] | None = None
+) -> dict[str, list[tuple[int, float]]]:
     """Writes the board's audit and series; returns each host's samples, in
     order, as written (the marble engine's input). `status`, when given,
     receives ingest's own status view as the store closes (what `/status`
@@ -127,7 +136,7 @@ def board_store(data: Path, status: list | None = None) -> dict[str, list[tuple[
         lambda: next(clock),
     ) as store:
 
-        def put(labels: dict, at: int, value: float) -> None:
+        def put(labels: Mapping[str, Any], at: int, value: float) -> None:
             store.append(labels, at, value)
             written.setdefault(labels["host"], []).append((at, value))
 

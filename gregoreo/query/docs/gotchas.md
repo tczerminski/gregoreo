@@ -321,7 +321,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   quarantined or dead is what the check is. A row that said the check's
   state would hide which series still fire while nothing decides for
   them.
-- **Where:** `pages._series_rows`; `strips.history_spans` for the strip.
+- **Where:** `check_page`'s `_series_rows` in `pages.py`; `strips.history_spans` for the strip.
 
 ### The marble diagram is the one place a phase is in capitals
 
@@ -382,8 +382,8 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   check's page for every host's fact. The position is taken before the
   evidence is read, so a fact in between is sent again (one reload too
   many) rather than lost (a stale page with no sign).
-- **Where:** `_fact_episodes` and `_fact_marker` in
-  `gregoreo/query/application/fragments.py`, `_episode_page` in
+- **Where:** `delta_fragments`'s `_fact_episodes` and `_fact_marker` in
+  `gregoreo/query/application/fragments.py`, `respond`'s `_episode_page` in
   `gregoreo/query/adapters/http/query_http.py`, `static/shard.js`.
 
 ### `hx-swap="none"` still runs a message's out-of-band swaps
@@ -446,7 +446,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **Why:** a status page with every decision would be a log, not a summary;
   and a page left open for days must not grow without bound.
 - **Where:** `gregoreo/query/application/fragments.py` (`PAGE_ROWS`,
-  `_timeline_delta`, `timeline_page`), `gregoreo/query/adapters/http/static/shard.js`.
+  `delta_fragments`'s `_timeline_delta`, `timeline_page`), `gregoreo/query/adapters/http/static/shard.js`.
 
 ### A firing duration moves only when a sample arrives
 
@@ -465,7 +465,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   those states (explorer part 2); inferred from samples, they would not be
   read from the audit.
 - **Where:** `firing_html` in `gregoreo/query/application/page_parts.py`;
-  `open_alerts` in `gregoreo/query/application/fragments.py`, `_episode` in
+  `open_alerts` in `gregoreo/query/application/fragments.py`, `check_page`'s `_episode` in
   `gregoreo/query/application/pages.py`, `status` in
   `gregoreo/query/application/alert_cards.py`.
 
@@ -564,6 +564,21 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   [0032](../../../docs/adr/0032-serve-and-query-are-separate-processes.md), amendment of
   2026-12-13); an operator's drop is wall time by nature.
 - **Where:** `transition_clock` in `gregoreo/query/application/facts.py`, ADR [0045](../../../docs/adr/0045-query-process-and-explain.md).
+
+### A retention of the active segment stops the fold
+
+- **You might expect:** a fact the fold cannot use to be skipped, like a
+  drop for a segment it never saw.
+- **What happens:** a `RetentionForced` that names the active segment is
+  refused with `retention of the active segment <start>`, before the series
+  state changes at all.
+- **Why:** retention deletes only closed segments, and `ingest`'s log
+  refuses any other, so such a feed is broken. Folded, the hot tail's other
+  segment would become the active one and the next sample would land in a
+  closed segment; an illegal transition is refused, never remapped.
+- **Where:** `State.apply` in `gregoreo/query/application/series_state.py`;
+  `test_a_retention_of_the_active_segment_is_refused_and_changes_nothing`
+  in `tests/test_series_cache_rules.py`.
 
 ### Every refused request line gets a status line, HTTP/0.9's shape included
 
@@ -753,7 +768,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   then `f-<quarantine lsn>-1` (or more), and a banner linking to `-0`
   named an id the check page does not hold.
 - **The fix:** the board model reads each problem's fact's place from the
-  view (`board._fact_place`: a quarantine among its check's facts, a
+  view (`board.board_model`'s `_fact_place`: a quarantine among its check's facts, a
   failing delivery on the timeline), and the banner links to it.
 - **Where:** `gregoreo/query/application/board.py`, `fragments.problems_section`;
   `tests/test_fact_ids.py`.
@@ -768,7 +783,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 - **The fix:** the banner links to its row while the row is on the page,
   and to `/timeline?before=<its LSN + 1>#f-…` (the timeline's own page,
   which holds it however long the timeline grows) once it is not
-  (`page_parts.timeline_place`, through `board._fact_place`). An alert's
+  (`page_parts.timeline_place`, through `board.board_model`'s `_fact_place`). An alert's
   who knows card links to the same fact by the permalink alone
   (`/timeline?before=…#f-…`): its page is rendered once, nothing moves
   its link afterwards, and the status page's rule read at render time

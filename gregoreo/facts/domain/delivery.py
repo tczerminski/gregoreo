@@ -43,7 +43,7 @@ class Delivery:
     # Not the causing series: a delivery is about the alert, and the
     # decision it delivered is in the log (rebuilt by replay) with its cause.
     check: str
-    version: str  # which definition of the check decided (SeriesCheck.version)
+    version: str  # which definition of the check decided (Check.version)
     group: Labels | None
     lsn: int
     state: Alert.State
@@ -59,13 +59,14 @@ class Delivery:
 
     @classmethod
     def of(cls, notification: Notification, receipt: Receipt, at: int) -> Delivery:
-        removed = isinstance(notification, CheckRemoved)
+        # A removal closes every group of its identity: it names none, and
+        # tells of each as OK.
         return cls(
             notification.check,
             notification.version,
-            None if removed else notification.group,
+            None if isinstance(notification, CheckRemoved) else notification.group,
             notification.lsn,
-            Alert.State.OK if removed else notification.to_state,
+            Alert.State.OK if isinstance(notification, CheckRemoved) else notification.to_state,
             receipt.recipient,
             receipt.channel,
             receipt.target,

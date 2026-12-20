@@ -23,6 +23,7 @@ from gregoreo's output.
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.query.application.chart import ChartAnswer, Point
 from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import tree
@@ -32,7 +33,13 @@ LAYOUTS = ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT))
 SERIES = {"__name__": "temp", "host": "a"}
 
 
-def window(points, start, end, note=None, series=None):
+def window(
+    points: list[Point],
+    start: int,
+    end: int,
+    note: str | None = None,
+    series: dict[str, str] | None = None,
+) -> ChartAnswer:
     return {
         "series": SERIES if series is None else series,
         "start": start,
@@ -43,7 +50,7 @@ def window(points, start, end, note=None, series=None):
     }
 
 
-def drawn(svg: str):
+def drawn(svg: str) -> tuple[dict[int, float], dict[int, float]]:
     """The chart's vertices by time (their y) and its markers by time (their y)."""
     [chart] = [n for n in tree(svg).walk() if n.tag == "svg"][:1]
     vertices: dict[int, float] = {}
@@ -63,7 +70,7 @@ def drawn(svg: str):
 
 
 @st.composite
-def episodes(draw):
+def episodes(draw: st.DrawFn) -> tuple[int, int, int, list[float]]:
     """A series of `n` samples `step` ms apart and a decision at sample `at`,
     its value between a higher and a lower neighbour (so neither its
     column's lowest nor highest), biased towards the lengths that thin it."""
@@ -80,16 +87,19 @@ def episodes(draw):
 @settings(max_examples=examples(15), deadline=None)
 @given(episodes())
 @example((2000, 15000, 1000, [0.5 + 0.4 * ((k * 7919) % 101 - 50) / 50 for k in range(2000)]))
-def test_every_decision_is_a_point_of_the_line_at_both_layouts(episode):
+def test_every_decision_is_a_point_of_the_line_at_both_layouts(
+    episode: tuple[int, int, int, list[float]],
+) -> None:
     n, step, at, values = episode
-    points = [[k * step, v] for k, v in enumerate(values)]
+    points: list[Point] = [(k * step, v) for k, v in enumerate(values)]
     t = at * step
-    marks = {
-        "markers": [(t, values[at], "firing", "LSN 1 · decision OK → FIRING")],
-        "decisions": {t: "OK → FIRING (sample) · LSN 1"},
-    }
+    marked = [(t, values[at], "firing", "LSN 1 · decision OK → FIRING")]
+    decisions = {t: "OK → FIRING (sample) · LSN 1"}
     for width, height in LAYOUTS:
-        vertices, markers = drawn(chart_svg(window(points, 0, n * step), width, height, **marks))
+        svg = chart_svg(
+            window(points, 0, n * step), width, height, markers=marked, decisions=decisions
+        )
+        vertices, markers = drawn(svg)
         assert t in markers, (n, step, at, width)
         assert t in vertices, f"{n} samples, {step} ms apart: decision {at} is no vertex at {width}"
         assert abs(vertices[t] - markers[t]) < 0.01, (vertices[t], markers[t], width)
@@ -113,7 +123,7 @@ def structure(svg: str) -> list[tuple[str, tuple[str, ...]]]:
 )
 @example('"><x y="', "decision")
 @example("</svg><script>x</script>", "note")
-def test_hostile_text_in_any_argument_parses_as_the_same_elements(text, where):
+def test_hostile_text_in_any_argument_parses_as_the_same_elements(text: str, where: str) -> None:
     """Hostile text in one argument, against plain text of the same length
     there (so nothing is laid out differently): the same elements, with the
     same attribute names."""
@@ -125,7 +135,7 @@ def test_hostile_text_in_any_argument_parses_as_the_same_elements(text, where):
         threshold = said if where == "threshold" else "hot@v1: threshold 0.9"
         note = said if where == "note" else None
         series = {**SERIES, "host": said} if where == "label" else SERIES
-        points = [[0, 0.1], [100, 0.5], [t, 0.95], [400, 0.97]]
+        points: list[Point] = [(0, 0.1), (100, 0.5), (t, 0.95), (400, 0.97)]
         return chart_svg(
             window(points, 0, 1000, note=note, series=series),
             CHART_WIDTH,

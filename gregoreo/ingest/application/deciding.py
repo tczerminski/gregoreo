@@ -16,7 +16,7 @@ The store keeps the wiring; what a decision is in the audit (`fact`,
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, TypeIs
 
 from gregoreo.facts.domain import (
     Labels,
@@ -68,8 +68,7 @@ class Deciding:
 
     def __init__(
         self,
-        checks: Sequence[DecidingProjection],
-        ids: Collection[int],
+        by_id: Mapping[int, DecidingProjection],
         applied: Collection[str],
         routes: Mapping[SeriesId, Sequence[Projection]],
     ) -> None:
@@ -77,9 +76,11 @@ class Deciding:
         # all `checks` per batch is work for every check configured, and with
         # one sample per batch (the push model) that is per sample. A sample's
         # work must grow with the checks it is routed to only, so a check is
-        # asked whether it is applied when a sample reaches it. `ids` are the
-        # `checks`' (a route holds plain projections too).
-        self._checks, self._ids, self._applied = checks, ids, applied
+        # asked whether it is applied when a sample reaches it. `by_id` holds
+        # the checks by id, in configured order (a route holds plain
+        # projections too); its values are the checks, so they are passed
+        # once and cannot disagree with the lookup.
+        self._by_id, self._applied = by_id, applied
         self._routes = routes
         self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
@@ -91,26 +92,45 @@ class Deciding:
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
         """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
         SampleAppended]`, `labels` its series' as stored), in canonical order."""
+
+        def _deciding(projection: Projection) -> DecidingProjection | None:
+            # The check itself, found by id: typed by the lookup, O(1), so a
+            # sample's work grows only with its route. Options were an
+            # isinstance against the runtime-checkable Protocol (it inspects
+            # every member, per routed projection per sample) or a TypeGuard
+            # on the id alone (the type checker told, not shown).
+            check = self._by_id.get(id(projection))
+            return check if check is not None and check.identity in self._applied else None
+
+        def _batch(check: DecidingProjection) -> CheckBatch:
+            if (batch := self._batches.get(id(check))) is None:
+                batch = self._batches[id(check)] = check.batch()
+            return batch
+
         defined, appended, undo, by_identity = None, None, [], []
         for event in events:
             match event:
                 case SeriesDefined(series_id):
                     defined = series_id
                     self._defined[series_id] = [
-                        c for c in self._checks if wants(c, labels) and self._decides(c)
+                        c
+                        for c in self._by_id.values()
+                        if wants(c, labels) and c.identity in self._applied
                     ]
                 case SampleAppended(series_id, sample):
                     appended = event
                     route = self._defined.get(series_id)
                     if route is None:
-                        route = [p for p in self._routes[series_id] if self._decides(p)]
+                        route = [
+                            c for p in self._routes[series_id] if (c := _deciding(p)) is not None
+                        ]
                     # In route order, as apply will meet them: the store
                     # quarantines the checks that raised in that order.
                     for check in route:
                         if id(check) in self._silent:
                             continue
                         try:
-                            batch = self._batch(check)
+                            batch = _batch(check)
                             if defined is not None:
                                 batch.define(series_id, labels)
                             decisions = batch.decide(series_id, sample)
@@ -120,6 +140,8 @@ class Deciding:
                             continue
                         undo.append(batch)
                         by_identity.append((check.identity, decisions))
+                case _:
+                    pass  # an HA leader change: decided by the store, not a check
         self._last = (defined, appended, undo)
         return [d for _, decisions in sorted(by_identity, key=lambda p: p[0]) for d in decisions]
 
@@ -127,7 +149,8 @@ class Deciding:
         """Take back the last unit, which the log refused: each batch that decided
         it, its definition, and a raise in it (nothing durable, nothing to
         quarantine), with the silence that raise began."""
-        assert self._last is not None, "undo follows a decide"
+        if self._last is None:
+            raise RuntimeError("undo follows a decide")
         defined, sample, batches = self._last
         for batch in batches:
             batch.undo()
@@ -144,7 +167,8 @@ class Deciding:
         # (wants), and a check that does defines it afresh. The batch,
         # stale entry included, dies with the batch. Options were reverting
         # it too (code no test can tell from this) or this.
-        for check, _ in self._raised.pop(sample, []):  # type: ignore[arg-type]
+        raised = [] if sample is None else self._raised.pop(sample, [])  # no sample: no raise
+        for check, _ in raised:
             self._silent.discard(id(check))
         if defined is not None:
             del self._defined[defined]
@@ -153,14 +177,6 @@ class Deciding:
     def raised(self, sample: SampleAppended) -> list[tuple[DecidingProjection, Exception]]:
         """The checks whose `decide` raised at this sample, now durable, and why."""
         return self._raised.pop(sample, [])
-
-    def _decides(self, projection: Projection) -> bool:
-        return id(projection) in self._ids and projection.identity in self._applied  # type: ignore[attr-defined]
-
-    def _batch(self, check: DecidingProjection) -> CheckBatch:
-        if (batch := self._batches.get(id(check))) is None:
-            batch = self._batches[id(check)] = check.batch()
-        return batch
 
 
 def wants(projection: Projection, labels: Labels) -> bool:
@@ -204,8 +220,9 @@ class DecisionLedger:
     """
 
     def __init__(self) -> None:
-        self._sample: Recorded[SampleAppended] | None = None
-        self._expected: dict[str, list[Decision]] = {}
+        # The open sample and what its identities still expect, one value:
+        # None until the first `applied`, never one without the other.
+        self._open: tuple[Recorded[SampleAppended], dict[str, list[Decision]]] | None = None
 
     def applied(
         self, sample: Recorded[SampleAppended], decided: Mapping[str, list[Decision]]
@@ -215,20 +232,27 @@ class DecisionLedger:
         Precondition: the caller has ended the previous sample with `ended`
         (at this sample) or `close`. What that sample left unmatched is
         overwritten here, unchecked."""
-        self._sample, self._expected = sample, {i: list(d) for i, d in decided.items()}
+        self._open = sample, {i: list(d) for i, d in decided.items()}
+
+    def _open_sample(self) -> tuple[Recorded[SampleAppended], dict[str, list[Decision]]]:
+        """The open sample and what it expects; ValueError with none open: a
+        recorded decision is always its sample's, which `applied` opened."""
+        if self._open is None:
+            raise ValueError("a decision of another sample than the open one")
+        return self._open
 
     def recorded(self, entry: Recorded[Decision]) -> Mismatch | None:
         """A recorded decision of the open sample, against the next one its
         identity decided again; None when they are equal or it is not compared."""
         identity = f"{entry.event.check}@{entry.event.version}"
-        expected = self._expected.get(identity)
+        sample, expected_by = self._open_sample()
+        expected = expected_by.get(identity)
         if expected is None:
             return None
         recomputed = expected.pop(0) if expected else None
         if recomputed == entry.event:
             return None
-        assert self._sample is not None  # an identity is expected only once opened
-        return Mismatch(identity, self._sample, entry.event, recomputed)
+        return Mismatch(identity, sample, entry.event, recomputed)
 
     def ended(self, entry: Recorded[DomainEvent]) -> list[Mismatch]:
         """What the open sample left unmatched, once `entry` is not one of its
@@ -244,23 +268,29 @@ class DecisionLedger:
 
     def close(self) -> list[Mismatch]:
         """What the open sample decided and its record does not hold, by identity."""
-        assert self._sample is not None or not self._expected
-        left = [
-            Mismatch(identity, self._sample, None, decision)  # type: ignore[arg-type]
-            for identity in sorted(self._expected)
-            for decision in self._expected[identity]
+        if self._open is None:
+            return []
+        sample, expected = self._open
+        # The sample stays open with nothing expected: a decision of it that
+        # still follows is compared with nothing, as one of an identity that
+        # did not apply it.
+        self._open = sample, {}
+        return [
+            Mismatch(identity, sample, None, decision)
+            for identity in sorted(expected)
+            for decision in expected[identity]
         ]
-        self._expected = {}
-        return left
 
     def fact(self, entry: Recorded[Decision], labels: Labels) -> Audited:
         """The audit's entry for a recorded decision of the open sample: at the
         sample's LSN (its SOURCE_LSN, `entry.cause`), with the sample, as the
         audit names a decision's cause; `labels` the sample's series'."""
-        assert self._sample is not None and entry.cause == self._sample.lsn
-        sample = self._sample.event.sample
+        recorded, _ = self._open_sample()
+        if entry.cause != recorded.lsn:
+            raise ValueError("a decision of another sample than the open one")
+        sample = recorded.event.sample
         return Audited(
-            self._sample.lsn,
+            recorded.lsn,
             entry.event,
             sample=DecidingSample(labels, sample.value),
             timestamp=sample.timestamp,
@@ -276,6 +306,14 @@ class Stopped(Protocol):
     def lsn(self) -> int: ...
     @property
     def error(self) -> ErrorValue: ...
+
+
+def is_decision(
+    entry: Recorded,
+) -> TypeIs[Recorded[SeriesPhaseChanged] | Recorded[AlertChanged]]:
+    """Whether `entry` records a decision: `holds` (facts.domain.events) for
+    either kind of one, which the type checker then knows `inert` takes."""
+    return isinstance(entry.event, SeriesPhaseChanged | AlertChanged)
 
 
 def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
@@ -305,7 +343,8 @@ def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
     # entries than the live write) or this. Cost: the audit shows decisions
     # a fixed check would not make; the quarantine beside them says why.
     identity = f"{entry.event.check}@{entry.event.version}"
-    assert entry.cause is not None  # a recorded decision always has its sample
+    if entry.cause is None:
+        raise ValueError("a recorded decision without its sample")
     return any(
         getattr(q.projection, "identity", None) == identity
         and (
@@ -404,6 +443,22 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
     the recorded AlertChanged (`DecisionLedger.fact`), what the log says was
     decided, not what this process decided again. A drop's closing goes with
     its drop, for the reason and the note."""
+
+    def _audit_key(audited: Audited) -> tuple[object, ...]:
+        # By identity as a string, `check@version`, as the scanner ranks and as
+        # the WAL orders a sample's decisions (decision_codec.CanonicalOrder).
+        match event := audited.event:
+            case CheckRemoved():
+                return (audited.lsn, 1, 0, f"{event.check}@{event.version}")
+            case SeriesPhaseChanged():
+                sample = audited.sample
+                series = sample.labels if sample is not None else audited.labels[0]
+                return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 0, series.pairs)
+            case AlertTransition() | AlertChanged():
+                return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 1, event.group.pairs)
+            case _:
+                return (audited.lsn, 0)
+
     drops = {a.lsn: a.event for a in facts if isinstance(a.event, SeriesDropped)}
     derived = [
         Audited(n.lsn, n, drop=drops.get(n.lsn))
@@ -411,18 +466,3 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
         if not (isinstance(n, AlertTransition) and n.cause is Cause.SAMPLE)
     ]
     return sorted([*facts, *derived], key=_audit_key)
-
-
-def _audit_key(audited: Audited) -> tuple:
-    # By identity as a string, `check@version`, as the scanner ranks and as
-    # the WAL orders a sample's decisions (decision_codec.CanonicalOrder).
-    match event := audited.event:
-        case CheckRemoved():
-            return (audited.lsn, 1, 0, f"{event.check}@{event.version}")
-        case SeriesPhaseChanged():
-            sample = audited.sample
-            series = sample.labels if sample is not None else audited.labels[0]
-            return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 0, series.pairs)
-        case AlertTransition() | AlertChanged():
-            return (audited.lsn, 1, 1, f"{event.check}@{event.version}", 1, event.group.pairs)
-    return (audited.lsn, 0)

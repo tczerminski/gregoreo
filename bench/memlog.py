@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Generator, Iterator, Sequence
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -9,9 +9,13 @@ from gregoreo.facts.domain import (
     DomainEvent,
     HAConfigApplied,
     Recorded,
+    RetentionForced,
+    SegmentCompacted,
+    SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.snapshot import Snapshot
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.ingest.application.store import Segment
 
 
 class MemoryEventLog:
@@ -35,10 +39,13 @@ class MemoryEventLog:
         E: (
             Delivered,
             ConfigApplied,
+            RetentionForced,
+            SeriesDropped,
             HAConfigApplied,
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,
+            SegmentCompacted,
         )
     ](self, event: E) -> list[Recorded[E]]:
         return [Recorded(self._next(), event)]
@@ -59,14 +66,19 @@ class MemoryEventLog:
     def replay_starts(self) -> list[int]:
         return []  # no segments: the registry is never rolled
 
-    def replay(self, start: int) -> Iterator[Recorded[DomainEvent]]:
+    def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
         # A warm-up reads the log (subscribe, from the hot tail: 0 here)
         # before anything is written: then there is no history to keep, and
         # nothing is the true answer. After a write, history is what this
         # log leaves out. Recovery never calls it: no replay starts.
         if self._lsn >= 0:
             raise NotImplementedError("the memory log keeps no history")
-        return iter(())
+        yield from ()
+
+    def read_series(
+        self, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        return iter(())  # no samples are kept
 
     def hot_tail_start(self) -> int:
         return 0  # no segments: all of it is the hot tail (and none is kept)
@@ -90,3 +102,43 @@ class MemoryEventLog:
 
     def close(self) -> None:
         pass
+
+    # Retention and compaction are asked only of a log that rolled, and this
+    # one never rolls (roll is False): it has no segments, so no manifest and
+    # no bytes, and nothing to delete or compact.
+    def segments(self) -> Sequence[Segment]:
+        return ()
+
+    def manifest(self) -> tuple[ManifestEntry, ...]:
+        return ()
+
+    def size(self) -> int:
+        return 0
+
+    def compact_catalog(self, next_series_id: int) -> bool:
+        return False
+
+    def compactable(self) -> int | None:
+        return None
+
+    @property
+    def log_id(self) -> bytes:
+        raise NotImplementedError("the memory log has no segments to build a .col of")
+
+    def delete_segment(self, start: int) -> None:
+        raise NotImplementedError("the memory log has no segments")
+
+    def begin_compaction(self, start: int) -> None:
+        raise NotImplementedError("the memory log has no segments")
+
+    def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
+        raise NotImplementedError("the memory log has no segments")
+
+    def seal_compaction(self) -> tuple[bytes, int]:
+        raise NotImplementedError("the memory log has no segments")
+
+    def retire_segment(self, start: int) -> None:
+        raise NotImplementedError("the memory log has no segments")
+
+    def abort_compaction(self) -> None:
+        pass  # no compaction is ever open

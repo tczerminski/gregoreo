@@ -1,9 +1,12 @@
 """Check state and snapshots as bytes (docs/adr/0026): explicit layouts, never pickle."""
 
 import dataclasses
+import itertools
 import random
 import struct
 import zlib
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -33,6 +36,7 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -47,10 +51,10 @@ from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 
 
-class AnyLabels(dict):
+class AnyLabels(dict[SeriesId, Labels]):
     """Labels for every series, as a registry that knows them all would give."""
 
-    def __missing__(self, series_id):
+    def __missing__(self, series_id: SeriesId) -> Labels:
         return Labels.of({"__name__": "cpu", "id": str(series_id)})
 
 
@@ -60,23 +64,25 @@ class AnyLabels(dict):
 @pytest.mark.parametrize(
     "state",
     [
-        SeriesState(),
-        SeriesState(SeriesPhase.PENDING, 5, 1, 9),
-        SeriesState(SeriesPhase.RESOLVING, 0, 3, 2**64 - 1),
-        SeriesState(SeriesPhase.FIRING, None, 0, 7),
+        SeriesState.OK(),
+        SeriesState.Pending(Window(5, 1), 9),
+        SeriesState.Resolving(Window(0, 3), 2**64 - 1),
+        SeriesState.Firing(7),
     ],
 )
-def test_series_state_round_trips(state):
-    assert Check.decode_state(Check.encode_state(state)) == state
+def test_series_state_round_trips(state: SeriesState.Variant) -> None:
+    assert SeriesState.decode(SeriesState.encode(state)) == state
 
 
 @pytest.mark.parametrize("count", [1, 2, 2**32 - 1])
-def test_state_codec_round_trips_count(count):
+def test_state_codec_round_trips_count(count: int) -> None:
     # The count goes with its window's start: both of a PENDING or RESOLVING
     # window, so a restart in the middle of one carries on counting.
-    for phase in (SeriesPhase.PENDING, SeriesPhase.RESOLVING):
-        state = SeriesState(phase, 40, count, 50)
-        assert Check.decode_state(Check.encode_state(state)) == state
+    for state in (
+        SeriesState.Pending(Window(40, count), 50),
+        SeriesState.Resolving(Window(40, count), 50),
+    ):
+        assert SeriesState.decode(SeriesState.encode(state)) == state
 
 
 @pytest.mark.parametrize(
@@ -84,13 +90,13 @@ def test_state_codec_round_trips_count(count):
     [(1, 0), (0, 1), (0, 2**32 - 1)],
     ids=["since without a count", "count without since", "big count without since"],
 )
-def test_state_decoder_refuses_inconsistent_count(has_since, count):
+def test_state_decoder_refuses_inconsistent_count(has_since: int, count: int) -> None:
     # PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN: a window has a
     # start and at least one sample, and no window has neither. Both other
     # mixes would decode to a state evaluate never makes.
     data = struct.pack("<BBQIBQ", 1, has_since, 0, count, 1, 5)
     with pytest.raises(MalformedState, match="count"):
-        Check.decode_state(data)
+        SeriesState.decode(data)
 
 
 @pytest.mark.parametrize(
@@ -108,7 +114,9 @@ def test_state_decoder_refuses_inconsistent_count(has_since, count):
         "FIRING with a window",
     ],
 )
-def test_state_decoder_refuses_a_window_its_phase_does_not_have(phase, has_since, count):
+def test_state_decoder_refuses_a_window_its_phase_does_not_have(
+    phase: SeriesPhase, has_since: int, count: int
+) -> None:
     # PENDING and RESOLVING wait out a debounce, so they always carry a
     # window; OK and FIRING never do. A PENDING state without a window would
     # crash the next Duration evaluate (now - None), and an OK state with one
@@ -121,30 +129,85 @@ def test_state_decoder_refuses_a_window_its_phase_does_not_have(phase, has_since
     }[phase]
     data = struct.pack("<BBQIBQ", code, has_since, 0, count, 1, 5)
     with pytest.raises(MalformedState, match="window"):
-        Check.decode_state(data)
+        SeriesState.decode(data)
 
 
-def test_none_and_zero_are_different_states():
+def test_none_and_zero_are_different_states() -> None:
     # None is encoded explicitly: a sample last seen at 0 is not no sample seen.
-    none = Check.encode_state(SeriesState(SeriesPhase.OK, None, 0, None))
-    zero = Check.encode_state(SeriesState(SeriesPhase.OK, None, 0, 0))
+    none = SeriesState.encode(SeriesState.OK(None))
+    zero = SeriesState.encode(SeriesState.OK(0))
     assert none != zero
     for data in (none, zero):  # both are states evaluate can make, so both decode
-        Check.decode_state(data)
+        SeriesState.decode(data)
+
+
+@pytest.mark.parametrize(
+    "phase, has_since, count",
+    [
+        (SeriesPhase.PENDING, 1, 1),
+        (SeriesPhase.FIRING, 0, 0),
+        (SeriesPhase.RESOLVING, 1, 1),
+    ],
+    ids=["PENDING", "FIRING", "RESOLVING"],
+)
+def test_state_decoder_refuses_a_phase_entered_by_no_sample(
+    phase: SeriesPhase, has_since: int, count: int
+) -> None:
+    # Only OK is a state before any sample; every other phase is entered by
+    # one, so it has a last sample. Without it the gap rule would measure from
+    # nothing: a state evaluate never makes, refused, not repaired.
+    code = {SeriesPhase.PENDING: 1, SeriesPhase.FIRING: 2, SeriesPhase.RESOLVING: 3}[phase]
+    data = struct.pack("<BBQIBQ", code, has_since, 0, count, 0, 0)
+    with pytest.raises(MalformedState):
+        SeriesState.decode(data)
+
+
+# The state's bytes, enumerated: every phase code with each flag, the count,
+# the window's start and the last sample at 0 or 1, 128 byte strings in all.
+# Decoded are exactly the states' own bytes, by hand from the layout's rules:
+# OK with no window, with or without a last sample (3); FIRING with no
+# window and a last sample (2); PENDING and RESOLVING with a window of one
+# sample and a last sample (4 each). Fields: (code, has_since, has_last,
+# count, since, last_seen).
+STATE_BYTES = [
+    (0, 0, 0, 0, 0, 0),
+    (0, 0, 1, 0, 0, 0),
+    (0, 0, 1, 0, 0, 1),
+    (2, 0, 1, 0, 0, 0),
+    (2, 0, 1, 0, 0, 1),
+    *((code, 1, 1, 1, since, last) for code in (1, 3) for since in (0, 1) for last in (0, 1)),
+]
+
+
+def test_exactly_the_states_own_bytes_decode_and_each_re_encodes_the_same() -> None:
+    decoded = []
+    for fields in itertools.product(range(4), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)):
+        code, has_since, has_last, count, since, last_seen = fields
+        data = struct.pack("<BBQIBQ", code, has_since, since, count, has_last, last_seen)
+        try:
+            state = SeriesState.decode(data)
+        except MalformedState:
+            continue
+        assert SeriesState.encode(state) == data, fields
+        decoded.append(fields)
+    assert decoded == sorted(STATE_BYTES)
+    assert len(decoded) == 13
 
 
 @pytest.mark.parametrize(
     "decode, data",
     [
-        (Check.decode_state, b""),
-        (Check.decode_state, Check.encode_state(SeriesState())[:-1]),
-        (Check.decode_state, Check.encode_state(SeriesState()) + b"x"),
-        (Check.decode_state, b"\x09" + bytes(22)),  # unknown phase
-        (Check.decode_state, b"\x00\x02" + bytes(21)),  # a flag that is neither 0 nor 1
-        (Check.decode_state, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value
+        (SeriesState.decode, b""),
+        (SeriesState.decode, SeriesState.encode(SeriesState.OK())[:-1]),
+        (SeriesState.decode, SeriesState.encode(SeriesState.OK()) + b"x"),
+        (SeriesState.decode, b"\x09" + bytes(22)),  # unknown phase
+        (SeriesState.decode, b"\x00\x02" + bytes(21)),  # a flag that is neither 0 nor 1
+        (SeriesState.decode, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value
     ],
 )
-def test_malformed_check_state_is_refused(decode, data):
+def test_malformed_check_state_is_refused(
+    decode: Callable[[bytes], SeriesState.Variant], data: bytes
+) -> None:
     with pytest.raises(MalformedState):
         decode(data)
 
@@ -152,10 +215,13 @@ def test_malformed_check_state_is_refused(decode, data):
 # --- a check's snapshot -----------------------------------------------------
 
 
-def _events(rng: random.Random, series=(1, 2, 3), count=120):
-    entries, lsn = [], 0
+def _events(
+    rng: random.Random, series: tuple[int, int, int] = (1, 2, 3), count: int = 120
+) -> list[Recorded]:
+    entries: list[Recorded] = []
+    lsn = 0
     for s in series:
-        entries.append(Recorded(lsn, SeriesDefined(SeriesId(s), AnyLabels()[s])))
+        entries.append(Recorded(lsn, SeriesDefined(SeriesId(s), AnyLabels()[SeriesId(s)])))
         lsn += 100
     ts = dict.fromkeys(series, 0)
     for _ in range(count):
@@ -178,7 +244,9 @@ def _events(rng: random.Random, series=(1, 2, 3), count=120):
     ],
 )
 @pytest.mark.parametrize("seed", range(5))
-def test_check_restored_from_its_snapshot_decides_like_the_original(make, seed):
+def test_check_restored_from_its_snapshot_decides_like_the_original(
+    make: Callable[[], Check], seed: int
+) -> None:
     entries = _events(random.Random(seed))
     k = len(entries) // 2
     original = make()
@@ -199,7 +267,7 @@ def test_check_restored_from_its_snapshot_decides_like_the_original(make, seed):
     assert restored.states() == original.states()
 
 
-def test_restore_replaces_series_and_leaves_the_outbox():
+def test_restore_replaces_series_and_leaves_the_outbox() -> None:
     check = Check("hot", {"__name__": "cpu"}, 5.0)
     for e in _events(random.Random(1)):
         check.apply(e)
@@ -207,16 +275,16 @@ def test_restore_replaces_series_and_leaves_the_outbox():
     assert pending
 
     other = Check("hot", {"__name__": "cpu"}, 5.0)
-    other.apply(Recorded(0, SeriesDefined(SeriesId(9), AnyLabels()[9])))
+    other.apply(Recorded(0, SeriesDefined(SeriesId(9), AnyLabels()[SeriesId(9)])))
     snapshot = other.snapshot()
     check.restore(snapshot, AnyLabels())
     assert list(check.states()) == [9]  # the old series are gone
     assert check._outbox == pending
 
 
-def test_restore_refuses_a_series_without_labels_and_changes_nothing():
+def test_restore_refuses_a_series_without_labels_and_changes_nothing() -> None:
     check = Check("hot", {"__name__": "cpu"}, 5.0)
-    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[1])))
+    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[SeriesId(1)])))
     data = check.snapshot()
     target = Check("hot", {"__name__": "cpu"}, 5.0)
     with pytest.raises(MalformedState):
@@ -225,17 +293,17 @@ def test_restore_refuses_a_series_without_labels_and_changes_nothing():
 
 
 @pytest.mark.parametrize("cut", [0, 3, 5, 14])
-def test_truncated_check_snapshot_is_refused(cut):
+def test_truncated_check_snapshot_is_refused(cut: int) -> None:
     check = Check("hot", {"__name__": "cpu"}, 5.0)
-    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[1])))
+    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[SeriesId(1)])))
     with pytest.raises(MalformedState):
         Check("hot", {"__name__": "cpu"}, 5.0).restore(check.snapshot()[:cut], AnyLabels())
 
 
-def test_check_snapshot_with_trailing_bytes_or_unsorted_series_is_refused():
+def test_check_snapshot_with_trailing_bytes_or_unsorted_series_is_refused() -> None:
     check = Check("hot", {"__name__": "cpu"}, 5.0)
     for s in (1, 2):
-        check.apply(Recorded(0, SeriesDefined(SeriesId(s), AnyLabels()[s])))
+        check.apply(Recorded(0, SeriesDefined(SeriesId(s), AnyLabels()[SeriesId(s)])))
     data = check.snapshot()
     target = Check("hot", {"__name__": "cpu"}, 5.0)
     with pytest.raises(MalformedState):
@@ -255,7 +323,16 @@ def _group(sid: int) -> Labels:
     return Labels.of({"id": str(sid)})
 
 
-def _transition(check, version, sid, lsn, to, labels=None, value=1.5, cause=Cause.SAMPLE):
+def _transition(
+    check: str,
+    version: str,
+    sid: int,
+    lsn: int,
+    to: Alert.State,
+    labels: Labels | None = None,
+    value: float | None = 1.5,
+    cause: Cause = Cause.SAMPLE,
+) -> AlertTransition:
     return AlertTransition(
         check,
         version,
@@ -265,17 +342,17 @@ def _transition(check, version, sid, lsn, to, labels=None, value=1.5, cause=Caus
         lsn,
         lsn * 2,
         SeriesId(sid),
-        labels or AnyLabels()[sid],
+        labels or AnyLabels()[SeriesId(sid)],
         value,
         cause,
     )
 
 
-def _delivery(check, sid, lsn):
+def _delivery(check: str, sid: int, lsn: int) -> Delivery:
     return Delivery(check, "v1", _group(sid), lsn, FIRING, "r", "ch", "t", "ref", 1)
 
 
-def test_restored_open_alerts_behave_like_the_original():
+def test_restored_open_alerts_behave_like_the_original() -> None:
     original = OpenAlerts()
     original.record(_transition("a", "v1", 1, 100, FIRING))
     original.record(_transition("a", "v1", 2, 110, FIRING))
@@ -302,7 +379,7 @@ def test_restored_open_alerts_behave_like_the_original():
     assert restored.open_for("a@v1") == [(_group(2), FIRING)]
 
 
-def test_restore_replaces_what_open_alerts_held():
+def test_restore_replaces_what_open_alerts_held() -> None:
     alerts = OpenAlerts()
     alerts.record(_transition("x", "v", 1, 10, FIRING))
     alerts.close("x@v", 5)
@@ -326,11 +403,11 @@ _QUARANTINED = CheckQuarantined(
 _FAILING = DeliveryFailing("gone", "v0", None, 50, ErrorValue("OSError", ""), 1)
 
 
-def _snapshot(**kw) -> Snapshot:
+def _snapshot(**kw: Any) -> Snapshot:
     alerts = OpenAlerts()
     alerts.record(_transition("a", "v1", 1, 100, FIRING))
     alerts.close("gone@v0", 50)
-    fields = dict(
+    fields: dict[str, Any] = dict(
         lsn=4096,
         checks={"a@v1": b"\x01\x02", "b@v1": b""},
         pending=(
@@ -378,13 +455,13 @@ def _empty() -> Snapshot:
         ),
     ],
 )
-def test_snapshot_round_trips(snapshot):
+def test_snapshot_round_trips(snapshot: Snapshot) -> None:
     payloads = snapshot_codec.encode(snapshot)
     assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
     assert snapshot_codec.decode(payloads) == snapshot
 
 
-def test_snapshot_round_trips_across_many_payloads():
+def test_snapshot_round_trips_across_many_payloads() -> None:
     series = [SeriesId(i) for i in range(5_000)]
     states = {
         "hot@v1": b"".join(struct.pack("<QI", s, 19) + bytes(19) for s in series),
@@ -400,7 +477,7 @@ def test_snapshot_round_trips_across_many_payloads():
     assert snapshot_codec.decode(payloads) == snapshot
 
 
-def test_encoding_is_deterministic_whatever_the_dict_order():
+def test_encoding_is_deterministic_whatever_the_dict_order() -> None:
     a = _snapshot(checks={"a@v1": b"1", "b@v1": b"2"})
     b = _snapshot(checks={"b@v1": b"2", "a@v1": b"1"})
     assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
@@ -409,30 +486,30 @@ def test_encoding_is_deterministic_whatever_the_dict_order():
     assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
 
 
-def test_a_snapshot_has_no_ha_section_unless_given_one():
+def test_a_snapshot_has_no_ha_section_unless_given_one() -> None:
     # What every snapshot was before HA: HA off, no leaders.
     assert (_empty().ha_config, _empty().ha_leaders) == (None, {})
 
 
-def test_a_snapshot_has_no_problems_unless_given_them():
+def test_a_snapshot_has_no_problems_unless_given_them() -> None:
     assert _empty().problems == ()
 
 
-def test_problems_are_written_in_lsn_order_whatever_the_order_given():
+def test_problems_are_written_in_lsn_order_whatever_the_order_given() -> None:
     # The store gives them sorted (Problems.state); the codec does not rely on it.
     a = _snapshot(problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILING)))
     b = _snapshot(problems=(Recorded(3500, _FAILING), Recorded(3000, _QUARANTINED)))
     assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
 
 
-def test_truncated_snapshot_payload_is_corruption():
+def test_truncated_snapshot_payload_is_corruption() -> None:
     (payload,) = snapshot_codec.encode(_snapshot())
     for cut in range(len(payload)):
         with pytest.raises(WALCorrupted):
             snapshot_codec.decode([payload[:cut]])
 
 
-def test_a_missing_or_extra_or_misshapen_payload_is_corruption():
+def test_a_missing_or_extra_or_misshapen_payload_is_corruption() -> None:
     snapshot = _snapshot(checks={"hot@v1": bytes(150_000)})
     payloads = snapshot_codec.encode(snapshot)
     assert len(payloads) >= 3
@@ -449,13 +526,13 @@ def test_a_missing_or_extra_or_misshapen_payload_is_corruption():
             snapshot_codec.decode(damaged)
 
 
-def test_unknown_format_version_is_corruption():
+def test_unknown_format_version_is_corruption() -> None:
     (payload,) = snapshot_codec.encode(_empty())
     with pytest.raises(WALCorrupted):
         snapshot_codec.decode([bytes([payload[0] + 1]) + payload[1:]])
 
 
-def test_an_unencodable_snapshot_is_a_value_error():
+def test_an_unencodable_snapshot_is_a_value_error() -> None:
     with pytest.raises(ValueError):
         snapshot_codec.encode(_snapshot(last_timestamps={SeriesId(1): -1}))
     with pytest.raises(ValueError):
@@ -488,18 +565,18 @@ def _stream(body: bytes, version: int = 6) -> list[bytes]:
 
 
 def _body(
-    config=_NO_CONFIG,
-    checks=_ZERO,
-    stamps=_ZERO,
-    decided=_ZERO,
-    closed=_ZERO,
-    pending=_ZERO,
-    ha=_NO_HA,
-    leaders=_ZERO,
-    problems=_ZERO,
-    pos=_POS,
-    manifest=_ZERO,
-):
+    config: bytes = _NO_CONFIG,
+    checks: bytes = _ZERO,
+    stamps: bytes = _ZERO,
+    decided: bytes = _ZERO,
+    closed: bytes = _ZERO,
+    pending: bytes = _ZERO,
+    ha: bytes = _NO_HA,
+    leaders: bytes = _ZERO,
+    problems: bytes = _ZERO,
+    pos: bytes = _POS,
+    manifest: bytes = _ZERO,
+) -> bytes:
     return (
         pos
         + config
@@ -515,7 +592,7 @@ def _body(
     )
 
 
-def _ha(cluster=b"c", replica=b"r", timeout=5) -> bytes:
+def _ha(cluster: bytes = b"c", replica: bytes = b"r", timeout: int = 5) -> bytes:
     raw = [struct.pack("<H", len(name)) + name for name in (cluster, replica)]
     return b"\x01" + b"".join(raw) + struct.pack("<Q", timeout)
 
@@ -524,7 +601,7 @@ def _leader(cluster: str, leader: str = "a", last_seen: int = 1) -> bytes:
     return _str(cluster) + _str(leader) + struct.pack("<Q", last_seen)
 
 
-def test_the_crafted_ha_section_is_valid():
+def test_the_crafted_ha_section_is_valid() -> None:
     # The control for the HA cases below.
     snapshot = snapshot_codec.decode(
         _stream(_body(ha=_ha(), leaders=_n(2, _leader("x"), _leader("y", "b", 2))))
@@ -533,20 +610,20 @@ def test_the_crafted_ha_section_is_valid():
     assert snapshot.ha_leaders == {"x": ("a", 1), "y": ("b", 2)}
 
 
-def test_a_snapshot_of_the_format_before_ha_is_refused():
+def test_a_snapshot_of_the_format_before_ha_is_refused() -> None:
     # No legacy formats (the project's rule): version 1 had no HA section, and
     # is refused by its number, not misread as a body cut short.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 1"):
         snapshot_codec.decode(_stream(_body()[: -len(_NO_HA + _ZERO * 3)], version=1))
 
 
-def test_a_snapshot_of_the_format_before_problems_is_refused():
+def test_a_snapshot_of_the_format_before_problems_is_refused() -> None:
     # Version 2 had no problems section: refused by its number, as version 1.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 2"):
         snapshot_codec.decode(_stream(_body()[: -len(_ZERO * 2)], version=2))
 
 
-def test_the_crafted_empty_body_is_a_valid_snapshot():
+def test_the_crafted_empty_body_is_a_valid_snapshot() -> None:
     # The control for the cases below: each differs from this in one place.
     assert snapshot_codec.decode(_stream(_body())) == _empty()
 
@@ -560,13 +637,16 @@ def _pending(fixed: bytes, group: bytes = _LABELS_NONE, labels: bytes = _LABELS_
     return _n(1, b"\x00", _str("a"), _str("v"), group, fixed, labels)
 
 
-def _alert(frm=0, to=2, has_value=1, value=1.0, cause=0) -> bytes:
+def _alert(
+    frm: int = 0, to: int = 2, has_value: int = 1, value: float = 1.0, cause: int = 0
+) -> bytes:
     return struct.pack("<BBBqQQBd", frm, to, cause, 5, 5, 1, has_value, value)
 
 
-def test_a_crafted_pending_alert_is_valid():
+def test_a_crafted_pending_alert_is_valid() -> None:
     # The control for the pending cases below.
     [decided] = snapshot_codec.decode(_stream(_body(pending=_pending(_alert())))).pending
+    assert isinstance(decided, AlertTransition)
     assert (decided.to_state, decided.value) == (FIRING, 1.0)
 
 
@@ -622,7 +702,7 @@ def test_a_crafted_pending_alert_is_valid():
         ),  # a drop to FIRING
     ],
 )
-def test_bytes_the_encoder_never_writes_are_corruption(payloads):
+def test_bytes_the_encoder_never_writes_are_corruption(payloads: list[bytes]) -> None:
     with pytest.raises(WALCorrupted):
         snapshot_codec.decode(payloads)
 
@@ -649,12 +729,12 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads):
         (_body(leaders=_n(1, _str("x")), problems=b"", manifest=b""), "truncated string"),
     ],
 )
-def test_a_damaged_ha_section_is_corruption(body, match):
+def test_a_damaged_ha_section_is_corruption(body: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(body))
 
 
-def test_swapped_payloads_are_corruption():
+def test_swapped_payloads_are_corruption() -> None:
     # Two full-size payloads swapped keep every cut canonical and the length
     # right; non-uniform bytes make the swap change what the sections hold.
     blob = bytes(i * 7 % 251 for i in range(200_000))
@@ -671,7 +751,7 @@ def _fixed_size() -> int:
 
 
 @pytest.mark.parametrize("k", [1, 2, 3])
-def test_a_stream_of_exactly_whole_payloads_round_trips(k):
+def test_a_stream_of_exactly_whole_payloads_round_trips(k: int) -> None:
     snapshot = _snapshot(checks={"hot@v1": bytes(k * MAX_PAYLOAD_SIZE - _fixed_size())})
     payloads = snapshot_codec.encode(snapshot)
     assert [len(p) for p in payloads] == [MAX_PAYLOAD_SIZE] * k
@@ -681,7 +761,7 @@ def test_a_stream_of_exactly_whole_payloads_round_trips(k):
             snapshot_codec.decode(extra)
 
 
-def test_a_pending_announcement_has_no_value_and_round_trips():
+def test_a_pending_announcement_has_no_value_and_round_trips() -> None:
     # A config's announcement has no causing sample: value None, not a NaN
     # (docs/adr/0028), and it can be pending when a snapshot is taken.
     # A sample's decision keeps whatever finite or infinite value it had.
@@ -697,7 +777,7 @@ def test_a_pending_announcement_has_no_value_and_round_trips():
         assert snapshot_codec.encode(snapshot_codec.decode(payloads)) == payloads
 
 
-def test_a_pending_alert_round_trips_with_each_cause():
+def test_a_pending_alert_round_trips_with_each_cause() -> None:
     closed = _transition("a", "v1", 1, 100, OK, value=None, cause=Cause.SERIES_DROPPED)
     for pending in (
         _transition("a", "v1", 1, 100, FIRING),
@@ -707,10 +787,11 @@ def test_a_pending_alert_round_trips_with_each_cause():
         snapshot = _snapshot(pending=(pending,))
         decoded = snapshot_codec.decode(snapshot_codec.encode(snapshot))
         assert decoded == snapshot
-        assert decoded.pending[0].cause is pending.cause
+        [owed] = decoded.pending
+        assert isinstance(owed, AlertTransition) and owed.cause is pending.cause
 
 
-def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused():
+def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused() -> None:
     # COUNT 1, then series 1 claiming 100 bytes of state that aren't there.
     # Also fuzzed; here so coverage doesn't depend on what the fuzzer draws.
     data = struct.pack("<I", 1) + struct.pack("<QI", 1, 100) + bytes(19)
@@ -724,15 +805,19 @@ def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused():
 _AT_1000 = struct.pack("<qq", 1000, -1)
 
 
-def _problem(lsn: int, event, rtype=None, payload=None) -> bytes:
+def _problem(
+    lsn: int,
+    event: CheckQuarantined | DeliveryFailing,
+    rtype: int | None = None,
+    payload: bytes | None = None,
+) -> bytes:
     """One open problem: LSN|RTYPE|LENGTH, then its fact's payload as its record holds it."""
     if payload is None:
-        encode = (
-            encode_check_quarantined
+        payload = (
+            encode_check_quarantined(event)
             if isinstance(event, CheckQuarantined)
-            else encode_delivery_failing
+            else encode_delivery_failing(event)
         )
-        payload = encode(event)
     if rtype is None:
         rtype = (
             RecordType.CHECK_QUARANTINED
@@ -742,11 +827,11 @@ def _problem(lsn: int, event, rtype=None, payload=None) -> bytes:
     return struct.pack("<QBI", lsn, rtype, len(payload)) + payload
 
 
-def _q(identity="a@v1", failed_lsn=10) -> CheckQuarantined:
+def _q(identity: str = "a@v1", failed_lsn: int = 10) -> CheckQuarantined:
     return CheckQuarantined(identity, failed_lsn, None, BOOM, 5)
 
 
-def test_a_crafted_problems_section_is_valid():
+def test_a_crafted_problems_section_is_valid() -> None:
     # The control for the problem cases below.
     snapshot = snapshot_codec.decode(
         _stream(_body(pos=_AT_1000, problems=_n(2, _problem(20, _q()), _problem(30, _FAILING))))
@@ -754,7 +839,7 @@ def test_a_crafted_problems_section_is_valid():
     assert snapshot.problems == (Recorded(20, _q()), Recorded(30, _FAILING))
 
 
-def test_a_quarantine_s_second_fact_failing_earlier_is_valid():
+def test_a_quarantine_s_second_fact_failing_earlier_is_valid() -> None:
     # What Problems holds after recovery wrote a fact for an earlier L':
     # the opening fact, and the one the check now stops at.
     snapshot = snapshot_codec.decode(
@@ -801,12 +886,12 @@ def test_a_quarantine_s_second_fact_failing_earlier_is_valid():
         (_n(1, _problem(20, _q(failed_lsn=21))), "not below its own"),
     ],
 )
-def test_a_damaged_problems_section_is_corruption(problems, match):
+def test_a_damaged_problems_section_is_corruption(problems: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(_body(pos=_AT_1000, problems=problems)))
 
 
-def test_an_unencodable_problem_is_a_value_error():
+def test_an_unencodable_problem_is_a_value_error() -> None:
     with pytest.raises(ValueError):
         snapshot_codec.encode(_snapshot(problems=(Recorded(-1, _FAILING),)))
     with pytest.raises(ValueError):
@@ -824,10 +909,11 @@ _COL = ManifestEntry(1000, 4096, _OTHER_HASH, True, _HASH, 1_700_000_000_000, 77
 
 
 def _nan(bits: int) -> float:
-    return struct.unpack("<d", bits.to_bytes(8, "little"))[0]
+    value: float = struct.unpack("<d", bits.to_bytes(8, "little"))[0]
+    return value
 
 
-def _bits(snapshot: Snapshot) -> dict:
+def _bits(snapshot: Snapshot) -> dict[SeriesId, tuple[int, bytes, int]]:
     """The newest samples with each value as its 8 bytes: NaN != NaN, its bits are equal."""
     return {
         series_id: (sample.timestamp, struct.pack("<d", sample.value), lsn)
@@ -846,7 +932,7 @@ def _same(decoded: Snapshot, snapshot: Snapshot) -> bool:
     "value",
     [float("nan"), _nan(0x7FF0000000000002), -0.0, 0.0, float("inf"), float("-inf"), 1.5],
 )
-def test_newest_samples_round_trip(value):
+def test_newest_samples_round_trip(value: float) -> None:
     # A value is kept as its bits, whatever they are: a NaN (a staleness
     # marker's payload too), -0.0 and the infinities each come back as written.
     snapshot = _snapshot(
@@ -859,7 +945,7 @@ def test_newest_samples_round_trip(value):
     assert snapshot_codec.encode(decoded) == payloads
 
 
-def test_a_series_without_a_held_sample_has_no_newest():
+def test_a_series_without_a_held_sample_has_no_newest() -> None:
     # A series whose samples all left with their segments keeps its newest
     # time (the out-of-order guard) and has no newest sample.
     snapshot = _snapshot(
@@ -871,18 +957,18 @@ def test_a_series_without_a_held_sample_has_no_newest():
     assert SeriesId(3) not in decoded.newest_samples
 
 
-def test_a_snapshot_has_no_newest_samples_or_manifest_unless_given_them():
+def test_a_snapshot_has_no_newest_samples_or_manifest_unless_given_them() -> None:
     assert (_empty().newest_samples, _empty().manifest) == ({}, ())
 
 
-def test_manifest_round_trips():
+def test_manifest_round_trips() -> None:
     snapshot = _snapshot(manifest=(_SEG, _COL))
     decoded = snapshot_codec.decode(snapshot_codec.encode(snapshot))
     assert decoded == snapshot
     assert decoded.manifest == (_SEG, _COL)
 
 
-def test_a_manifest_ending_at_its_snapshot_round_trips():
+def test_a_manifest_ending_at_its_snapshot_round_trips() -> None:
     # What a roll writes: the segment just closed ends where its snapshot is.
     snapshot = _snapshot(lsn=4096, manifest=(_COL,))
     assert snapshot_codec.decode(snapshot_codec.encode(snapshot)) == snapshot
@@ -903,7 +989,9 @@ def test_a_manifest_ending_at_its_snapshot_round_trips():
         ((dataclasses.replace(_COL, newest_timestamp=-1),), "can't be encoded"),
     ],
 )
-def test_encode_manifest_writes_only_what_decode_manifest_reads(entries, match):
+def test_encode_manifest_writes_only_what_decode_manifest_reads(
+    entries: tuple[ManifestEntry, ...], match: str | None
+) -> None:
     if match is None:
         assert snapshot_codec.decode_manifest(snapshot_codec.encode_manifest(entries)) == entries
     else:
@@ -924,7 +1012,9 @@ def test_encode_manifest_writes_only_what_decode_manifest_reads(entries, match):
         (dict(size=0), "size"),
     ],
 )
-def test_a_manifest_entry_that_names_no_segment_is_refused(change, match):
+def test_a_manifest_entry_that_names_no_segment_is_refused(
+    change: dict[str, Any], match: str
+) -> None:
     with pytest.raises(ValueError, match=match):
         dataclasses.replace(_SEG, **change)
 
@@ -959,7 +1049,7 @@ def test_a_manifest_entry_that_names_no_segment_is_refused(change, match):
         ),
     ],
 )
-def test_encode_refuses_what_decode_would(change, match):
+def test_encode_refuses_what_decode_would(change: dict[str, Any], match: str) -> None:
     # The encoder never writes what does not decode back to itself: a
     # snapshot the decoder refuses would turn the next start into exit 65,
     # so the roll that tries to write it fails instead, where the bug is.
@@ -967,20 +1057,20 @@ def test_encode_refuses_what_decode_would(change, match):
         snapshot_codec.encode(_snapshot(**change))
 
 
-def test_decode_refuses_version_3():
+def test_decode_refuses_version_3() -> None:
     # Version 3 had no newest samples and no manifest: refused by its number.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 3"):
         snapshot_codec.decode(_stream(_body()[: -len(_ZERO)], version=3))
 
 
-def test_decode_refuses_version_4():
+def test_decode_refuses_version_4() -> None:
     # Version 4's threshold states had no COUNT: refused by its number, not
     # misread as a state of the wrong size.
     with pytest.raises(WALCorrupted, match="unknown snapshot version 4"):
         snapshot_codec.decode(_stream(_body(), version=4))
 
 
-def test_snapshot_version_5_is_refused():
+def test_snapshot_version_5_is_refused() -> None:
     # Version 5's sections are version 6's, byte for byte: the number moved
     # because decisions became entries of their sample's EVENTS record. A log
     # from before them would replay with every decision "decided but not
@@ -990,7 +1080,16 @@ def test_snapshot_version_5_is_refused():
     assert snapshot_codec.decode(_stream(_body())) == _empty()
 
 
-def _entry(start, end, form=0, physical=bytes(32), has=0, newest=0, size=None, chain=_HASH):
+def _entry(
+    start: int,
+    end: int,
+    form: int = 0,
+    physical: bytes = bytes(32),
+    has: int = 0,
+    newest: int = 0,
+    size: int | None = None,
+    chain: bytes = _HASH,
+) -> bytes:
     """One manifest entry's bytes; a `.seg` of END - START bytes unless told otherwise."""
     size = end - start if size is None else size
     return struct.pack("<QQ32sB32sBQQ", start, end, chain, form, physical, has, newest, size)
@@ -1003,7 +1102,7 @@ _VALID_MANIFEST = _n(
 )
 
 
-def test_a_crafted_manifest_is_valid():
+def test_a_crafted_manifest_is_valid() -> None:
     # The control for the manifest cases below.
     assert snapshot_codec.decode_manifest(_VALID_MANIFEST) == (
         _SEG,
@@ -1034,7 +1133,7 @@ def test_a_crafted_manifest_is_valid():
         (_n(1, _entry(0, 1000)) + b"x", "trailing bytes in manifest"),
     ],
 )
-def test_decode_manifest_refuses(data, match):
+def test_decode_manifest_refuses(data: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode_manifest(data)
     # The same bytes as a snapshot's last section are refused the same way
@@ -1043,7 +1142,7 @@ def test_decode_manifest_refuses(data, match):
         snapshot_codec.decode(_stream(_body(pos=_AT_4096, manifest=data)))
 
 
-def test_decode_refuses_a_manifest_ending_after_its_snapshot():
+def test_decode_refuses_a_manifest_ending_after_its_snapshot() -> None:
     # Only `decode` knows the snapshot's LSN; the section alone is valid.
     data = _n(1, _entry(0, 4097))
     assert snapshot_codec.decode_manifest(data)
@@ -1054,11 +1153,11 @@ def test_decode_refuses_a_manifest_ending_after_its_snapshot():
 _HELD = struct.pack("<dQ", 1.5, 40)  # VALUE_BITS|LSN
 
 
-def _stamp(series_id=3, timestamp=100, has=1, held=_HELD) -> bytes:
+def _stamp(series_id: int = 3, timestamp: int = 100, has: int = 1, held: bytes = _HELD) -> bytes:
     return struct.pack("<QQB", series_id, timestamp, has) + (held if has else b"")
 
 
-def test_a_crafted_newest_sample_is_valid():
+def test_a_crafted_newest_sample_is_valid() -> None:
     # The control for the newest-sample cases below.
     snapshot = snapshot_codec.decode(_stream(_body(pos=_AT_1000, stamps=_n(1, _stamp()))))
     assert snapshot.last_timestamps == {SeriesId(3): 100}
@@ -1074,6 +1173,6 @@ def test_a_crafted_newest_sample_is_valid():
         (_n(1, _stamp()[:-1]), "truncated"),
     ],
 )
-def test_a_damaged_newest_sample_is_corruption(stamps, match):
+def test_a_damaged_newest_sample_is_corruption(stamps: bytes, match: str) -> None:
     with pytest.raises(WALCorrupted, match=match):
         snapshot_codec.decode(_stream(_body(pos=_AT_1000, stamps=stamps)))

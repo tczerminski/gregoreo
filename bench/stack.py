@@ -66,11 +66,13 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any, override
 
 import psutil
 
@@ -180,7 +182,7 @@ STACK_PRESETS = {
 # --- rules as vmalert sees them ---------------------------------------------
 
 
-def _selector(matcher) -> str:
+def _selector(matcher: Mapping[str, str]) -> str:
     pairs = ",".join(f'{k}="{v}"' for k, v in sorted(matcher.items()))
     return f"{METRIC}{{{pairs}}}"
 
@@ -250,7 +252,7 @@ def match_detections(
     an alert still on from an earlier anomaly does not count (as `merged` in
     the virtual-clock benchmark).
     """
-    by_series: dict[int, list] = {}
+    by_series: dict[int, list[Any]] = {}
     for a in workload.anomalies:
         by_series.setdefault(a.series, []).append(a)
     out: list[float | None] = []
@@ -289,7 +291,8 @@ class _ReceiverHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.send_response(200)
         self.end_headers()
-        server: _Receiver = self.server  # type: ignore[assignment]
+        server = self.server
+        assert isinstance(server, _Receiver)
         for alert in json.loads(body or b"[]"):
             labels = alert.get("labels", {})
             if labels.get("alertname") != REFERENCE_CHECK or "series" not in labels:
@@ -298,7 +301,8 @@ class _ReceiverHandler(BaseHTTPRequestHandler):
             with server.lock:
                 server.first.setdefault(key, got)
 
-    def log_message(self, *args) -> None:
+    @override
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
 
@@ -308,7 +312,8 @@ class _ReceiverHandler(BaseHTTPRequestHandler):
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        port: int = s.getsockname()[1]
+        return port
 
 
 def _wait_healthy(url: str, timeout: float = 30) -> None:
@@ -324,7 +329,7 @@ def _wait_healthy(url: str, timeout: float = 30) -> None:
     raise RuntimeError(f"{url} did not become healthy")
 
 
-def _tree_cpu(process) -> float:
+def _tree_cpu(process: psutil.Process) -> float:
     """CPU seconds, user and system, of a process and its descendants.
 
     The whole tree, not the process alone: gregoreo's compaction builds in
@@ -339,7 +344,7 @@ def _tree_cpu(process) -> float:
     and reading is skipped the same way.
     """
     times = process.cpu_times()
-    total = times.user + times.system + times.children_user + times.children_system
+    total: float = times.user + times.system + times.children_user + times.children_system
     for child in process.children(recursive=True):
         with contextlib.suppress(psutil.NoSuchProcess):
             child_times = child.cpu_times()
@@ -347,12 +352,12 @@ def _tree_cpu(process) -> float:
     return total
 
 
-def _tree_rss(process) -> int:
+def _tree_rss(process: psutil.Process) -> int:
     """RSS of a process and its live descendants, summed (see _tree_cpu for why
     the tree). Pages they share (a spawned child shares few: spawn starts a
     fresh interpreter) count once per process: an overcount, kept for being
     what `ps` shows."""
-    total = process.memory_info().rss
+    total: int = process.memory_info().rss
     for child in process.children(recursive=True):
         with contextlib.suppress(psutil.NoSuchProcess):
             total += child.memory_info().rss
@@ -380,7 +385,7 @@ class _Meter:
         self.t0, self.cpu0 = time.time(), self._cpu()
         self._thread.start()
 
-    def stop(self) -> dict:
+    def stop(self) -> dict[str, Any]:
         cpu1, t1 = self._cpu(), time.time()
         self._stop.set()
         self._thread.join()
@@ -399,7 +404,7 @@ def _sleep_until(deadline: float) -> None:
         time.sleep(remaining)
 
 
-def _summarize(latencies: list[float | None]) -> dict:
+def _summarize(latencies: list[float | None]) -> dict[str, Any]:
     got = sorted(x for x in latencies if x is not None)
     q = statistics.quantiles(got, n=100) if len(got) >= 2 else got * 99
     return {
@@ -472,7 +477,7 @@ def _send(requests: list[urllib.request.Request]) -> None:
 
 def _drive(
     base_url: str, workload: Workload, ticks: int, meter: _Meter, protocol: str, ha: bool
-) -> tuple[float, dict]:
+) -> tuple[float, dict[str, Any]]:
     """Send every scrape to `base_url` in real time; measure from WARMUP_S to the end.
 
     Both stacks are driven by this one function: the same bodies, the same
@@ -515,7 +520,7 @@ def _drive(
     return t0, row
 
 
-def _stop_all(procs: dict[str, subprocess.Popen]) -> None:
+def _stop_all(procs: dict[str, subprocess.Popen[Any]]) -> None:
     for p in procs.values():
         if p.poll() is None:
             p.terminate()
@@ -526,7 +531,9 @@ def _stop_all(procs: dict[str, subprocess.Popen]) -> None:
             p.kill()
 
 
-def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ticks: int) -> dict:
+def _run_vm(
+    cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ticks: int
+) -> dict[str, Any]:
     vm_port = _free_port()
     vm_url = f"http://127.0.0.1:{vm_port}"
     delay = TUNED_DELAY_S if cfg.tuned else DEFAULT_DELAY_S
@@ -553,7 +560,7 @@ def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ti
             f"-relabelConfig={d / 'relabel.yml'}",
             f"-dedup.minScrapeInterval={SCRAPE_S}s",
         ]
-    procs: dict[str, subprocess.Popen] = {}
+    procs: dict[str, subprocess.Popen[Any]] = {}
     receiver = None
     logs = []
     try:
@@ -601,7 +608,7 @@ def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ti
     return row
 
 
-def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict:
+def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict[str, Any]:
     port = _free_port()
     out = d / "fired.json"
     (d / "wal").mkdir()
@@ -728,7 +735,7 @@ def run_stack(
     return out
 
 
-def _write_csv(path: Path, rows: list[dict]) -> None:
+def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
     keys: list[str] = []
     for row in rows:
         keys += [k for k in row if k not in keys]

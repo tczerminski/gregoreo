@@ -34,7 +34,9 @@ import random
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -47,7 +49,7 @@ from tests.audit_entries import DOWN, WEB, config, firing, removed
 from tests.board_tools import Node, as_json, tree
 from tests.page_tools import arrive_older
 from tests.test_fragments import folded, page_of
-from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 pytestmark = [
     pytest.mark.js,
@@ -59,7 +61,7 @@ SCRIPT = ROOT / "gregoreo" / "query" / "adapters" / "http" / "static" / "shard.j
 HARNESS = ROOT / "tests" / "js" / "shard_harness.js"
 
 
-def run(*scenarios: list) -> list[list]:
+def run(*scenarios: list[Any]) -> list[list[Any]]:
     done = subprocess.run(
         ["node", str(HARNESS)],
         input=json.dumps({"script": str(SCRIPT), "scenarios": list(scenarios)}),
@@ -69,7 +71,8 @@ def run(*scenarios: list) -> list[list]:
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    ran: list[list[Any]] = json.loads(done.stdout)
+    return ran
 
 
 def _href(before: int) -> str:
@@ -95,7 +98,7 @@ def _page(button: int | None) -> str:
 def _answer(carried: int | None, rows: str, next_before: int | None) -> str:
     """An older page as the server renders it (fragments.timeline_page), its rows
     replaced by `rows` (a row's text is the hostile part)."""
-    rendered = timeline_page({"facts": [], "next": next_before}, carried)
+    rendered = timeline_page({"lsn": 0, "facts": [], "next": next_before}, carried)
     return rendered.replace("></ol>", f">{rows}</ol>", 1)
 
 
@@ -150,7 +153,7 @@ def _cases() -> list[tuple[int | None, int | None, str, int | None]]:
     return hostile + randoms
 
 
-def test_the_stale_rule_is_arrive_olders():
+def test_the_stale_rule_is_arrive_olders() -> None:
     cases = _cases()
     scenarios = []
     expected = []
@@ -178,7 +181,7 @@ def test_the_stale_rule_is_arrive_olders():
     )
 
 
-def test_a_current_answer_for_a_button_rendered_again_goes_to_the_one_shown():
+def test_a_current_answer_for_a_button_rendered_again_goes_to_the_one_shown() -> None:
     # A reset rendered the button again while the request was in flight,
     # asking for the same page: the answer replaces the button shown, by id.
     answer = _answer(51, HOSTILE_ROWS[0], 31)
@@ -195,7 +198,7 @@ def test_a_current_answer_for_a_button_rendered_again_goes_to_the_one_shown():
     assert result == [{"swap": True, "target": "shown"}]
 
 
-def test_a_stale_answer_for_a_button_gone_is_dropped_not_retargeted():
+def test_a_stale_answer_for_a_button_gone_is_dropped_not_retargeted() -> None:
     answer = _answer(51, HOSTILE_ROWS[0], 31)
     [result] = run(
         [
@@ -211,7 +214,7 @@ def test_a_stale_answer_for_a_button_gone_is_dropped_not_retargeted():
     assert result == [{"swap": False, "target": "old"}]
 
 
-def test_a_request_of_another_target_adds_nothing():
+def test_a_request_of_another_target_adds_nothing() -> None:
     [result] = run(
         [
             ["new", "t"],
@@ -229,7 +232,7 @@ def test_a_request_of_another_target_adds_nothing():
 
 
 @pytest.mark.parametrize("outcome", ["error", "abort", "timeout"])
-def test_a_request_that_fails_leaves_no_listener_behind(outcome):
+def test_a_request_that_fails_leaves_no_listener_behind(outcome: str) -> None:
     """htmx fires no beforeSwap for a request that errs, is aborted or times out:
     the one-shot listener added for it must go on htmx:afterRequest."""
     [result] = run(
@@ -248,7 +251,7 @@ def test_a_request_that_fails_leaves_no_listener_behind(outcome):
     )
 
 
-def test_a_request_that_succeeds_leaves_no_listener_behind():
+def test_a_request_that_succeeds_leaves_no_listener_behind() -> None:
     answer = _answer(51, HOSTILE_ROWS[0], 31)
     [result] = run(
         [
@@ -266,7 +269,7 @@ def test_a_request_that_succeeds_leaves_no_listener_behind():
     assert after == before
 
 
-def test_many_failed_clicks_leave_nothing_and_the_next_answer_is_swapped():
+def test_many_failed_clicks_leave_nothing_and_the_next_answer_is_swapped() -> None:
     answer = _answer(51, HOSTILE_ROWS[0], 31)
     steps = [["new", "t"], ["button", _href(51)], ["count", "t"]]
     for outcome in ("error", "abort", "timeout", "error"):
@@ -280,7 +283,7 @@ def test_many_failed_clicks_leave_nothing_and_the_next_answer_is_swapped():
     assert after == before
 
 
-def test_one_requests_end_leaves_another_targets_listener_in_place():
+def test_one_requests_end_leaves_another_targets_listener_in_place() -> None:
     """Two requests in flight on two targets (a delta replaced the first button
     meanwhile): the first one's end removes its own listener only, and the
     second's answer is still judged (here: stale, so dropped)."""
@@ -310,7 +313,7 @@ def test_one_requests_end_leaves_another_targets_listener_in_place():
     assert shown_after == idle
 
 
-def test_the_stream_url_follows_the_last_message():
+def test_the_stream_url_follows_the_last_message() -> None:
     [result] = run([["sse", "40-1"], ["sse", ""], ["sse", "41-0&x=1"]])
     assert result == ["/events?after=40-1", "/events?after=40-1", "/events?after=41-0%26x%3D1"]
 
@@ -330,7 +333,7 @@ IDENT = re.compile(r"-?[_a-zA-Z][_a-zA-Z0-9-]*")
 """A CSS <custom-ident> without escapes: what a view-transition-name may be."""
 
 
-def run_page(*scenarios: dict) -> list[list]:
+def run_page(*scenarios: dict[str, Any]) -> list[list[Any]]:
     done = subprocess.run(
         ["node", str(PAGE_HARNESS)],
         input=json.dumps({"script": str(SCRIPT), "scenarios": list(scenarios)}),
@@ -340,15 +343,16 @@ def run_page(*scenarios: dict) -> list[list]:
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    ran: list[list[Any]] = json.loads(done.stdout)
+    return ran
 
 
-def body_of(html: str) -> list[dict]:
+def body_of(html: str) -> list[dict[str, Any]]:
     [body] = tree(html).tagged("body")
     return [as_json(child) for child in body.children if not isinstance(child, str)]
 
 
-def oob_sections(fragments: str) -> list[dict]:
+def oob_sections(fragments: str) -> list[dict[str, Any]]:
     """A delta's sections that replace their namesakes by id (`hx-swap-oob=
     "true"`), as htmx swaps them: without the attribute. The timeline's
     prepends and deletes carry no keyed rows, and are left out."""
@@ -369,14 +373,14 @@ def raw_text(node: Node) -> str:
 FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
 
 
-def a_delta():
+def a_delta() -> tuple[str, list[dict[str, Any]], set[str]]:
     """The page before a delivery failed, the delta that says it did, and the
     keys of the rows whose words that delta changes (or that are new)."""
     before = page_of(folded(config(1, "cpu@v1"), firing(2))[0])
     view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
     fragments = delta_fragments(view, rows)
     old = {n.attrs["data-key"]: raw_text(n) for n in tree(before).having("data-key")}
-    changed = set()
+    changed: set[str] = set()
     for section in oob_sections(fragments):
         for row in tree(json_html(section)).having("data-key"):
             if old.get(row.attrs["data-key"]) != raw_text(row):
@@ -384,7 +388,7 @@ def a_delta():
     return before, oob_sections(fragments), changed
 
 
-def json_html(node: dict) -> str:
+def json_html(node: Mapping[str, Any]) -> str:
     """A harness node back as HTML, for tests/board_tools.py's `tree`."""
     if "text" in node:
         return html.escape(node["text"], quote=False)
@@ -393,11 +397,11 @@ def json_html(node: dict) -> str:
     return f"<{node['tag']}{attrs}>{inner}</{node['tag']}>"
 
 
-def keyed(answer: list[dict]) -> dict[str, dict]:
+def keyed(answer: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {element["attrs"]["data-key"]: element for element in answer}
 
 
-def test_a_delta_marks_the_rows_it_changed_once():
+def test_a_delta_marks_the_rows_it_changed_once() -> None:
     """The banner it opened, the alert now not sent, its check's count: each
     marked `data-changed` after the swap, and unmarked once its moment is
     over, with no timer left."""
@@ -411,7 +415,7 @@ def test_a_delta_marks_the_rows_it_changed_once():
     assert after == [] and pending == 0
 
 
-def test_nothing_is_marked_on_load():
+def test_nothing_is_marked_on_load() -> None:
     before, _, _ = a_delta()
     [answers] = run_page(
         {"body": body_of(before), "steps": [["query", "[data-changed]"], ["pending"]]}
@@ -419,7 +423,7 @@ def test_nothing_is_marked_on_load():
     assert answers == [[], 0]
 
 
-def test_under_reduced_motion_a_delta_marks_nothing():
+def test_under_reduced_motion_a_delta_marks_nothing() -> None:
     before, sections, _ = a_delta()
     steps = [["oob", section] for section in sections]
     steps += [["query", "[data-changed]"], ["pending"]]
@@ -427,20 +431,20 @@ def test_under_reduced_motion_a_delta_marks_nothing():
     assert answers == [[], 0]
 
 
-def transition_names(answer: list[dict]) -> dict[str, str]:
+def transition_names(answer: list[dict[str, Any]]) -> dict[str, str]:
     return {
         key: element["style"].get("view-transition-name", "")
         for key, element in keyed(answer).items()
     }
 
 
-def test_every_keyed_row_moves_under_a_name_its_key_gives_it():
+def test_every_keyed_row_moves_under_a_name_its_key_gives_it() -> None:
     """`match-element` pairs an element with itself only, and a swap replaces
     the rows: a row must carry a view-transition-name from its `data-key`,
     the same before and after a swap, unique on the page, so the browser
     moves it from its old place to its new one."""
     before, sections, _ = a_delta()
-    steps = [["query", "[data-key]"]]
+    steps: list[list[object]] = [["query", "[data-key]"]]
     steps += [["oob", section] for section in sections]
     steps += [["query", "[data-key]"]]
     [answers] = run_page({"body": body_of(before), "steps": steps})
@@ -454,7 +458,7 @@ def test_every_keyed_row_moves_under_a_name_its_key_gives_it():
         assert loaded[key] == swapped[key], (key, loaded[key], swapped[key])
 
 
-def test_the_boards_rows_each_get_their_own_name(board):  # noqa: F811
+def test_the_boards_rows_each_get_their_own_name(board: Board) -> None:  # noqa: F811
     """On the board (hostile labels in its alerts' keys, a 200-character host):
     every keyed row named, every name a CSS identifier, no two alike."""
     [[answer]] = run_page({"body": body_of(board.status_html), "steps": [["query", "[data-key]"]]})
@@ -472,18 +476,18 @@ def test_the_boards_rows_each_get_their_own_name(board):  # noqa: F811
 # that listen to them (`htmx:sseMessage`, and a swap for an `sse-swap`).
 
 
-def _open_alert(board) -> dict:  # noqa: F811
+def _open_alert(board: Board) -> Board.Alert:  # noqa: F811
     [alert] = [a for a in board.alerts if a["check"] == "hot" and a["evidence"]["closed"] is None][
         :1
     ]
     return alert
 
 
-def _open_page(board) -> str:  # noqa: F811
+def _open_page(board: Board) -> str:  # noqa: F811
     return _open_alert(board)["html"]
 
 
-def _group(board) -> Labels:  # noqa: F811
+def _group(board: Board) -> Labels:  # noqa: F811
     """The open hot episode's group, as labels a decision carries."""
     e = _open_alert(board)["evidence"]
     labels = Labels.of(e["group"])
@@ -509,16 +513,16 @@ def _removal_of(check: str) -> str:
     return delta_fragments(view, rows)
 
 
-def _indicator(answer: list[dict]) -> bool:
+def _indicator(answer: list[dict[str, Any]]) -> bool:
     """Whether the one #newer-facts is shown (no `hidden` attribute)."""
     [element] = answer
     return "hidden" not in element["attrs"]
 
 
-def _with_check(body: list[dict], check: str) -> list[dict]:
+def _with_check(body: list[dict[str, Any]], check: str) -> list[dict[str, Any]]:
     """The page's body with its indicator waiting for `check` instead."""
 
-    def walk(node: dict) -> dict:
+    def walk(node: dict[str, Any]) -> dict[str, Any]:
         if "text" in node:
             return node
         attrs = dict(node["attrs"])
@@ -529,7 +533,7 @@ def _with_check(body: list[dict], check: str) -> list[dict]:
     return [walk(node) for node in body]
 
 
-def test_a_delta_with_a_fact_of_the_pages_episode_shows_the_newer_facts_link(board):  # noqa: F811
+def test_a_delta_with_a_fact_of_the_pages_episode_shows_the_newer_facts_link(board: Board) -> None:  # noqa: F811
     """Hidden on load; another check's delta, a check whose name only starts
     with this one's, a reader message naming it, and a fact of another
     episode of this check leave it hidden; a delta with a fact of this
@@ -556,7 +560,7 @@ def test_a_delta_with_a_fact_of_the_pages_episode_shows_the_newer_facts_link(boa
     assert [_indicator(a) for a in answers] == [False, False, False, False, False, True, True]
 
 
-def test_a_fact_of_the_whole_check_shows_it_on_every_episodes_page(board):  # noqa: F811
+def test_a_fact_of_the_whole_check_shows_it_on_every_episodes_page(board: Board) -> None:  # noqa: F811
     """A removal closes every episode of the check (as a quarantine freezes
     them all): it names no group, and the page of each shows the link."""
     body = body_of(_open_page(board))
@@ -565,7 +569,7 @@ def test_a_fact_of_the_whole_check_shows_it_on_every_episodes_page(board):  # no
     assert [_indicator(a) for a in answers] == [True]
 
 
-def test_a_hostile_check_name_is_matched_whole(board):  # noqa: F811
+def test_a_hostile_check_name_is_matched_whole(board: Board) -> None:  # noqa: F811
     """The page's check and the delta's name compared as the names they are:
     the attribute decoded, never a substring."""
     name = "a\"b<c>&d'e"
@@ -598,7 +602,7 @@ def _deltas() -> dict[str, str]:
     return {"board": shown, "prepend": prepend, "trim": trim}
 
 
-def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board):  # noqa: F811
+def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board: Board) -> None:  # noqa: F811
     """A delta is the status page's: its trim deletes the shard timeline's
     pushed-out rows by id (`<li hx-swap-oob="delete" id="f-<lsn>-<index>">`), and
     the alert page's episode timeline uses those ids. Handed to htmx's
@@ -627,7 +631,7 @@ def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board):  # noqa: F81
     assert [(e["attrs"], e["text"]) for e in after] == [(e["attrs"], e["text"]) for e in before]
 
 
-def test_showing_the_indicator_changes_nothing_else_on_the_page(board):  # noqa: F811
+def test_showing_the_indicator_changes_nothing_else_on_the_page(board: Board) -> None:  # noqa: F811
     """No card, chart or section is swapped live: everything but the
     indicator reads as it did, as of the header's LSN."""
     body = body_of(_open_page(board))
@@ -643,7 +647,7 @@ def test_showing_the_indicator_changes_nothing_else_on_the_page(board):  # noqa:
     assert [(e["attrs"], e["text"]) for e in after] == [(e["attrs"], e["text"]) for e in before]
 
 
-def test_the_status_page_takes_a_named_delta_without_an_indicator():
+def test_the_status_page_takes_a_named_delta_without_an_indicator() -> None:
     """The status page has no #newer-facts: a delta naming a check changes
     nothing the script looks for there, and raises nothing. Its swappers
     still hand the delta to htmx: the board is patched by it."""

@@ -95,12 +95,12 @@ def by_name(corpus: Corpus, name: str) -> list[CorpusSeries]:
     return [s for s in corpus.series if dict(s.labels)["__name__"] == name]
 
 
-def test_instance_is_replaced_on_every_series():
+def test_instance_is_replaced_on_every_series() -> None:
     out = anonymize(raw())
     assert {dict(s.labels)["instance"] for s in out.series} == {INSTANCE}
 
 
-def test_uname_keeps_what_is_public_and_hides_the_rest():
+def test_uname_keeps_what_is_public_and_hides_the_rest() -> None:
     (uname,) = by_name(anonymize(raw()), "node_uname_info")
     assert dict(uname.labels) == {
         "__name__": "node_uname_info",
@@ -115,7 +115,7 @@ def test_uname_keeps_what_is_public_and_hides_the_rest():
     }
 
 
-def test_dmi_keeps_only_name_job_and_instance():
+def test_dmi_keeps_only_name_job_and_instance() -> None:
     (dmi,) = by_name(anonymize(raw()), "node_dmi_info")
     assert dict(dmi.labels) == {
         "__name__": "node_dmi_info",
@@ -127,7 +127,7 @@ def test_dmi_keeps_only_name_job_and_instance():
     }
 
 
-def test_macs_are_numbered_in_the_order_of_the_originals_and_zero_stays():
+def test_macs_are_numbered_in_the_order_of_the_originals_and_zero_stays() -> None:
     out = anonymize(raw())
     addresses = {
         dict(s.labels)["device"]: dict(s.labels)["address"]
@@ -141,14 +141,14 @@ def test_macs_are_numbered_in_the_order_of_the_originals_and_zero_stays():
     }
 
 
-def test_only_the_named_series_have_their_labels_touched():
+def test_only_the_named_series_have_their_labels_touched() -> None:
     before = {dict(s.labels)["__name__"] for s in raw().series}
     (up,) = by_name(anonymize(raw()), "up")
     assert dict(up.labels) == {"__name__": "up", "instance": INSTANCE, "job": "node"}
     assert before == {dict(s.labels)["__name__"] for s in anonymize(raw()).series}
 
 
-def test_first_sample_is_at_the_epoch_and_every_delta_is_kept():
+def test_first_sample_is_at_the_epoch_and_every_delta_is_kept() -> None:
     before, after = raw(), anonymize(raw())
     assert min(s.timestamps[0] for s in after.series) == EPOCH_MS == 1_767_225_600_000
     offset = EPOCH_MS - START
@@ -161,13 +161,13 @@ def test_first_sample_is_at_the_epoch_and_every_delta_is_kept():
     assert originals  # the corpus was not empty
 
 
-def test_series_and_sample_counts_are_unchanged():
+def test_series_and_sample_counts_are_unchanged() -> None:
     before, after = raw(), anonymize(raw())
     assert len(after.series) == len(before.series)
     assert after.samples() == before.samples()
 
 
-def test_ordinary_values_are_bit_identical():
+def test_ordinary_values_are_bit_identical() -> None:
     before, after = raw(), anonymize(raw())
     (up_before,) = by_name(before, "up")
     (up_after,) = by_name(after, "up")
@@ -175,7 +175,7 @@ def test_ordinary_values_are_bit_identical():
     assert up_after.bits[-1] == bits_of(-0.0)
 
 
-def test_wall_clock_gauges_shift_by_the_offset_in_seconds():
+def test_wall_clock_gauges_shift_by_the_offset_in_seconds() -> None:
     offset = Decimal(EPOCH_MS - START) / 1000
     after = anonymize(raw())
     for name, first in (
@@ -190,7 +190,7 @@ def test_wall_clock_gauges_shift_by_the_offset_in_seconds():
         assert value_of(bits) == pytest.approx(t / 1000, abs=1e-3)
 
 
-def test_a_wall_clock_shift_keeps_a_short_decimal_short():
+def test_a_wall_clock_shift_keeps_a_short_decimal_short() -> None:
     # Seconds with three decimals (a start time: boot time in ms plus jiffies).
     # A binary float add gives 1767225592.5640001; the exact sum is .564.
     value, offset_ms = 1797177592.564, -29_951_992_000 + 1
@@ -202,23 +202,23 @@ def test_a_wall_clock_shift_keeps_a_short_decimal_short():
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, 0.0, -0.0])
-def test_a_wall_clock_shift_leaves_nan_infinities_and_zero_alone(value):
+def test_a_wall_clock_shift_leaves_nan_infinities_and_zero_alone(value: float) -> None:
     assert _shift_value(bits_of(value), 123_456) == bits_of(value)
     assert _shift_value(STALE, 123_456) == STALE
 
 
-def test_a_zero_wall_clock_gauge_means_never_and_stays_zero():
+def test_a_zero_wall_clock_gauge_means_never_and_stays_zero() -> None:
     (gc,) = by_name(anonymize(raw()), "go_memstats_last_gc_time_seconds")
     assert value_of(gc.bits[0]) == 0.0
     assert value_of(gc.bits[1]) == pytest.approx(1.797e9 + (EPOCH_MS - START) / 1000)
 
 
-def test_a_stale_marker_in_a_wall_clock_gauge_keeps_its_bits():
+def test_a_stale_marker_in_a_wall_clock_gauge_keeps_its_bits() -> None:
     stale = next(s for s in by_name(anonymize(raw()), "node_time_seconds") if len(s.bits) == 2)
     assert stale.bits[1] == STALE
 
 
-def test_meta_times_and_selectors_follow():
+def test_meta_times_and_selectors_follow() -> None:
     before, after = raw(), anonymize(raw())
     offset = EPOCH_MS - START
     (up,) = by_name(after, "up")
@@ -232,12 +232,12 @@ def test_meta_times_and_selectors_follow():
         assert after.meta[key] == before.meta[key]
 
 
-def test_meta_without_gaps_or_times_passes_through():
+def test_meta_without_gaps_or_times_passes_through() -> None:
     corpus = Corpus({"interval_s": 1, "extra": [1, 2]}, raw().series)
     assert anonymize(corpus).meta == {"interval_s": 1, "extra": [1, 2]}
 
 
-def test_nothing_identifying_is_left_in_the_serialized_corpus(tmp_path: Path):
+def test_nothing_identifying_is_left_in_the_serialized_corpus(tmp_path: Path) -> None:
     out = tmp_path / "out.jsonl.zst"
     write_corpus(out, anonymize(raw()))
     text = json.dumps(read_corpus(out).meta) + repr(read_corpus(out).series)
@@ -254,7 +254,7 @@ def test_nothing_identifying_is_left_in_the_serialized_corpus(tmp_path: Path):
         assert secret not in text
 
 
-def test_deterministic_and_idempotent(tmp_path: Path):
+def test_deterministic_and_idempotent(tmp_path: Path) -> None:
     once = anonymize(raw())
     assert anonymize(raw()) == once
     assert anonymize(once) == once
@@ -264,13 +264,13 @@ def test_deterministic_and_idempotent(tmp_path: Path):
     assert a.read_bytes() == b.read_bytes()
 
 
-def test_the_output_passes_read_corpus(tmp_path: Path):
+def test_the_output_passes_read_corpus(tmp_path: Path) -> None:
     path = tmp_path / "out"
     write_corpus(path, anonymize(raw()))
     assert read_corpus(path) == anonymize(raw())
 
 
-def test_series_that_would_merge_are_refused():
+def test_series_that_would_merge_are_refused() -> None:
     # Two series that differ only in `instance` become one.
     a = make("up", [START], [1.0])
     b = CorpusSeries(
@@ -280,19 +280,19 @@ def test_series_that_would_merge_are_refused():
         anonymize(Corpus({}, tuple(sorted((a, b), key=lambda s: s.labels))))
 
 
-def test_a_corpus_without_samples_is_refused():
+def test_a_corpus_without_samples_is_refused() -> None:
     with pytest.raises(ValueError, match="no samples"):
         anonymize(Corpus({}, ()))
 
 
-def test_anonymize_file_refuses_to_overwrite_its_input(tmp_path: Path):
+def test_anonymize_file_refuses_to_overwrite_its_input(tmp_path: Path) -> None:
     path = tmp_path / "in"
     write_corpus(path, raw())
     with pytest.raises(ValueError, match="overwrite"):
         anonymize_file(path, path)
 
 
-def test_cli(tmp_path: Path):
+def test_cli(tmp_path: Path) -> None:
     source, target = tmp_path / "in", tmp_path / "out"
     write_corpus(source, raw())
     run = subprocess.run(
@@ -325,7 +325,7 @@ def start_corpus(values: list[float]) -> Corpus:
     )
 
 
-def test_round_series_takes_a_binary_shifted_value_back_to_its_decimals():
+def test_round_series_takes_a_binary_shifted_value_back_to_its_decimals() -> None:
     # 1767225592.5640001 is what the committed corpora hold: one ulp above .564.
     damaged = 1767225592.5640001
     assert damaged == value_of(bits_of(1767225592.564) + 1)
@@ -336,7 +336,7 @@ def test_round_series_takes_a_binary_shifted_value_back_to_its_decimals():
     assert [repr(value_of(b)) for b in s.bits] == ["1767225592.564", "1767225592.564"]
 
 
-def test_round_series_changes_nothing_but_the_named_series():
+def test_round_series_changes_nothing_but_the_named_series() -> None:
     before = start_corpus([1767225592.5640001, 1767225593.7450001])
     after = round_series(before, "process_start_time_seconds", 3)
     assert by_name(after, "up") == by_name(before, "up")
@@ -347,7 +347,7 @@ def test_round_series_changes_nothing_but_the_named_series():
     assert (a.labels, a.timestamps) == (b.labels, b.timestamps)
 
 
-def test_round_series_records_what_it_did_in_meta_once():
+def test_round_series_records_what_it_did_in_meta_once() -> None:
     once = round_series(start_corpus([1767225592.5640001]), "process_start_time_seconds", 3)
     assert once.meta["rounded"] == [{"metric": "process_start_time_seconds", "decimals": 3}]
     assert once.meta["interval_s"] == 15
@@ -355,13 +355,13 @@ def test_round_series_records_what_it_did_in_meta_once():
     assert round_series(once, "process_start_time_seconds", 3) == once
 
 
-def test_round_series_refuses_a_value_further_than_two_ulp_from_its_rounded_decimal():
+def test_round_series_refuses_a_value_further_than_two_ulp_from_its_rounded_decimal() -> None:
     # 1767225592.5641 is 0.0001 from .564: a real value, not a shift's error.
     with pytest.raises(ValueError, match=r"1767225592\.5641.*ulp"):
         round_series(start_corpus([1767225592.5641]), "process_start_time_seconds", 3)
 
 
-def test_round_series_accepts_two_ulp_and_refuses_three():
+def test_round_series_accepts_two_ulp_and_refuses_three() -> None:
     base = bits_of(1767225592.564)
     two, three = value_of(base + 2), value_of(base + 3)
     (s,) = by_name(
@@ -373,7 +373,7 @@ def test_round_series_accepts_two_ulp_and_refuses_three():
         round_series(start_corpus([three]), "process_start_time_seconds", 3)
 
 
-def test_round_series_measures_ulps_below_zero_and_across_it():
+def test_round_series_measures_ulps_below_zero_and_across_it() -> None:
     # Negative values order their bits the other way round; the distance is still in ulps.
     below = value_of(bits_of(-0.001) + 1)  # one ulp further from zero than -0.001
     (s,) = by_name(
@@ -391,7 +391,7 @@ def test_round_series_measures_ulps_below_zero_and_across_it():
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, 0.0, -0.0])
-def test_round_series_leaves_nan_infinities_and_zeros_alone(value):
+def test_round_series_leaves_nan_infinities_and_zeros_alone(value: float) -> None:
     (s,) = by_name(
         round_series(start_corpus([value]), "process_start_time_seconds", 3),
         "process_start_time_seconds",
@@ -408,26 +408,26 @@ def test_round_series_leaves_nan_infinities_and_zeros_alone(value):
     assert s.bits == (STALE,)
 
 
-def test_round_series_refuses_a_metric_the_corpus_does_not_hold():
+def test_round_series_refuses_a_metric_the_corpus_does_not_hold() -> None:
     # A typo would otherwise "repair" nothing and say nothing.
     with pytest.raises(ValueError, match="no series named process_start_time"):
         round_series(start_corpus([1.5]), "process_start_time", 3)
 
 
 @pytest.mark.parametrize("decimals", [-1, 16])
-def test_round_series_refuses_decimals_outside_what_a_double_can_hold(decimals):
+def test_round_series_refuses_decimals_outside_what_a_double_can_hold(decimals: int) -> None:
     with pytest.raises(ValueError, match="decimals"):
         round_series(start_corpus([1.5]), "process_start_time_seconds", decimals)
 
 
-def test_round_file_refuses_to_overwrite_its_input(tmp_path: Path):
+def test_round_file_refuses_to_overwrite_its_input(tmp_path: Path) -> None:
     path = tmp_path / "in"
     write_corpus(path, start_corpus([1.5]))
     with pytest.raises(ValueError, match="overwrite"):
         round_file(path, path, "process_start_time_seconds", 3)
 
 
-def test_round_cli(tmp_path: Path):
+def test_round_cli(tmp_path: Path) -> None:
     source, target = tmp_path / "in", tmp_path / "out"
     write_corpus(source, start_corpus([1767225592.5640001]))
     argv = [sys.executable, "-m", "bench", "corpus", "round", str(source), str(target)]

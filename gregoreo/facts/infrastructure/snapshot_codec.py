@@ -31,6 +31,7 @@ import math
 import struct
 import zlib
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -46,11 +47,14 @@ from gregoreo.facts.domain.checks.base import (
     CODE_CAUSE,
     CODE_STATE,
     STATE_CODE,
+    Alert,
     AlertTransition,
+    Cause,
     CheckRemoved,
     Notification,
 )
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.problems import Opening
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
@@ -150,8 +154,120 @@ _ZERO = struct.pack("<d", 0.0)
 
 def encode(snapshot: Snapshot) -> list[bytes]:
     """Payloads of the snapshot; ValueError if it can't be encoded (a number out of range)."""
+
+    def _check_newest_samples() -> None:
+        # The encoder refuses what the decoder would (a sample after the
+        # snapshot) or could not even write (a sample off its series' time,
+        # which the layout has no place for), so that what encodes decodes back
+        # to itself. A sample with no series in LAST_TIMESTAMPS has no row.
+        for series_id, (sample, lsn) in snapshot.newest_samples.items():
+            if series_id not in snapshot.last_timestamps:
+                raise ValueError(f"newest sample of series {series_id}, not in last_timestamps")
+            if sample.timestamp != snapshot.last_timestamps[series_id]:
+                raise ValueError(
+                    f"newest sample of series {series_id} at time {sample.timestamp}, "
+                    f"not its series' {snapshot.last_timestamps[series_id]}"
+                )
+            if lsn >= snapshot.lsn:
+                raise ValueError(
+                    f"newest sample at LSN {lsn} not below its snapshot's {snapshot.lsn}"
+                )
+
+    def _encode_problem(event: CheckQuarantined | DeliveryFailing) -> tuple[int, bytes]:
+        match event:
+            case CheckQuarantined():
+                return RecordType.CHECK_QUARANTINED, encode_check_quarantined(event)
+            case DeliveryFailing():
+                return RecordType.DELIVERY_FAILING, encode_delivery_failing(event)
+        raise ValueError(f"not a fact that opens a problem: {event!r}")
+
+    def _encode_config() -> bytes:
+        if snapshot.config is None:
+            return _FLAG.pack(0)
+        return b"".join(
+            (
+                _FLAG.pack(1),
+                _encode_str(snapshot.config.sha),
+                _AT.pack(snapshot.config.at),
+                _COUNT.pack(len(snapshot.config.identities)),
+                *(_encode_str(i) for i in snapshot.config.identities),
+            )
+        )
+
+    def _encode_notification(n: Notification) -> bytes:
+        match n:
+            case AlertTransition():
+                return b"".join(
+                    (
+                        _FLAG.pack(_ALERT_KIND),
+                        _encode_str(n.check),
+                        _encode_str(n.version),
+                        encode_labels(n.group),
+                        _ALERT.pack(
+                            STATE_CODE[n.from_state],
+                            STATE_CODE[n.to_state],
+                            CAUSE_CODE[n.cause],
+                            n.lsn,
+                            n.timestamp,
+                            n.series_id,
+                            n.value is not None,
+                            0.0 if n.value is None else n.value,
+                        ),
+                        encode_labels(n.labels),
+                    )
+                )
+            case CheckRemoved():
+                return b"".join(
+                    (
+                        _FLAG.pack(_REMOVED_KIND),
+                        _encode_str(n.check),
+                        _encode_str(n.version),
+                        _I64.pack(n.lsn),
+                    )
+                )
+        raise ValueError(f"not a notification: {n!r}")
+
+    def _encode_body() -> bytes:
+        parts = [_POSITIONS.pack(snapshot.lsn, snapshot.delivered), _encode_config()]
+        parts.append(_COUNT.pack(len(snapshot.checks)))
+        for identity, state in sorted(snapshot.checks.items()):
+            parts += [_encode_str(identity), _COUNT.pack(len(state)), state]
+        _check_newest_samples()
+        parts.append(_COUNT.pack(len(snapshot.last_timestamps)))
+        for series_id, timestamp in sorted(snapshot.last_timestamps.items()):
+            held = snapshot.newest_samples.get(series_id)
+            parts.append(_STAMP.pack(series_id, timestamp, held is not None))
+            if held is not None:
+                sample, lsn = held
+                parts.append(_HELD.pack(sample.value, lsn))
+        parts.append(_COUNT.pack(len(snapshot.open_alerts.decided)))
+        for identity, group, lsn, alert_state in snapshot.open_alerts.decided:
+            parts += [
+                _encode_str(identity),
+                encode_labels(group),
+                _DECIDED.pack(lsn, STATE_CODE[alert_state]),
+            ]
+        parts.append(_COUNT.pack(len(snapshot.open_alerts.closed)))
+        for identity, lsn in snapshot.open_alerts.closed:
+            parts += [_encode_str(identity), _I64.pack(lsn)]
+        parts.append(_COUNT.pack(len(snapshot.pending)))
+        parts += (_encode_notification(n) for n in snapshot.pending)
+        parts += [encode_ha_config(snapshot.ha_config), _COUNT.pack(len(snapshot.ha_leaders))]
+        for cluster, (leader, last_seen) in sorted(snapshot.ha_leaders.items()):
+            parts += [_encode_str(cluster), _encode_str(leader), _LAST_SEEN.pack(last_seen)]
+        parts.append(_COUNT.pack(len(snapshot.problems)))
+        for entry in sorted(snapshot.problems, key=lambda entry: entry.lsn):
+            rtype, payload = _encode_problem(entry.event)
+            parts += [_PROBLEM.pack(entry.lsn, rtype, len(payload)), payload]
+        if snapshot.manifest and snapshot.manifest[-1].end > snapshot.lsn:
+            raise ValueError(
+                f"manifest ends after its snapshot: {snapshot.manifest[-1].end} > {snapshot.lsn}"
+            )
+        parts.append(encode_manifest(snapshot.manifest))
+        return b"".join(parts)
+
     try:
-        body = _encode_body(snapshot)
+        body = _encode_body()
     except struct.error as error:
         raise ValueError(f"snapshot can't be encoded: {error}") from None
     stream = _HEAD.pack(_VERSION, len(body), zlib.crc32(body)) + body
@@ -160,6 +276,13 @@ def encode(snapshot: Snapshot) -> list[bytes]:
 
 def decode(payloads: Sequence[bytes]) -> Snapshot:
     """The snapshot `encode` wrote; WALCorrupted for anything else."""
+
+    def _state(code: int) -> Alert.State:
+        try:
+            return CODE_STATE[code]
+        except KeyError:
+            raise WALCorrupted(f"unknown state {code}") from None
+
     for payload in payloads[:-1]:
         if len(payload) != MAX_PAYLOAD_SIZE:
             raise WALCorrupted("snapshot payload cut where the encoder never cuts")
@@ -175,69 +298,168 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
         raise WALCorrupted("snapshot length does not match its payloads")
     if zlib.crc32(stream[_HEAD.size :]) != crc:
         raise WALCorrupted("snapshot checksum mismatch")
-    reader = _Reader(stream, _HEAD.size)
-    snapshot = _decode_body(reader)
-    if reader.pos != len(stream):
+    r = _Reader(stream, _HEAD.size)
+
+    def _cause(code: int) -> Cause:
+        try:
+            return CODE_CAUSE[code]
+        except KeyError:
+            raise WALCorrupted(f"unknown cause {code}") from None
+
+    def _decode_config() -> ConfigApplied | None:
+        (present,) = r.unpack(_FLAG)
+        if present == 0:
+            return None
+        if present != 1:
+            raise WALCorrupted("bad config flag in snapshot")
+        sha = r.string()
+        (at,) = r.unpack(_AT)
+        identities = r.items(r.string)
+        try:
+            return ConfigApplied(sha, tuple(identities), at)
+        except ValueError:
+            raise WALCorrupted("config identities not sorted or not unique") from None
+
+    # Any: the keys are of several kinds (IDs, names, tuples), compared
+    # only with one another.
+    def _strictly_ascending(keys: Sequence[Any], what: str) -> None:
+        if any(a >= b for a, b in zip(keys, keys[1:], strict=False)):
+            raise WALCorrupted(f"snapshot {what} not sorted or not unique")
+
+    def _decode_notification() -> Notification:
+        (kind,) = r.unpack(_FLAG)
+        check, version = r.string(), r.string()
+        if kind == _REMOVED_KIND:
+            return CheckRemoved(check, version, r.unpack(_I64)[0])
+        if kind != _ALERT_KIND:
+            raise WALCorrupted(f"unknown notification kind {kind}")
+        group = r.labels()
+        from_code, to_code, cause_code, lsn, timestamp, series_id, has_value, value = r.unpack(
+            _ALERT
+        )
+        # One encoding per decision, so decoding stays exact: a flag is 0 or 1,
+        # no value is 0.0, and a value is never NaN (a NaN sample is no sample,
+        # it decides nothing: Check.apply).
+        if has_value > 1:
+            raise WALCorrupted("bad value flag in a pending alert")
+        if not has_value and r.data[r.pos - len(_ZERO) : r.pos] != _ZERO:  # VALUE ends _ALERT
+            raise WALCorrupted("a value where a pending alert has none")
+        if has_value and math.isnan(value):
+            raise WALCorrupted("NaN value in a pending alert")
+        labels = r.labels()
+        try:
+            return AlertTransition(
+                check,
+                version,
+                group,
+                _state(from_code),
+                _state(to_code),
+                lsn,
+                timestamp,
+                SeriesId(series_id),
+                labels,
+                value if has_value else None,
+                _cause(cause_code),
+            )
+        except ValueError:
+            raise WALCorrupted("a pending alert that is not as we write them") from None
+
+    def _decode_problem() -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:
+        lsn, rtype, length = r.unpack(_PROBLEM)
+        payload = r.raw(length)
+        match rtype:
+            case RecordType.CHECK_QUARANTINED:
+                return Recorded(lsn, decode_quarantine_at(lsn, payload))
+            case RecordType.DELIVERY_FAILING:
+                return Recorded(lsn, decode_delivery_failing(payload))
+            case _:
+                raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
+
+    # The body, in the order `encode` wrote it.
+    lsn, delivered = r.unpack(_POSITIONS)
+    config = _decode_config()
+
+    checks = r.items(lambda: (r.string(), r.raw(r.unpack(_COUNT)[0])))
+    _strictly_ascending([identity for identity, _ in checks], "checks")
+
+    def stamp() -> tuple[SeriesId, int, tuple[Sample, int] | None]:
+        series_id, timestamp, has_sample = r.unpack(_STAMP)
+        if has_sample > 1:
+            raise WALCorrupted(f"bad newest-sample flag {has_sample} in a snapshot")
+        if not has_sample:
+            return series_id, timestamp, None
+        value, written = r.unpack(_HELD)
+        if written >= lsn:
+            raise WALCorrupted(f"a newest sample written after its snapshot, at LSN {written}")
+        return series_id, timestamp, (Sample(timestamp, value), written)
+
+    timestamps = r.items(stamp)
+    _strictly_ascending([series_id for series_id, _, _ in timestamps], "timestamps")
+
+    def decided() -> tuple[str, Labels, int, Alert.State]:
+        identity, group = r.string(), r.labels()
+        at, code = r.unpack(_DECIDED)
+        # An alert is OK or FIRING by its type: a stored 1, once pending,
+        # has no code and is refused by _state as any unknown one.
+        return identity, group, at, _state(code)
+
+    decided_entries = r.items(decided)
+    _strictly_ascending([(i, g.pairs) for i, g, *_ in decided_entries], "open alerts")
+    closed = r.items(lambda: (r.string(), r.unpack(_I64)[0]))
+    _strictly_ascending([identity for identity, _ in closed], "closings")
+
+    pending = r.items(_decode_notification)
+
+    ha_config, r.pos = decode_ha_config(r.data, r.pos)
+    leaders = r.items(lambda: (r.string(), (r.string(), r.unpack(_LAST_SEEN)[0])))
+    _strictly_ascending([cluster for cluster, _ in leaders], "HA leaders")
+    problems = r.items(_decode_problem)
+    _strictly_ascending([entry.lsn for entry in problems], "problems")
+    if any(entry.lsn >= lsn for entry in problems):
+        raise WALCorrupted("a problem opened after its snapshot")
+    # Per kind and subject as the projection holds them: one, or of a
+    # quarantine two, the second failing earlier than the first (Problems
+    # keeps the opening fact and the one that failed earliest). Anything
+    # else would not restore to itself, so decoding would not be exact.
+    firsts: dict[str | None, Opening] = {}
+    seconds: set[str | None] = set()
+    for entry in problems:
+        key = entry.event.identity if isinstance(entry.event, CheckQuarantined) else None
+        first = firsts.setdefault(key, entry)
+        if first is entry:
+            continue
+        # Only quarantines have a key, so only they can fail earlier.
+        earlier = (
+            isinstance(entry.event, CheckQuarantined)
+            and isinstance(first.event, CheckQuarantined)
+            and entry.event.failed_lsn < first.event.failed_lsn
+        )
+        if key is None or key in seconds or not earlier:
+            raise WALCorrupted("two open problems of one kind and subject in a snapshot")
+        seconds.add(key)
+    manifest = _decode_manifest(r)
+    if manifest and manifest[-1].end > lsn:
+        raise WALCorrupted(f"manifest ends after its snapshot: {manifest[-1].end} > {lsn}")
+    snapshot = Snapshot(
+        lsn,
+        dict(checks),
+        tuple(pending),
+        delivered,
+        OpenAlertsState(tuple(decided_entries), tuple(closed)),
+        {SeriesId(series_id): timestamp for series_id, timestamp, _ in timestamps},
+        config,
+        ha_config,
+        dict(leaders),
+        tuple(problems),
+        {SeriesId(series_id): held for series_id, _, held in timestamps if held is not None},
+        manifest,
+    )
+    if r.pos != len(stream):
         raise WALCorrupted("trailing bytes in snapshot")
     return snapshot
 
 
 # --- writing ----------------------------------------------------------------
-
-
-def _encode_body(s: Snapshot) -> bytes:
-    parts = [_POSITIONS.pack(s.lsn, s.delivered), _encode_config(s.config)]
-    parts.append(_COUNT.pack(len(s.checks)))
-    for identity, state in sorted(s.checks.items()):
-        parts += [_encode_str(identity), _COUNT.pack(len(state)), state]
-    _check_newest_samples(s)
-    parts.append(_COUNT.pack(len(s.last_timestamps)))
-    for series_id, timestamp in sorted(s.last_timestamps.items()):
-        held = s.newest_samples.get(series_id)
-        parts.append(_STAMP.pack(series_id, timestamp, held is not None))
-        if held is not None:
-            sample, lsn = held
-            parts.append(_HELD.pack(sample.value, lsn))
-    parts.append(_COUNT.pack(len(s.open_alerts.decided)))
-    for identity, group, lsn, state in s.open_alerts.decided:
-        parts += [
-            _encode_str(identity),
-            encode_labels(group),
-            _DECIDED.pack(lsn, STATE_CODE[state]),
-        ]
-    parts.append(_COUNT.pack(len(s.open_alerts.closed)))
-    for identity, lsn in s.open_alerts.closed:
-        parts += [_encode_str(identity), _I64.pack(lsn)]
-    parts.append(_COUNT.pack(len(s.pending)))
-    parts += (_encode_notification(n) for n in s.pending)
-    parts += [encode_ha_config(s.ha_config), _COUNT.pack(len(s.ha_leaders))]
-    for cluster, (leader, last_seen) in sorted(s.ha_leaders.items()):
-        parts += [_encode_str(cluster), _encode_str(leader), _LAST_SEEN.pack(last_seen)]
-    parts.append(_COUNT.pack(len(s.problems)))
-    for entry in sorted(s.problems, key=lambda entry: entry.lsn):
-        rtype, payload = _encode_problem(entry.event)
-        parts += [_PROBLEM.pack(entry.lsn, rtype, len(payload)), payload]
-    if s.manifest and s.manifest[-1].end > s.lsn:
-        raise ValueError(f"manifest ends after its snapshot: {s.manifest[-1].end} > {s.lsn}")
-    parts.append(encode_manifest(s.manifest))
-    return b"".join(parts)
-
-
-def _check_newest_samples(s: Snapshot) -> None:
-    # The encoder refuses what the decoder would (a sample after the
-    # snapshot) or could not even write (a sample off its series' time,
-    # which the layout has no place for), so that what encodes decodes back
-    # to itself. A sample with no series in LAST_TIMESTAMPS has no row.
-    for series_id, (sample, lsn) in s.newest_samples.items():
-        if series_id not in s.last_timestamps:
-            raise ValueError(f"newest sample of series {series_id}, not in last_timestamps")
-        if sample.timestamp != s.last_timestamps[series_id]:
-            raise ValueError(
-                f"newest sample of series {series_id} at time {sample.timestamp}, "
-                f"not its series' {s.last_timestamps[series_id]}"
-            )
-        if lsn >= s.lsn:
-            raise ValueError(f"newest sample at LSN {lsn} not below its snapshot's {s.lsn}")
 
 
 def encode_manifest(entries: Sequence[ManifestEntry]) -> bytes:
@@ -271,63 +493,6 @@ def encode_manifest(entries: Sequence[ManifestEntry]) -> bytes:
     return b"".join(parts)
 
 
-def _encode_problem(event: CheckQuarantined | DeliveryFailing) -> tuple[int, bytes]:
-    match event:
-        case CheckQuarantined():
-            return RecordType.CHECK_QUARANTINED, encode_check_quarantined(event)
-        case DeliveryFailing():
-            return RecordType.DELIVERY_FAILING, encode_delivery_failing(event)
-    raise ValueError(f"not a fact that opens a problem: {event!r}")
-
-
-def _encode_config(config: ConfigApplied | None) -> bytes:
-    if config is None:
-        return _FLAG.pack(0)
-    return b"".join(
-        (
-            _FLAG.pack(1),
-            _encode_str(config.sha),
-            _AT.pack(config.at),
-            _COUNT.pack(len(config.identities)),
-            *(_encode_str(i) for i in config.identities),
-        )
-    )
-
-
-def _encode_notification(n: Notification) -> bytes:
-    match n:
-        case AlertTransition():
-            return b"".join(
-                (
-                    _FLAG.pack(_ALERT_KIND),
-                    _encode_str(n.check),
-                    _encode_str(n.version),
-                    encode_labels(n.group),
-                    _ALERT.pack(
-                        STATE_CODE[n.from_state],
-                        STATE_CODE[n.to_state],
-                        CAUSE_CODE[n.cause],
-                        n.lsn,
-                        n.timestamp,
-                        n.series_id,
-                        n.value is not None,
-                        0.0 if n.value is None else n.value,
-                    ),
-                    encode_labels(n.labels),
-                )
-            )
-        case CheckRemoved():
-            return b"".join(
-                (
-                    _FLAG.pack(_REMOVED_KIND),
-                    _encode_str(n.check),
-                    _encode_str(n.version),
-                    _I64.pack(n.lsn),
-                )
-            )
-    raise ValueError(f"not a notification: {n!r}")
-
-
 # --- reading ----------------------------------------------------------------
 
 
@@ -335,7 +500,7 @@ class _Reader:
     def __init__(self, data: bytes, pos: int) -> None:
         self.data, self.pos = data, pos
 
-    def unpack(self, layout: struct.Struct) -> tuple:
+    def unpack(self, layout: struct.Struct) -> tuple[Any, ...]:
         if self.pos + layout.size > len(self.data):
             raise WALCorrupted("truncated snapshot")
         values = layout.unpack_from(self.data, self.pos)
@@ -364,100 +529,6 @@ class _Reader:
         return [read() for _ in range(count)]
 
 
-def _strictly_ascending(keys: Sequence, what: str) -> None:
-    if any(a >= b for a, b in zip(keys, keys[1:], strict=False)):
-        raise WALCorrupted(f"snapshot {what} not sorted or not unique")
-
-
-def _state(code: int):
-    try:
-        return CODE_STATE[code]
-    except KeyError:
-        raise WALCorrupted(f"unknown state {code}") from None
-
-
-def _cause(code: int):
-    try:
-        return CODE_CAUSE[code]
-    except KeyError:
-        raise WALCorrupted(f"unknown cause {code}") from None
-
-
-def _decode_body(r: _Reader) -> Snapshot:
-    lsn, delivered = r.unpack(_POSITIONS)
-    config = _decode_config(r)
-
-    checks = r.items(lambda: (r.string(), r.raw(r.unpack(_COUNT)[0])))
-    _strictly_ascending([identity for identity, _ in checks], "checks")
-
-    def stamp():
-        series_id, timestamp, has_sample = r.unpack(_STAMP)
-        if has_sample > 1:
-            raise WALCorrupted(f"bad newest-sample flag {has_sample} in a snapshot")
-        if not has_sample:
-            return series_id, timestamp, None
-        value, written = r.unpack(_HELD)
-        if written >= lsn:
-            raise WALCorrupted(f"a newest sample written after its snapshot, at LSN {written}")
-        return series_id, timestamp, (Sample(timestamp, value), written)
-
-    timestamps = r.items(stamp)
-    _strictly_ascending([series_id for series_id, _, _ in timestamps], "timestamps")
-
-    def decided():
-        identity, group = r.string(), r.labels()
-        at, code = r.unpack(_DECIDED)
-        # An alert is OK or FIRING by its type: a stored 1, once pending,
-        # has no code and is refused by _state as any unknown one.
-        return identity, group, at, _state(code)
-
-    decided_entries = r.items(decided)
-    _strictly_ascending([(i, g.pairs) for i, g, *_ in decided_entries], "open alerts")
-    closed = r.items(lambda: (r.string(), r.unpack(_I64)[0]))
-    _strictly_ascending([identity for identity, _ in closed], "closings")
-
-    pending = r.items(lambda: _decode_notification(r))
-
-    ha_config, r.pos = decode_ha_config(r.data, r.pos)
-    leaders = r.items(lambda: (r.string(), (r.string(), r.unpack(_LAST_SEEN)[0])))
-    _strictly_ascending([cluster for cluster, _ in leaders], "HA leaders")
-    problems = r.items(lambda: _decode_problem(r))
-    _strictly_ascending([entry.lsn for entry in problems], "problems")
-    if any(entry.lsn >= lsn for entry in problems):
-        raise WALCorrupted("a problem opened after its snapshot")
-    # Per kind and subject as the projection holds them: one, or of a
-    # quarantine two, the second failing earlier than the first (Problems
-    # keeps the opening fact and the one that failed earliest). Anything
-    # else would not restore to itself, so decoding would not be exact.
-    firsts: dict[str | None, Recorded] = {}
-    seconds: set[str | None] = set()
-    for entry in problems:
-        key = entry.event.identity if isinstance(entry.event, CheckQuarantined) else None
-        first = firsts.setdefault(key, entry)
-        if first is entry:
-            continue
-        if key is None or key in seconds or entry.event.failed_lsn >= first.event.failed_lsn:
-            raise WALCorrupted("two open problems of one kind and subject in a snapshot")
-        seconds.add(key)
-    manifest = _decode_manifest(r)
-    if manifest and manifest[-1].end > lsn:
-        raise WALCorrupted(f"manifest ends after its snapshot: {manifest[-1].end} > {lsn}")
-    return Snapshot(
-        lsn,
-        dict(checks),
-        tuple(pending),
-        delivered,
-        OpenAlertsState(tuple(decided_entries), tuple(closed)),
-        {SeriesId(series_id): timestamp for series_id, timestamp, _ in timestamps},
-        config,
-        ha_config,
-        dict(leaders),
-        tuple(problems),
-        {SeriesId(series_id): held for series_id, _, held in timestamps if held is not None},
-        manifest,
-    )
-
-
 def decode_manifest(data: bytes) -> tuple[ManifestEntry, ...]:
     """The entries `encode_manifest` wrote; WALCorrupted for anything else.
 
@@ -471,101 +542,39 @@ def decode_manifest(data: bytes) -> tuple[ManifestEntry, ...]:
 
 
 def _decode_manifest(r: _Reader) -> tuple[ManifestEntry, ...]:
-    entries = tuple(r.items(lambda: _decode_manifest_entry(r)))
+    def _decode_manifest_entry() -> ManifestEntry:
+        start, end, chain, form, physical, has_newest, newest, size = r.unpack(_MANIFEST_ENTRY)
+        # One encoding per entry, so decoding stays exact: a known form, a flag
+        # of 0 or 1, zeros where nothing is held, and a `.seg`'s size its range.
+        if form not in (_SEG_FORM, _COL_FORM):
+            raise WALCorrupted(f"unknown segment form {form} in a manifest")
+        if has_newest > 1:
+            raise WALCorrupted(f"bad newest flag {has_newest} in a manifest")
+        if not has_newest and newest != 0:
+            raise WALCorrupted("a newest time where there is none in a manifest")
+        if form == _SEG_FORM and physical != _NO_HASH:
+            raise WALCorrupted("a physical hash on a .seg in a manifest")
+        if form == _SEG_FORM and size != end - start:
+            raise WALCorrupted(
+                f"a .seg of size {size} in a manifest, not end - start {end - start}"
+            )
+        try:
+            return ManifestEntry(
+                start,
+                end,
+                chain,
+                form == _COL_FORM,
+                physical if form == _COL_FORM else None,
+                newest if has_newest else None,
+                size,
+            )
+        except ValueError as error:
+            # An empty or reversed range, or a `.col` of size 0: the entry's own
+            # checks, as corruption here, not a crash (no ValueError escapes).
+            raise WALCorrupted(f"a manifest entry not as we write them: {error}") from None
+
+    entries = tuple(r.items(_decode_manifest_entry))
     for older, newer in itertools.pairwise(entries):
         if older.end != newer.start:
             raise WALCorrupted(f"manifest entries not contiguous: {older.end} then {newer.start}")
     return entries
-
-
-def _decode_manifest_entry(r: _Reader) -> ManifestEntry:
-    start, end, chain, form, physical, has_newest, newest, size = r.unpack(_MANIFEST_ENTRY)
-    # One encoding per entry, so decoding stays exact: a known form, a flag
-    # of 0 or 1, zeros where nothing is held, and a `.seg`'s size its range.
-    if form not in (_SEG_FORM, _COL_FORM):
-        raise WALCorrupted(f"unknown segment form {form} in a manifest")
-    if has_newest > 1:
-        raise WALCorrupted(f"bad newest flag {has_newest} in a manifest")
-    if not has_newest and newest != 0:
-        raise WALCorrupted("a newest time where there is none in a manifest")
-    if form == _SEG_FORM and physical != _NO_HASH:
-        raise WALCorrupted("a physical hash on a .seg in a manifest")
-    if form == _SEG_FORM and size != end - start:
-        raise WALCorrupted(f"a .seg of size {size} in a manifest, not end - start {end - start}")
-    try:
-        return ManifestEntry(
-            start,
-            end,
-            chain,
-            form == _COL_FORM,
-            physical if form == _COL_FORM else None,
-            newest if has_newest else None,
-            size,
-        )
-    except ValueError as error:
-        # An empty or reversed range, or a `.col` of size 0: the entry's own
-        # checks, as corruption here, not a crash (no ValueError escapes).
-        raise WALCorrupted(f"a manifest entry not as we write them: {error}") from None
-
-
-def _decode_problem(r: _Reader) -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:
-    lsn, rtype, length = r.unpack(_PROBLEM)
-    payload = r.raw(length)
-    match rtype:
-        case RecordType.CHECK_QUARANTINED:
-            return Recorded(lsn, decode_quarantine_at(lsn, payload))
-        case RecordType.DELIVERY_FAILING:
-            return Recorded(lsn, decode_delivery_failing(payload))
-    raise WALCorrupted(f"unknown problem record type {rtype} in a snapshot")
-
-
-def _decode_config(r: _Reader) -> ConfigApplied | None:
-    (present,) = r.unpack(_FLAG)
-    if present == 0:
-        return None
-    if present != 1:
-        raise WALCorrupted("bad config flag in snapshot")
-    sha = r.string()
-    (at,) = r.unpack(_AT)
-    identities = r.items(r.string)
-    try:
-        return ConfigApplied(sha, tuple(identities), at)
-    except ValueError:
-        raise WALCorrupted("config identities not sorted or not unique") from None
-
-
-def _decode_notification(r: _Reader) -> Notification:
-    (kind,) = r.unpack(_FLAG)
-    check, version = r.string(), r.string()
-    if kind == _REMOVED_KIND:
-        return CheckRemoved(check, version, r.unpack(_I64)[0])
-    if kind != _ALERT_KIND:
-        raise WALCorrupted(f"unknown notification kind {kind}")
-    group = r.labels()
-    from_code, to_code, cause_code, lsn, timestamp, series_id, has_value, value = r.unpack(_ALERT)
-    # One encoding per decision, so decoding stays exact: a flag is 0 or 1,
-    # no value is 0.0, and a value is never NaN (a NaN sample is no sample,
-    # it decides nothing: SeriesCheck.apply).
-    if has_value > 1:
-        raise WALCorrupted("bad value flag in a pending alert")
-    if not has_value and r.data[r.pos - len(_ZERO) : r.pos] != _ZERO:  # VALUE ends _ALERT
-        raise WALCorrupted("a value where a pending alert has none")
-    if has_value and math.isnan(value):
-        raise WALCorrupted("NaN value in a pending alert")
-    labels = r.labels()
-    try:
-        return AlertTransition(
-            check,
-            version,
-            group,
-            _state(from_code),
-            _state(to_code),
-            lsn,
-            timestamp,
-            SeriesId(series_id),
-            labels,
-            value if has_value else None,
-            _cause(cause_code),
-        )
-    except ValueError:
-        raise WALCorrupted("a pending alert that is not as we write them") from None

@@ -5,14 +5,15 @@ import json
 import os
 import platform
 import subprocess
-import sys
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from bench.presets import Job, Preset, plan
 from bench.rules import checks_per_series, make_rules
-from bench.runner import RunResult, run_poll, run_push
+from bench.runner import Detection, RunResult, run_poll, run_push
 from bench.workload import Workload
 from gregoreo.facts.infrastructure.wal import SYNC_METHOD
 
@@ -34,7 +35,7 @@ TIMELINE_COLUMNS = [
 ]  # fmt: skip
 
 
-def percentile(values: list[float], q: float) -> float | None:
+def percentile(values: Sequence[float], q: float) -> float | None:
     """Linear interpolation between closest ranks; None for no values."""
     if not values:
         return None
@@ -49,13 +50,16 @@ def _ms(ns: float | None) -> float | None:
     return None if ns is None else ns / 1e6
 
 
-def row(result: RunResult, repeat: int) -> dict:
+def row(result: RunResult, repeat: int) -> dict[str, Any]:
     w = result.workload
     detections = result.detections()
-    hits = [d for d in detections if d.fired is not None]
-    latencies = [d.latency_ns for d in hits]
-    processing = [d.fired.processing_ns for d in hits]
-    queues = [d.fired.queue_ns for d in hits if d.fired.queue_ns is not None]
+    fired = [(d, d.fired) for d in detections if d.fired is not None]
+    hits = [d for d, _ in fired]
+    # A hit has its latency and data delay: both are None only when not fired.
+    latencies = [ns for d in hits if (ns := d.latency_ns) is not None]
+    delays = [s for d in hits if (s := d.data_delay_s) is not None]
+    processing = [f.processing_ns for _, f in fired]
+    queues = [f.queue_ns for _, f in fired if f.queue_ns is not None]
     peak = max(((wr + ev) / 1e9 for _, wr, ev in result.timeline), default=0.0)
     return {
         "scenario": w.scenario, "mode": result.mode, "n": w.n, "k": result.k,
@@ -69,7 +73,7 @@ def row(result: RunResult, repeat: int) -> dict:
         "latency_p50_ms": _ms(percentile(latencies, 0.5)),
         "latency_p99_ms": _ms(percentile(latencies, 0.99)),
         "latency_max_ms": _ms(max(latencies, default=None)),
-        "data_delay_p50_s": percentile([d.data_delay_s for d in hits], 0.5),
+        "data_delay_p50_s": percentile(delays, 0.5),
         "processing_p50_ms": _ms(percentile(processing, 0.5)),
         "processing_p99_ms": _ms(percentile(processing, 0.99)),
         "queue_p50_ms": _ms(percentile(queues, 0.5)),
@@ -86,7 +90,7 @@ def row(result: RunResult, repeat: int) -> dict:
     }  # fmt: skip
 
 
-def _by_duration(detections) -> dict[str, list[int]]:
+def _by_duration(detections: list[Detection]) -> dict[str, list[int]]:
     """Steady anomalies by length: {"seconds": [unseen, merged, total]}."""
     out: dict[str, list[int]] = {}
     for d in detections:
@@ -98,7 +102,7 @@ def _by_duration(detections) -> dict[str, list[int]]:
     return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
 
 
-def attach_eval_cost(rows: list[dict]) -> None:
+def attach_eval_cost(rows: list[dict[str, Any]]) -> None:
     """Evaluation cost per ingested sample.
 
     poll: its evaluation wall time / samples ingested.
@@ -108,7 +112,7 @@ def attach_eval_cost(rows: list[dict]) -> None:
     In wal mode that difference is far below the run-to-run noise of the
     syncs, so it is left empty rather than reported.
     """
-    baseline: dict[tuple, list[float]] = {}
+    baseline: dict[tuple[Any, ...], list[float]] = {}
     for r in rows:
         if r["model"] == "poll":
             r["eval_us_per_sample"] = r["eval_ms"] * 1e3 / r["samples"]
@@ -145,11 +149,7 @@ def _git(*args: str) -> str:
 
 
 def cpu_model() -> str:
-    try:
-        if sys.platform == "darwin":
-            return subprocess.run(
-                ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True
-            ).stdout.strip()
+    try:  # Linux only (ADR 0052): /proc names the model
         with open("/proc/cpuinfo") as f:
             for line in f:
                 if line.startswith("model name"):
@@ -159,7 +159,7 @@ def cpu_model() -> str:
     return platform.processor() or platform.machine()
 
 
-def machine_meta() -> dict:
+def machine_meta() -> dict[str, Any]:
     commit = _git("rev-parse", "--short", "HEAD")
     dirty = bool(_git("status", "--porcelain", "--untracked-files=no"))
     return {
@@ -192,7 +192,7 @@ def run(preset: Preset, out_root: Path = RESULTS) -> Path:
     for cap in preset.caps:
         print(f"  cap: {cap}")
 
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     t_start = time.perf_counter()
     with open(out / "timeline.csv", "w", newline="") as tf:
         timeline = csv.writer(tf)

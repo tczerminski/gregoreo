@@ -72,7 +72,7 @@ everything outside the check it is still firing: `SeriesState.firing`
 is true in `FIRING` and `RESOLVING`). The diagrams in this
 section are marble diagrams that a test runs: it feeds the `value:` row to
 a real `Check`, through the same entry point the store uses
-(`SeriesCheck.apply`), and compares what the diagram claims with what the
+(`Check.apply`), and compares what the diagram claims with what the
 check does. A diagram that no longer matches the code fails the build
 (`tests/test_marble_docs.py`, [ADR 0043](../../../docs/adr/0043-one-check-type.md)).
 

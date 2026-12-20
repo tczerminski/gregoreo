@@ -25,6 +25,8 @@ One encoding for both stacks keeps the input identical; snappy is the
 common denominator.
 """
 
+from typing import Any
+
 import cramjam
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
@@ -43,7 +45,9 @@ HEADERS = {
 _F = descriptor_pb2.FieldDescriptorProto
 
 
-def _build_classes():
+def _build_classes() -> dict[str, Any]:
+    # Any: protobuf makes these classes at run time, so their fields have no
+    # static type.
     proto = descriptor_pb2.FileDescriptorProto(
         name="bench_remote_write.proto", package="benchrw", syntax="proto3"
     )
@@ -104,8 +108,8 @@ def encode_write_request(series: list[TimeSeries], *, snappy: bool = True) -> by
         out = request.timeseries.add()
         for name, value in item.labels:
             out.labels.append(_CLASSES["Label"](name=name, value=value))
-        for timestamp, value in item.samples:
-            out.samples.append(_CLASSES["Sample"](value=value, timestamp=timestamp))
+        for timestamp, sample_value in item.samples:
+            out.samples.append(_CLASSES["Sample"](value=sample_value, timestamp=timestamp))
         for _ in range(item.histograms):
             out.histograms.append(_CLASSES["Histogram"]())
     body = request.SerializeToString()

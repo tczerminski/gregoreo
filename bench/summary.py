@@ -1,9 +1,11 @@
 """SUMMARY.md: the key numbers, the caps, the noise and the caveats, next to the charts."""
 
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 
-def _f(value, digits: int = 3) -> str:
+def _f(value: object, digits: int = 3) -> str:
     if value is None:
         return "–"
     if isinstance(value, float):
@@ -11,7 +13,7 @@ def _f(value, digits: int = 3) -> str:
     return str(value)
 
 
-def _ms(value) -> str:
+def _ms(value: float | None) -> str:
     if value is None:
         return "–"
     if value >= 1000:
@@ -21,11 +23,11 @@ def _ms(value) -> str:
     return f"{value * 1000:.3g} µs"
 
 
-def _main(rows: list[dict]) -> list[dict]:
+def _main(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in rows if r["repeat"] == 0]
 
 
-def _key_table(rows: list[dict]) -> list[str]:
+def _key_table(rows: list[dict[str, Any]]) -> list[str]:
     out = [
         "| scenario | mode | N | K | model | interval | ticks | anomalies | missed | "
         "of which merged | latency p50 | latency p99 | utilization | peak 1 s | eval µs/sample |",
@@ -49,8 +51,8 @@ def _key_table(rows: list[dict]) -> list[str]:
     return out
 
 
-def _noise(rows: list[dict]) -> list[str]:
-    groups: dict[tuple, list[dict]] = {}
+def _noise(rows: list[dict[str, Any]]) -> list[str]:
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     for r in rows:
         key = (r["scenario"], r["mode"], r["n"], r["k"], r["model"], r["interval"])
         groups.setdefault(key, []).append(r)
@@ -91,7 +93,9 @@ def _noise(rows: list[dict]) -> list[str]:
     return out
 
 
-def _caveats(rows: list[dict], meta: dict, validation: dict | None) -> list[str]:
+def _caveats(
+    rows: list[dict[str, Any]], meta: Mapping[str, Any], validation: Mapping[str, Any] | None
+) -> list[str]:
     main = _main(rows)
     out = []
 
@@ -231,9 +235,9 @@ def _caveats(rows: list[dict], meta: dict, validation: dict | None) -> list[str]
 
 def write_summary(
     results: Path,
-    rows: list[dict],
-    meta: dict,
-    validation: dict | None,
+    rows: list[dict[str, Any]],
+    meta: Mapping[str, Any],
+    validation: Mapping[str, Any] | None,
     charts: list[tuple[str, str]],
 ) -> None:
     preset = meta["preset"]

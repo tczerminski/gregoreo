@@ -29,8 +29,9 @@ from pathlib import Path
 import pytest
 
 from gregoreo.facts.domain.checks import Check, Samples
+from gregoreo.facts.infrastructure.audit_codec import decode_audit_header, encode_audit_header
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
-from gregoreo.facts.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
+from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -38,7 +39,7 @@ from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.verify import verify_log
 from tests import test_snapshots as snap
-from tests.stores import open_disk_store
+from tests.stores import open_disk_store, whole_records
 
 FIXTURE = Path(__file__).parent / "fixtures" / "snapshot-v5"
 CPU = {"__name__": "cpu"}
@@ -64,14 +65,14 @@ def _hot() -> Check:
     return Check("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
 
 
-def test_a_directory_from_before_decisions_is_refused_by_its_number(tmp_path):
+def test_a_directory_from_before_decisions_is_refused_by_its_number(tmp_path: Path) -> None:
     data = _copy(tmp_path)
     with pytest.raises(WALCorrupted, match=BY_NUMBER):
         open_disk_store(data, [_hot()], None, lambda: 1000)
     assert _tree(data) == _tree(FIXTURE)  # the torn tail and the catalog as found
 
 
-def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path):
+def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path: Path) -> None:
     data = _copy(tmp_path)
     with (
         DiskMedium(data, base_of, read_only=True) as medium,
@@ -81,7 +82,7 @@ def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path
     assert _tree(data) == _tree(FIXTURE)
 
 
-def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path):
+def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path: Path) -> None:
     # `query` reads audit.log alone: the audit's own number is all it has.
     data = _copy(tmp_path)
     follower = AuditFollower(DiskMedium(data, read_only=True))
@@ -94,17 +95,17 @@ def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path):
 # --- the audit's format number -----------------------------------------------------
 
 
-def test_the_audit_header_carries_its_format_version():
+def test_the_audit_header_carries_its_format_version() -> None:
     # AUDIT_HEADER: FORMAT_VERSION u8 | LOG_ID, as a `.col` begins with its
     # own: what a reader of the audit alone refuses an unknown format by.
     from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
-    assert isinstance(AUDIT_FORMAT_VERSION, int) and AUDIT_FORMAT_VERSION >= 1
+    assert AUDIT_FORMAT_VERSION >= 1
     assert encode_audit_header(snap.LOG_A) == struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A
     m = MemoryMedium()
     with snap._open(m, []) as s:
         s.append(CPU, 1, 1.0)
-    first = m._files[AUDIT].entries[0]
+    first = whole_records(m, AUDIT)[0]
     assert first[1:] == (
         RecordType.AUDIT_HEADER,
         struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A,
@@ -112,7 +113,7 @@ def test_the_audit_header_carries_its_format_version():
     assert decode_audit_header(first[1], first[2]) == snap.LOG_A
 
 
-def test_an_audit_of_an_unknown_format_version_is_refused():
+def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
     from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
     # Below, just above and at the top of the byte: only the one version

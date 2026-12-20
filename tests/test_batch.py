@@ -1,5 +1,8 @@
 import os
 import struct
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,8 +15,18 @@ from gregoreo.facts.domain import (
     SampleAppended,
     SampleConflict,
     SeriesDefined,
+    SeriesId,
 )
-from gregoreo.facts.domain.checks import Alert, Check, Duration, Samples, SeriesPhase
+from gregoreo.facts.domain.checks import (
+    Alert,
+    AlertTransition,
+    Check,
+    Duration,
+    Notification,
+    Samples,
+    SeriesPhase,
+    SeriesState,
+)
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
@@ -29,18 +42,18 @@ CPU_B = {"__name__": "cpu", "host": "b"}
 
 
 @pytest.fixture
-def path(tmp_path):
+def path(tmp_path: Path) -> Path:
     return tmp_path / "data"
 
 
 @pytest.fixture
-def syncs(monkeypatch):
-    calls = []
+def syncs(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
     original = wal_module.sync
 
     # The segment's syncs only: the catalog syncs its own records, of the
     # definitions a batch brings (TenantLog), after the segment's.
-    def counting(fd):
+    def counting(fd: int) -> None:
         if fd_path(fd).endswith(".seg"):
             calls.append(fd)
         original(fd)
@@ -49,7 +62,13 @@ def syncs(monkeypatch):
     return calls
 
 
-def records(path) -> list[tuple[int, int]]:
+def _samples(store: TimeSeriesStore, labels: dict[str, str]) -> list[Sample]:
+    series = store._registry.get(Labels.of(labels))
+    assert series is not None
+    return series.samples
+
+
+def records(path: Path) -> list[tuple[int, int]]:
     """(lsn, record type) of every record in the log's one segment."""
     wal = WriteAheadLog(path / segment_name(0))
     try:
@@ -58,11 +77,11 @@ def records(path) -> list[tuple[int, int]]:
         wal.close()
 
 
-def events(path) -> list:
+def events(path: Path) -> list[Any]:
     return disk_events(path)
 
 
-def test_a_batch_is_one_record_and_one_sync(path, syncs):
+def test_a_batch_is_one_record_and_one_sync(path: Path, syncs: list[int]) -> None:
     with open_disk_store(path) as store:
         syncs.clear()
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
@@ -72,7 +91,9 @@ def test_a_batch_is_one_record_and_one_sync(path, syncs):
 
 
 @pytest.mark.parametrize("checks", [0, 2], ids=["no decisions", "decisions"])
-def test_a_batch_with_decisions_is_one_record_and_one_sync(tmp_path, syncs, checks):
+def test_a_batch_with_decisions_is_one_record_and_one_sync(
+    tmp_path: Path, syncs: list[int], checks: int
+) -> None:
     # Decisions share their samples' record (docs/adr/0049): a batch whose
     # every sample decides costs the sync a batch that decides nothing costs.
     hot = [
@@ -91,11 +112,11 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(tmp_path, syncs, chec
     assert bool({"SeriesPhaseChanged", "AlertChanged"} & kinds) is bool(checks)
 
 
-def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path):
+def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path: Path) -> None:
     with open_disk_store(path) as store:
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
-    lsns = result.lsns
-    assert all(lsn is not None for lsn in lsns) and list(lsns) == sorted(set(lsns))
+    lsns = [lsn for lsn in result.lsns if lsn is not None]
+    assert len(lsns) == len(result.lsns) and lsns == sorted(set(lsns))
 
     recovered = events(path)
     assert [type(r.event) for r in recovered] == [
@@ -108,17 +129,17 @@ def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path):
     samples = [r.lsn for r in recovered if isinstance(r.event, SampleAppended)]
     assert samples == list(lsns)
     with open_disk_store(path) as store:
-        assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1), Sample(2, 0.3)]
+        assert _samples(store, CPU_A) == [Sample(1, 0.1), Sample(2, 0.3)]
 
 
-def test_a_new_series_is_defined_once_per_batch(path):
+def test_a_new_series_is_defined_once_per_batch(path: Path) -> None:
     with open_disk_store(path) as store:
         store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2), (CPU_A, 3, 0.3)])
     defined = [r.event for r in events(path) if isinstance(r.event, SeriesDefined)]
     assert len(defined) == 1
 
 
-def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path):
+def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path: Path) -> None:
     too_long = {"__name__": "x" * 256}
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=5, value=0.1)
@@ -148,7 +169,7 @@ def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path):
     ]
 
 
-def test_an_empty_or_fully_rejected_batch_writes_nothing(path):
+def test_an_empty_or_fully_rejected_batch_writes_nothing(path: Path) -> None:
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=5, value=0.1)
         size = log_bytes(path)
@@ -157,7 +178,9 @@ def test_an_empty_or_fully_rejected_batch_writes_nothing(path):
         assert log_bytes(path) == size
 
 
-def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path, syncs):
+def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(
+    path: Path, syncs: list[int]
+) -> None:
     many = [({"__name__": "cpu", "i": str(i)}, 1, 0.5) for i in range(4000)]
     with open_disk_store(path) as store:
         syncs.clear()
@@ -171,7 +194,7 @@ def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path, syncs)
         assert len(store.latest({"__name__": "cpu"})) == 4000
 
 
-def test_a_torn_batch_is_lost_whole(path):
+def test_a_torn_batch_is_lost_whole(path: Path) -> None:
     segment, catalog = path / segment_name(0), path / catalog_name(0)
     with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=1, value=0.1)
@@ -186,12 +209,12 @@ def test_a_torn_batch_is_lost_whole(path):
 
     with open_disk_store(path) as store:
         assert os.path.getsize(segment) == end
-        assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1)]
+        assert _samples(store, CPU_A) == [Sample(1, 0.1)]
         assert store._registry.get(Labels.of(CPU_B)) is None
 
 
-def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path):
-    def checks():
+def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path: Path) -> None:
+    def checks() -> list[Check]:
         return [
             Check("cpu", {"__name__": "cpu"}, 0.9, debounce=Duration(1)),
             Check("all", {}, 0.5),
@@ -211,33 +234,36 @@ def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path):
             store.append_batch([d for d in data if d[1] == ts])
     for single, batch in zip(one_by_one, batched, strict=True):
         assert single.states() == batch.states()
-    assert not batched[0].states()[1].firing  # resolved again at t=4
+    assert not batched[0].states()[SeriesId(1)].firing  # resolved again at t=4
 
 
-def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
-    sent = []
+def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -> None:
+    sent: list[Notification] = []
 
     class Notifier:
-        def notify(self, transition) -> tuple[()]:
+        def notify(self, transition: Notification) -> tuple[()]:
             sent.append(transition)
             return ()
 
     check = Check("cpu", {"__name__": "cpu"}, 0.9, independent_by=["host"])
     with open_disk_store(path, [check], Notifier()) as s:
         result = s.append_batch([(CPU_A, 1, 1.0), (CPU_B, 1, 0.1), (CPU_B, 2, 1.0)])
-    assert [(t.lsn, t.to_state) for t in sent] == [
+    alerts = [t for t in sent if isinstance(t, AlertTransition)]
+    assert alerts == sent  # no check was removed
+    assert [(t.lsn, t.to_state) for t in alerts] == [
         (result.lsns[0], FIRING),
         (result.lsns[2], FIRING),
     ]
     delivered = [r.event for r in events(path) if isinstance(r.event, Delivered)]
-    assert delivered == [Delivered(result.lsns[2])]
+    assert (lsn := result.lsns[2]) is not None
+    assert delivered == [Delivered(lsn)]
 
 
 def _memory_store() -> TimeSeriesStore:
     return open_memory_store(MemoryMedium())
 
 
-def test_a_sample_the_log_cannot_encode_leaves_its_series_clock_alone():
+def test_a_sample_the_log_cannot_encode_leaves_its_series_clock_alone() -> None:
     # A timestamp past u64 passes the order check but not the encoder; the
     # series' "last timestamp" must go back to what it was, or the batch
     # would reject later samples against a sample that was never written.
@@ -265,17 +291,17 @@ STALE_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
 OTHER_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000001))[0]
 
 
-def _medium_store(projections=()) -> tuple[MemoryMedium, TimeSeriesStore]:
+def _medium_store(projections: Sequence[Check] = ()) -> tuple[MemoryMedium, TimeSeriesStore]:
     medium = MemoryMedium()
     return medium, open_memory_store(medium, projections)
 
 
-def _written(medium: MemoryMedium) -> dict[str, list]:
+def _written(medium: MemoryMedium) -> dict[str, list[Any]]:
     """Everything durable on the medium, to show a call wrote nothing."""
     return {name: list(file.entries) for name, file in medium._files.items()}
 
 
-def test_a_resent_batch_is_all_duplicates():
+def test_a_resent_batch_is_all_duplicates() -> None:
     medium, store = _medium_store()
     batch = [(labels, t, t / 10) for t in (1, 2, 3) for labels in (CPU_A, CPU_B)]
     assert store.append_batch(batch).rejected == ()
@@ -289,7 +315,7 @@ def test_a_resent_batch_is_all_duplicates():
     assert _written(medium) == before
 
 
-def test_a_duplicate_inside_one_batch_is_idempotent():
+def test_a_duplicate_inside_one_batch_is_idempotent() -> None:
     medium, store = _medium_store()
     store.append(CPU_A, timestamp=1, value=0.1)
     result = store.append_batch(
@@ -304,8 +330,8 @@ def test_a_duplicate_inside_one_batch_is_idempotent():
     assert result.rejected == ()
     assert result.duplicates == (1, 3, 4)
     assert [lsn is not None for lsn in result.lsns] == [True, False, True, False, False]
-    assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1), Sample(2, 0.2)]
-    assert store._registry.get(Labels.of(CPU_B)).samples == [Sample(1, 0.3)]
+    assert _samples(store, CPU_A) == [Sample(1, 0.1), Sample(2, 0.2)]
+    assert _samples(store, CPU_B) == [Sample(1, 0.3)]
     # Written once each: a definition for cpu{b}, and the two new samples.
     entries = memory_events(medium)
     assert [type(r.event) for r in entries] == [
@@ -317,17 +343,17 @@ def test_a_duplicate_inside_one_batch_is_idempotent():
     ]
 
 
-def test_a_single_append_of_a_duplicate_has_no_lsn():
+def test_a_single_append_of_a_duplicate_has_no_lsn() -> None:
     _, store = _medium_store()
     assert store.append(CPU_A, timestamp=1, value=0.1) is not None
     assert store.append(CPU_A, timestamp=1, value=0.1) is None
 
 
-def test_same_timestamp_other_value_is_a_conflict():
-    transitions = []
+def test_same_timestamp_other_value_is_a_conflict() -> None:
+    transitions: list[Notification] = []
 
     class Notifier:
-        def notify(self, transition) -> tuple[()]:
+        def notify(self, transition: Notification) -> tuple[()]:
             transitions.append(transition)
             return ()
 
@@ -350,21 +376,21 @@ def test_same_timestamp_other_value_is_a_conflict():
     for name in ("series 1", "at 1", "0.1", "1.0"):
         assert name in str(e0)
     assert _written(medium) == before
-    assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1)]
-    assert check.states()[1].phase is SeriesPhase.OK and transitions == []
+    assert _samples(store, CPU_A) == [Sample(1, 0.1)]
+    assert check.states()[SeriesId(1)].phase is SeriesPhase.OK and transitions == []
 
 
-def test_a_conflict_inside_one_batch_leaves_no_trace():
+def test_a_conflict_inside_one_batch_leaves_no_trace() -> None:
     medium, store = _medium_store()
     result = store.append_batch([(CPU_A, 1, 0.0), (CPU_A, 1, -0.0)])
     [(index, error)] = result.rejected
     assert index == 1 and isinstance(error, SampleConflict)
-    assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.0)]
+    assert _samples(store, CPU_A) == [Sample(1, 0.0)]
     entries = memory_events(medium)
     assert [type(r.event) for r in entries] == [SeriesDefined, SampleAppended]
 
 
-def test_a_staleness_nan_resent_after_a_restart_is_a_duplicate():
+def test_a_staleness_nan_resent_after_a_restart_is_a_duplicate() -> None:
     # The case that needs the NaN's bits to survive the log: Prometheus
     # marks a series stale, the answer is lost, gregoreo restarts, and the
     # resend meets a sample rebuilt from the WAL, not the one in memory.
@@ -383,7 +409,7 @@ def test_a_staleness_nan_resent_after_a_restart_is_a_duplicate():
     assert index == 0 and isinstance(error, SampleConflict)
 
 
-def test_nan_duplicate_is_bitwise():
+def test_nan_duplicate_is_bitwise() -> None:
     _, store = _medium_store()
     store.append(CPU_A, timestamp=1, value=STALE_NAN)
     result = store.append_batch([(CPU_A, 1, STALE_NAN), (CPU_A, 1, OTHER_NAN)])
@@ -392,7 +418,7 @@ def test_nan_duplicate_is_bitwise():
     assert index == 1 and isinstance(error, SampleConflict)
 
 
-def test_a_gap_timestamp_is_still_out_of_order():
+def test_a_gap_timestamp_is_still_out_of_order() -> None:
     _, store = _medium_store()
     store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 3, 0.3)])
     result = store.append_batch([(CPU_A, 2, 0.2), (CPU_A, 4, 0.4), (CPU_A, 3, 0.35)])
@@ -402,7 +428,7 @@ def test_a_gap_timestamp_is_still_out_of_order():
     ]
 
 
-def test_an_evicted_timestamp_is_out_of_order():
+def test_an_evicted_timestamp_is_out_of_order() -> None:
     _, store = _medium_store()
     store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2)])
     store._registry.evict_before(3)  # retention dropped both from memory
@@ -414,7 +440,7 @@ def test_an_evicted_timestamp_is_out_of_order():
     assert result.duplicates == ()
 
 
-def test_checks_do_not_see_duplicates():
+def test_checks_do_not_see_duplicates() -> None:
     timed = Check("timed", {"__name__": "cpu"}, 0.9, debounce=Duration(30))
     counted = Check("counted", {"__name__": "cpu"}, 0.9, debounce=Samples(3))
     _, store = _medium_store([timed, counted])
@@ -423,7 +449,7 @@ def test_checks_do_not_see_duplicates():
     for _ in range(2):  # two resends: accepted as duplicates, not refused
         result = store.append_batch(scrape)
         assert result.rejected == () and result.duplicates == (0,)
-    assert timed.states()[1].phase is SeriesPhase.PENDING
+    assert timed.states()[SeriesId(1)].phase is SeriesPhase.PENDING
     # Three samples above the threshold would fire; the check saw one.
-    assert counted.states()[1].phase is SeriesPhase.PENDING
-    assert counted.states()[1].count == 1
+    state = counted.states()[SeriesId(1)]
+    assert isinstance(state, SeriesState.Pending) and state.window.count == 1

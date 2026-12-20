@@ -84,7 +84,8 @@ class OpenAlerts:
 
     def delivered(self, d: Delivery) -> None:
         """What receivers were told about one alert (not a closing: see `close`)."""
-        assert d.group is not None, "a closing is recorded by close()"
+        if d.group is None:
+            raise ValueError("a closing is recorded by close(), not delivered()")
         self._put(f"{d.check}@{d.version}", d.group, _Decided(d.lsn, d.state))
 
     def close(self, identity: str, lsn: int) -> None:

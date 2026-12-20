@@ -65,7 +65,7 @@ root [gotchas](../../../docs/gotchas.md).
   samples, not milliseconds.
 - **What to do:** write the old value as a duration string:
   `"debounce": "30s"` (or `"30000ms"`).
-- **Where:** `_RENAMED_KEYS` and `_parse_debounce` in
+- **Where:** `_RENAMED_KEYS` and `parse_debounce` in
   [`config.py`](../../ingest/application/config.py), ADR [0043](../../../docs/adr/0043-one-check-type.md).
 
 ### A check warms up from the hot tail only, not from all retained data
@@ -302,7 +302,7 @@ root [gotchas](../../../docs/gotchas.md).
   process. Hashing the definition at every read (a JSON dump and a
   SHA-256, about 4 µs) was done about 3K + 2R times per sample, K checks
   configured and R routed.
-- **Where:** `SeriesCheck.version` in `gregoreo/facts/domain/checks/base.py`,
+- **Where:** `Check.version` in `gregoreo/facts/domain/checks/check.py`,
   `tests/test_evaluation_semantics.py`.
 
 ## Storage
@@ -429,7 +429,7 @@ root [gotchas](../../../docs/gotchas.md).
   `HEADER_SIZE`) every decision, `BACK` 25 or more, would be refused.
 - **Why:** an item is read through `decode_entry`, the one reader of an
   entry alone, so `skim` and `expand` refuse the same items.
-- **Where:** `compacted._expand`, `compacted._non_sample`.
+- **Where:** `compacted.expand`'s `_expand`, `compacted._non_sample`.
 
 ### A `.col` being written counts toward the disk limit
 

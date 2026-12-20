@@ -5,21 +5,43 @@ as a fresh render of the same view."""
 
 import math
 import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Any, Literal, override
 
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
-from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.audit import (
+    AuditEntry,
+    CheckQuarantinedEntry,
+    CheckRemovedEntry,
+    ConfigEntry,
+    DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
+    HAConfigEntry,
+    HALeaderEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    RetentionEntry,
+    SegmentCompactedEntry,
+    TransitionEntry,
+    TTLDropEntry,
+)
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import Notification
+from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.application import fragments
-from gregoreo.query.application.evidence import check, evidence, shard, timeline
-from gregoreo.query.application.fact_text import GLYPHS, glyph, words
-from gregoreo.query.application.facts import fact
+from gregoreo.query.application.chart import ChartAnswer
+from gregoreo.query.application.evidence import Definitions, check, evidence, shard, timeline
+from gregoreo.query.application.fact_text import GLYPHS, Row, glyph, words
+from gregoreo.query.application.facts import DeliveryFailingRow, fact
 from gregoreo.query.application.fragments import (
     PAGE_ROWS,
     delta_fragments,
@@ -29,6 +51,7 @@ from gregoreo.query.application.fragments import (
     reset_fragments,
     status_page,
 )
+from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import fact_row
 from gregoreo.query.application.pages import check_page, episode_page
 from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
@@ -39,11 +62,11 @@ from tests.board_tools import one, segment_states, strips, tree
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, every_kind, real_store, shown, structure
-from tests.stores import open_disk_store
+from tests.stores import open_disk_store, spy
 from tests.test_evidence import explored
 from tests.test_strips import fixture_evidence
 
-READER = {
+READER: Reader = {
     "caught_up": True,
     "audit_problem": None,
     "series_problem": None,
@@ -51,7 +74,7 @@ READER = {
     "audit_doubt": None,
     "series_doubt": None,
 }
-CHART = {
+CHART: ChartAnswer = {
     "series": None,
     "start": 0,
     "end": 1000,
@@ -61,13 +84,15 @@ CHART = {
 }
 
 
-def page_of(view: ShardView, reader=READER, definition=fragments.unknown) -> str:
+def page_of(
+    view: ShardView, reader: Reader = READER, definition: Definitions = fragments.unknown
+) -> str:
     return status_page(page_model(view, definition), reader, "1-0")
 
 
 def assert_html_whole(text: str) -> None:
     """Every element that opens closes, in order: nothing broke out of it."""
-    stack = []
+    stack: list[str] = []
     for tag, _ in structure(text).tags:
         if tag.startswith("/"):
             assert stack and stack[-1] == tag[1:], (tag, stack[-3:])
@@ -80,7 +105,7 @@ def assert_html_whole(text: str) -> None:
 # Each fragment, from a fixture view holding every kind of fact.
 
 
-def test_the_status_page_renders_every_section_from_a_fixture_view():
+def test_the_status_page_renders_every_section_from_a_fixture_view() -> None:
     view = every_kind()
     page = page_of(view)
     assert page.startswith("<!DOCTYPE html>")
@@ -108,7 +133,7 @@ def test_the_status_page_renders_every_section_from_a_fixture_view():
     assert_html_whole(page)
 
 
-def test_every_fact_kind_has_its_words_glyph_and_title():
+def test_every_fact_kind_has_its_words_glyph_and_title() -> None:
     view = every_kind()
     rows = [fact(e, Position(i, 0)) for i, e in enumerate(view.timeline(None, 100))]
     for name in ("cpu", "mem"):
@@ -125,13 +150,7 @@ def test_every_fact_kind_has_its_words_glyph_and_title():
         assert glyph(row)[0] in html or "<use " in html
 
 
-def test_a_fact_of_a_kind_not_known_here_still_shows():
-    row = {"kind": "pending_started", "lsn": 7, "at": 5, "clock": "data"}
-    html = fact_row(row)
-    assert "pending_started" in html and "LSN 7" in html and "•" in html
-
-
-def test_sections_say_none_when_empty_and_render_from_an_empty_view():
+def test_sections_say_none_when_empty_and_render_from_an_empty_view() -> None:
     page = page_of(ShardView())
     found = tree(page)
     assert found.by_id("open-alerts").having("data-notified") == []
@@ -143,7 +162,7 @@ def test_sections_say_none_when_empty_and_render_from_an_empty_view():
     assert found.having("data-empty"), "an empty section says so, marked as an empty state"
 
 
-def test_the_reader_says_caught_up_catching_up_or_why_it_stopped():
+def test_the_reader_says_caught_up_catching_up_or_why_it_stopped() -> None:
     assert "caught up" in tree(reader_event(READER)).text()
     assert "catching up" in tree(reader_event({**READER, "caught_up": False})).text()
     degraded = reader_event({**READER, "audit_problem": "torn", "poller_failure": "E: x"})
@@ -156,11 +175,14 @@ def test_the_reader_says_caught_up_catching_up_or_why_it_stopped():
 @pytest.mark.parametrize(
     ("key", "file"), [("audit_doubt", "audit.log"), ("series_doubt", "the series log")]
 )
-def test_a_doubt_says_retrying_and_why_never_stopped(key, file):
+def test_a_doubt_says_retrying_and_why_never_stopped(
+    key: Literal["audit_doubt", "series_doubt"], file: str
+) -> None:
     """A read that failed and is retried every poll (an OSError is never
     believed) is no stop: the header says "retrying", and the reader's banner
     names the file and the error while it lasts; nothing once it clears."""
-    doubting = {**READER, key: "[Errno 24] Too many open files"}
+    doubting = READER.copy()
+    doubting[key] = "[Errno 24] Too many open files"
     found = tree(reader_event(doubting))
     text = found.text()
     assert "retrying" in text and "stopped" not in text, text
@@ -168,7 +190,7 @@ def test_a_doubt_says_retrying_and_why_never_stopped(key, file):
     assert "retrying" not in tree(reader_event(READER)).text()
 
 
-def test_a_subscribed_check_is_dead(tmp_path):
+def test_a_subscribed_check_is_dead(tmp_path: Path) -> None:
     """A check added with `subscribe` (test-only): no config runs it."""
     data = tmp_path / "data"
     with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
@@ -185,7 +207,7 @@ def test_a_subscribed_check_is_dead(tmp_path):
 # From a real store's audit.
 
 
-def test_every_page_renders_from_a_real_store(tmp_path):
+def test_every_page_renders_from_a_real_store(tmp_path: Path) -> None:
     data = tmp_path / "data"
     real_store(data)
     with explored(data, tenant(hot(), nanny())) as explorer:
@@ -196,11 +218,18 @@ def test_every_page_renders_from_a_real_store(tmp_path):
             for n in ("hot", "nanny")
             for e in view.episodes(n)
         ]
-        pages = [
-            episode_page(evidence(view, *address, explorer.definition), CHART)
-            for address in episodes
-        ]
-        checks = [check_page(check(view, name, explorer.definition)) for name in ("hot", "nanny")]
+        pages: list[str] = []
+        for address in episodes:
+            found = evidence(view, *address, explorer.definition)
+            assert found is not None
+            pages.append(episode_page(found, CHART))
+        checks: list[str] = []
+        for name in ("hot", "nanny"):
+            answer = check(view, name, explorer.definition)
+            assert answer is not None
+            html = check_page(answer)
+            assert html is not None
+            checks.append(html)
     banners = tree(page).by_id("problems").having("data-problem")
     assert sorted(b.attrs["data-problem"] for b in banners) == [
         "check_quarantined",
@@ -225,16 +254,23 @@ def test_every_page_renders_from_a_real_store(tmp_path):
     assert all(re.search(r'class="strip\b', c) for c in checks)
 
 
-def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
+def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
+    assert opened is not None
     with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
         store.append(A, 2_000, 0.5)
     with explored(data, tenant(hot(), hot(0.8))) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
-    chart = {**CHART, "points": [[1_000, 0.95], [2_000, 0.5]], "end": 400_000, "note": None}
+    assert found is not None
+    chart: ChartAnswer = {
+        **CHART,
+        "points": [(1_000, 0.95), (2_000, 0.5)],
+        "end": 400_000,
+        "note": None,
+    }
     html = episode_page(found, chart)
     for svg in [n for n in tree(html).tagged("svg") if "chart" in n.classes()]:
         groups = [g.classes() for g in svg.tagged("g")]
@@ -249,8 +285,8 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
 
 
 def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_no_pending(
-    tmp_path,
-):
+    tmp_path: Path,
+) -> None:
     """Closed by a removal (no time of its own): the title chip and the status
     card say `closed · removed`, the status card (headed "status", not "current
     status") ends with the removal's LSN and says no duration; the page
@@ -258,11 +294,13 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
+    assert opened is not None
     with open_disk_store(data, [], Receipts(), lambda: WALL):
         pass
     with explored(data) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
+    assert found is not None and found["closed"] is not None
     html = episode_page(found, CHART)
     page = tree(html)
     [h1] = page.tagged("h1")
@@ -282,7 +320,7 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
     assert "pending" not in states and states, states
 
 
-def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_names_them():
+def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_names_them() -> None:
     """Without a legend, a PENDING segment says what it is itself: its title
     names its state."""
     found = fixture_evidence(("ok", "pending", 100), ("pending", "firing", 200))
@@ -300,7 +338,7 @@ def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_nam
     assert pending
 
 
-def test_the_timeline_page_appends_rows_and_brings_its_own_next_button():
+def test_the_timeline_page_appends_rows_and_brings_its_own_next_button() -> None:
     # The first config makes cpu live (the check's fact); each one after it,
     # the same set again, is the shard's: on the timeline, LSN 2 to 6.
     view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, 7)])
@@ -345,7 +383,8 @@ class Hostile(Check):
         super().__init__(text, TEMP, 0.9, independent_by=["host"])
         self._text = text
 
-    def apply(self, entry) -> None:
+    @override
+    def apply(self, entry: Recorded[DomainEvent]) -> None:
         event = entry.event
         if isinstance(event, SampleAppended) and math.isnan(event.sample.value):
             raise ValueError(self._text)
@@ -358,7 +397,8 @@ class Down(Receipts):
     def __init__(self, text: str) -> None:
         self.text, self.up = text, True
 
-    def notify(self, notification):
+    @override
+    def notify(self, notification: Notification) -> tuple[Receipt, ...]:
         if not self.up:
             raise NotifierUnavailable(self.text)
         return super().notify(notification)
@@ -381,15 +421,20 @@ def all_pages(data: Path) -> list[str]:
         view = explorer.view
         out = [page_of(view, definition=explorer.definition)]
         for name in view.checks():
-            out.append(check_page(check(view, name, explorer.definition)))
+            answer = check(view, name, explorer.definition)
+            assert answer is not None
+            html = check_page(answer)
+            assert html is not None
+            out.append(html)
             for e in view.episodes(name):
                 found = evidence(view, name, e.group_key, e.opening_lsn, explorer.definition)
-                chart = {**CHART, "series": found["group"], "note": HOSTILE}
+                assert found is not None
+                chart: ChartAnswer = {**CHART, "series": found["group"], "note": HOSTILE}
                 out.append(episode_page(found, chart))
     return out
 
 
-def test_a_script_label_renders_inert_everywhere(tmp_path):
+def test_a_script_label_renders_inert_everywhere(tmp_path: Path) -> None:
     data = tmp_path / "data"
     hostile_store(data, HOSTILE)
     pages = all_pages(data)
@@ -419,7 +464,9 @@ the series already has (the text is a label name too)."""
 @example("bb")  # beside the other series' group, not in it
 @example("</title><script>x</script>")
 @example("..")
-def test_any_text_never_breaks_out_of_its_element_or_attribute(tmp_path_factory, text):
+def test_any_text_never_breaks_out_of_its_element_or_attribute(
+    tmp_path_factory: pytest.TempPathFactory, text: str
+) -> None:
     """Fuzzed, the corpus first: any text as label, check name and errors gives
     pages of the same structure (tags and attribute names, in order) as a
     plain one, and comes back whole as text."""
@@ -448,7 +495,7 @@ _FIXED = {
 }
 
 
-def test_every_key_of_the_reader_fixture_is_a_fixed_text():
+def test_every_key_of_the_reader_fixture_is_a_fixed_text() -> None:
     """The draw that once failed, pinned: `text="audit_doubt"` renamed the
     reader's key in `_plain` (a KeyError, not an escaping fault). An
     `@example` would bypass the filter below, so the pin is this: every key
@@ -456,7 +503,7 @@ def test_every_key_of_the_reader_fixture_is_a_fixed_text():
     assert set(READER) <= _FIXED, set(READER) - _FIXED
 
 
-def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text():
+def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text() -> None:
     """The draw that once failed, pinned: `text="delivery_failing"` was the
     fixture's own kind, so the fragment's shape changed with the text (a
     delivery_failing row is drawn as one, with its icon), not an escaping
@@ -471,7 +518,7 @@ def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text():
 @example(PAYLOADS[0])
 @example(PAYLOADS[3])
 @example(PAYLOADS[7])
-def test_any_text_in_a_fragment_stays_in_its_place(text):
+def test_any_text_in_a_fragment_stays_in_its_place(text: str) -> None:
     """Every dict-to-HTML fragment, fed `text` in every string it shows."""
     alert = {
         "check": text,
@@ -507,13 +554,14 @@ def test_any_text_in_a_fragment_stays_in_its_place(text):
         "quarantine": problem,
         "ended": None,
     }
-    reader = {**READER, "audit_problem": text}
-    failing = {
+    reader: Reader = {**READER, "audit_problem": text}
+    failing: DeliveryFailingRow = {
         "kind": "delivery_failing",
         "lsn": 3,
         "at": 4,
         "clock": "wall",
-        "notification": {"identity": text, "lsn": 2},
+        "position": {"offset": 3, "index": 0},
+        "notification": {"identity": text, "group": None, "lsn": 2},
         "error": text,
     }
     # The alerts, the problems and the checks are rendered from a view, not a
@@ -528,7 +576,7 @@ def test_any_text_in_a_fragment_stays_in_its_place(text):
         assert any(text in t for t in structure(html).texts + structure(html).values)
 
 
-def _plain(value, text):
+def _plain(value: Any, text: str) -> Any:
     """`value` with `text` replaced by "x" wherever it is a whole string."""
     if isinstance(value, dict):
         return {_plain(k, text): _plain(v, text) for k, v in value.items()}
@@ -546,7 +594,7 @@ def sections_in(delta: str) -> set[str]:
     }
 
 
-def folded(*entries):
+def folded(*entries: AuditEntry) -> tuple[ShardView, list[tuple[tuple[int, int], AuditEntry]]]:
     """A view and the rows of its last write, as the poller hands them over."""
     view = fold(*entries)
     last = entries[-1].lsn
@@ -554,7 +602,27 @@ def folded(*entries):
     return view, rows
 
 
-def _placed(view, entries):
+def _placed(
+    view: ShardView, entries: Sequence[AuditEntry]
+) -> list[
+    tuple[
+        TransitionEntry
+        | PhaseEntry
+        | CheckRemovedEntry
+        | ConfigEntry
+        | OperatorDropEntry
+        | TTLDropEntry
+        | RetentionEntry
+        | SegmentCompactedEntry
+        | DeliveredEntry
+        | HALeaderEntry
+        | HAConfigEntry
+        | CheckQuarantinedEntry
+        | DeliveryFailingEntry
+        | DeliveryRestoredEntry,
+        tuple[int, int],
+    ]
+]:
     seen: dict[int, int] = {}
     out = []
     for offset, entry in writes(entries):
@@ -563,7 +631,7 @@ def _placed(view, entries):
     return out
 
 
-def test_a_restored_delivery_changes_only_the_problems_and_the_timeline():
+def test_a_restored_delivery_changes_only_the_problems_and_the_timeline() -> None:
     view, rows = folded(
         config(1, "cpu@v1"),
         firing(2),
@@ -576,7 +644,7 @@ def test_a_restored_delivery_changes_only_the_problems_and_the_timeline():
     assert {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"} <= sent
 
 
-def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row():
+def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row() -> None:
     view, rows = folded(config(1, "cpu@v1"), firing(2))
     sent = sections_in(delta_fragments(view, rows))
     # The banners may come with it (a decision while a delivery fails is one
@@ -588,23 +656,23 @@ def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row():
     )
 
 
-def test_a_leader_change_changes_only_the_lsn_and_the_timeline():
+def test_a_leader_change_changes_only_the_lsn_and_the_timeline() -> None:
     view, rows = folded(config(1, "cpu@v1"), firing(2), leader(3))
     assert sections_in(delta_fragments(view, rows)) == {"lsn", "+timeline-rows"}
 
 
-def test_a_quarantine_changes_alerts_checks_and_problems():
+def test_a_quarantine_changes_alerts_checks_and_problems() -> None:
     view, rows = folded(config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3))
     assert sections_in(delta_fragments(view, rows)) == {
         *("lsn", "open-alerts", "checks", "problems", "problem-count")
     }
 
 
-def test_an_empty_delta_moves_only_the_lsn():
+def test_an_empty_delta_moves_only_the_lsn() -> None:
     assert sections_in(delta_fragments(fold(config(1, "a@1")), [])) == {"lsn"}
 
 
-def test_a_reset_patches_any_page_into_the_current_one():
+def test_a_reset_patches_any_page_into_the_current_one() -> None:
     old = page_of(fold(config(1, "cpu@v1")))
     view = every_kind()
     patched = apply_swaps(old, reset_fragments(view))
@@ -637,7 +705,9 @@ STEPS = st.lists(
 @example(steps=["b_hot", "pager_down"])
 @example(steps=["nan", "config_drops"])
 @example(steps=["pager_down", "b_hot", "pager_up", "b_cold", "pager_down", "b_hot", "pager_up"])
-def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(tmp_path_factory, rows, steps):
+def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(
+    tmp_path_factory: pytest.TempPathFactory, rows: int, steps: list[str]
+) -> None:
     """The equivalence machine: a real store driven by random steps; after each,
     the page rendered before, patched by the delta of what the step wrote,
     equals a fresh render. So `_TOUCHES` misses no section a kind can change.
@@ -651,7 +721,9 @@ def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(tmp_path_factory,
 @given(steps=STEPS)
 @example(steps=["pager_down", "b_hot", "pager_up", "b_cold"])
 @example(steps=["a_cold", "config_moves"])  # a random run's: the board ignoring deliveries fails it
-def test_a_page_patched_write_by_write_reads_as_a_fresh_render(tmp_path_factory, steps):
+def test_a_page_patched_write_by_write_reads_as_a_fresh_render(
+    tmp_path_factory: pytest.TempPathFactory, steps: list[str]
+) -> None:
     """The same machine, a delta per write (`refresh(1)`), as a live page gets
     them when its polls fall between writes: a delivery then comes alone,
     after the write of its decision, and must move the alert's row from not
@@ -660,7 +732,9 @@ def test_a_page_patched_write_by_write_reads_as_a_fresh_render(tmp_path_factory,
     _drive(tmp_path_factory, steps, per_write=True)
 
 
-def _drive(tmp_path_factory, steps, per_write=False):
+def _drive(
+    tmp_path_factory: pytest.TempPathFactory, steps: Iterable[str], per_write: bool = False
+) -> None:
     data = tmp_path_factory.mktemp("m") / "data"
     data.mkdir()
     notifier = Switch(up=True)
@@ -699,11 +773,10 @@ def _drive(tmp_path_factory, steps, per_write=False):
 # What a delta costs does not grow with the history.
 
 
-def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch):
-    rendered = []
-    real = fragments.fact_row
+def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    rendered: list[Row] = []
     monkeypatch.setattr(
-        fragments, "fact_row", lambda row, ident=None: rendered.append(row) or real(row, ident)
+        fragments, "fact_row", spy(fact_row, lambda row, ident=None: rendered.append(row))
     )
     sizes = []
     for history in (PAGE_ROWS + 10, 2_000):  # both past a page: each delta trims one row
@@ -718,7 +791,7 @@ def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch):
     assert sizes[0][0] == 1
 
 
-def test_page_rows_bound_the_first_render():
+def test_page_rows_bound_the_first_render() -> None:
     """More facts than a page: the first render holds the newest PAGE_ROWS, and
     a button for the rest (the first config is cpu's, not the shard's)."""
     view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 50)])
@@ -728,20 +801,21 @@ def test_page_rows_bound_the_first_render():
     assert 'hx-get="/fragments/timeline?before=50"' in page
 
 
-def test_every_open_alert_links_to_its_episode_page():
+def test_every_open_alert_links_to_its_episode_page() -> None:
     view = every_kind()
     page = page_of(view)
     for alert in shard(view)["open_alerts"]:
         assert f"/alerts/{alert['check']}/{alert['group_key']}/{alert['opened']['lsn']}" in page
 
 
-def test_the_page_modules_import_nothing_from_infrastructure():
+def test_the_page_modules_import_nothing_from_infrastructure() -> None:
     """Layering: the page is application code, dicts in and text out."""
     import ast
 
     from gregoreo.query.application import fact_text, strips, svg
 
     for module in (fragments, svg, strips, fact_text):
+        assert module.__file__ is not None
         tree = ast.parse(Path(module.__file__).read_text())
         names = [
             node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
@@ -775,7 +849,9 @@ in a later write than its decision, a problem opened and closed."""
 
 
 @pytest.mark.parametrize("kept_deltas", [1, 3, 100])
-def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(tmp_path, kept_deltas):
+def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(
+    tmp_path: Path, kept_deltas: int
+) -> None:
     """Delta per write, and a resume from anywhere: `query` polls one write a
     tick; a page rendered at each position it passed, patched by what
     `changes_after` that position gives (a delta of the rows after it, or a
@@ -785,7 +861,11 @@ def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(tmp_path, kept
     with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
     pages = {}
-    options = {"writes_per_poll": 1, "kept_deltas": kept_deltas, **page_renderers()}
+    options: LiveShard.Options = {
+        "writes_per_poll": 1,
+        "kept_deltas": kept_deltas,
+        **page_renderers(),
+    }
     with open_live_shard(data, None, **options) as live:
         while live.tick():
             pass

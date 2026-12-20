@@ -15,8 +15,11 @@ import re
 import socket
 import threading
 import urllib.parse
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from http.server import HTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,9 +35,11 @@ from gregoreo.query.adapters.http.query_http import (
     serve_query,
     sse_frame,
 )
-from gregoreo.query.application.live_shard import UNKNOWN, Event, event_id
+from gregoreo.query.application.explorer import ConfiguredChecks
+from gregoreo.query.application.live_shard import UNKNOWN, Event, LiveShard, event_id
 from gregoreo.query.domain.episodes import group_key
 from tests.explain_store import WALL, A, Receipts
+from tests.page_tools import answered
 from tests.stores import open_disk_store
 from tests.test_live_shard import audit_writer, fired, lsns_of, restored, wait_until
 
@@ -50,12 +55,18 @@ def tree(path: Path) -> list[tuple[str, int, int]]:
 
 
 @contextmanager
-def serving(data: Path, config=None, *, live_options=None, **options):
+def serving(
+    data: Path,
+    config: ConfiguredChecks | None = None,
+    *,
+    live_options: LiveShard.Options | None = None,
+    **options: Any,
+) -> Iterator[tuple[str, LiveShard]]:
     """`serve_query` on port 0 in a thread, over `data`: (base URL, LiveShard)."""
     bound = threading.Event()
-    servers = []
+    servers: list[HTTPServer] = []
 
-    def ready(server) -> None:
+    def ready(server: HTTPServer) -> None:
         servers.append(server)
         bound.set()
 
@@ -69,6 +80,7 @@ def serving(data: Path, config=None, *, live_options=None, **options):
         thread.start()
         assert bound.wait(10)
         host, port = servers[0].server_address[:2]
+        assert isinstance(host, str)
         try:
             yield f"http://{host}:{port}", live
         finally:
@@ -77,8 +89,11 @@ def serving(data: Path, config=None, *, live_options=None, **options):
         assert not thread.is_alive()
 
 
-def get(url: str, path: str, method: str = "GET", headers=None) -> tuple[int, dict, bytes]:
+def get(
+    url: str, path: str, method: str = "GET", headers: Mapping[str, str] | None = None
+) -> tuple[int, dict[str, Any], bytes]:
     parsed = urllib.parse.urlsplit(url)
+    assert parsed.hostname is not None, url
     connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
     try:
         connection.putrequest(method, path, skip_accept_encoding=True)
@@ -91,20 +106,20 @@ def get(url: str, path: str, method: str = "GET", headers=None) -> tuple[int, di
         connection.close()
 
 
-def get_json(url: str, path: str) -> tuple[int, dict]:
+def get_json(url: str, path: str) -> tuple[int, dict[str, Any]]:
     status, headers, body = get(url, path)
     assert headers["Content-Type"] == "application/json; charset=utf-8"
     return status, json.loads(body)
 
 
-def caught_up(live, lsn: int) -> None:
+def caught_up(live: LiveShard, lsn: int) -> None:
     wait_until(lambda: live.shard()["lsn"] == lsn and live.shard()["reader"]["caught_up"])
 
 
 # The routes.
 
 
-def test_each_route_serves_the_live_shards_answer_with_its_lsn(tmp_path):
+def test_each_route_serves_the_live_shards_answer_with_its_lsn(tmp_path: Path) -> None:
     data = tmp_path / "data"
     first, second, _ = fired(data)
     with serving(data) as (url, live):
@@ -122,11 +137,12 @@ def test_each_route_serves_the_live_shards_answer_with_its_lsn(tmp_path):
         }
         for path, expected in answers.items():
             status, body = get_json(url, path)
-            assert (status, body) == (200, expected), path
+            # As JSON: an answer's tuples (a chart's points) are arrays on the wire.
+            assert (status, body) == (200, json.loads(json.dumps(expected))), path
             assert body["lsn"] == live.shard()["lsn"], path
 
 
-def test_the_page_is_html(tmp_path):
+def test_the_page_is_html(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with serving(data) as (url, _):
@@ -136,7 +152,7 @@ def test_the_page_is_html(tmp_path):
     assert body.startswith(b"<!DOCTYPE html>")
 
 
-def test_a_group_of_any_labels_is_reachable_by_its_key(tmp_path):
+def test_a_group_of_any_labels_is_reachable_by_its_key(tmp_path: Path) -> None:
     """Review Focus 4: labels with `/`, `?`, `%`, unicode and an empty value. The
     group's key is hex, so its address is plain; the answer gives the labels
     back exactly."""
@@ -145,6 +161,7 @@ def test_a_group_of_any_labels_is_reachable_by_its_key(tmp_path):
     odd = Check("hot", {"__name__": "temp"}, 0.9, independent_by=["path", "who", "gone"])
     with open_disk_store(data, [odd], Receipts(), lambda: WALL) as store:
         opened = store.append(labels, 1_000, 0.95)
+    assert opened is not None
     group = {"gone": "", "path": "/a?b=%2F&c#d", "who": "żółw ☃"}
     key = group_key(Labels.of(group))
     with serving(data) as (url, live):
@@ -157,12 +174,13 @@ def test_a_group_of_any_labels_is_reachable_by_its_key(tmp_path):
         assert chart["series"] == labels and chart["points"] == [[1_000, 0.95]]
 
 
-def test_a_check_of_any_name_is_reachable_percent_encoded(tmp_path):
+def test_a_check_of_any_name_is_reachable_percent_encoded(tmp_path: Path) -> None:
     data = tmp_path / "data"
     name = "a/b ?%&+ż"
     odd = Check(name, {"__name__": "temp"}, 0.9, independent_by=["host"])
     with open_disk_store(data, [odd], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
+    assert opened is not None
     with serving(data) as (url, live):
         wait_until(lambda: live.shard()["lsn"] >= opened)
         quoted = urllib.parse.quote(name, safe="")
@@ -226,7 +244,9 @@ REFUSED = [
 
 
 @pytest.fixture(scope="module")
-def served(tmp_path_factory):
+def served(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[tuple[str, LiveShard, Path, int]]:
     """One server for every refusal: they change nothing, so they can share it,
     and each test checks that the state is what it was."""
     data = tmp_path_factory.mktemp("refusals") / "data"
@@ -237,11 +257,13 @@ def served(tmp_path_factory):
 
 
 @pytest.mark.parametrize(("target", "status"), REFUSED)
-def test_a_refused_request_says_why_and_changes_nothing(served, target, status):
+def test_a_refused_request_says_why_and_changes_nothing(
+    served: tuple[str, LiveShard, Path, int], target: str, status: int
+) -> None:
     url, live, data, opened = served
     target = target.format(key=KEY_A, opened=opened)
     before = (live.position, live.kept, tree(data))
-    answer = respond(live, "GET", target)
+    answer = answered(live, "GET", target)
     assert isinstance(answer, Reply)
     assert answer.status == status
     assert answer.content_type == "application/json; charset=utf-8"
@@ -253,7 +275,9 @@ def test_a_refused_request_says_why_and_changes_nothing(served, target, status):
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
-def test_anything_but_get_is_405_and_changes_nothing(served, method):
+def test_anything_but_get_is_405_and_changes_nothing(
+    served: tuple[str, LiveShard, Path, int], method: str
+) -> None:
     url, live, data, _ = served
     before = (live.position, live.kept, tree(data))
     status, headers, body = get(url, "/api/shard", method)
@@ -264,7 +288,7 @@ def test_anything_but_get_is_405_and_changes_nothing(served, method):
     assert (live.position, live.kept, tree(data)) == before
 
 
-def test_the_stream_route_parses_its_position(tmp_path):
+def test_the_stream_route_parses_its_position(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with open_live_shard(data, None) as live:
@@ -276,13 +300,13 @@ def test_the_stream_route_parses_its_position(tmp_path):
         # A header that is not a position: the client missed something unknown.
         assert respond(live, "GET", "/events", "garbage") == Stream(UNKNOWN)
         assert respond(live, "GET", "/events", "") == Stream(None)
-        assert respond(live, "POST", "/events").status == 405
+        assert answered(live, "POST", "/events").status == 405
 
 
 # The live stream.
 
 
-def test_sse_frames_an_event_with_one_data_line_per_line():
+def test_sse_frames_an_event_with_one_data_line_per_line() -> None:
     event = Event("delta", (10, 2), "a\nb\r\nc\rd")
     assert sse_frame(event) == b"event: delta\nid: 10-2\ndata: a\ndata: b\ndata: c\ndata: d\n\n"
     assert sse_frame(Event("delta", (1, 0), "")) == b"event: delta\nid: 1-0\ndata: \n\n"
@@ -314,12 +338,12 @@ class SseClient:
             name, _, value = line.decode().partition(":")
             self.headers[name] = value.strip()
 
-    def event(self) -> dict:
+    def event(self) -> dict[str, Any]:
         fields: dict[str, list[str]] = {}
         while True:
-            line = self.file.readline()
-            assert line, "the stream ended"
-            line = line.decode().rstrip("\n")
+            raw = self.file.readline()
+            assert raw, "the stream ended"
+            line = raw.decode().rstrip("\n")
             if line == "":
                 if fields:
                     return {
@@ -339,7 +363,7 @@ class SseClient:
         self.socket.close()
 
 
-def test_a_new_audit_write_reaches_a_connected_client_as_one_event(tmp_path):
+def test_a_new_audit_write_reaches_a_connected_client_as_one_event(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, serving(data, coalesce=0.01) as (url, live):
         audit.append(restored(1))
@@ -359,7 +383,7 @@ def test_a_new_audit_write_reaches_a_connected_client_as_one_event(tmp_path):
     assert event["lines"] == 2  # two entries, two data lines, joined back by the client
 
 
-def test_a_reconnect_with_last_event_id_gets_exactly_the_missed_changes(tmp_path):
+def test_a_reconnect_with_last_event_id_gets_exactly_the_missed_changes(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with audit_writer(data) as audit, serving(data, coalesce=0.01) as (url, live):
         audit.append(restored(1))
@@ -377,7 +401,7 @@ def test_a_reconnect_with_last_event_id_gets_exactly_the_missed_changes(tmp_path
     assert lsns_of(event["data"].split("\n")) == [2, 3]
 
 
-def test_a_reconnect_older_than_the_deltas_kept_gets_a_reset(tmp_path):
+def test_a_reconnect_older_than_the_deltas_kept_gets_a_reset(tmp_path: Path) -> None:
     data = tmp_path / "data"
     with (
         audit_writer(data) as audit,
@@ -388,7 +412,7 @@ def test_a_reconnect_older_than_the_deltas_kept_gets_a_reset(tmp_path):
         seen = event_id(live.position)
         for lsn in (2, 3):
             audit.append(restored(lsn))
-            wait_until(lambda lsn=lsn: live.shard()["lsn"] == lsn)
+            wait_until(lambda: live.shard()["lsn"] == lsn)  # noqa: B023 (called at once)
         client = SseClient(url, seen)
         try:
             event = client.event()
@@ -398,7 +422,7 @@ def test_a_reconnect_older_than_the_deltas_kept_gets_a_reset(tmp_path):
     assert json.loads(event["data"])["lsn"] == 3
 
 
-def test_a_disconnected_client_frees_its_thread(tmp_path):
+def test_a_disconnected_client_frees_its_thread(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with serving(data, keepalive=0.02) as (url, live):
@@ -412,7 +436,7 @@ def test_a_disconnected_client_frees_its_thread(tmp_path):
         wait_until(lambda: threading.active_count() == threads)
 
 
-def test_shutdown_ends_the_streams(tmp_path):
+def test_shutdown_ends_the_streams(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with serving(data) as (url, live):
@@ -426,25 +450,29 @@ def test_shutdown_ends_the_streams(tmp_path):
     client.close()
 
 
-def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(tmp_path, capsys, caplog):
+def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
     data = tmp_path / "data"
     data.mkdir()
     with serving(data) as (url, live):
         # A second server, bound and never served: enough to call its
         # handler of errors as socketserver does, inside the except.
-        server = _Server(("127.0.0.1", 0), handler(0.25, 15.0, 30.0), live)
+        server = _Server(("127.0.0.1", 0), handler(live, 0.25, 15.0, 30.0))
         try:
             with caplog.at_level("INFO", logger="gregoreo.query.adapters.http.query_http"):
                 try:
                     raise ConnectionResetError("reset by peer")
                 except ConnectionResetError:
-                    server.handle_error(None, ("127.0.0.1", 1))
+                    with socket.socket() as request:
+                        server.handle_error(request, ("127.0.0.1", 1))
             assert "client ('127.0.0.1', 1) gone" in caplog.text
             assert "Traceback" not in capsys.readouterr().err
             try:
                 raise ValueError("a bug")
             except ValueError:
-                server.handle_error(None, ("127.0.0.1", 1))
+                with socket.socket() as request:
+                    server.handle_error(request, ("127.0.0.1", 1))
             assert "ValueError: a bug" in capsys.readouterr().err
         finally:
             server.server_close()
@@ -453,7 +481,7 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(tmp_path, c
 # What reaches the server as bytes: every answer is JSON, whatever was sent.
 
 
-def raw_request(url: str, request: bytes) -> tuple[int, dict, bytes]:
+def raw_request(url: str, request: bytes) -> tuple[int, dict[str, Any], bytes]:
     """Send `request` as it is, read the answer to its end: status, headers, body."""
     parsed = urllib.parse.urlsplit(url)
     with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
@@ -483,7 +511,9 @@ RAW = [
 
 
 @pytest.mark.parametrize(("request_bytes", "status"), RAW)
-def test_any_request_is_answered_json_with_a_documented_status(served, request_bytes, status):
+def test_any_request_is_answered_json_with_a_documented_status(
+    served: tuple[str, LiveShard, Path, int], request_bytes: bytes, status: int
+) -> None:
     """The standard library's own refusals (a method with no handler, a target
     too long, too many headers, a bad version) answer as the routes do: JSON
     `{"error": ...}`, never its HTML page; and nothing changes."""
@@ -499,7 +529,9 @@ def test_any_request_is_answered_json_with_a_documented_status(served, request_b
     assert (live.position, live.kept, tree(data)) == before
 
 
-def test_a_refused_two_word_request_gets_a_status_line(served):
+def test_a_refused_two_word_request_gets_a_status_line(
+    served: tuple[str, LiveShard, Path, int],
+) -> None:
     """`POST /api/shard`: two words, so a request line of HTTP/0.9's shape,
     but HTTP/0.9 has GET alone, so it is refused, and the refusal goes out
     with a status line and headers, then JSON `{"error"}`. It had the bare
@@ -510,7 +542,9 @@ def test_a_refused_two_word_request_gets_a_status_line(served):
     assert_status_line_and_json(raw_answer(url, b"POST /api/shard\r\n"))
 
 
-def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(served):
+def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(
+    served: tuple[str, LiveShard, Path, int],
+) -> None:
     """`0 \\xa0 HTTP/1.1`: a method, a target that is the one byte 0xA0 (NBSP
     in latin-1, as the standard library reads the line), and a version,
     split by spaces. Counted with `str.split()`, which splits on NBSP too,
@@ -578,7 +612,9 @@ bare body; `split()` alone counted `0 \xa0 HTTP/1.1` as two."""
 
 
 @pytest.mark.parametrize("line", STATUS_LINE_CASES.values(), ids=STATUS_LINE_CASES.keys())
-def test_a_request_line_that_is_not_http_0_9_gets_a_status_line(served, line):
+def test_a_request_line_that_is_not_http_0_9_gets_a_status_line(
+    served: tuple[str, LiveShard, Path, int], line: bytes
+) -> None:
     url, _, _, _ = served
     assert not http_0_9(line)
     assert_status_line_and_json(raw_answer(url, line))
@@ -598,7 +634,9 @@ BAD_SLASH = (
 `Server` (it names the Python version) and `Date`."""
 
 
-def test_a_two_word_refusal_is_the_same_bytes_whatever_the_python(served):
+def test_a_two_word_refusal_is_the_same_bytes_whatever_the_python(
+    served: tuple[str, LiveShard, Path, int],
+) -> None:
     """`BAD /`: a refusal of HTTP/0.9's shape. CPython 3.14.5 left
     `request_version` at HTTP/0.9 when it refused it, and 3.14.11 clears it
     first, so the same server sent a bare body on one and a status line on
@@ -612,7 +650,7 @@ def test_a_two_word_refusal_is_the_same_bytes_whatever_the_python(served):
     assert masked == BAD_SLASH, answer
 
 
-def test_a_real_http_0_9_get_keeps_its_bare_body(served):
+def test_a_real_http_0_9_get_keeps_its_bare_body(served: tuple[str, LiveShard, Path, int]) -> None:
     """`GET /api/shard`, two words: HTTP/0.9, answered with its body alone, no
     status line and no headers, as HTTP/0.9 reads it."""
     url, _, _, _ = served
@@ -623,7 +661,7 @@ def test_a_real_http_0_9_get_keeps_its_bare_body(served):
     assert "lsn" in json.loads(answer), answer[:80]
 
 
-def test_a_refused_head_request_gets_headers_only(served):
+def test_a_refused_head_request_gets_headers_only(served: tuple[str, LiveShard, Path, int]) -> None:
     url, _, _, _ = served
     parsed = urllib.parse.urlsplit(url)
     with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
@@ -651,7 +689,9 @@ from a chat lands here, in a browser."""
 
 
 @pytest.mark.parametrize("target", PAGE_NOT_FOUND)
-def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(served, target):
+def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(
+    served: tuple[str, LiveShard, Path, int], target: str
+) -> None:
     """A browser shown `{"error": ...}` is at a dead end: a page route
     answers 404 with an HTML page that says what is missing and links back
     to the status page, and changes nothing. Its API twin stays JSON
@@ -659,7 +699,7 @@ def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(served, target):
     url, live, data, opened = served
     target = target.format(key=KEY_A, opened=opened)
     before = (live.position, live.kept, tree(data))
-    answer = respond(live, "GET", target)
+    answer = answered(live, "GET", target)
     assert isinstance(answer, Reply)
     assert answer.status == 404, (target, answer.status)
     assert answer.content_type.startswith("text/html"), (target, answer.content_type)

@@ -1,0 +1,154 @@
+# 68. Types are checked at the strictest level, and warnings are errors
+
+- Status: Accepted
+- Date: 2026-12-19
+- Builds on: [0022](0022-python-prototype-correctness-first-rust-later.md) (the Python reference
+  is written for a human reader), [0024](0024-tested-like-sqlite.md)
+  (the gates), [0036](0036-target-language-rust.md),
+  [0066](0066-names-in-the-code-are-the-glossarys-terms.md) (the closure
+  guard reads the references the checker resolves)
+
+## Context
+
+The Python reference had type annotations, but nothing checked them. A
+wrong annotation read as documentation, and nothing caught a bytes value
+formatted into a host name, a `dict[str, Any]` answer whose keys nobody
+checked, or a lifecycle whose stages were `x | None` fields that each
+reader rechecked with an `assert`. The closure guard (ADR 0066) needed
+something more: to tell `self._run` in one class from another module's
+`_run`, it needs each expression's resolved target, which only a type
+checker computes.
+
+Measured on the branch that set this up, with mypy 2.5.0 at the
+configuration below: 715 errors in 58 of the 112 files under `gregoreo/`
+(union-attr 173, attr-defined 103, arg-type 102, type-arg 86, index 53, …),
+and 8,380 in `tests/` and `bench/`, most of them unannotated functions.
+`gregoreo/` held 77 `assert`s, 22 `# type: ignore`s or `cast`s, and pytest
+let warnings (an unclosed file, an unraisable exception in a finalizer)
+pass.
+
+## Options
+
+1. **No type checker** (as before): annotations stay unchecked prose.
+2. **mypy at its defaults**: untyped functions are not checked at all, so
+   most of a codebase without annotations passes, and `Any` flows freely.
+3. **mypy strict, plus the error codes strict leaves off** (chosen).
+4. **pyright, strict**: as thorough, and faster; but it is a Node program
+   beside a standard-library-only Python core, and it exports no resolved
+   references in a stable form the guard could read.
+
+## Decision
+
+- **mypy, at the strictest level**, over `gregoreo/`, `tests/` and `bench/`
+  with one configuration (`pyproject.toml`, `[tool.mypy]`): `strict`,
+  `warn_unreachable`, and the codes `ignore-without-code`,
+  `redundant-expr`, `truthy-bool`, `possibly-undefined`,
+  `redundant-self`, `unused-awaitable`, `explicit-override`,
+  `mutable-override`, `deprecated` and `exhaustive-match`. Tests and
+  benchmarks get no relaxation: an untyped test function is annotated
+  (`-> None`, its fixtures' types) like any other.
+- **Warnings are errors.** No mypy option is left as a warning, and pytest
+  runs with `filterwarnings = ["error"]`: a `ResourceWarning` or an
+  unraisable exception fails the test that caused it.
+- **mypy is pinned** (`mypy==2.5.0` in the dev dependencies, `uv.lock`): a
+  new version finds new errors, so it moves only on purpose. The gates run
+  `uv run mypy` in the Linux container (AGENTS.md, "Gates") and in CI.
+- **No escape hatch without a pin.** A `# type: ignore[code]` or a
+  `typing.cast` needs a why-comment and a line in `tests/test_type_gate.py`,
+  which lists each one; `gregoreo/` has none. A test may keep a deliberate
+  ignore only to prove a runtime refusal (assigning to a frozen field), pinned
+  with the refusal it proves.
+- **No `assert` in `gregoreo/`** (ruff's `S` rules, bandit's checks, are
+  on): `python -O` drops an assert, and a broken one answers an
+  `AssertionError` where the caller needs a refusal. Each invariant is,
+  in order of preference:
+  1. made unrepresentable in the types, so the checker narrows with no
+     check at run time (a variant per lifecycle stage, as
+     `SeriesState.Variant` and `Cold.Variant`; a value returned rather
+     than read back from an `x | None` field; a field set at construction);
+  2. an explicit refusal, with a refusal test, when it can be reached:
+     through damage (bytes on disk, another process's log or audit), or by
+     calling a public method out of order;
+  3. for a match over a closed set, no `case _` at all: `exhaustive-match`
+     proves every case is there;
+  4. only what is unreachable by construction and cannot be typed away
+     raises under `# pragma: no cover (<why>)`, and every such pragma is
+     pinned in `tests/test_type_gate.py`.
+- **Answers are typed.** The query process's answers are `TypedDict`s
+  next to the code that builds them, `@final` in flat unions, so a reader's
+  key is checked; a test holds that a real answer has exactly their keys.
+
+## Consequences
+
+- The type gate found defects in the code and in the tests, each fixed with
+  its regression test first: a host printed as a byte string, a test whose
+  server could never reach the 204 it meant to test, a test double of a
+  shape no answer has, lifecycles whose stages were `x | None` fields.
+- Annotations cost lines: `gregoreo/ingest/application/store.py` and
+  `gregoreo/facts/infrastructure/tenant_log.py`, both due to be split, grew
+  past their ceilings, which rose to their final sizes once.
+- The fast gate runs mypy, and the closure guard runs it once more per
+  test session; mypy's cache keeps the second run short.
+- What mypy cannot narrow is worked around in the open, never with a cast:
+  narrowing does not reach a closure defined before it (a parameter, with
+  a comment, where the variable is rebound), and a class pattern does not
+  narrow a generic `Recorded` (`holds` does, at a pinned pragma).
+- Would change the decision: a checker that resolves references as
+  exactly and runs faster in the same container, or Python's own
+  type-checking story settling on another tool.
+
+## Amended 2026-12-19: every escape hatch is pinned, not only ignores and casts
+
+An ignore and a cast were pinned, and four other ways to tell the checker
+instead of showing it were not: an explicit `Any`, a `TypeGuard` or
+`TypeIs` whose body is no evidence of the type it claims (`id(p) in ids`),
+a `getattr` of a literal name, and a `# noqa`. The audit table showed the
+cost: its 14 encoders had dropped their `isinstance` checks for the types,
+and the table, typed `dict[type, Callable[[Audited, Any], AuditEntry]]`,
+erased those types again, so two encoders swapped still type-checked and
+only a test of the bytes could tell.
+
+Decided: `tests/test_type_gate.py` pins each of them by its line text (a
+line number moves with every edit above it), and a new one is read before
+it lands:
+
+- **`Any`**, each with its reason: where no type can say more (struct's
+  unpacked tuples, signal handlers' frame, keys only compared, one undo
+  log over three overlays) and the audit table's one erasure. The table is
+  built by a row maker, `_row(kind, encode)`, generic in the event, so
+  each pair is checked where it is written and one alias, `_Encoder`,
+  holds them; `tests/test_audit_table_gate.py` swaps pairs of encoders in
+  copies of the module and expects mypy to refuse every copy. A row is a
+  `_Row`, not a tuple, and the table takes rows only (`_from_rows`), so a row
+  written as a plain `(kind, encode)` pair, past `_row`, is refused too
+  (amended 2026-12-20: built with `dict([...])` of pairs, the table took
+  either). The store's
+  log port is generic in its encoding (`EventLog[Encoded]`); the store
+  binds it once in a generic `__init__`, in one closure that admits a batch
+  with the log's encoder and writes it, so the store itself is not generic.
+  Options were a generic store (invariant in the encoding, as the port is:
+  no default fits every log, and every annotation naming the store would
+  name its log's encoding) or `Any` (a log's encoding handed to another's
+  `append_encoded` type-checks).
+- **Narrowings** (`TypeGuard`, `TypeIs`): only with an `isinstance` of the
+  class they name in their body. Where the evidence was an id, the
+  lookup itself types the answer: the store and `Deciding` keep the checks
+  in a dict by id (`by_id.get(id(projection))`), which also keeps a
+  runtime-checkable Protocol's `isinstance` (it inspects every member) off
+  the per-sample path; `tests/test_routing.py` counts those calls over a
+  batch and expects none.
+- **`getattr` of a literal name**: what only some projections have (an
+  Observer's `observes`, a check's `identity` or `name`), read without a
+  Protocol `isinstance` for the same per-call cost.
+- **`# noqa`**, each with its reason in parentheses after its codes.
+
+The census when this was decided: 11 `Any` lines, 3 narrowings
+(`holds`, `_is_int`, `is_decision`), 5 `getattr`s and 4 `noqa`s in
+`gregoreo/`.
+
+A refusal that guards a state no input can build gives way to a type that
+cannot hold it (preference 1 above): an `Episode` carries its `opening`
+from construction instead of finding it among its facts, and the shard
+view holds the `DeliveryFailing` that opened its open delivery problem
+(`ShardView.outage`) instead of a reader looking it up on the timeline.
+

@@ -11,6 +11,9 @@ that the traffic rolled a segment and that the audit agrees with the WAL
 election is known: `p0` leads until it stops.
 """
 
+from collections.abc import Callable
+from typing import Any
+
 import pytest
 
 from gregoreo.facts.domain import HALeaderChanged
@@ -30,7 +33,7 @@ from tests.containers.conftest import (
     prometheus_config,
     prometheus_raw_samples,
 )
-from tests.containers.targets import GAUGE
+from tests.containers.targets import GAUGE, MetricsTarget
 
 pytestmark = pytest.mark.containers
 
@@ -53,19 +56,21 @@ def _acked_from(gregoreo: Gregoreo, replica: str) -> list[int]:
     return [t for labels, t, _ in gregoreo.acked("up_test") if labels.get("__replica__") == replica]
 
 
-def _replica(prometheus, target, gregoreo: Gregoreo, name: str) -> Sender:
+def _replica(
+    prometheus: Callable[[str], Sender], target: MetricsTarget, gregoreo: Gregoreo, name: str
+) -> Sender:
     labels = {**CLUSTER, "__replica__": name}
     sender = prometheus(prometheus_config(target, gregoreo, external_labels=labels))
     eventually(lambda: len(_acked_from(gregoreo, name)) >= 2, what=f"{name} acknowledged")
     return sender
 
 
-def _up_test(gregoreo: Gregoreo, target) -> tuple:
+def _up_test(gregoreo: Gregoreo, target: MetricsTarget) -> tuple[Any, ...]:
     instance = f"{gregoreo.host_alias}:{target.port}"
     return key({"__name__": "up_test", "job": JOB, "instance": instance, **CLUSTER})
 
 
-def _changes(contents) -> list[tuple[str | None, str]]:
+def _changes(contents: WALContents) -> list[tuple[str | None, str]]:
     return [(c.previous, c.leader) for c in contents.of(HALeaderChanged)]
 
 
@@ -77,7 +82,7 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
     rolled, and the audit agrees with the WAL."""
     changes = contents.of(HALeaderChanged)
 
-    def from_the_leader(labels, timestamp) -> bool:
+    def from_the_leader(labels: dict[str, str], timestamp: int) -> bool:
         leaders = [c.leader for c in changes if c.at <= timestamp]
         return bool(leaders) and labels.get("__replica__") == leaders[-1]
 
@@ -86,7 +91,11 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WALContents) -> None:
     assert_audit_agrees_with_the_wal(contents)
 
 
-def test_ha_pair_of_prometheus_gives_one_stream(gregoreo_server, metrics_target, prometheus):
+def test_ha_pair_of_prometheus_gives_one_stream(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     gregoreo = gregoreo_server(ha=HA_RESTART)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     follower = _replica(prometheus, metrics_target, gregoreo, "p1")
@@ -123,7 +132,11 @@ def test_ha_pair_of_prometheus_gives_one_stream(gregoreo_server, metrics_target,
     _checks_of_the_log(gregoreo, contents)
 
 
-def test_ha_failover_when_the_leader_container_stops(gregoreo_server, metrics_target, prometheus):
+def test_ha_failover_when_the_leader_container_stops(
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     gregoreo = gregoreo_server(ha=HA)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     _replica(prometheus, metrics_target, gregoreo, "p1")
@@ -151,8 +164,10 @@ def test_ha_failover_when_the_leader_container_stops(gregoreo_server, metrics_ta
 
 
 def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
-    gregoreo_server, metrics_target, prometheus
-):
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     # The whole story once: an election, a check firing on the leader's
     # samples, a failover, and the check resolving on the new leader's. The
     # WAL holds exactly these facts, and the audit holds each at its LSN.
@@ -161,7 +176,7 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     _replica(prometheus, metrics_target, gregoreo, "p1")
 
-    def states():
+    def states() -> list[Alert.State]:
         return [n.to_state for n in gregoreo.notifier.sent if n.check == "hot"]
 
     metrics_target.gauge = 5.0
@@ -201,8 +216,10 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
 
 
 def test_ha_misconfigured_replica_without_cluster_is_rejected_loudly(
-    gregoreo_server, metrics_target, prometheus
-):
+    gregoreo_server: Callable[..., Gregoreo],
+    metrics_target: MetricsTarget,
+    prometheus: Callable[[str], Sender],
+) -> None:
     # Only `__replica__`, no cluster label: refused (400, ADR 0034), so
     # Prometheus counts every sample failed and gregoreo stores none of them.
     gregoreo = gregoreo_server(ha=HA)

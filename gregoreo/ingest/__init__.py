@@ -40,7 +40,7 @@ def open_tenant_store(
     ingest/application/delivery.py).
 
     A `Config`'s checks are stateful (each check keeps its series' states,
-    `SeriesCheck._states`, and its alerts): a store replays the log into
+    `Check._states`, and its alerts): a store replays the log into
     them. Each store needs a fresh `Config` from `load_config`; one shared
     by two stores, or reused across a restart, mixes their states.
 
@@ -121,11 +121,11 @@ def _open(
         return TimeSeriesStore(log, projections, notifier, clock, retention=retention, ha=ha)
     except MalformedState as error:
         log.close()
-        # A check's section in the snapshot is not what its type writes, or
+        # A check's section in the snapshot is not what a check writes, or
         # the snapshot names a series the log never defined: the snapshot is
         # damaged, which is corruption like any bad record. The
-        # check decodes its own section (the codec can't, it doesn't know
-        # check types), in the application layer, which doesn't know about
+        # check decodes its own section (the codec can't, it doesn't know a
+        # check's state), in the application layer, which doesn't know about
         # the log's errors. Options were the store importing WALCorrupted
         # (the application depending on infrastructure) or translating here,
         # where both layers meet (this).

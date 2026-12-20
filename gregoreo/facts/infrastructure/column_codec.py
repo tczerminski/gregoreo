@@ -174,39 +174,6 @@ def decode_timestamps(data: bytes, count: int) -> list[int]:
     return timestamps
 
 
-def _decimal(value: float) -> tuple[int, int] | None:
-    """(mantissa, exponent) with mantissa * 10**exponent == value, bit for bit; or None.
-
-    The shortest decimal that reads back as the same double: Python's repr
-    finds it (as Rust's ryu does), so 0.1 is (1, -1), not the 55 digits of
-    its exact binary value. Trailing zeros go into the exponent (100.0 is
-    (1, 2)), so each value has one form; 0.0 is (0, 0).
-
-    None, so the value is stored raw, for what no decimal reads back as:
-    NaN (any payload: Prometheus' staleness marker is one), ±Inf, and -0.0
-    (a decimal zero has no sign). Everything finite else has a decimal form
-    (repr round-trips by definition), subnormals included.
-    """
-    if not math.isfinite(value) or (value == 0 and math.copysign(1.0, value) < 0):
-        return None
-    sign, digits, exponent = decimal.Decimal(repr(value)).as_tuple()
-    mantissa = int("".join(map(str, digits)))
-    if mantissa == 0:
-        return 0, 0
-    while mantissa % 10 == 0:
-        mantissa //= 10
-        exponent += 1
-    return (-mantissa if sign else mantissa), exponent
-
-
-def _from_decimal(mantissa: int, exponent: int) -> float:
-    # A decimal string, read with correct rounding: the same rule as Rust's
-    # `str::parse::<f64>`. The other exact way in Python, integer division
-    # of mantissa by 10**-exponent, raises on overflow where this gives Inf,
-    # and a corrupted exponent of 2**62 would make 10**exponent unbounded.
-    return float(f"{mantissa}e{exponent}")
-
-
 def encode_values(values: Sequence[float]) -> bytes:
     """VALUES: decimals at one exponent where they fit, the rest raw.
 
@@ -225,6 +192,36 @@ def encode_values(values: Sequence[float]) -> bytes:
     its zeros (no raw values, the usual case) shrink to nothing under zstd.
     Runs would be smaller before zstd and one more varint stream to get right.
     """
+
+    def _decimal(value: float) -> tuple[int, int] | None:
+        """(mantissa, exponent) with mantissa * 10**exponent == value, bit for bit; or None.
+
+        The shortest decimal that reads back as the same double: Python's repr
+        finds it (as Rust's ryu does), so 0.1 is (1, -1), not the 55 digits of
+        its exact binary value. Trailing zeros go into the exponent (100.0 is
+        (1, 2)), so each value has one form; 0.0 is (0, 0).
+
+        None, so the value is stored raw, for what no decimal reads back as:
+        NaN (any payload: Prometheus' staleness marker is one), ±Inf, and -0.0
+        (a decimal zero has no sign). Everything finite else has a decimal form
+        (repr round-trips by definition), subnormals included.
+        """
+        if not math.isfinite(value) or (value == 0 and math.copysign(1.0, value) < 0):
+            return None
+        sign, digits, exponent = decimal.Decimal(repr(value)).as_tuple()
+        # A finite value (refused otherwise above): its exponent is a number,
+        # never the 'n', 'N' or 'F' of a NaN or an infinity. Decimal's type
+        # can't say so, so the check stays, as a raise that never runs.
+        if not isinstance(exponent, int):  # pragma: no cover (finite: refused above)
+            raise ValueError(f"no decimal form for {value!r}")
+        mantissa = int("".join(map(str, digits)))
+        if mantissa == 0:
+            return 0, 0
+        while mantissa % 10 == 0:
+            mantissa //= 10
+            exponent += 1
+        return (-mantissa if sign else mantissa), exponent
+
     if not values:
         return b""
     decimals = [_decimal(v) for v in values]
@@ -264,7 +261,15 @@ def decode_values(data: bytes, count: int) -> list[float]:
         )
     decimals = iter(mantissas)
     raws = (v for (v,) in _DOUBLE.iter_unpack(data[at:]))
-    values = [next(raws) if is_raw else _from_decimal(next(decimals), exponent) for is_raw in raw]
+
+    def _from_decimal(mantissa: int) -> float:
+        # A decimal string, read with correct rounding: the same rule as Rust's
+        # `str::parse::<f64>`. The other exact way in Python, integer division
+        # of mantissa by 10**-exponent, raises on overflow where this gives Inf,
+        # and a corrupted exponent of 2**62 would make 10**exponent unbounded.
+        return float(f"{mantissa}e{exponent}")
+
+    values = [next(raws) if is_raw else _from_decimal(next(decimals)) for is_raw in raw]
     # The rest of canonical form is a property of the values as a whole:
     # the exponent is the smallest they need, no value is raw that has a
     # decimal at it, the bitmap's padding is 0. Checking each rule by hand
@@ -294,7 +299,7 @@ def encode_block(timestamps: Sequence[int], values: Sequence[float]) -> bytes:
 def unzstd(payload: bytes, limit: int = MAX_BLOCK_STREAMS) -> bytes:
     """One zstd frame -> its content, at most `limit` bytes of it; WALCorrupted otherwise.
 
-    The same guards as remote write's zstd (`http_ingest._unzstd`, which
+    The same guards as remote write's zstd (`http_ingest.decode_write_request`'s `_unzstd`, which
     explains each): a window capped at the limit's log, output bounded while
     it is decoded, exactly one frame and nothing after it. Public for the
     `.col` format (compacted.py), whose other streams (RECORDS, FRAME,

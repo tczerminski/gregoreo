@@ -28,7 +28,8 @@ from bench.memlog import MemoryEventLog
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.workload import Anomaly, Workload
-from gregoreo.facts.domain.checks import Alert, AlertTransition
+from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
+from gregoreo.facts.domain.checks.base import Notification
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
@@ -39,7 +40,7 @@ from gregoreo.ingest.application.config import (
     Config,
     Retention,
 )
-from gregoreo.ingest.application.delivery import Silent
+from gregoreo.ingest.application.delivery import Notifier, Silent
 
 MODES = ("memory", "wal")
 
@@ -89,7 +90,8 @@ class Detection:
         """Data-time delay plus measured processing time."""
         if self.fired is None:
             return None
-        return self.data_delay_s * 1_000_000_000 + self.fired.processing_ns
+        delay_s = self.fired.timestamp - self.anomaly.start  # data_delay_s, fired
+        return delay_s * 1_000_000_000 + self.fired.processing_ns
 
 
 @dataclass
@@ -156,7 +158,10 @@ class _Recorder:
     def __init__(self) -> None:
         self.decisions: list[AlertTransition] = []
 
-    def notify(self, notification: AlertTransition) -> tuple[()]:
+    def notify(self, notification: Notification) -> tuple[()]:
+        # A run never changes its config, so no check is ever removed: every
+        # notification is an alert's decision.
+        assert isinstance(notification, AlertTransition), notification
         self.decisions.append(notification)
         return ()
 
@@ -166,10 +171,10 @@ def _timed_sync(result_box: list[int]) -> Iterator[None]:
     """Count wall time spent in the WAL's sync calls (Delivered records included)."""
     original = wal_module.sync
 
-    def timed(*args):
+    def timed(fd: int) -> None:
         t0 = time.perf_counter_ns()
         try:
-            return original(*args)
+            original(fd)
         finally:
             result_box[0] += time.perf_counter_ns() - t0
 
@@ -181,7 +186,9 @@ def _timed_sync(result_box: list[int]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _store(mode: str, checks, notifier) -> Iterator[TimeSeriesStore]:
+def _store(
+    mode: str, checks: Sequence[Check], notifier: Notifier | None
+) -> Iterator[TimeSeriesStore]:
     if mode == "memory":
         yield TimeSeriesStore(MemoryEventLog(), checks, notifier)
     elif mode in ("wal", "wal-batch"):
