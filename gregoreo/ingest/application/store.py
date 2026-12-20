@@ -446,13 +446,18 @@ class TimeSeriesStore:
         self._warned_delivery = False
         self._registry = SeriesRegistry()
         self._projections = list(projections)
-        self._checks = [p for p in self._projections if isinstance(p, DecidingProjection)]
+        # The checks, by id, in configured order (a dict keeps insertion
+        # order): the one place the store keeps them, `_checks` their list.
         # By id, to the check itself: what tells a check from a plain
         # projection on a route, typed by the lookup. Options were a
         # runtime-checkable Protocol's isinstance (it inspects every member,
         # per dispatched event) or a set of ids and a TypeGuard (the type
-        # checker told, not shown).
-        self._checks_by_id = {id(c): c for c in self._checks}
+        # checker told, not shown); and a list kept beside it, the same set
+        # twice, synchronised wherever a check comes or goes, which could
+        # drift (a quarantined check left in one of the two).
+        self._checks_by_id: dict[int, DecidingProjection] = {
+            id(p): p for p in self._projections if isinstance(p, DecidingProjection)
+        }
         # Checks that got an event since the last drain, in projection order:
         # only they can have new transitions. By id, since checks may compare
         # equal; a quarantined check leaves both.
@@ -680,11 +685,10 @@ class TimeSeriesStore:
                 snapshot,
                 taken,
                 list(self._projections),
-                list(self._checks),
+                self._checks,
             )
             self._projections = [p for p in self._projections if id(p) not in ids]
-            self._checks = [c for c in self._checks if id(c) not in ids]
-            self._checks_by_id = {id(c): c for c in self._checks}
+            self._checks_by_id = {i: c for i, c in self._checks_by_id.items() if i not in ids}
             return kept
 
         # Accumulates across calls: 0 in the replay phase below, before the first.
@@ -744,8 +748,7 @@ class TimeSeriesStore:
             # samples and every route keeps projection order.
             alive = {id(p) for p in (*self._projections, *held.checks)}
             self._projections = [p for p in held.projections if id(p) in alive]
-            self._checks = [c for c in held.all_checks if id(c) in alive]
-            self._checks_by_id = {id(c): c for c in self._checks}
+            self._checks_by_id = {id(c): c for c in held.all_checks if id(c) in alive}
             self._routes = {
                 series_id: tuple(p for p in self._projections if wants(p, series_labels))
                 for series_id, series_labels in labels.items()
@@ -1085,7 +1088,7 @@ class TimeSeriesStore:
         # The starts no entry reached: a segment holding no event yet (the
         # newest, right after a roll) is still one live rolled into.
         _cross(None)
-        mismatched(self._ledger.close(), self._checks, self._quarantine)
+        mismatched(self._ledger.close(), self._checks_by_id.values(), self._quarantine)
         if held is not None:
             delivered, decided = _restore(held)
         # The replay is over: every entry from here on is new, so past the
@@ -1290,6 +1293,12 @@ class TimeSeriesStore:
         # clock (evict_before above) either way.
         self._deliver_round()
 
+    @property
+    def _checks(self) -> list[DecidingProjection]:
+        """The checks in configured order, read from `_checks_by_id`, never kept apart.
+        A copy per read: the per-sample paths read the dict's view instead."""
+        return list(self._checks_by_id.values())
+
     def append(self, labels: Mapping[str, str], timestamp: int, value: float) -> int | None:
         """
         Append a sample, defining the series first if it is new.
@@ -1355,7 +1364,9 @@ class TimeSeriesStore:
         # admission's (ingest/application/admission.py).
         # docs/adr/0049. The applied checks decide each sample on the side
         # first (Deciding), so its decisions are written in its unit.
-        deciding = Deciding(self._checks, self._checks_by_id, self._applied, self._routes)
+        deciding = Deciding(
+            self._checks_by_id.values(), self._checks_by_id, self._applied, self._routes
+        )
         registry, ha = self._registry.batch(*_bounds()), self._ha.batch()
         admitted, write = self._admit(samples, registry, ha, deciding)
         lsns: list[int | None] = [None] * admitted.count
@@ -1375,7 +1386,7 @@ class TimeSeriesStore:
                         for check, error in deciding.raised(event):
                             self._quarantine(check, Recorded(lsn, event), error)
                     self._dispatch(Recorded(lsn, event, event_lsns[at] if i > at else None))
-            mismatched(self._ledger.close(), self._checks, self._quarantine)
+            mismatched(self._ledger.close(), self._checks_by_id.values(), self._quarantine)
             # The batch's facts (a check raised) to the projections, after
             # every record of it: the LSN below then counts them too.
             self._flush()
@@ -2232,7 +2243,6 @@ class TimeSeriesStore:
         if isinstance(projection, DecidingProjection):
             projection.drain()  # decisions about the past: discard
             projection.decided()  # as recorded too: none of them is
-            self._checks.append(projection)
             self._checks_by_id[id(projection)] = projection
 
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
@@ -2265,7 +2275,7 @@ class TimeSeriesStore:
         self._flush(entry.lsn)
         # The last sample's comparison ends before this entry applies, if it is
         # not one of that sample's decisions (DecisionLedger.ended says why).
-        mismatched(self._ledger.ended(entry), self._checks, self._quarantine)
+        mismatched(self._ledger.ended(entry), self._checks_by_id.values(), self._quarantine)
         # A drop's series' labels, which its phase closings are audited with:
         # the registry forgets them as it applies the drop, just below.
         dropped = entry.event.series_ids if isinstance(entry.event, SeriesDropped) else ()
@@ -2324,7 +2334,8 @@ class TimeSeriesStore:
                 # neither an Observer nor a check. Not to a check: it decides
                 # its own, and one that read another's could decide by it.
                 if not inert(entry, self._quarantined):
-                    mismatched([self._ledger.recorded(entry)], self._checks, self._quarantine)
+                    found = [self._ledger.recorded(entry)]
+                    mismatched(found, self._checks_by_id.values(), self._quarantine)
                     labels = self._registry.labels_of(entry.event.series_id)
                     self._made.append(self._ledger.fact(entry, labels))
                     _apply_to(_bystanders())
@@ -2370,7 +2381,7 @@ class TimeSeriesStore:
                 # derived, as the drop's alert closings, never recorded.
                 if not holds(entry, SeriesDropped):  # pragma: no cover (the case matched its event)
                     raise TypeError("not a drop")
-                self._made += closings(entry, self._checks, self._applied, gone)
+                self._made += closings(entry, self._checks_by_id.values(), self._applied, gone)
             case HALeaderChanged() | HAConfigApplied():
                 # docs/adr/0034. Then, as a Delivered, to every projection
                 # that isn't an Observer: checks are unaware of HA (they see
@@ -2499,7 +2510,6 @@ class TimeSeriesStore:
             if any(p is projection for p in route):
                 self._routes[series_id] = tuple(p for p in route if p is not projection)
         if (check := self._checks_by_id.pop(id(projection), None)) is not None:
-            self._checks = [c for c in self._checks if c is not check]
             self._touched.pop(id(check), None)
             # Decisions from records before the failing one came from a sound
             # state and keep their place in delivery; whatever the failing

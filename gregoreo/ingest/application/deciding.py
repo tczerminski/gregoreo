@@ -68,7 +68,7 @@ class Deciding:
 
     def __init__(
         self,
-        checks: Sequence[DecidingProjection],
+        checks: Collection[DecidingProjection],
         by_id: Mapping[int, DecidingProjection],
         applied: Collection[str],
         routes: Mapping[SeriesId, Sequence[Projection]],
