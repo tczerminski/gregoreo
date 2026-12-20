@@ -156,17 +156,19 @@ cat "$GIT_ANSWER"
 """
 
 
-def _select(tmp_path: Path, event: str, answer: list[str], present: list[str]) -> tuple[str, str]:
+def _select(
+    tmp_path: Path, event: str, answer: list[str], present: dict[str, str]
+) -> tuple[str, str]:
     """Runs the selection step as GitHub would for `event`, git answering
-    `answer`, in a tree holding `present`; returns its `globs` output and
-    the arguments git was called with."""
+    `answer`, in a tree holding `present` (path: text); returns its `globs`
+    output and the arguments git was called with."""
     script = _step(_mutmut(), id="changed")["run"]
     tree, tools = tmp_path / "tree", tmp_path / "tools"
     tools.mkdir(parents=True)
     tree.mkdir()
-    for path in present:
+    for path, text in present.items():
         (tree / path).parent.mkdir(parents=True, exist_ok=True)
-        (tree / path).write_text("")
+        (tree / path).write_text(text)
     (tools / "git").write_text(_GIT)
     (tools / "git").chmod(0o755)
     (tmp_path / "answer").write_text("".join(line + "\n" for line in answer))
@@ -198,16 +200,21 @@ CHANGED = [
     "tests/test_checks.py",
     "gregoreo/facts/domain/checks/check.py",
     "gregoreo/ingest/__init__.py",
+    "gregoreo/facts/domain/checks/kinds.py",
     "gregoreo/query/application/gone.py",
     "bench/report.py",
     "gregoreo/facts/docs/checks.md",
 ]
-PRESENT = [
-    "gregoreo/facts/domain/checks/check.py",
-    "gregoreo/ingest/__init__.py",
-    "tests/test_checks.py",
-    "bench/report.py",
-]
+FUNCTION = "class Check:\n    async def evaluate(self) -> None: ...\n"
+PRESENT = {
+    "gregoreo/facts/domain/checks/check.py": FUNCTION,
+    "gregoreo/ingest/__init__.py": "def open_store() -> None: ...\n",
+    # No function, so no mutant: mutmut refuses a run whose names match no
+    # mutant, and a night must not fail for a file of imports or constants.
+    "gregoreo/facts/domain/checks/kinds.py": "KINDS = ('threshold',)  # def in a comment\n",
+    "tests/test_checks.py": FUNCTION,
+    "bench/report.py": FUNCTION,
+}
 
 
 def test_the_schedule_selects_the_last_26_hours_of_commits(tmp_path: Path) -> None:
@@ -215,8 +222,9 @@ def test_the_schedule_selects_the_last_26_hours_of_commits(tmp_path: Path) -> No
     assert arguments.splitlines()[0] == "log"
     assert "--since=26 hours ago" in arguments.splitlines()
     assert "origin/master" not in arguments
-    # Python files of gregoreo/ that still exist, each once, as mutmut's
-    # mutant names: the module's dotted path, then its functions (`x…`).
+    # Python files of gregoreo/ that still exist and define a function, each
+    # once, as mutmut's mutant names: the module's dotted path, then its
+    # functions (`x…`).
     assert globs.split() == ["gregoreo.facts.domain.checks.check.x*", "gregoreo.ingest.x*"]
 
 
@@ -233,5 +241,5 @@ def test_nothing_changed_in_gregoreo_selects_nothing_and_exits_cleanly(
 ) -> None:
     globs, _ = _select(tmp_path, event, ["docs/glossary.md", "tests/test_checks.py"], PRESENT)
     assert globs == ""
-    globs, _ = _select(tmp_path / "empty", event, [], [])
+    globs, _ = _select(tmp_path / "empty", event, [], {})
     assert globs == ""
