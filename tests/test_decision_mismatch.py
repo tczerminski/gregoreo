@@ -802,6 +802,22 @@ def test_the_fact_of_another_samples_decision_is_refused_and_changes_nothing() -
     assert ledger.close() == [Mismatch(identity, sample, None, expected)]
 
 
+def test_a_closed_sample_expects_nothing_more() -> None:
+    # `close` gives what the open sample left unmatched once: a second close
+    # (the store closes at a batch's end what an entry may have ended
+    # already) gives nothing, and a decision of the sample recorded after it
+    # is compared with nothing, as one of an identity that did not apply it.
+    ledger = DecisionLedger()
+    sample = Recorded(10, SampleAppended(SeriesId(1), Sample(10, 1.0)))
+    expected = _phase(1, OK, PENDING, 10, 1)
+    identity = f"{expected.check}@{expected.version}"
+    ledger.applied(sample, {identity: [expected]})
+    assert ledger.close() == [Mismatch(identity, sample, None, expected)]
+    assert ledger.close() == []
+    other = _phase(1, OK, FIRING, 10, 1)
+    assert ledger.recorded(Recorded(11, other, cause=10)) is None
+
+
 def test_a_recorded_decision_without_its_sample_is_refused_as_inert_or_not() -> None:
     # Whether a decision is inert depends on its sample's place against a
     # quarantine: without a cause there is no place to compare.

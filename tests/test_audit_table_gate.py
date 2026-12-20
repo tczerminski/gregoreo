@@ -7,7 +7,9 @@ erases the pairing, so two encoders swapped type-check and only a test of
 the bytes can tell. Here copies of the module with a handful of encoder
 pairs swapped are handed to mypy, with the configuration of the gate, in one
 run: each copy must fail, and an unswapped copy must pass (so the failures
-are the swaps', not the copying's).
+are the swaps', not the copying's). So must a copy with a row written as a
+plain tuple, past `_row`, whether its encoder is its own or another's: a
+row the table takes unchecked is the hole the swaps test, one level up.
 
 The swaps are found in the table's own source: the encoders are the
 lowercase names in AUDITED's value that are not called (a row maker such as
@@ -24,8 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 AUDIT_LOG = ROOT / "gregoreo" / "facts" / "infrastructure" / "audit_log.py"
 
 # Pairs of rows, by the encoders' places in the table: neighbours at its
-# start, the RetentionForced and SegmentCompacted rows a review's mutant
-# swapped, the two delivery problems, and the first with the last.
+# start, two retention-time facts whose encoders take the same fields
+# (RetentionForced and SegmentCompacted), the two delivery problems, and the
+# first with the last.
 SWAPS = [(0, 1), (6, 7), (11, 12), (12, 13), (0, 13)]
 
 
@@ -87,6 +90,10 @@ def test_each_swapped_pair_of_encoders_fails_the_type_gate(tmp_path: Path) -> No
     copies = {"audited_unswapped": source}
     for i, j in SWAPS:
         copies[f"audited_swapped_{i}_{j}"] = swapped(source, names[i], names[j])
+    row = "_row(RetentionForced, _retention)"
+    assert row in source
+    copies["audited_plain_own"] = source.replace(row, "(RetentionForced, _retention)")
+    copies["audited_plain_other"] = source.replace(row, "(RetentionForced, _segment_compacted)")
     for module, text in copies.items():
         (tmp_path / f"{module}.py").write_text(text)
     run = subprocess.run(

@@ -480,6 +480,19 @@ def test_the_rows_kept_are_bounded_and_an_older_resume_is_a_reset(tmp_path: Path
         assert _changed(live, positions[2]).kind == "reset"
 
 
+def test_a_delta_of_exactly_the_rows_kept_is_kept(tmp_path: Path) -> None:
+    # The bound is inclusive: a delta of `kept_rows` rows is kept, one more
+    # is not (the test above).
+    data = tmp_path / "data"
+    with audit_writer(data) as audit, live_of(data, kept_rows=3) as live:
+        live.tick()
+        before = live.position
+        audit.append(restored(1, 2, 3))
+        live.tick()
+        assert live.kept == 1
+        assert lsns_of(_changed(live, before).data.split("\n")) == [1, 2, 3]
+
+
 def _rows_rendered_for_an_old_resume(data: Path, writes: int) -> list[int]:
     rendered: list[int] = []
 

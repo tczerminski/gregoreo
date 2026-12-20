@@ -244,6 +244,58 @@ def test_the_guard_agrees_with_a_second_checker_on_the_package() -> None:
     assert violations(sources, hooks) == (one, unused)
 
 
+def test_two_classes_of_one_simple_name_override_nothing() -> None:
+    # An override is a class's tree, named in full: two unrelated classes of
+    # one simple name (inner `State`s, as ADR 0066 asks for, or one per
+    # module) with a private helper of one name are two helpers, each used
+    # by one function. Both checkers, each its own way.
+    nested = (
+        "class A:\n"
+        "    class State:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 0\n"
+        "\n"
+        "\n"
+        "class B:\n"
+        "    class State:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 1\n"
+    )
+    found = [
+        "m.py:15 B.State._h (only caller: B.State.run)",
+        "m.py:6 A.State._h (only caller: A.State.run)",
+    ]
+    assert violations({"m.py": nested}) == (found, [])
+    assert classify({"m.py": nested}, {})[1:] == (found, [])
+    alone = (
+        "class State:\n"
+        "    def run(self):\n"
+        "        return self._h()\n"
+        "\n"
+        "    def _h(self):\n"
+        "        return 0\n"
+    )
+    found = [
+        "a.py:5 State._h (only caller: State.run)",
+        "b.py:5 State._h (only caller: State.run)",
+    ]
+    assert violations({"a.py": alone, "b.py": alone}) == (found, [])
+    assert classify({"a.py": alone, "b.py": alone}, {})[1:] == (found, [])
+    # And the control: a subclass of one of them, in the other module,
+    # overrides it, so neither is a helper.
+    child = (
+        "from a import State as Base\n\n\nclass State(Base):\n    def _h(self):\n        return 1\n"
+    )
+    assert violations({"a.py": alone, "b.py": child}) == ([], [])
+    assert classify({"a.py": alone, "b.py": child}, {})[1:] == ([], [])
+
+
 def test_the_exemptions_are_counted() -> None:
     # How many private module and class functions each rule keeps out of
     # the guard once every single-use helper is folded (the fixpoint: a fold
@@ -387,6 +439,13 @@ _SHAPES = {
     "a same-named method of an unrelated class elsewhere": (
         "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
         "class DN:\n    def _hN(self):\n        return 2\n\n\nTABLE_N = (DN._hN,)\n",
+        "",
+        "CN.run",
+    ),
+    # A class of the same simple name, unrelated: its method overrides nothing.
+    "a same-named class's same-named method elsewhere": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
+        "class CN:\n    def _hN(self):\n        return 2\n\n\nTABLE_N = (CN._hN,)\n",
         "",
         "CN.run",
     ),

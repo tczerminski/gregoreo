@@ -1483,3 +1483,17 @@ def test_blocked_by_reads_the_failing_fact_the_view_holds(
 
     monkeypatch.setattr(view, "timeline", _no_lookup)
     assert blocked_by(view, episode) == {"derived": True, "fact": 9, "decisions": [8]}
+
+
+def test_a_second_delivery_failing_inside_an_outage_leaves_it_the_first_s() -> None:
+    # `ingest` writes one DeliveryFailing per outage; were a second one
+    # written inside it, the outage stays the first's, as the problem does:
+    # `fact` names the problem's opening fact, and a decision between the
+    # two is still blocked, the outage owing from the first's LSN.
+    first = DeliveryFailingEntry(9, DeliveryFailing("cpu", "v1", WEB, 8, DOWN, 90))
+    second = DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", WEB, 10, DOWN, 92))
+    view = fold(config(7, "cpu@v1"), firing(8), first, resolved(10), second)
+    [problem] = view.problems()
+    assert view.outage() == first and problem.id == first.lsn
+    [episode] = view.episodes("cpu")
+    assert blocked_by(view, episode) == {"derived": True, "fact": 9, "decisions": [8, 10]}

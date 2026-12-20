@@ -11,7 +11,8 @@ Each write first passes AuditScanner (one definition of a valid audit: a
 generator that writes an invalid one fails here, not silently), then is
 folded by a plain ShardView. After every write, every answer builder runs
 over the fold: the shard, each check, each episode's summary, evidence,
-blocked_by and quarantined_since, and every timeline page. None raises.
+blocked_by and quarantined_since, and every timeline page. None raises,
+and the open outage is the open delivery problem's.
 
 This is the proof that what the fold builds is all the answers need: a
 refusal in an answer builder of a shape no accepted audit gives is dead
@@ -242,7 +243,14 @@ def _write(audit: Audit, kind: str, data: st.DataObject) -> list[AuditEntry]:
 
 
 def _answers(view: ShardView) -> None:
-    """Every answer builder over `view`."""
+    """Every answer builder over `view`, and the open outage against the open
+    problems: the view holds it twice (the problem, and the DeliveryFailing
+    `outage` answers with), so after every write the two must agree."""
+    failing = [p for p in view.problems() if p.kind == "delivery_failing"]
+    outage = view.outage()
+    assert (outage is None) == (not failing)
+    if outage is not None:
+        assert [p.id for p in failing] == [outage.lsn]
     shard(view)
     before = None
     while True:

@@ -704,9 +704,11 @@ def test_after_a_log_failure_nothing_more_is_taken() -> None:
     queued = writer.submit([(CPU, 2, 1.0)])
     assert writer.pump_once()
     assert fatal == [True]
+    # Bounded: a request still queued that nothing answers (the queue not
+    # drained) fails here, not hangs the gate.
     for future in (failed, queued):
         with pytest.raises(LogFailed) as error:
-            future.result()
+            future.result(WAIT)
         assert error.value.__cause__ is not None  # what failed, for the log line
     with pytest.raises(LogFailed):
         writer.submit([(CPU, 3, 1.0)])

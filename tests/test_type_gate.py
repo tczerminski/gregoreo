@@ -1,7 +1,7 @@
 """The gates' exceptions (ADR 0068): every `# type: ignore[code]` and every
 `typing.cast` in gregoreo/, tests/ and bench/, and every `# pragma: no cover`
 and `# pragma: no branch` in gregoreo/, listed; and in gregoreo/ the other
-escape hatches: every explicit `Any`, every function returning a `TypeGuard`
+escape hatches: every explicit `Any` (a `Callable[..., X]` too), every function returning a `TypeGuard`
 or a `TypeIs`, every `getattr` of a literal name and every `# noqa`.
 
 The gate runs mypy at its strictest; an ignore or a cast is a place it is
@@ -230,7 +230,8 @@ def _product() -> dict[str, str]:
 
 def anys(sources: dict[str, str]) -> list[str]:
     """`path: <the line, stripped>` for every line that names `typing.Any` in
-    code (its import and prose are not), once per line, sorted."""
+    code (its import and prose are not), or writes a `Callable[..., X]` (an
+    `Any` of every argument, unwritten), once per line, sorted."""
     found = set()
     for path, source in sources.items():
         tree = ast.parse(source, path)
@@ -247,6 +248,17 @@ def anys(sources: dict[str, str]) -> list[str]:
                 and node.attr == "Any"
                 and isinstance(node.value, ast.Name)
                 and node.value.id == "typing"
+            ):
+                found.add((path, node.lineno, _line(path, source, node.lineno)))
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.value, ast.Name | ast.Attribute)
+                and (node.value.id if isinstance(node.value, ast.Name) else node.value.attr)
+                == "Callable"
+                and isinstance(node.slice, ast.Tuple)
+                and node.slice.elts
+                and isinstance(node.slice.elts[0], ast.Constant)
+                and node.slice.elts[0].value is Ellipsis
             ):
                 found.add((path, node.lineno, _line(path, source, node.lineno)))
     return sorted(line for _, _, line in found)
@@ -334,6 +346,12 @@ ANYS = [
     # value's parameter, so each row is checked where it is made (`_row`),
     # and the table holds the checked encoders under this one alias.
     "gregoreo/facts/infrastructure/audit_log.py: type _Encoder = Callable[[Audited, Any], AuditEntry]",
+    # `Callable[..., X]`: any arguments, unchecked. The check types' parsers,
+    # called with a config's keys as keywords, each kind its own.
+    "gregoreo/ingest/application/config.py: Callable[..., DecidingProjection],",
+    # threading.Timer's own signature (interval, function, args, kwargs),
+    # which a test replaces with a timer it fires by hand.
+    "gregoreo/ingest/infrastructure/compactor.py: timer: Callable[..., threading.Timer] = threading.Timer,",
 ]
 
 
@@ -407,9 +425,17 @@ def test_the_census_finds_each_hatch_and_prose_is_not_one() -> None:
         "w = getattr(x, name)\n"
         "f = open('p')  # noqa: SIM115 (why)\n"
         "s = '# noqa'\n"
+        "c: Callable[..., int]\n"
+        "d: abc.Callable[..., int]\n"
+        "e: Callable[[int], int]\n"
     )
     module = {"m.py": source}
-    assert anys(module) == ["m.py: x: A = 1", "m.py: y: dict[A, typing.Any] = {}"]
+    assert anys(module) == [
+        "m.py: c: Callable[..., int]",
+        "m.py: d: abc.Callable[..., int]",
+        "m.py: x: A = 1",
+        "m.py: y: dict[A, typing.Any] = {}",
+    ]
     assert narrowings(module) == [
         "m.py: g -> TypeGuard[int]",
         "m.py: i -> typing.TypeIs[str]",
