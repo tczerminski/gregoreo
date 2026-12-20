@@ -538,9 +538,9 @@ class TimeSeriesStore:
         # Series -> the projections its samples go to, in projection order.
         #
         # docs/adr/0011. Why route at all: handing every sample to every check and letting
-        # each discard what it doesn't track costs ~0.16 µs per check per
-        # sample, so a sample paid for every check in the store; with 1,000
-        # selective checks push cost more than polling every second. Options:
+        # each discard what it doesn't track makes a sample cost one call per
+        # check in the store; routed, it costs the checks that observe its
+        # series (13 of 1,000 in the benchmark's `mixed`). Options:
         #   - match each sample against an index of check matchers: per-sample
         #     work, and a second index to keep;
         #   - decide once per series, when it is defined (this): a series'
@@ -726,8 +726,8 @@ class TimeSeriesStore:
             self._salvaged, self._touched = [], {}
             labels = self._registry.labels()
             for check in held.checks:
-                # MalformedState if the section isn't what this check writes;
-                # the composition root reports it as corruption (gregoreo/__init__),
+                # MalformedState if the section isn't what this check writes; the
+                # composition root (gregoreo/ingest/__init__.py) reports it as corruption,
                 # naming the segment whose snapshot it is: a snapshot's LSN is its
                 # segment's start. Options were the root naming it (it doesn't know
                 # which snapshot the store restored) or here, where it is known.
@@ -1349,8 +1349,8 @@ class TimeSeriesStore:
         # and a rejected sample leaves no trace anywhere. Checks run here, in
         # the write path, instead of a separate evaluator polling the store:
         # that is the point of gregoreo (decisions as soon as data arrives,
-        # from exactly that data), and the benchmark is there to say what it
-        # costs.
+        # from exactly that data); what that costs against a real stack is
+        # the stack benchmark's (docs/adr/0014), internal (docs/adr/0046).
         #
         # docs/adr/0013. The batch is explicit, chosen by the caller (a
         # scrape, a remote-write request), rather than formed in the
@@ -2129,7 +2129,7 @@ class TimeSeriesStore:
     def subscribe(self, projection: Projection) -> None:
         """Attach a new projection: warm it up from history, then keep it live.
 
-        A test tool: production checks come only from the repo's YAML config,
+        A test tool: production checks come only from the repo's JSON config,
         and the decisions of a check added here alone are not in the audit.
         """
 

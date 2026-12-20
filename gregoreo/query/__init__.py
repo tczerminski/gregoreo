@@ -34,8 +34,8 @@ def open_explorer(
 @contextmanager
 def open_series_log(data: str | os.PathLike[str]) -> Iterator[LogSeries]:
     """The series of the shard in `data`, read read-only, beside the `ingest` that
-    writes it or without one: what an alert's chart reads through
-    (query/application/chart.py, `series_window` and `episode_chart`).
+    writes it or without one, each read fresh: the oracle the tests check
+    `open_series_cache`'s `SeriesCache`, what charts read through, against.
 
     A read-only `DiskMedium`, as `open_explorer` opens it (no lock, nothing
     created, written or synced), closed when the block ends; each read is a
