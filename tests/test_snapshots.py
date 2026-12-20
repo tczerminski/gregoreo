@@ -11,7 +11,7 @@ import hashlib
 import math
 import random
 import struct
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, override
 
 import pytest
@@ -1995,3 +1995,55 @@ def test_the_state_machine_compacts_on_one_path_only() -> None:
     machine.restart(1)
     machine.the_same()
     machine.teardown()
+
+
+class _Asked(Check):
+    """A check that lists which of its methods the store called, in order."""
+
+    def __init__(self) -> None:
+        super().__init__("hot", CPU, 50.0)
+        self.asked: list[str] = []
+
+    @override
+    def apply(self, entry: Recorded[Any]) -> None:
+        self.asked.append("apply")
+        super().apply(entry)
+
+    @override
+    def batch(self) -> CheckBatch:
+        self.asked.append("batch")
+        return super().batch()
+
+    @override
+    def drain(self) -> list[AlertTransition]:
+        self.asked.append("drain")
+        return super().drain()
+
+    @override
+    def decided(self) -> list[Decision]:
+        self.asked.append("decided")
+        return super().decided()
+
+    @override
+    def restore(self, data: bytes, labels: Mapping[SeriesId, Labels]) -> None:
+        self.asked.append("restore")
+        super().restore(data, labels)
+
+
+def test_a_check_held_until_its_snapshot_is_asked_nothing_before_its_restore() -> None:
+    # A check the snapshot has a section for sits out of replay until the
+    # snapshot's LSN (docs/adr/0027): out of dispatch, and out of every list
+    # of the store's checks, so nothing replay does before that LSN (a drain,
+    # a drop's closings, a mismatch) reaches it. Its first call is `restore`.
+    m = MemoryMedium()
+    with _open(m, [Check("hot", CPU, 50.0)], _down()) as s:
+        s.append(CPU, 1, 99.0)
+        s.append({**CPU, "host": "a"}, 2, 99.0)
+        s.drop_series({"host": "a"}, "gone")
+        s.append(CPU, 3, 10.0)  # rolls: the newest snapshot holds a section of hot
+    m = m.crash()
+    assert "hot@" + Check("hot", CPU, 50.0).version in _snapshot_of(m, _segments(m)[-1]).checks
+    asked = _Asked()
+    with _open(m, [asked], _down()):
+        pass
+    assert asked.asked[0] == "restore", asked.asked

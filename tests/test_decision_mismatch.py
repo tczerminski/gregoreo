@@ -773,7 +773,7 @@ def test_a_mismatch_quarantines_the_check_it_names_once() -> None:
 def test_an_undo_without_a_decide_is_refused_and_changes_nothing() -> None:
     # `undo` takes back the last unit `decide` made; with none, there is
     # nothing it could take back, and it says so instead of undoing nothing.
-    deciding = Deciding([], {}, [], {})
+    deciding = Deciding({}, [], {})
     with pytest.raises(RuntimeError, match="undo follows a decide"):
         deciding.undo()
     with pytest.raises(RuntimeError, match="undo follows a decide"):

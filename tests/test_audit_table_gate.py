@@ -115,3 +115,71 @@ def test_each_swapped_pair_of_encoders_fails_the_type_gate(tmp_path: Path) -> No
     failing = set(re.findall(r"(audited_\w+)\.py:\d+: error", run.stdout))
     assert "audited_unswapped" not in failing, run.stdout
     assert failing == set(copies) - {"audited_unswapped"}, run.stdout
+
+
+def past_row(sources: dict[str, str]) -> list[str]:
+    """`path:line <the call>` for each row of AUDITED that is not a call of
+    `_row`, and each call of `_Row` outside `_row`'s body, once each, sorted.
+
+    `_Row` is typed by its fields alone (`type`, and an encoder of `Any`), so
+    `_Row(RetentionForced, _segment_compacted)` type-checks: only `_row` ties
+    an encoder to its row's event. mypy cannot hold "built by `_row` only";
+    this scan does."""
+    wrong = []
+    for path, source in sources.items():
+        tree = ast.parse(source, path)
+        inside_row = {
+            id(node)
+            for function in ast.walk(tree)
+            if isinstance(function, ast.FunctionDef) and function.name == "_row"
+            for node in ast.walk(function)
+        }
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+            if name == "_Row" and id(node) not in inside_row:
+                wrong.append(f"{path}:{node.lineno} {ast.unparse(node)}")
+            if name == "_from_rows":
+                wrong += [
+                    f"{path}:{row.lineno} {ast.unparse(row)}"
+                    for row in node.args
+                    if not (
+                        isinstance(row, ast.Call)
+                        and isinstance(row.func, ast.Name)
+                        and row.func.id == "_row"
+                    )
+                ]
+    return sorted(set(wrong))
+
+
+def test_every_row_of_the_table_is_made_by_row() -> None:
+    package = {
+        str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "gregoreo").rglob("*.py"))
+    }
+    assert AUDIT_LOG.relative_to(ROOT).as_posix() in package
+    assert past_row(package) == []
+
+
+def test_a_row_built_past_row_is_found() -> None:
+    source = (
+        "def _row(kind, encode):\n"
+        "    return _Row(kind, encode)\n"
+        "\n"
+        "\n"
+        "ROW = _Row(B, _b)\n"
+        "AUDITED = _from_rows(\n"
+        "    _row(A, _a),\n"
+        "    _Row(RetentionForced, _segment_compacted),\n"
+        "    ROW,\n"
+        "    other._row(C, _c),\n"
+        ")\n"
+    )
+    assert past_row({"m.py": source}) == [
+        "m.py:10 other._row(C, _c)",
+        "m.py:5 _Row(B, _b)",
+        "m.py:8 _Row(RetentionForced, _segment_compacted)",
+        "m.py:9 ROW",
+    ]

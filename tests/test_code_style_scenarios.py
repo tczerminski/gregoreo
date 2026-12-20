@@ -377,6 +377,96 @@ def test_two_classes_of_one_simple_name_override_nothing() -> None:
     assert classify({"a.py": alone, "b.py": child}, {})[1:] == ([], [])
 
 
+def test_two_classes_of_one_name_in_two_functions_override_nothing() -> None:
+    # A class defined in a function is named by its whole scope: two `Handler`s,
+    # one per factory function of a module, are two classes, and a private
+    # helper of one name in each is two helpers, each used by one function.
+    # Named by module and simple name alone, they would make each other an
+    # override and exempt both.
+    factories = (
+        "def f():\n"
+        "    class H:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 0\n"
+        "\n"
+        "    return H\n"
+        "\n"
+        "\n"
+        "def g():\n"
+        "    class H:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 1\n"
+        "\n"
+        "    return H\n"
+    )
+    found = [
+        "m.py:17 g.H._h (only caller: g.H.run)",
+        "m.py:6 f.H._h (only caller: f.H.run)",
+    ]
+    assert violations({"m.py": factories}) == (found, [])
+    assert classify({"m.py": factories}, {})[1:] == (found, [])
+    # The control: one such class alone is flagged too.
+    alone = factories.split("\n\n\ndef g")[0] + "\n"
+    found = ["m.py:6 f.H._h (only caller: f.H.run)"]
+    assert violations({"m.py": alone}) == (found, [])
+    assert classify({"m.py": alone}, {})[1:] == (found, [])
+
+
+def test_a_base_s_helper_called_by_self_in_a_subclass_has_two_callers() -> None:
+    # `self._h()` in a subclass's method reaches the base's `_h`: with the
+    # base's own caller, two functions call it, and it stays a method.
+    family = (
+        "class C:\n"
+        "    def run(self):\n"
+        "        return self._h()\n"
+        "\n"
+        "    def _h(self):\n"
+        "        return 1\n"
+        "\n"
+        "\n"
+        "class D(C):\n"
+        "    def go(self):\n"
+        "        return self._h()\n"
+    )
+    assert violations({"m.py": family}) == ([], [])
+    assert classify({"m.py": family}, {})[1:] == ([], [])
+    # The control: the subclass's call alone is one caller, a fold into it
+    # being what the rule asks.
+    only_d = family.replace(
+        "        return self._h()\n\n    def _h", "        return 0\n\n    def _h", 1
+    )
+    found = ["m.py:5 C._h (only caller: D.go)"]
+    assert violations({"m.py": only_d}) == (found, [])
+    assert classify({"m.py": only_d}, {})[1:] == (found, [])
+
+
+def test_a_base_written_as_a_class_s_inner_class_is_followed() -> None:
+    # `class B(A.State)`: the base is the module's own class A's inner State,
+    # so B._h overrides A.State._h and neither is a helper.
+    family = (
+        "class A:\n"
+        "    class State:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 0\n"
+        "\n"
+        "\n"
+        "class B(A.State):\n"
+        "    def _h(self):\n"
+        "        return 1\n"
+    )
+    assert violations({"m.py": family}) == ([], [])
+    assert classify({"m.py": family}, {})[1:] == ([], [])
+
+
 def test_the_exemptions_are_counted() -> None:
     # How many private module and class functions each rule keeps out of
     # the guard once every single-use helper is folded (the fixpoint: a fold
@@ -403,10 +493,11 @@ def test_the_exemptions_are_counted() -> None:
 
 # Each shape is one helper `_hN` with its callers, in module a.py, another
 # module b.py and a test module (hooks); the answer it must give, without the
-# line: "one" (only caller named), "unused", or None (exempt). The hostile
+# line: its only caller's name, "unused", None (exempt), or (helper, only
+# caller) pairs for a shape of several helpers. The hostile
 # ones are the guard's past and near misses: a same-named local or method
 # elsewhere, recursion, a test class that overrides another class's method.
-_SHAPES = {
+_SHAPES: dict[str, tuple[str, str, str, str | tuple[tuple[str, str], ...] | None]] = {
     "unused": ("def _hN():\n    return 1\n", "", "", "unused"),
     "one": ("def _hN():\n    return 1\n\n\ndef fN():\n    return _hN()\n", "", "", "fN"),
     "one, in sibling closures": (
@@ -543,12 +634,55 @@ _SHAPES = {
         "class TN(CN):\n    def _hN(self):\n        return 2\n",
         None,
     ),
+    "a subclass's self in the same module": (
+        "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n\n\n"
+        "class DN(CN):\n    def gN(self):\n        return self._hN()\n",
+        "",
+        "",
+        None,
+    ),
+    "a subclass's self the only caller": (
+        "class CN:\n    def _hN(self):\n        return 1\n\n\n"
+        "class DN(CN):\n    def gN(self):\n        return self._hN()\n",
+        "",
+        "",
+        "DN.gN",
+    ),
+    "a base written as a class's inner class": (
+        "class AN:\n    class CN:\n        def run(self):\n            return self._hN()\n\n"
+        "        def _hN(self):\n            return 1\n\n\n"
+        "class DN(AN.CN):\n    def _hN(self):\n        return 2\n",
+        "",
+        "",
+        None,
+    ),
+    # Two classes of one name, each in its own function: two helpers.
+    "a same-named class in two functions": (
+        "def fN():\n    class HN:\n        def run(self):\n            return self._hN()\n\n"
+        "        def _hN(self):\n            return 0\n\n    return HN\n\n\n"
+        "def gN():\n    class HN:\n        def run(self):\n            return self._hN()\n\n"
+        "        def _hN(self):\n            return 1\n\n    return HN\n",
+        "",
+        "",
+        (("fN.HN._hN", "fN.HN.run"), ("gN.HN._hN", "gN.HN.run")),
+    ),
     "a test class of another base": (
         "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
         "",
         "class TN(RuleBasedStateMachine):\n    def _hN(self):\n        return 2\n",
         "CN.run",
     ),
+}
+
+
+# The shapes the second checker answers otherwise, by design: a receiver
+# other than `self` or `cls` (`m._hN`, `DN._hN`) it matches by name, so a
+# same-named function or method elsewhere makes it answer "another module".
+_BY_NAME = {
+    "a module function named as a method elsewhere",
+    "a same-named class's same-named method elsewhere",
+    "a same-named method of an unrelated class elsewhere",
+    "an untyped attribute elsewhere",
 }
 
 
@@ -561,6 +695,7 @@ def test_the_guard_answers_generated_modules(shapes: list[str]) -> None:
     b: list[str] = []
     t: list[str] = []
     expected: set[str] = set()
+    second: set[str] = set()
     for n, shape in enumerate(shapes):
         event(shape)
         *parts, answer = _SHAPES[shape]
@@ -568,18 +703,34 @@ def test_the_guard_answers_generated_modules(shapes: list[str]) -> None:
         a.append(here)
         b.append(elsewhere)
         t.append(test)
-        if answer is not None:
-            owner = f"C{n}." if answer.startswith("C") else ""
+        if isinstance(answer, tuple):
+            lines = {
+                f"a.py {helper} (only caller: {caller})".replace("N", str(n))
+                for helper, caller in answer
+            }
+        elif answer is not None:
+            owner = f"C{n}." if answer.startswith(("C", "D")) else ""
             line = f"{owner}_h{n}"
-            expected.add(
+            lines = {
                 f"a.py {line} (no caller)"
                 if answer == "unused"
                 else f"a.py {line} (only caller: {answer.replace('N', str(n))})"
-            )
+            }
+        else:
+            lines = set()
+        expected |= lines
+        if shape not in _BY_NAME:
+            second |= lines
     sources = {"a.py": "\n\n".join(a), "b.py": "\n\n".join(b)}
-    one, unused = violations(sources, {"tests/t.py": "\n\n".join(t)})
+    hooks = {"tests/t.py": "\n\n".join(t)}
+    one, unused = violations(sources, hooks)
     found = {re.sub(r":\d+ ", " ", line) for line in (*one, *unused)}
     assert found == expected
+    # The second checker, on the same modules: the same answer but where it
+    # matches by name (_BY_NAME).
+    _, one, unused = classify(sources, hooks)
+    found = {re.sub(r":\d+ ", " ", line) for line in (*one, *unused)}
+    assert found == second
 
 
 # --- the closures the write path builds per call -------------------------------

@@ -404,6 +404,26 @@ def test_no_lint_is_switched_off_in_gregoreo_unlisted() -> None:
     assert found == NOQAS, "\n".join(found)
 
 
+def test_the_census_counts_any_through_every_name_of_typing() -> None:
+    # `typing` imported under another name is still typing: its `Any` is the
+    # same hatch. A name merely called `typing` that is not the module, or
+    # an `Any` of another module, is none.
+    source = (
+        "import typing as t\n"
+        "import typing\n"
+        "import other as typing_like\n"
+        "a: t.Any = 1\n"
+        "b: typing.Any = 1\n"
+        "c: typing_like.Any = 1\n"
+        "def f(t2: t.Callable[..., int]) -> None: ...\n"
+    )
+    assert anys({"m.py": source}) == [
+        "m.py: a: t.Any = 1",
+        "m.py: b: typing.Any = 1",
+        "m.py: def f(t2: t.Callable[..., int]) -> None: ...",
+    ]
+
+
 def test_every_noqa_gives_its_reason() -> None:
     unexplained = [line for line in noqas(_product()) if not _NOQA_REASON.search(line)]
     assert unexplained == [], "\n".join(unexplained)

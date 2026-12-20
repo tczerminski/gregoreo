@@ -744,6 +744,22 @@ def test_a_waiter_still_fails_when_the_leaders_error_cannot_be_copied() -> None:
     assert isinstance(error.__cause__, _Odd)
 
 
+def test_a_retention_of_the_active_segment_is_refused_and_changes_nothing() -> None:
+    # Retention deletes the oldest closed segment, never the active one
+    # (RetentionForced, TenantLog.append refuses any other). A feed that
+    # names the active segment anyway is refused, as an event before any
+    # segment is: dropped, the hot tail's other segment would become the
+    # active one and the next sample would fold into a closed segment.
+    state = series_state.State(DEFAULT_CACHE_BYTES)
+    state.apply(Rolled(0, ()))
+    state.apply(Rolled(100, (_entry(0, 100, 2),)))
+    before = copy.deepcopy(vars(state))
+    with pytest.raises(ValueError, match="retention of the active segment 100"):
+        state.apply(Recorded(120, RetentionForced(100, 200, "ttl", 0)))
+    assert vars(state) == before
+    assert state.active == 100
+
+
 def test_an_event_before_any_segment_is_refused_and_changes_nothing() -> None:
     # A log feed rolls into a segment before any of its events (the port's
     # contract); an event with no segment to fold into is refused, not
