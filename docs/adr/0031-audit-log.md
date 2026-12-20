@@ -333,10 +333,13 @@ built part of this on 2026-12-15. A sample's decisions are WAL events in
 its record (`SeriesPhaseChanged`, `AlertChanged`), and replay compares
 them with what it recomputes. A mismatch quarantines the check through
 `CheckQuarantined` (`DecisionMismatch`), which settles the question above.
-The debounce window is carried by `SeriesPhaseChanged`, which settles the
-last cost below. Not built: the `audit` process and its chunks; `ingest`
+The debounce window is carried by `SeriesPhaseChanged`, a WAL event, which
+settles the first half of the last cost below (the debounce-window samples
+become WAL events). The second half did not hold: the audit did get a new
+kind and a format number (see the next amendment). Not built: the `audit` process and its chunks; `ingest`
 still writes `audit.log` itself, and a config's announcements, a dropped
-series' closings and `CheckRemoved` are written to the audit only.
+series' closings and `CheckRemoved` are not decisions of a sample: they are written to the
+audit, and `CheckRemoved` is held by the snapshot too.
 
 Options were:
 

@@ -22,8 +22,9 @@ checker computes.
 Measured on the branch that set this up, with mypy 2.5.0 at the
 configuration below: 715 errors (counted on macOS; 712 in the gates'
 Linux container: amended 2026-12-20, below) in 58 of the 112 files under
-`gregoreo/` (union-attr 173, attr-defined 103, arg-type 102, type-arg 86, index 53, …),
-and 8,380 in `tests/` and `bench/`, most of them unannotated functions.
+`gregoreo/` (union-attr 173, attr-defined 103, arg-type 102, type-arg 86,
+index 53, …), and 8,380 in `tests/` and `bench/`, most of them unannotated
+functions.
 `gregoreo/` held 77 `assert`s, 22 `# type: ignore`s or `cast`s, and pytest
 let warnings (an unclosed file, an unraisable exception in a finalizer)
 pass.
