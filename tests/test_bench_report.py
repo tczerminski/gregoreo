@@ -3,7 +3,9 @@
 The in-process poll is a model of *when* a poller looks, not of what it
 costs (the real poller's cost is the stack benchmark's). So a poll row
 reports outcome counts and data-time delay; push's cost columns stay, and
-poll's evaluation cost, utilization and query time are not reported.
+poll's evaluation cost, utilization, query time, processing time and
+latency are not reported (its latency is its data-time delay plus its tick
+time: a cost by another name).
 """
 
 import csv
@@ -11,15 +13,26 @@ import statistics
 from pathlib import Path
 from typing import Any
 
+import matplotlib.pyplot as plt
 import pytest
 
+from bench.charts import BLOG, chart_latency
 from bench.presets import Preset
 from bench.run import COLUMNS, attach_eval_cost, row, run
 from bench.runner import run_poll, run_push
 from bench.summary import write_summary
 from bench.workload import Workload
 
-POLL_COST = ("utilization", "peak_utilization_1s", "eval_us_per_sample")
+POLL_COST = (
+    "utilization",
+    "peak_utilization_1s",
+    "eval_us_per_sample",
+    "latency_p50_ms",
+    "latency_p99_ms",
+    "latency_max_ms",
+    "processing_p50_ms",
+    "processing_p99_ms",
+)
 OUTCOMES = ("ticks", "anomalies", "detected", "missed", "unseen", "merged")
 KEY_TABLE_HEADER = (
     "| scenario | mode | N | K | model | interval | ticks | anomalies | missed | "
@@ -40,25 +53,27 @@ def rows() -> list[dict[str, Any]]:
     return out
 
 
+META = {
+    "commit": "0000000",
+    "sync_method": "fdatasync",
+    "python": "3",
+    "python_implementation": "CPython",
+    "cpu": "cpu",
+    "cpu_count": 1,
+    "os": "Linux",
+    "preset": {
+        "name": "test",
+        "caps": [],
+    },
+    "seed": 7,
+    "started_utc": "2026-12-20T00:00:00+00:00",
+    "runtime_s": 1.0,
+    "skipped": [],
+}
+
+
 def summary(tmp_path: Path, data: list[dict[str, Any]]) -> str:
-    meta = {
-        "commit": "0000000",
-        "sync_method": "fdatasync",
-        "python": "3",
-        "python_implementation": "CPython",
-        "cpu": "cpu",
-        "cpu_count": 1,
-        "os": "Linux",
-        "preset": {
-            "name": "test",
-            "caps": [],
-        },
-        "seed": 7,
-        "started_utc": "2026-12-20T00:00:00+00:00",
-        "runtime_s": 1.0,
-        "skipped": [],
-    }
-    write_summary(tmp_path, data, meta, None, [])
+    write_summary(tmp_path, data, META, None, [])
     return (tmp_path / "SUMMARY.md").read_text()
 
 
@@ -95,11 +110,14 @@ def test_outcome_counts_add_up() -> None:
 
 def test_data_delay_is_the_wait_for_the_next_tick() -> None:
     """Push decides on the sample itself; poll on the first tick at or after
-    the anomaly's start. The median comes from the anomalies' starts alone.
-    Five minutes of data give the 60 s poll five ticks to detect with."""
+    the anomaly's start. The median and p99 come from the anomalies' starts
+    alone (p99 by linear interpolation between closest ranks, the
+    "inclusive" quantiles). Five minutes of data give the 60 s poll five
+    ticks to detect with."""
     for scenario in ("steady", "storm"):
         workload = Workload.generate(scenario, n=20, duration=300, seed=7)
-        assert row(run_push(workload, "memory", k=2), 0)["data_delay_p50_s"] == 0
+        push = row(run_push(workload, "memory", k=2), 0)
+        assert (push["data_delay_p50_s"], push["data_delay_p99_s"]) == (0, 0)
         delays = {}
         for result in run_poll(workload, "memory", ks=(2,), intervals=(15, 60)):
             waits = [
@@ -107,9 +125,13 @@ def test_data_delay_is_the_wait_for_the_next_tick() -> None:
                 for d in result.detections()
                 if d.fired is not None
             ]
-            assert waits, (scenario, result.interval)
-            delay = row(result, 0)["data_delay_p50_s"]
+            assert len(waits) > 1, (scenario, result.interval)
+            r = row(result, 0)
+            delay = r["data_delay_p50_s"]
             assert delay == statistics.median(waits), (scenario, result.interval)
+            p99 = statistics.quantiles(waits, n=100, method="inclusive")[98]
+            assert r["data_delay_p99_s"] == pytest.approx(p99), (scenario, result.interval)
+            assert delay <= r["data_delay_p99_s"] < result.interval
             assert 0 <= delay < result.interval
             delays[result.interval] = delay
         assert delays[60] > delays[15], scenario
@@ -126,6 +148,7 @@ def test_poll_rows_keep_outcomes_and_delay_and_drop_their_cost() -> None:
         assert all(r[column] is not None for column in OUTCOMES), r
         # The delay of what poll detected; nothing detected, no delay.
         assert (r["data_delay_p50_s"] is None) == (r["detected"] == 0), r
+        assert (r["data_delay_p99_s"] is None) == (r["detected"] == 0), r
     assert any(r["detected"] for r in polls)
     for r in pushes:
         assert all(r[column] is not None for column in POLL_COST), r
@@ -160,17 +183,20 @@ def test_the_caveats_describe_neither_polls_cost_nor_a_gone_id_search(tmp_path: 
 def test_the_key_table_puts_each_number_in_its_column(tmp_path: Path) -> None:
     data = rows()
     [poll] = [r for r in data if (r["scenario"], r["interval"]) == ("steady", 60)]
-    poll.update(
-        anomalies=4,
-        missed=3,
-        unseen=2,
-        merged=1,
-        latency_p50_ms=1.5,
-        latency_p99_ms=250.0,
-    )
+    poll.update(anomalies=4, missed=3, unseen=2, merged=1)
+    [push] = [r for r in data if (r["scenario"], r["model"]) == ("steady", "push")]
+    push.update(latency_p50_ms=1.5, latency_p99_ms=250.0)
 
-    [cells] = [c for c in table(summary(tmp_path, data)) if c[0] == "steady" and c[5] == "60 s"]
-    assert cells[7:12] == ["4", "3 (75%)", "1", "1.5 ms", "250 ms"]
+    cells_of = table(summary(tmp_path, data))
+    [poll_cells] = [c for c in cells_of if c[0] == "steady" and c[5] == "60 s"]
+    [push_cells] = [c for c in cells_of if c[0] == "steady" and c[4] == "push"]
+    assert poll_cells[7:12] == ["4", "3 (75%)", "1", "–", "–"]
+    # The 15 s poll detected anomalies, and still shows no latency.
+    [detecting] = [r for r in data if (r["scenario"], r["interval"]) == ("steady", 15)]
+    assert detecting["detected"]
+    [cells] = [c for c in cells_of if c[0] == "steady" and c[5] == "15 s"]
+    assert cells[10:12] == ["–", "–"]
+    assert push_cells[10:12] == ["1.5 ms", "250 ms"]
 
 
 def test_the_caveats_say_what_poll_reports_and_where_the_spike_is_measured(
@@ -180,8 +206,9 @@ def test_the_caveats_say_what_poll_reports_and_where_the_spike_is_measured(
 
     assert (
         "- **Poll reports no cost.** Poll's write pass has no checks; each poll interval is a "
-        "separate evaluator over that same pass, timed on its own only for its detection "
-        "latency. Its write time is the no-check baseline of push's evaluation cost."
+        "separate evaluator over that same pass, reported by its outcomes and its data-time "
+        "delay only: its latency would add its tick time, a cost. Its write time is the "
+        "no-check baseline of push's evaluation cost."
     ) in text.splitlines()
     assert "for push. That is a store cost, not a check cost." in text
     assert "poll alike" not in text
@@ -218,8 +245,8 @@ def test_a_run_writes_poll_rows_without_cost(tmp_path: Path) -> None:
         results = list(reader)
     assert sorted(r["model"] for r in results) == ["poll", "push"]
     for r in results:
-        cost = (r["utilization"], r["peak_utilization_1s"], r["eval_us_per_sample"])
-        assert (cost == ("", "", "")) == (r["model"] == "poll"), r
+        cost = tuple(r[column] for column in POLL_COST)
+        assert (cost == ("",) * len(POLL_COST)) == (r["model"] == "poll"), r
 
     with open(out / "timeline.csv") as f:
         reader = csv.DictReader(f)
@@ -236,3 +263,23 @@ def test_a_run_writes_poll_rows_without_cost(tmp_path: Path) -> None:
     for t in pushes:
         # Push's second is its writes, checks included: write_ms in seconds.
         assert float(t["utilization"]) == pytest.approx(float(t["write_ms"]) / 1000, abs=1e-5)
+
+
+def test_the_latency_chart_shows_polls_data_time_delay() -> None:
+    """Poll has no latency in its row; the chart compares push's latency
+    with poll's data-time delay, the wait for the tick that fired."""
+    workload = Workload.generate("steady", n=20, duration=300, seed=7)
+    results = [run_push(workload, "memory", k=2)]
+    results += run_poll(workload, "memory", ks=(2,), intervals=(15, 60))
+    data = [row(result, 0) for result in results]
+    for r in data:
+        if r["model"] == "poll":  # whatever a row holds, the chart reads no poll latency
+            r.update(latency_p50_ms=None, latency_p99_ms=None, latency_max_ms=None)
+    [slowest] = [r for r in data if r["interval"] == 60]
+
+    drawn = chart_latency(data, META, BLOG)
+
+    assert drawn is not None
+    figure, title = drawn
+    plt.close(figure)
+    assert f"polling every 60 s fires {slowest['data_delay_p50_s']:.3g} s after it" in title
