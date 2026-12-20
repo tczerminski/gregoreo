@@ -105,9 +105,9 @@ Decided: option 3.
 ## Amended 2026-12-20: the phase enum is `SeriesPhase`
 
 The Decision names the states of a check's series `ThresholdPhase`. Since
-there is one kind of check and it has no type name (ADR 0043, ADR 0066),
-the enum is `SeriesPhase` (renamed by ADR 0064 and ADR 0066;
-`gregoreo/facts/domain/checks/phases.py`), with the same states, lowercase in the data: `ok`, `pending`, `firing`,
-`resolving`. The fact that records a change of it is `SeriesPhaseChanged`.
-The glossary's entry is "Series phase". Nothing in the decision changes;
-only the name.
+there is one kind of check and it has no type name, the enum is
+`SeriesPhase` (renamed by ADR 0064 and ADR 0066;
+`gregoreo/facts/domain/checks/phases.py`), with the same states, lowercase
+in the data: `ok`, `pending`, `firing`, `resolving`. The fact that records
+a change of it is `SeriesPhaseChanged`. The glossary's entry is "Series
+phase". Nothing in the decision changes; only the name.
