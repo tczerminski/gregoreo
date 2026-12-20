@@ -30,8 +30,9 @@ def _main(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _key_table(rows: list[dict[str, Any]]) -> list[str]:
     out = [
         "| scenario | mode | N | K | model | interval | ticks | anomalies | missed | "
-        "of which merged | latency p50 | latency p99 | utilization | peak 1 s | eval µs/sample |",
-        "|---|---|--:|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
+        "of which merged | delay p50 | latency p50 | latency p99 | utilization | peak 1 s | "
+        "eval µs/sample |",
+        "|---|---|--:|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
     ]
     order = {"steady": 0, "spike": 1, "storm": 2, "mixed": 3}
     for r in sorted(
@@ -41,10 +42,13 @@ def _key_table(rows: list[dict[str, Any]]) -> list[str]:
     ):  # fmt: skip
         interval = "–" if r["model"] == "push" else f"{r['interval']} s"
         missed = f"{r['missed']} ({r['missed'] / r['anomalies']:.0%})" if r["anomalies"] else "–"
+        # Data-time delay, the one time poll reports (0 for push).
+        delay = r["data_delay_p50_s"]
+        delay_s = "–" if delay is None else f"{delay:.3g} s"
         out.append(
             f"| {r['scenario']} | {r['mode']} | {r['n']:,} | {r['k']} | {r['model']} | "
             f"{interval} | {r['ticks']} | {r['anomalies']} | {missed} | {r['merged']} | "
-            f"{_ms(r['latency_p50_ms'])} | {_ms(r['latency_p99_ms'])} | "
+            f"{delay_s} | {_ms(r['latency_p50_ms'])} | {_ms(r['latency_p99_ms'])} | "
             f"{_f(r['utilization'])} | {_f(r['peak_utilization_1s'])} | "
             f"{_f(r['eval_us_per_sample'])} |"
         )
@@ -100,16 +104,17 @@ def _caveats(
     out = []
 
     if validation:
-        push, poll = validation["push"], validation["poll"]
+        push = validation["push"]
         slow_push = push["real_processing_median_ms"] / push["virtual_processing_median_ms"]
-        slow_poll = poll["real_processing_median_ms"] / poll["virtual_processing_median_ms"]
+        # Poll's tick times and latency differences stay in validate.json, the
+        # virtual clock's check: published, a tick time reads as poll's cost.
         out.append(
             f"- **Virtual clock vs real time ({'PASS' if validation['pass'] else 'FAIL'}).** "
             f"`validate` ran N={validation['config']['n']}, K={validation['config']['k']} in "
             f"real time: the same anomalies were detected, and the worst per-anomaly latency "
-            f"difference was {push['worst_diff_ms']} ms for push and {poll['worst_diff_ms']} ms "
-            f"for poll (tolerance {validation['tolerance_ms']} ms). But processing itself was "
-            f"{slow_push:.1f}x (push, per scrape) and {slow_poll:.1f}x (poll, per tick) slower "
+            f"difference was {push['worst_diff_ms']} ms for push (tolerance "
+            f"{validation['tolerance_ms']} ms, poll's checked against it too). But push's "
+            f"processing per scrape was {slow_push:.1f}x slower "
             "in real time than in the busy loop: a process that sleeps between scrapes runs on "
             "a slower, colder CPU. So push's microsecond latencies and utilizations far below "
             "1.0 are lower bounds; in real time push detection took "
@@ -191,8 +196,7 @@ def _caveats(
         out.append(
             "- **Short runs have few ticks.** Data time shrinks with N, so some polls tick "
             f"only a few times ({cases}). Their delay and miss statistics are not a fair "
-            "average, and the latency and miss charts use the N with the longest run "
-            "instead."
+            "average, and the miss chart uses the N with the longest run instead."
         )
 
     storms = sorted({(r["mode"], r["n"], r["duration_s"]) for r in main

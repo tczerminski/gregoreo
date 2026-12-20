@@ -33,8 +33,6 @@ from bench.summary import write_summary  # noqa: E402
 type Row = dict[str, Any]
 """A row of results.csv, timeline.csv or meta.json, its numbers parsed."""
 
-POLL_MARKERS = {1: "o", 15: "s", 60: "D"}
-
 
 @dataclass(frozen=True)
 class Theme:
@@ -280,7 +278,7 @@ def _log_ms_axis(ax: Axes) -> None:
 
 def reference_n(rows: list[Row], min_ticks: int = 5) -> int | None:
     """The N whose steady memory run gives every poll interval enough ticks for
-    latency and miss statistics (the longest data time wins)."""
+    miss statistics (the longest data time wins)."""
     candidates = []
     for r in select(rows, scenario="steady", mode="memory", model="push"):
         polls = select(rows, scenario="steady", mode="memory", model="poll", n=r["n"])
@@ -301,65 +299,38 @@ def _marker(ax: Axes, x: float, y: float, colour: str, marker: str = "o", size: 
 
 
 def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | None:
-    n = reference_n(rows)
-    if n is None:
+    # Push alone: poll reports a data-time delay, not a latency, and at a 1 s
+    # interval that delay is 0, which a log axis cannot draw. Poll's delay is
+    # in the key table.
+    steady = select(rows, scenario="steady", mode="memory", model="push")
+    if not steady:
         return None
-    k = min(r["k"] for r in select(rows, scenario="steady", mode="memory", n=n))
-    push = one(rows, scenario="steady", mode="memory", n=n, k=k, model="push")
-    assert push is not None  # the reference N has its push run
-    polls = sorted(
-        select(rows, scenario="steady", mode="memory", n=n, k=k, model="poll"),
-        key=lambda r: r["interval"],
-    )
-    slowest = polls[-1]
-
-    # Poll's rows have no latency (it would add its tick time, a cost the
-    # report does not publish): poll is drawn by its data-time delay, in ms.
-    def delay_ms(p: Row, q: str) -> float:
-        ms: float = p[f"data_delay_{q}_s"] * 1000
-        return ms
-
+    k = min(r["k"] for r in steady)
+    pushes = sorted((r for r in steady if r["k"] == k), key=lambda r: r["n"])
+    last = pushes[-1]
     title = (
-        f"Push fires {_ms(push['latency_p50_ms'])} after the anomalous sample is written; "
-        f"polling every {slowest['interval']} s fires {_ms(delay_ms(slowest, 'p50'))} "
-        "after it at the median"
+        f"Push fires {_ms(last['latency_p50_ms'])} after the anomalous sample is written at "
+        f"the median, with {last['n']:,} series"
     )
     subtitle = (
-        f"Push: detection latency (data-time delay + processing); poll: data-time delay to "
-        f"the tick that fired. Median and p99 over the detected anomalies; steady scenario, "
-        f"N={n} series, K={k} check, memory mode, {push['anomalies']} anomalies"
+        f"Push detection latency (data-time delay + processing), median and p99 over the "
+        f"detected anomalies; steady scenario, K={k} check, memory mode. Poll's data-time "
+        "delay is in the key table."
     )
     fig, ax = _frame(fmt, title, subtitle, meta, LOWER_BOUND)
-    xs = [p["interval"] for p in polls]
+    xs = [r["n"] for r in pushes]
     labels = []
     for q, style, name in (("p50", "-", "median"), ("p99", "--", "p99")):
-        ys = [delay_ms(p, q) for p in polls]
-        ax.plot(xs, ys, style, color=C.poll[15], lw=2, zorder=2)
-        for p, y in zip(polls, ys, strict=True):
-            _marker(ax, p["interval"], y, poll_colour(p["interval"]),
-                    POLL_MARKERS.get(p["interval"], "o"))  # fmt: skip
-            if p is polls[-1]:
-                continue
-            # Median and p99 within 3x share one label: on a log axis they sit
-            # too close for two. Below and to the right of the point, clear of
-            # poll's lines rising to the right and of the axis on the left.
-            lo, hi = delay_ms(p, "p50"), delay_ms(p, "p99")
-            if hi < 3 * lo:
-                if q == "p50":
-                    text = f"median {_ms(lo)}, p99 {_ms(hi)}"
-                    _value(ax, fmt, p["interval"], y, text, dy=-1, dx=12, ha="left")
-            else:
-                _value(ax, fmt, p["interval"], y, _ms(y), dy=8 if q == "p99" else -9)
-        labels.append(Label(xs[-1], ys[-1], f"poll, {name}: {_ms(ys[-1])}", C.poll[15]))
-        push_y = push[f"latency_{q}_ms"]
-        ax.axhline(push_y, color=C.push, lw=2, ls=style, zorder=2)
-        labels.append(Label(xs[-1], push_y, f"push, {name}: {_ms(push_y)}", C.push))
+        ys = [r[f"latency_{q}_ms"] for r in pushes]
+        ax.plot(xs, ys, style, color=C.push, lw=2, marker="o", ms=8, mec=C.surface, mew=1.5,
+                zorder=2)  # fmt: skip
+        labels.append(Label(xs[-1], ys[-1], f"push, {name}: {_ms(ys[-1])}", C.push))
     ax.set_xscale("log")
-    ax.set_xticks(xs, [f"{x} s" for x in xs])
+    ax.set_xticks(xs, [f"{x:,}" for x in xs])
     ax.minorticks_off()
-    ax.set_xlabel("poll interval (log scale)")
+    ax.set_xlabel("series N (log scale)")
     _log_ms_axis(ax)
-    ax.set_ylabel("push latency, poll delay (log scale)")
+    ax.set_ylabel("push detection latency (log scale)")
     ax.set_xlim(xs[0] * 0.7, xs[-1] * 1.3)
     _place(fig, ax, fmt, labels)
     return fig, title
@@ -698,7 +669,7 @@ def render(results: Path) -> list[tuple[str, str]]:
         ("latency", lambda fmt: chart_latency(rows, meta, fmt)),
         ("mixed", lambda fmt: chart_mixed(rows, meta, fmt)),
         # "cost" and "utilization" compared push with an in-process poll; that
-        # poll is only a model of *when* a poller looks (latency, misses), not
+        # poll is only a model of *when* a poller looks (data-time delay, misses), not
         # of what it costs, so those charts are gone (see bench/stack.py).
         ("timeline-spike", lambda fmt: chart_timeline(rows, timeline, meta, fmt, "spike")),
         ("timeline-storm", lambda fmt: chart_timeline(rows, timeline, meta, fmt, "storm")),
