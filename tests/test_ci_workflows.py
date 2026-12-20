@@ -115,7 +115,10 @@ def test_the_checkout_has_the_history_the_selection_reads() -> None:
 def test_mutmut_is_pinned_and_runs_only_when_a_file_was_selected() -> None:
     job = _mutmut()
     step = _step(job, name="Mutants of the changed files")
-    [_version] = MUTMUT.findall(step["run"])
+    # Pinned at every call (`mutmut run`, `mutmut results`), to one version.
+    pins = MUTMUT.findall(step["run"])
+    assert len(set(pins)) == 1
+    assert len(pins) == step["run"].count(" mutmut run ") + step["run"].count(" mutmut results ")
     assert "mutmut run" in step["run"]
     assert "mutmut results" in step["run"]
     # In the gates' image, so a survivor reproduces in the `dev` service.
