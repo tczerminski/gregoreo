@@ -253,16 +253,16 @@ def test_the_exemptions_are_counted() -> None:
     # no pin but the one they fix. A count that moves later is a rule that
     # now reaches more or less than it did: read the diff before re-pinning.
     # Where several exempting references hold, the first of "another
-    # module", "loose", "module or class level" counts.
+    # module", "loose", "module or class level" counts. No private method of
+    # the package overrides another's, so "an override" counts none.
     why, _, _ = classify(_package(), _package("tests"))
     assert why == {
         "decorated": 4,
-        "an override": 27,
-        "overridden by a test class": 8,
-        "another module": 7,
+        "overridden by a test class": 9,
+        "another module": 17,
         "loose": 2,
         "module or class level": 19,
-        "two callers": 118,
+        "two callers": 119,
     }, dict(why)
 
 
@@ -460,8 +460,9 @@ _WRITE_PATH = {
     ("gregoreo/ingest/application/store.py", "TimeSeriesStore._dispatch"): (3, 3),
     ("gregoreo/facts/infrastructure/decision_codec.py", "CanonicalOrder.place"): (0, 0),
     ("gregoreo/facts/infrastructure/tenant_log.py", "TenantLog.append_encoded"): (0, 0),
-    # Five below its early returns, and the build's done callback.
-    ("gregoreo/ingest/infrastructure/compactor.py", "Compactor.maybe_start"): (0, 6),
+    # Five below its early returns, the build's done callback, and the
+    # folded `_step` with its inner `run`.
+    ("gregoreo/ingest/infrastructure/compactor.py", "Compactor.maybe_start"): (0, 8),
 }
 
 
