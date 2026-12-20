@@ -118,7 +118,11 @@ it lands:
   built by a row maker, `_row(kind, encode)`, generic in the event, so
   each pair is checked where it is written and one alias, `_Encoder`,
   holds them; `tests/test_audit_table_gate.py` swaps pairs of encoders in
-  copies of the module and expects mypy to refuse every copy. The store's
+  copies of the module and expects mypy to refuse every copy. A row is a
+  `_Row`, not a tuple, and the table takes rows only (`_from_rows`), so a row
+  written as a plain `(kind, encode)` pair, past `_row`, is refused too
+  (amended 2026-12-20: built with `dict([...])` of pairs, the table took
+  either). The store's
   log port is generic in its encoding (`EventLog[Encoded]`); the store
   binds it once in a generic `__init__`, in one closure that admits a batch
   with the log's encoder and writes it, so the store itself is not generic.

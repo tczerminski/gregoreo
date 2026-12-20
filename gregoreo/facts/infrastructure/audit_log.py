@@ -37,6 +37,7 @@ had) or both under one record (the audit would then age out with it).
 """
 
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from gregoreo.facts.domain import (
@@ -189,28 +190,43 @@ def _segment_compacted(audited: Audited, event: SegmentCompacted) -> SegmentComp
 type _Encoder = Callable[[Audited, Any], AuditEntry]
 
 
-def _row[E](kind: type[E], encode: Callable[[Audited, E], AuditEntry]) -> tuple[type, _Encoder]:
+@dataclass(frozen=True, slots=True)
+class _Row:
+    """One row of AUDITED, its pairing checked by `_row`, which alone builds it.
+
+    Not a tuple: `_from_rows` takes rows only, so a row written as a plain
+    `(kind, encode)` tuple, past `_row`, fails the type gate instead of
+    entering the table unchecked (a `dict([...])` of pairs took both)."""
+
+    kind: type
+    encode: _Encoder
+
+
+def _row[E](kind: type[E], encode: Callable[[Audited, E], AuditEntry]) -> _Row:
     """One row of AUDITED: `encode` is checked against `kind` here, then erased."""
-    return kind, encode
+    return _Row(kind, encode)
 
 
-AUDITED: dict[type, _Encoder] = dict(
-    [
-        _row(AlertTransition, _transition),
-        _row(SeriesPhaseChanged, phase_entry),
-        _row(AlertChanged, alert_entry),
-        _row(CheckRemoved, _check_removed),
-        _row(ConfigApplied, _config),
-        _row(SeriesDropped, _dropped),
-        _row(RetentionForced, _retention),
-        _row(SegmentCompacted, _segment_compacted),
-        _row(Delivered, _delivered),
-        _row(HALeaderChanged, _ha_leader),
-        _row(HAConfigApplied, _ha_config),
-        _row(CheckQuarantined, _check_quarantined),
-        _row(DeliveryFailing, _delivery_failing),
-        _row(DeliveryRestored, _delivery_restored),
-    ]
+def _from_rows(*rows: _Row) -> dict[type, _Encoder]:
+    """AUDITED from its rows, each made by `_row`."""
+    return {row.kind: row.encode for row in rows}
+
+
+AUDITED: dict[type, _Encoder] = _from_rows(
+    _row(AlertTransition, _transition),
+    _row(SeriesPhaseChanged, phase_entry),
+    _row(AlertChanged, alert_entry),
+    _row(CheckRemoved, _check_removed),
+    _row(ConfigApplied, _config),
+    _row(SeriesDropped, _dropped),
+    _row(RetentionForced, _retention),
+    _row(SegmentCompacted, _segment_compacted),
+    _row(Delivered, _delivered),
+    _row(HALeaderChanged, _ha_leader),
+    _row(HAConfigApplied, _ha_config),
+    _row(CheckQuarantined, _check_quarantined),
+    _row(DeliveryFailing, _delivery_failing),
+    _row(DeliveryRestored, _delivery_restored),
 )
 
 __all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditLog"]
