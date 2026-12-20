@@ -186,7 +186,7 @@ def chart_cpu(totals: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] |
     )
     subtitle = (
         "CPU (user + system) of every process of the stack, from the OS, over the run. Both "
-        "receive the same scrapes over HTTP (Prometheus text format); mixed workload, one "
+        "receive the same scrapes over HTTP (Prometheus remote write); mixed workload, one "
         f"scrape every {meta['scrape_s']} s, real time. 'storage only': no checks / no vmalert."
     )
     fig, ax = _bars(totals, "cpu", _cores, title, subtitle, meta, fmt)
