@@ -34,6 +34,7 @@ check (Check.version), so reformatting a file is not a new version.
 import json
 import math
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -217,6 +218,11 @@ def load_config(directory: str | Path) -> Config:
         # silent failure strict loading exists to prevent.
         if not (_is_int(threshold) or (isinstance(threshold, float) and math.isfinite(threshold))):
             raise ValueError(f"{path}: 'threshold' has the wrong type")
+        # An integer of any size is a JSON number, and samples are compared as
+        # floats: one past the largest float would overflow there (an
+        # OverflowError naming no file). Refused with the type, naming the file.
+        if _is_int(threshold) and abs(threshold) > sys.float_info.max:
+            raise ValueError(f"{path}: 'threshold' is too large, the most is {sys.float_info.max}")
         debounce, resolve_debounce = (
             parse_debounce(check_values[key], key, path) if key in check_values else None
             for key in _DEBOUNCES
