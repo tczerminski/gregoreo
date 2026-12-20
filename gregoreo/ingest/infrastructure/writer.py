@@ -469,14 +469,15 @@ class Writer:
             queue is still in `batch` and gets its 503."""
             count = sum(len(r.samples) for r in batch)
             while count < self.max_batch_samples:
+                # `taken`, not `item`: `item` is `_handle`'s, the batch's first.
                 try:
-                    item = self._take(block=False)
+                    taken = self._take(block=False)
                 except queue.Empty:
                     break
-                if isinstance(item, Writer.Posted):
-                    return item
-                batch.append(item)
-                count += len(item.samples)
+                if isinstance(taken, Writer.Posted):
+                    return taken
+                batch.append(taken)
+                count += len(taken.samples)
             return None
 
         def _part(start: int, end: int) -> BatchResult:

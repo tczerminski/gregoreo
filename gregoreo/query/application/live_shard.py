@@ -378,14 +378,12 @@ class LiveShard:
                         dropped = self._deltas.popleft()
                         self._rows -= len(dropped)
                         self._base = dropped[-1][0]
-                elif live:
-                    # A delta longer than every kept row: none is kept, so a
-                    # client older than now gets a reset.
-                    _forget()
                 else:
-                    # A catch-up's chunk is history, not a change: no client
-                    # can have seen part of it but one that connected during
-                    # the catch-up, which a reset serves as well.
+                    # A live delta longer than every kept row: none is kept,
+                    # so a client older than now gets a reset. A catch-up's
+                    # chunk is history, not a change: no client can have seen
+                    # part of it but one that connected during the catch-up,
+                    # which a reset serves as well.
                     _forget()
                 self._changed.notify_all()
             return not self._explorer.caught_up

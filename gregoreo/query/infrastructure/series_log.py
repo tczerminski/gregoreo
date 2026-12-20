@@ -70,8 +70,12 @@ class LogSeries:
     def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
         log = TenantLog(self._medium, read_only=True)
 
-        # Read by the try below once it has bound `hot` and `series_id`.
-        def _points() -> tuple[tuple[tuple[int, float], ...], int | None]:
+        # `hot` and `series_id` passed, not read from this scope: the try
+        # below binds them after this def, so a call before they are bound
+        # would fail only when it runs. Passed, the type gate sees them.
+        def _points(
+            hot: list[tuple[int, int, int, float]], series_id: int
+        ) -> tuple[tuple[tuple[int, float], ...], int | None]:
             """The series' points in the window, and what retention deleted of it.
 
             Only the segments the log retains (its manifest, then the active one):
@@ -172,7 +176,7 @@ class LogSeries:
                     tuple(labels for _, labels in matches), (), None, self._ended(log)
                 )
             [(series_id, labels)] = matches
-            return SeriesPass((labels,), *_points(), self._ended(log))
+            return SeriesPass((labels,), *_points(hot, series_id), self._ended(log))
         except FileNotFoundError as error:
             raise LogMoved(str(error)) from error
         except (WALCorrupted, LogNotCreated, OSError) as error:
