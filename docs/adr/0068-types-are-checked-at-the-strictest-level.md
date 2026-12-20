@@ -20,8 +20,9 @@ something more: to tell `self._run` in one class from another module's
 checker computes.
 
 Measured on the branch that set this up, with mypy 2.5.0 at the
-configuration below: 715 errors in 58 of the 112 files under `gregoreo/`
-(union-attr 173, attr-defined 103, arg-type 102, type-arg 86, index 53, …),
+configuration below: 715 errors (counted on macOS; 712 in the gates'
+Linux container: amended 2026-12-20, below) in 58 of the 112 files under
+`gregoreo/` (union-attr 173, attr-defined 103, arg-type 102, type-arg 86, index 53, …),
 and 8,380 in `tests/` and `bench/`, most of them unannotated functions.
 `gregoreo/` held 77 `assert`s, 22 `# type: ignore`s or `cast`s, and pytest
 let warnings (an unclosed file, an unraisable exception in a finalizer)
@@ -152,3 +153,10 @@ from construction instead of finding it among its facts, and the shard
 view holds the `DeliveryFailing` that opened its open delivery problem
 (`ShardView.outage`) instead of a reader looking it up on the timeline.
 
+## Amended 2026-12-20: the count is the gates' Linux count
+
+The 715 errors in the Context were counted on macOS. mypy checks the
+branches of `sys.platform` for the platform it runs on, so the same code
+gives another count elsewhere: in the gates' Linux container (ADR 0052)
+the same configuration gave 712. The Linux count is the one the gates
+see. The per-code figures beside it are from the macOS run.

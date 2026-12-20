@@ -819,3 +819,18 @@ test here, and to the Rust port, which is tested against this version.
 - **And:** ruff's B023 flags a loop variable a lambda catches even where
   the lambda runs at once; `functools.partial` binds it and says so.
 - **Where:** `gregoreo/`, everywhere the gate checks.
+
+### mypy's error count depends on the platform it runs on
+
+- **You might expect:** the same tree and the same configuration give the
+  same mypy result on every machine.
+- **What happens instead:** mypy evaluates `sys.platform` checks for the
+  platform it runs on and skips the branches for others, so a run on
+  macOS checks the darwin branches and a run on Linux the linux ones. The
+  count of errors at the gate's setup was 715 on macOS and 712 in the
+  Linux container.
+- **Why it matters:** the gate is the Linux run (AGENTS.md, "Gates"). A
+  clean mypy on macOS does not prove a clean gate, nor the reverse.
+- **Where:** ADR
+  [0068](adr/0068-types-are-checked-at-the-strictest-level.md) (amended
+  2026-12-20), [0052](adr/0052-linux-only.md).
