@@ -30,6 +30,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
+import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
@@ -607,6 +608,134 @@ def test_a_local_base_is_the_nearest_enclosing_function_s_class() -> None:
     assert classify({"m.py": shadowed}, {})[1:] == (found, [])
 
 
+def test_a_local_base_is_the_class_of_its_name_not_the_function_s_first() -> None:
+    # An unrelated class X comes first in the function: B(A) derives from A,
+    # the class of the name written, so B._h overrides A._h and neither is a
+    # helper. Taking any class of the function as the base would make B
+    # X's subclass and report both helpers.
+    family = (
+        "def f():\n"
+        "    class X:\n"
+        "        pass\n"
+        "\n"
+        "    class A:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 0\n"
+        "\n"
+        "    class B(A):\n"
+        "        def _h(self):\n"
+        "            return 1\n"
+        "\n"
+        "    return X, B\n"
+    )
+    assert violations({"m.py": family}) == ([], [])
+    assert classify({"m.py": family}, {})[1:] == ([], [])
+
+
+def test_a_local_base_under_a_block_of_the_function_is_found() -> None:
+    # The class a base names may sit under an `if`, a `try` or a `with` of
+    # the function, as may its subclass: still the function's class, as
+    # Python binds it, so B._h overrides A._h. Neither checker enters a
+    # nested function or class to find it.
+    head = "def f(x, cm):\n"
+    a = (
+        "class A:\n"
+        "    def run(self):\n"
+        "        return self._h()\n"
+        "\n"
+        "    def _h(self):\n"
+        "        return 0\n"
+    )
+    b = "class B(A):\n    def _h(self):\n        return 1\n"
+
+    def block(opening: str, body: str, closing: str = "") -> str:
+        inner = "".join(f"        {line}\n" if line else "\n" for line in body.splitlines())
+        return f"    {opening}\n{inner}{closing}"
+
+    def flat(body: str) -> str:
+        return "".join(f"    {line}\n" if line else "\n" for line in body.splitlines())
+
+    for shape in (
+        block("if x:", a) + "\n" + flat(b),
+        block("if x:", a) + "\n" + block("if x:", b),
+        block("try:", a, "    finally:\n        pass\n") + "\n" + block("with cm:", b),
+        flat(a) + "\n" + block("with cm:", b),
+    ):
+        family = head + shape + "\n    return B\n"
+        assert violations({"m.py": family}) == ([], []), family
+        assert classify({"m.py": family}, {})[1:] == ([], []), family
+    # The control: A inside a nested function is not the function's class,
+    # so B's base is unfollowed and both helpers are reported, loud (Python
+    # would raise a NameError there, and mypy refuses the base).
+    hidden = (
+        head
+        + "    def g():\n"
+        + "".join(f"        {line}\n" if line else "\n" for line in a.splitlines())
+        + "\n        return A\n\n"
+        + flat(b)
+        + "\n    return g, B\n"
+    )
+    found = (["m.py:7 f.g.A._h (only caller: f.g.A.run)"], ["m.py:14 f.B._h (no caller)"])
+    assert violations({"m.py": hidden}) == found
+    assert classify({"m.py": hidden}, {})[1:] == found
+
+
+def test_a_local_base_named_before_its_class_is_refused_by_the_guard() -> None:
+    # `class B(A)` before the function's own `class A`: A is the function's
+    # local, unbound when B is made (an UnboundLocalError at run time, which
+    # mypy does not report). The guard refuses the module, naming the place,
+    # rather than answer for a program that cannot run.
+    early = (
+        "def f():\n"
+        "    class A:\n"
+        "        pass\n"
+        "\n"
+        "    def g():\n"
+        "        class B(A):\n"
+        "            def _h(self):\n"
+        "                return 1\n"
+        "\n"
+        "        class A:\n"
+        "            def _h(self):\n"
+        "                return 0\n"
+        "\n"
+        "        return B, A\n"
+        "\n"
+        "    return g, A\n"
+    )
+    with pytest.raises(ValueError) as refused:
+        violations({"m.py": early})
+    assert str(refused.value) == (
+        "m.py:6 class B: its base A is the function's class of line 10, "
+        "named before it is defined (an UnboundLocalError at run time)"
+    )
+    # A class of an enclosing function defined after the inner function is
+    # bound by the time the inner one runs: followed, not refused.
+    later = (
+        "def f():\n"
+        "    def g():\n"
+        "        class B(A):\n"
+        "            def _h(self):\n"
+        "                return 1\n"
+        "\n"
+        "        return B\n"
+        "\n"
+        "    class A:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 0\n"
+        "\n"
+        "    return g, A\n"
+    )
+    assert violations({"m.py": later}) == ([], [])
+    assert classify({"m.py": later}, {})[1:] == ([], [])
+
+
 def test_an_inner_class_of_a_function_s_class_is_named_by_its_own_line() -> None:
     # mypy names a class anywhere under a function by its line, an inner
     # class of a function's class too (`m.S@3`, not `m.A@2.S`): named
@@ -684,6 +813,29 @@ def test_an_aliased_import_beside_the_module_s_own_helper_of_its_name() -> None:
     found = ["b.py:4 _h (only caller: g)"]
     assert violations({"a.py": helper, "b.py": elsewhere}) == (found, [])
     assert classify({"a.py": helper, "b.py": elsewhere}, {})[1:] == (found, [])
+
+
+def test_an_aliased_import_of_a_method_s_name_reaches_no_method() -> None:
+    # `from a import _h as h` names a module-level `_h` of a (here a
+    # variable a re-exports from c), never a method `C._h` of a: the method,
+    # called by its own `run` alone, is still a helper used by one function.
+    method = (
+        "from c import _h\n\n\n"
+        "class C:\n"
+        "    def run(self):\n"
+        "        return self._h()\n"
+        "\n"
+        "    def _h(self):\n"
+        "        return 1\n"
+    )
+    sources = {
+        "c.py": "_h = 1\n",
+        "a.py": method,
+        "b.py": "from a import _h as h\n\n\ndef g():\n    return h\n",
+    }
+    found = ["a.py:8 C._h (only caller: C.run)"]
+    assert violations(sources) == (found, [])
+    assert classify(sources, {})[1:] == (found, [])
 
 
 def test_the_exemptions_are_counted() -> None:

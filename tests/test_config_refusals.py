@@ -120,6 +120,12 @@ TOO_LARGE = "'threshold' is too large, the most is 1.7976931348623157e+308"
 # The largest float, 2**1024 - 2**971, written out: an expected value never
 # comes from the code under test, sys.float_info included.
 FLOAT_MAX = 2**1024 - 2**971
+# Halfway between the largest float and 2**1024, the next power float()
+# would round to: float() rounds a number at or past it to infinity (a tie
+# goes to the even neighbour, and the largest float's mantissa is odd), and
+# any number below it to the largest float. That is the limit, for an
+# integer and for a number with a fraction or an exponent alike.
+HALFWAY = 2**1024 - 2**970
 
 
 @pytest.mark.parametrize(
@@ -127,8 +133,8 @@ FLOAT_MAX = 2**1024 - 2**971
     [
         str(10**400),
         str(-(10**400)),
-        str(FLOAT_MAX + 1),
-        str(-FLOAT_MAX - 1),
+        str(HALFWAY),
+        str(-HALFWAY),
         str(2**1024),
         # A JSON number with a fraction or an exponent past the largest float:
         # json.loads reads it as infinity, but what the file says is a number
@@ -139,17 +145,25 @@ FLOAT_MAX = 2**1024 - 2**971
         "-1e400",
         "1E400",
         "1.7976931348623159e308",
+        f"{HALFWAY}.0",
+        f"-{HALFWAY}e0",
+        "1.797693134862315807937289714054e308",
+        "17976931348623159e292",
     ],
     ids=[
         "10**400",
         "-10**400",
-        "float max + 1",
-        "-(float max + 1)",
+        "halfway past float max",
+        "-(halfway past float max)",
         "2**1024",
         "1e400",
         "-1e400",
         "1E400",
         "a float literal past float max",
+        "halfway with a fraction",
+        "-halfway with an exponent",
+        "just past halfway, exponent",
+        "17976931348623159e292",
     ],
 )
 def test_a_threshold_too_large_for_a_float_is_refused_naming_the_file(
@@ -184,6 +198,51 @@ def test_a_threshold_up_to_the_largest_float_loads(
     [check] = load_config(tmp_path).checks
     assert isinstance(check, Check)
     assert check.threshold == threshold
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        str(FLOAT_MAX + 1),
+        str(-FLOAT_MAX - 1),
+        str(HALFWAY - 1),
+        str(-HALFWAY + 1),
+        f"{HALFWAY - 1}.0",
+        f"{HALFWAY - 1}e0",
+        "17976931348623158" + "0" * 292,
+        "17976931348623158e292",
+        "1.7976931348623158e308",
+        "1.797693134862315807937289714053e308",
+        "-1.797693134862315807937289714053e308",
+    ],
+    ids=[
+        "float max + 1",
+        "-(float max + 1)",
+        "halfway - 1",
+        "-(halfway - 1)",
+        "halfway - 1 with a fraction",
+        "halfway - 1 with an exponent",
+        "17976931348623158 and 292 zeros",
+        "17976931348623158e292",
+        "1.7976931348623158e308",
+        "just below halfway, exponent",
+        "-(just below halfway), exponent",
+    ],
+)
+def test_a_threshold_below_halfway_past_the_largest_float_loads_as_it(
+    tmp_path: Path, written: str
+) -> None:
+    # One limit for every spelling of a JSON number: too large exactly when
+    # float() of it overflows. Below halfway to 2**1024 a number rounds to
+    # the largest float, so an integer loads where its exponent spelling
+    # does: `17976931348623158` and 292 zeros as `17976931348623158e292`.
+    path = tmp_path / "checks" / "c.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(_with().replace('"threshold": 0.9', f'"threshold": {written}'))
+    [check] = load_config(tmp_path).checks
+    assert isinstance(check, Check)
+    assert abs(float(check.threshold)) == FLOAT_MAX
+    assert (float(check.threshold) < 0) == written.startswith("-")
 
 
 def test_a_check_name_used_twice_names_both_files(tmp_path: Path) -> None:
@@ -254,9 +313,9 @@ def test_of_two_faults_the_first_in_key_order_is_named(
 
 # A number past the largest float, written in a key that is not the
 # threshold: refused by that key's own rule, with the message it had while
-# json.loads read the number as infinity (`inf`, `-inf`). The loader keeps
-# such a number exact (a Decimal) for the threshold's sake; that type is the
-# loader's own and never appears in a message an operator reads.
+# json.loads read the number as infinity (`inf`, `-inf`). The loader marks
+# such a number for the threshold's sake; the mark is the loader's own and
+# never appears in a message an operator reads.
 PAST_MAX_IN_A_CHECK = [
     ('"type": 1e400', "unknown check type inf (one of threshold)"),
     ('"type": -1e400', "unknown check type -inf (one of threshold)"),

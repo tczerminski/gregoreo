@@ -433,6 +433,28 @@ def test_the_census_counts_any_through_every_name_of_typing() -> None:
     ]
 
 
+def test_the_census_counts_an_any_quoted_in_an_annotation() -> None:
+    # A string annotation is read by mypy as the type it spells: `"Any"` is
+    # the same hatch as `Any`, at any depth of an annotation, in a
+    # parameter, a return or an annotated assignment. A string that is no
+    # annotation (a value, a cast's argument) is none, nor is a quoted name
+    # of another `Any`.
+    source = (
+        "import typing as t\n"
+        "from typing import Any, Callable\n"
+        "def f(a: 'Any', b: list['t.Any']) -> 'Callable[..., int]': ...\n"
+        "x: 'dict[str, Any]' = {}\n"
+        "y: list['int'] = []\n"
+        "s = 'Any'\n"
+        "z: 'other.Any' = 1\n"
+        "def g(c: 'Callable[[int], int]') -> 'int': ...\n"
+    )
+    assert anys({"m.py": source}) == [
+        "m.py: def f(a: 'Any', b: list['t.Any']) -> 'Callable[..., int]': ...",
+        "m.py: x: 'dict[str, Any]' = {}",
+    ]
+
+
 def test_every_noqa_gives_its_reason() -> None:
     unexplained = [line for line in noqas(_product()) if not _NOQA_REASON.search(line)]
     assert unexplained == [], "\n".join(unexplained)
