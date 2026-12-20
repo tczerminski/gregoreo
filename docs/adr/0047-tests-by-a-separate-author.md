@@ -83,6 +83,13 @@ say who writes the benchmark's code (`bench/`), which is outside the
 coverage gate: its tests' author had written it too, so one author wrote
 both sides, which is what this ADR exists to prevent.
 
+Measured on the branch that added this amendment, with hand-written
+mutants of bench code. In three review rounds where one author wrote both
+the code and its tests, 8 of 28, 14 of 35 and 24 of 53 mutants survived
+(29%, 40%, 45%). With a separate implementer, the test author's pass over
+the next diff left 4 of 23 surviving, each pinned or simplified away
+before review, and the review after it found 2 survivors of 31.
+
 Decided:
 
 - **The test author mutates the implementer's diff.** After the
@@ -90,9 +97,11 @@ Decided:
   lines that diff changed and pins every survivor with a test that fails
   on the mutant. An equivalent mutant is not ruled away: it is a sign that
   the code can be simpler, and goes back to the implementer, unless the
-  mutant only adds to the code or spells it longer, so that the code is
-  already the simpler one. Review then
-  starts from a diff no known mutant survives.
+  mutant is no simpler than the code, so that the code is already the
+  simpler one: it adds to the code, or spells the same decision no
+  shorter (`== "remote_write"` for `!= "text"`, where only those two
+  values can reach the line). Review then starts from a diff no known
+  mutant survives.
 - **Bench code is written by an implementer.** The test author writes only
   the tests of `bench/`; the code they test is an implementer's, under the
   same rules as `gregoreo/`.
