@@ -76,6 +76,9 @@ dev = [
     "types-docker>=7.2.0.20261219",
     "types-protobuf>=7.37.0.20261218",
     "types-psutil>=7.2.2.20261217",
+    # Pinned exactly, as mypy is: a new vulture may report new names, so its
+    # version moves only in a change of its own.
+    "vulture==2.16",
     "zstandard>=0.26.0",
 ]
 
@@ -137,3 +140,7 @@ select = [
 #   (docker, git, the gregoreo processes): starting them is the test.
 "tests/*" = ["E501", "S101", "S310", "S311", "S603", "S607"]
 "bench/*" = ["S101", "S310", "S311", "S603", "S607"]
+# The whitelist is read by vulture, never run: each entry is a bare name
+# (tests/test_vulture_gate.py), undefined (F821) and an expression with no
+# effect (B018) to a linter.
+"vulture_whitelist.py" = ["F821", "B018"]

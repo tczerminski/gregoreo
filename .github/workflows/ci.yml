@@ -45,6 +45,8 @@ jobs:
         run: uv run --locked ruff format --check
       - name: Mypy
         run: uv run --locked mypy
+      - name: Vulture
+        run: uv run --locked vulture gregoreo/ vulture_whitelist.py --min-confidence 60 --ignore-decorators @override
 
   test:
     # Linux only (docs/adr/0052). The gates run in the image the laptops run
@@ -57,9 +59,10 @@ jobs:
     # the same image, so a test cannot be green on one CPython and red on the
     # other, and the Dockerfile and compose.yaml run on every push. Cost: the
     # image is built from scratch on every run, a fresh runner having no
-    # cached layers. The service runs the six commands of AGENTS.md,
+    # cached layers. The service runs the commands of AGENTS.md,
     # "Gates": pytest with and without the fuzzer, each failing below 100%
-    # branch coverage (docs/adr/0024), ruff, and mypy (docs/adr/0068). GitHub sets CI=true, which
+    # branch coverage (docs/adr/0024), ruff, mypy (docs/adr/0068) and
+    # vulture. GitHub sets CI=true, which
     # compose passes in and which loads the derandomized Hypothesis profile
     # (tests/conftest.py): the same examples, and so the same coverage, on
     # every run.

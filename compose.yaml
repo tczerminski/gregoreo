@@ -86,7 +86,7 @@ services:
   gates:
     <<: *dev
     # First the versions, so a log shows which CPython and uv it gated on.
-    # Then the six commands of AGENTS.md, "Gates"; the copy is fresh, so the
+    # Then the commands of AGENTS.md, "Gates"; the copy is fresh, so the
     # bytecode-clearing line is a no-op here but kept so the list stays the
     # same as the one run by hand.
     command:
@@ -101,6 +101,7 @@ services:
         uv run --locked ruff check
         uv run --locked ruff format --check
         uv run --locked mypy
+        uv run --locked vulture gregoreo/ vulture_whitelist.py --min-confidence 60 --ignore-decorators @override
 
   dev:
     <<: *dev
