@@ -12,7 +12,8 @@ cluster label and replica label (ADR 0034). Others will follow: downsampled
 blocks, system alerts, perhaps labels on alerts sent to receivers.
 
 Each such name can collide with the labels users already have:
-- Kubernetes service discovery gives targets a `cluster` label.
+- Kubernetes service discovery gives targets a `cluster` label (corrected:
+  amended 2026-12-20, below).
 - In Prometheus, a target's label wins over an external label.
 
 Each name can also break the Prometheus compatibility gregoreo is aiming

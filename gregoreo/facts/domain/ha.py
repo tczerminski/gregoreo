@@ -114,8 +114,9 @@ class HALeaders:
         restart with a new timeout would re-elect every cluster, a change
         event per cluster for nothing, and a leader could change to a
         replica that was not even sending) or keeping them (this): a leader
-        no longer sending is replaced by the timeout rule anyway, within
-        `failover_timeout` of the next sample, and HA turned off and on again
+        no longer sending is replaced by the timeout rule anyway, by the
+        first sample of another replica strictly after `last_seen +
+        failover_timeout`, and HA turned off and on again
         starts from leaders whose `last_seen` stopped moving while it was off.
 
         Two costs, accepted:

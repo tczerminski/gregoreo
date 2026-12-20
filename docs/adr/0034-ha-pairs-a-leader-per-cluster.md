@@ -52,7 +52,7 @@ None of these is a Kubernetes cluster, a replica or shard of gregoreo itself
      `failover_timeout`.
    - Checks see one coherent stream, and debounce counts real scrapes.
    - The cost is a gap in data of up to `failover_timeout` when the leader
-     dies.
+     dies (longer: amended 2026-12-20, below).
 2. **A time window per series**, as in VictoriaMetrics'
    `-dedup.minScrapeInterval`.
    - No gap.
@@ -151,13 +151,13 @@ never stored is `__x__`.
   (every restart with another timeout would re-elect every cluster: a change
   event per cluster for nothing) or keeping it (chosen). A leader that no
   longer sends is replaced by the timeout rule anyway, within
-  `failover_timeout` of the next sample. HA turned off and on again starts
-  from leaders whose `last_seen` stopped while it was off. Two costs,
-  accepted:
+  `failover_timeout` of the next sample (longer: amended 2026-12-20,
+  below). HA turned off and on again starts from leaders whose `last_seen`
+  stopped while it was off. Two costs, accepted:
   - If the replica label is renamed and its values change with it, a quick
     restart finds no current leader among the senders: every sample is
     dropped until `t > last_seen + failover_timeout`, a gap of up to
-    `failover_timeout`.
+    `failover_timeout` (longer: amended 2026-12-20, below).
   - Rows for cluster values that are no longer sent are never pruned,
     including those kept while HA is off, so they stay in every snapshot.
     No pruning is planned: a row is two short strings and a number.
@@ -212,9 +212,9 @@ never stored is `__x__`.
 
 - Checks never learn about HA. They see one series per target, as if there
   were one scraper.
-- When a leader dies, its cluster has a gap of up to `failover_timeout`.
-  This is the price of a single coherent stream. The audit shows the gap and
-  its cause.
+- When a leader dies, its cluster has a gap of up to `failover_timeout`
+  (longer: amended 2026-12-20, below). This is the price of a single
+  coherent stream. The audit shows the gap and its cause.
 - Senders must set both labels as `external_labels`, with the same cluster
   value and a different replica value on each member. A misconfiguration is a
   loud 400, not a silent merge.
