@@ -383,7 +383,11 @@ class Writer:
         """Write one batch of what waits, on the calling thread; False if nothing waits.
 
         For tests, which drive the writer step by step instead of starting
-        its thread. The same code as the thread's loop, minus the wait."""
+        its thread. The same code as the thread's loop, minus the wait. A
+        test seam of the crash model (ADR 0024): the writer's tests, the
+        disk crash tests among them, pump it to a chosen write; nothing in
+        gregoreo calls it, and the dead-code gate keeps it by name
+        (vulture_whitelist.py)."""
         try:
             first = self._take(block=False)
         except queue.Empty:

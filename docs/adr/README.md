@@ -69,3 +69,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0066 | [Names in the code are the glossary's terms](0066-names-in-the-code-are-the-glossarys-terms.md) | Accepted; amends 0048, 0064; amended 2026-12-19 (the closure rule held by a test; the guard reads its references from mypy), 2026-12-20 (overrides follow inheritance; no table of check types) |
 | 0067 | [Facts form a causal graph: each fact names the earlier facts that caused it](0067-facts-form-a-causal-dag.md) | Accepted (direction; each fact kind implements it when it is added or changed); amends 0031, 0045 |
 | 0068 | [Types are checked at the strictest level, and warnings are errors](0068-types-are-checked-at-the-strictest-level.md) | Accepted; the closure guard of 0066 reads its references from it |
+| 0069 | [Dead code is a gate: vulture over gregoreo/, with a pinned whitelist](0069-dead-code-is-a-gate.md) | Accepted |

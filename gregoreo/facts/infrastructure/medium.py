@@ -259,6 +259,11 @@ class MemoryMedium:
     core can have are of the kind "acted before the record was durable" or
     "assumed a half-written record was there". A naive memory log makes both
     invisible. `crash`, `tear` and `fail_after` make them reproducible.
+
+    Those three and `failure_pending` are the crash model's test seams (ADR
+    0023, ADR 0024): nothing in gregoreo calls them, the crash sweeps and
+    fault tests do (tests/faults.py, tests/disk_faults.py). The dead-code
+    gate keeps them by name (vulture_whitelist.py).
     """
 
     def __init__(self) -> None:

@@ -533,6 +533,11 @@ def decode_manifest(data: bytes) -> tuple[ManifestEntry, ...]:
     """The entries `encode_manifest` wrote; WALCorrupted for anything else.
 
     It has no snapshot LSN, so the last entry's END is checked by `decode`.
+
+    A codec half fuzzed on its own: `decode` reads the manifest inside a
+    snapshot, so nothing in gregoreo calls this; the codec's tests and the
+    decoder fuzz do, against `encode_manifest`. The dead-code gate keeps it
+    by name (vulture_whitelist.py).
     """
     reader = _Reader(data, 0)
     entries = _decode_manifest(reader)

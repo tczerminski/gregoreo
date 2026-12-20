@@ -834,3 +834,23 @@ test here, and to the Rust port, which is tested against this version.
 - **Where:** ADR
   [0068](adr/0068-types-are-checked-at-the-strictest-level.md) (amended
   2026-12-20), [0052](adr/0052-linux-only.md).
+
+### The dead-code gate calls a method the standard library calls dead
+
+- **You might expect:** vulture reports only code nothing runs.
+- **What happens instead:** it reads `gregoreo/` alone and matches by name,
+  so it reports `do_POST`, `daemon_threads` or `request_queue_size`, which
+  `http.server` and `socketserver` look up by name; the keys of a
+  `TypedDict` answer, which the code writes as string keys; and every name
+  only a test calls, crash-model seams such as `MemoryMedium.crash`
+  included. The reverse holds too: a whitelist entry counts as a use of
+  that name anywhere, so an entry `dead` (a `TypedDict` key) hides any
+  other unused `dead`.
+- **Why it matters:** an entry kept after its use went would hide new dead
+  code of the same name, so `tests/test_vulture_gate.py` takes each entry
+  out in turn and fails when vulture no longer reports it. A parameter a
+  signature needs but the body does not use is named with a leading
+  underscore instead of entered (`_explain` in `send_error`): an entry
+  `explain` would hide the `explain` functions.
+- **Where:** ADR [0069](adr/0069-dead-code-is-a-gate.md),
+  `vulture_whitelist.py`.

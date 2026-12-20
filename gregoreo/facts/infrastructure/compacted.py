@@ -603,6 +603,11 @@ def read_index(col: Iterable[tuple[int, int, bytes]]) -> ColIndex:
 
     No physical hash: a selective read checks what it reads by its records'
     CRCs, and `expand` checks the whole file.
+
+    A codec half fuzzed on its own: gregoreo's readers reach the index
+    through their own paths, so nothing in gregoreo calls this; the `.col`
+    tests, the decoder fuzz and the size benches read a whole file's index
+    with it. The dead-code gate keeps it by name (vulture_whitelist.py).
     """
     records = list(col)
     if not is_complete(records):

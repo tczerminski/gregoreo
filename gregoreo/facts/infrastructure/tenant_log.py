@@ -2821,7 +2821,7 @@ def decode_catalog_drops(rtype: int, payload: bytes) -> tuple[int, tuple[SeriesI
 
 
 def encode_catalog(entries: Iterable[tuple[int, SeriesDefined]]) -> bytes:
-    """A DEFINITIONS payload: (WAL LSN, definition) per entry."""
+    """A DEFINITIONS payload, (WAL LSN, definition) per entry: tests and fuzz only."""
     return b"".join(_LSN.pack(lsn) + encode_definition(d.series_id, d.labels) for lsn, d in entries)
 
 

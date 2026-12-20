@@ -840,6 +840,11 @@ def encode_series_dropped(event: SeriesDropped) -> list[bytes]:
 
     ValueError, before anything is written, for a note that can't fit even
     with one ID, or one that can't be stored (too long for a u16 length).
+
+    A codec half fuzzed on its own, against `decode_series_dropped`: the
+    event encoder packs a drop with `_encode_drop` itself, so nothing in
+    gregoreo calls this; the codec's tests and the decoder fuzz do. The dead-code gate
+    keeps it by name (vulture_whitelist.py).
     """
     return [_encode_drop(part) for part in _split_drop(event)]
 

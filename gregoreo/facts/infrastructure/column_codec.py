@@ -166,7 +166,12 @@ def encode_timestamps(ts: Sequence[int]) -> bytes:
 
 
 def decode_timestamps(data: bytes, count: int) -> list[int]:
-    """`count` timestamps, which must use all of `data`."""
+    """`count` timestamps, which must use all of `data`.
+
+    A codec half fuzzed on its own: the block reader decodes timestamps and
+    values in one pass, so nothing in gregoreo calls this; the codec's tests
+    and the decoder fuzz do, against `encode_timestamps`. The dead-code gate
+    keeps it by name (vulture_whitelist.py)."""
     _check_count(count)
     timestamps, at = _decode_ints(data, 0, count)
     if at != len(data):

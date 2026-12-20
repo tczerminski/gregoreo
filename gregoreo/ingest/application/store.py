@@ -1889,6 +1889,7 @@ class TimeSeriesStore:
         read can be repeated, a drop can't be undone), or an explicit flag
         for "all" (nobody has needed it yet). Matching nothing writes
         nothing and returns []. Like a batch, it delivers before returning.
+        Only tests call it until the ingest port over Unix domain sockets does.
         """
         self._writable()
         if not matcher:
@@ -2131,6 +2132,7 @@ class TimeSeriesStore:
 
         A test tool: production checks come only from the repo's JSON config,
         and the decisions of a check added here alone are not in the audit.
+        Only tests call it; checks arriving as facts settle whether it stays.
         """
 
         def _check_names() -> set[str]:
@@ -2533,5 +2535,5 @@ class TimeSeriesStore:
     def __enter__(self) -> TimeSeriesStore:
         return self
 
-    def __exit__(self, *exc: object) -> None:
+    def __exit__(self, *_exc: object) -> None:
         self.close()

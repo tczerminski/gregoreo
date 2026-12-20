@@ -40,6 +40,7 @@ uv run pytest
 uv run ruff check
 uv run ruff format
 uv run mypy
+uv run vulture gregoreo/ vulture_whitelist.py --min-confidence 60 --ignore-decorators @override
 ```
 
 CI runs the linter and the formatting check, and the gates in the same image
@@ -49,7 +50,7 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 
 | Suite | In the container (`gates`, `dev`) | CI |
 | --- | --- | --- |
-| The gates: `pytest` with and without the fuzzer, `ruff`, `mypy` (ADR 0068) | yes, `gates` | `test` job, same image |
+| The gates: `pytest` with and without the fuzzer, `ruff`, `mypy` (ADR 0068), `vulture` (ADR 0069) | yes, `gates` | `test` job, same image |
 | `-m process`, the end-to-end test of `ingest`, `query` and `deliver` included | yes, `dev` | `test` job, same image |
 | The deep profile | yes, `dev` | nightly, `deep`, same image |
 | `-m timelapse` | yes, `dev` | nightly, `timelapse`, same image |

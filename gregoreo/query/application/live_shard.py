@@ -317,7 +317,11 @@ class LiveShard:
 
     @property
     def followers(self) -> int:
-        """How many `follow` calls are running: one per connected stream."""
+        """How many `follow` calls are running: one per connected stream.
+
+        A test seam: nothing in gregoreo reads it; the stream tests wait on
+        it (a follower connected, or gone) instead of sleeping. The
+        dead-code gate keeps it by name (vulture_whitelist.py)."""
         with self._lock:
             return self._followers
 
