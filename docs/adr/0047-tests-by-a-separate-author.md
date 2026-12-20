@@ -1,6 +1,7 @@
 # 47. Tests by a separate author: the tests come first, and the implementer may not touch them
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-20 (the test author mutates the
+  implementer's diff before review; bench code is an implementer's)
 - Date: 2026-12-14
 - Refines: [0024](0024-tested-like-sqlite.md) (who writes the tests, and
   in what order)
@@ -71,3 +72,31 @@ was not derived from the code under test (ADR 0036).
   happen here?") instead of tests written to cover the code that exists.
 - The exemption for changes with no behaviour keeps docs and renames
   cheap; deciding whether a change has behaviour is part of the review.
+
+## Amended 2026-12-20: a mutation pass in each round, and bench code by an implementer
+
+The split above leaves two gaps. Tests written first and green after can
+still let a changed condition through, and the decision finds that only
+at review ("Reviewers ... run mutation probes"), a round after the
+implementation, by someone other than the tests' author. And it does not
+say who writes the benchmark's code (`bench/`), which is outside the
+coverage gate: its tests' author had written it too, so one author wrote
+both sides, which is what this ADR exists to prevent.
+
+Decided:
+
+- **The test author mutates the implementer's diff.** After the
+  implementer's commits, and before review, the test author mutates the
+  lines that diff changed and pins every survivor with a test that fails
+  on the mutant. An equivalent mutant is not ruled away: it is a sign that
+  the code can be simpler, and goes back to the implementer. Review then
+  starts from a diff no known mutant survives.
+- **Bench code is written by an implementer.** The test author writes only
+  the tests of `bench/`; the code they test is an implementer's, under the
+  same rules as `gregoreo/`.
+
+Cost: one more step between the implementation and its review, and a
+second author for a change to `bench/`. Options were the review finding the
+survivors (a whole round trip later) or the nightly mutation run (ADR
+0024, amendment of 2026-12-20), which catches them only after the change
+is on master.
