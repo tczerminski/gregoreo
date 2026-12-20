@@ -1112,17 +1112,26 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(
     from gregoreo.ingest.adapters.remote_write import http_ingest
 
     started, failure_handled, fatal = threading.Event(), threading.Event(), threading.Event()
-    real_start, real_bind, real_fail = Writer.start, http_ingest._Server.server_bind, Writer._fail
+    real_start, real_bind = Writer.start, http_ingest._Server.server_bind
 
     def start(writer: Writer) -> None:
         started.set()
         real_start(writer)
 
-    def fail(writer: Writer, batch: list[Writer.Request], error: Exception) -> None:
-        try:
-            real_fail(writer, batch, error)
-        finally:  # whatever the writer's failure handling raised
-            failure_handled.set()
+    class Watched(Writer):
+        """The Writer serve makes, its `on_fatal` (serve's failure handling,
+        the last of the writer's) followed by the hook below."""
+
+        def __init__(self, store: Writer.Store, **kwargs: Any) -> None:
+            fatal = kwargs["on_fatal"]
+
+            def on_fatal() -> None:
+                try:
+                    fatal()
+                finally:  # whatever serve's failure handling raised
+                    failure_handled.set()
+
+            super().__init__(store, **{**kwargs, "on_fatal": on_fatal})
 
     def bind(server: http_ingest._Server) -> None:
         if started.is_set():
@@ -1130,7 +1139,7 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(
         real_bind(server)
 
     monkeypatch.setattr(Writer, "start", start)
-    monkeypatch.setattr(Writer, "_fail", fail)
+    monkeypatch.setattr(http_ingest, "Writer", Watched)
     monkeypatch.setattr(http_ingest._Server, "server_bind", bind)
 
     class Failing:

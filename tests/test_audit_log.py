@@ -525,7 +525,7 @@ def _audited_as_found(m: MemoryMedium) -> list[Any]:
 
 def test_every_segment_retention_deleted_is_in_the_audit_at_every_crash() -> None:
     # Retention writes its fact, audits it, then deletes the file
-    # (TimeSeriesStore._forget). At every crash point, before any start
+    # (the retention pass of TimeSeriesStore.deliver). At every crash point, before any start
     # could catch the audit up: every segment gone from the medium is
     # explained by a RetentionEntry already in audit.log, so the audit,
     # read alone, never holds less than the medium lost. A delete before

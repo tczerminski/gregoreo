@@ -31,9 +31,10 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.infrastructure.event_log import encode_retention_forced
 from gregoreo.facts.infrastructure.medium import MemoryMedium, MemoryRecordFile
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
-from gregoreo.facts.infrastructure.wal import WALCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -414,26 +415,53 @@ def test_forced_delete_of_the_newest_closed_live_equals_restart() -> None:
 @pytest.mark.parametrize("deleted", [1, 2])
 def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int) -> None:
     # cpu's newest lies in the first segment, older than the hot tail; cpu
-    # gets a new sample; before the next roll, deletion facts remove the
-    # first segment (1), or it and the newest closed one (2). Retention
-    # deletes right after a roll, so the store's own passes never land in
-    # this window; the deletions are made here directly (_forget), as a
-    # deletion between two rolls would be.
+    # gets a new sample; at the next roll a disk limit deletes the first
+    # segment (1), or it and the next (2), each with its fact, cpu's new
+    # sample kept in the active one. Through the store's own path: the
+    # limit is the size a twin without it reaches at that roll, less the
+    # segments to go, plus their facts, so its retention pass deletes
+    # exactly those. A TTL would refuse cpu's old sample as TooOld, hiding
+    # the answer the eviction gives (OutOfOrderSample).
+    def run(store: TimeSeriesStore, log: TenantLog) -> int:
+        """cpu at 1, mem until the third segment, cpu again: its timestamp."""
+        store.append(CPU, 1, 1.0)
+        t = 2
+        while len(log.segments()) < 3:  # the hot tail starts past cpu's sample
+            store.append(MEM, t, float(t))
+            t += 1
+        count = len(log.segments())
+        store.append(CPU, t, float(t))
+        assert len(log.segments()) == count  # no roll: the registry holds both
+        return t
+
+    def roll(store: TimeSeriesStore, log: TenantLog, t: int) -> None:
+        active = log.segments()[-1].start
+        while log.segments()[-1].start == active:
+            t += 1
+            store.append(MEM, t, float(t))
+
+    twin_medium = MemoryMedium()
+    twin_log = TenantLog(twin_medium, 128, new_log_id=lambda: LOG)
+    twin = TimeSeriesStore(twin_log, (), None, clock=Clock(10))
+    roll(twin, twin_log, run(twin, twin_log))
+    segments = twin_log.segments()
+    # A fact's bytes: fixed-width fields, so any range's are the same.
+    fact = HEADER_SIZE + len(encode_retention_forced(RetentionForced(0, 1, "max_disk_bytes", 10)))
+    limit = (
+        twin_log.size() - sum(twin_medium.size(s.name) for s in segments[:deleted]) + deleted * fact
+    )
+    kept = segments[deleted].start
+    twin.close()
     m, clock = MemoryMedium(), Clock(10)
-    store = _store(m, segment_size=128, clock=clock)
-    store.append(CPU, 1, 1.0)
-    t = 2
-    while len(store._log.segments()) < 3:  # the hot tail starts past cpu's sample
-        store.append(MEM, t, float(t))
-        t += 1
-    count = len(store._log.segments())
-    store.append(CPU, t, float(t))
-    assert len(store._log.segments()) == count  # no roll: the registry holds both
+    retention = Retention(ttl_ms=10**12, max_disk_bytes=limit)
+    log = TenantLog(m, 128, new_log_id=lambda: LOG)
+    store = TimeSeriesStore(log, (), None, clock=clock, retention=retention)
+    t = run(store, log)
     cpu = store._registry.get(Labels.of(CPU))
     assert cpu is not None
     assert [s.timestamp for s in cpu.samples] == [1, t]
-    for _ in range(deleted):
-        store._forget(store._log.segments()[0], "max_disk_bytes", clock())
+    roll(store, log, t)
+    assert log.segments()[0].start == kept
     resends = [(CPU, 1, 1.0), (CPU, t, float(t)), (MEM, t - 1, float(t - 1))]
     live = _answers(store, resends)
     assert live[2][:2] == ["OutOfOrderSample", "duplicate"]
@@ -441,7 +469,7 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
     assert cpu is not None
     assert [s.timestamp for s in cpu.samples] == [t]
     store.close()
-    restarted = _store(m.crash(), segment_size=128, clock=clock)
+    restarted = _store(m.crash(), segment_size=128, clock=clock, retention=retention)
     assert _answers(restarted, resends) == live
     restarted.close()
 

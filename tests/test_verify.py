@@ -914,14 +914,24 @@ def _serving() -> tuple[MemoryMedium, TimeSeriesStore, Clock]:
     return m, _memory_store(m, clock), clock
 
 
-def _goes(store: TimeSeriesStore, clock: Clock, *, fact: bool = True) -> None:
-    """The oldest closed segment deleted as retention does, its fact first; or
-    without the fact, as nothing of ours does."""
-    oldest = tenant_log(store).segments()[0]
-    if fact:
-        store._forget(oldest, "disk", clock())
-    else:
-        tenant_log(store)._medium.delete(oldest.name)
+def _goes(store: TimeSeriesStore, clock: Clock) -> None:
+    """The oldest closed segment deleted by the store's own retention, its fact
+    first: the wall clock set to the TTL past the next segment with samples
+    (its newest is then the cutoff, so it stays; a segment between with no
+    samples goes with its neighbours), and new series written at that time
+    until the log rolls, after which retention runs. New series, so no
+    sample is out of order whatever the history's own times; the clock
+    stands still meanwhile, or the cutoff would pass the segment to keep."""
+    log = tenant_log(store)
+    newest = next(s.newest_timestamp for s in log.segments()[1:] if s.newest_timestamp is not None)
+    clock.now = newest + TTL
+    active = log.segments()[-1].start
+    batch = 0
+    while log.segments()[-1].start == active:  # until it rolls: retention follows
+        store.append_batch(
+            [({**CPU, "host": f"{active}.{batch}.{h}"}, clock.now, 1.0) for h in "ab"]
+        )
+        batch += 1
 
 
 class _Once:
@@ -953,7 +963,7 @@ def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads: None)
     victim = tenant_log(store).segments()[0].name
     under = _Once(
         lambda name, medium: name == victim and medium.full,
-        lambda: _goes(store, clock, fact=False),
+        lambda: m.delete(victim),  # by no rule of ours: no fact
     )
     with pytest.raises(WALCorrupted, match=f"{victim}: listed, then missing"):
         verify_log(_Shared(m._files, on_open=under), _config())

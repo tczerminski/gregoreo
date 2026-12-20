@@ -973,7 +973,7 @@ class KeepAll(snap.Reference):
     store's retention: those past every segment the store told it to delete.
     That store runs the same Retention on the same clock and log, so it
     tells the deletes the subject makes, each with its RetentionForced
-    first (TimeSeriesStore._forget); `gone`, which the machine keeps across
+    first (the retention pass of TimeSeriesStore.deliver); `gone`, which the machine keeps across
     restarts as it keeps the media, is the start of the first segment after
     the last one told. Listed from there only, so each delete is told once
     and its fact written once, at the subject's LSN: a reference that still

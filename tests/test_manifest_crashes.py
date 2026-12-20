@@ -24,10 +24,10 @@ answers on a copy of the crashed medium or directory.
 import functools
 import shutil
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 
@@ -40,16 +40,20 @@ from gregoreo.facts.domain.series import (
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, segment_name
+from gregoreo.facts.infrastructure.event_log import RecordType, decode_retention_forced
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, RecordFile
+from gregoreo.facts.infrastructure.tenant_log import (
+    TenantLog,
+    base_of,
+    compacted_name,
+    segment_name,
+)
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
-from gregoreo.ingest.application.store import Segment
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import bounds, compact_inline, copied, forge_snapshots, tenant_log
+from tests.stores import bounds, compact_inline, copied, forge_snapshots
 from tests.test_compaction_crashes import _opened
 from tests.test_disk_crashes import _Unsynced
 from tests.test_manifest import _agrees
@@ -233,11 +237,13 @@ class Models:
     """A scenario's models: the answers at each boundary of an unfaulted run, and
     for each step the index of the boundary that ends it.
 
-    A boundary is the start, the end of each step, and both sides of each
-    retention deletion (`_forget`) inside a step: a deletion is a durable
-    step of its own, between the batch it follows (durable, rolled) and the
-    rest of the roll's retention, so a crash can leave the store between
-    two deletions of one roll. Options were boundaries at steps only (a
+    A boundary is the start, the end of each step, and each retention
+    deletion inside a step, seen at the medium (`_Boundaries`) before its
+    fact. A deletion is a durable step of its
+    own, between the batch it follows (durable, rolled) and the rest of the
+    roll's retention, so a crash can leave the store between two deletions
+    of one roll. A compaction's retired `.seg` is a deleted file too, and
+    changes no answer. Options were boundaries at steps only (a
     forced deletion within the TTL changes what `read_series` answers, so
     the state "the batch rolled, its segment not yet deleted" matched no
     model, though it is what the record-first order means to leave) or
@@ -290,30 +296,90 @@ def _open(
         raise
 
 
-def _run(m: Medium, state: State, observe: Callable[[TimeSeriesStore], None] | None = None) -> None:
+class _Boundaries:
+    """A Medium that calls `boundary()` where a crash leaves a state of its own:
+    before a segment is created (a batch durable, its roll not begun), and
+    before each retention fact (the roll done, or the deletion before it).
+    Not after a file deleted: a fact whose file is still there is deleted
+    by the next start, so that state is the one before the next fact or the
+    step's end, both boundaries already (a boundary there changes no sweep,
+    measured by removing it). The test's
+    own seam on the store's rolls and deletions, through the medium it is
+    given, never a private method of the store; the mutants below subclass
+    it to put a bug in at the same place."""
+
+    def __init__(self, medium: Medium, boundary: Callable[[], None]) -> None:
+        self.medium, self._boundary = medium, boundary
+
+    def appending(self, rtype: int, payload: bytes) -> None:
+        if rtype == RecordType.RETENTION_FORCED:
+            self._boundary()
+
+    def names(self) -> list[str]:
+        return self.medium.names()
+
+    def open(self, name: str, base: int = 0) -> RecordFile:
+        if name.endswith(".seg") and name not in self.medium.names():
+            self._boundary()
+        return _Boundaries.File(self, self.medium.open(name, base))
+
+    def delete(self, name: str) -> None:
+        self.medium.delete(name)
+
+    def size(self, name: str) -> int:
+        return self.medium.size(name)
+
+    class File:
+        """A file of the medium, telling it each record before it is written."""
+
+        def __init__(self, medium: _Boundaries, file: RecordFile) -> None:
+            self._medium, self._file = medium, file
+
+        @property
+        def end(self) -> int:
+            return self._file.end
+
+        def recover(
+            self, *, strict: bool = False, cut: bool = True
+        ) -> Generator[tuple[int, int, bytes]]:
+            return self._file.recover(strict=strict, cut=cut)
+
+        def cut_tail(self, at: int | None = None) -> None:
+            self._file.cut_tail(at)
+
+        def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
+            return self._file.read(start)
+
+        def follow(self, start: int) -> Iterator[tuple[int, int, bytes]]:
+            return self._file.follow(start)
+
+        def append(self, rtype: int, payload: bytes) -> int:
+            self._medium.appending(rtype, payload)
+            return self._file.append(rtype, payload)
+
+        def close(self) -> None:
+            self._file.close()
+
+
+def _run(
+    m: Medium,
+    state: State,
+    observe: Callable[[TimeSeriesStore], None] | None = None,
+    watched: type[_Boundaries] = _Boundaries,
+) -> None:
+    """`watched`: the medium the store gets, `m` wrapped; a mutant's to put a
+    bug in where the boundaries are seen."""
     state.reset()
-    store = _open(state.scenario, m, state.clock)
+    store: TimeSeriesStore | None = None
 
     def boundary() -> None:
-        state.passed += 1
-        if observe:
-            observe(store)
+        # None while the store opens: its own first segment is no boundary.
+        if store is not None:
+            state.passed += 1
+            if observe:
+                observe(store)
 
-    forget = store._forget
-
-    def forgetting(segment: Segment, reason: str, now: int) -> None:
-        boundary()
-        forget(segment, reason, now)
-        boundary()
-
-    vars(store)["_forget"] = forgetting
-    roll = store._log.roll
-
-    def rolling(snapshot: Callable[[int], Snapshot]) -> bool:
-        boundary()
-        return roll(snapshot)
-
-    vars(store._log)["roll"] = rolling
+    store = _open(state.scenario, watched(m, boundary), state.clock)
     if observe:
         observe(store)
     for i, step in enumerate(state.scenario.steps, 1):
@@ -482,27 +548,47 @@ def test_every_deleting_sweep_cuts_the_durability_calls(tmp_path: Path) -> None:
 # --- the mutant: the sweep must fail on the bug it exists for --------------------------
 
 
-def test_the_sweep_catches_a_delete_before_its_fact(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The file deleted through the medium directly, past the log's guard
-    # (delete_segment refuses a segment still in the manifest, which would
-    # test the guard, not the sweep), and the fact appended after: a crash
-    # in between leaves a log with a segment gone that no fact names.
+class _DeletesFirst(_Boundaries):
+    """The bug the sweep exists for, put in at the medium: as a retention fact is
+    about to be appended, the segment it names is deleted first, so a crash
+    in between leaves a segment gone that no fact names. The log's own
+    delete of it, later, finds nothing left to delete."""
+
+    @override
+    def appending(self, rtype: int, payload: bytes) -> None:
+        super().appending(rtype, payload)
+        if rtype == RecordType.RETENTION_FORCED:
+            start = decode_retention_forced(payload).start
+            for name in (segment_name(start), compacted_name(start)):
+                if name in self.medium.names():
+                    self.medium.delete(name)
+
+    @override
+    def delete(self, name: str) -> None:
+        if name in self.medium.names():
+            super().delete(name)
+
+
+def test_the_sweep_catches_a_delete_before_its_fact() -> None:
     name = "ttl_delete"
     _models(name)
-
-    def delete_first(store: TimeSeriesStore, segment: Segment, reason: str, now: int) -> None:
-        log = tenant_log(store)
-        log._files[segment.start].close()
-        log._medium.delete(segment_name(segment.start))
-        log.append(RetentionForced(segment.start, segment.end, reason, now))
-        store._audit([])
-        del log._files[segment.start]
-        del log._newest[segment.start]
-
-    monkeypatch.setattr(TimeSeriesStore, "_forget", delete_first)
     state = State(SCENARIOS[name])
     with pytest.raises(AssertionError, match="the restart failed"):
-        for_each_failure(lambda m: _run(m, state), _memory_check(state, "full_read"), deletes=True)
+        for_each_failure(
+            lambda m: _run(m, state, watched=_DeletesFirst),
+            _memory_check(state, "full_read"),
+            deletes=True,
+        )
+
+
+class _KeepsFiles(_Boundaries):
+    """A Medium whose segment deletes do nothing: every deletion's fact written,
+    no file deleted, as a crash after the facts and before any unlink leaves it."""
+
+    @override
+    def delete(self, name: str) -> None:
+        if not name.startswith("wal/"):
+            super().delete(name)
 
 
 # --- the restart's own repair: a crash inside _delete_up_to -----------------------------
@@ -514,9 +600,7 @@ def _leftovers() -> MemoryMedium:
     each named by a fact in the active segment, for the restart to delete."""
     state = State(SCENARIOS["ttl_delete"])
     m = MemoryMedium()
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(TimeSeriesStore, "_delete_segment", lambda store, start: None)
-        _run(m, state)
+    _run(m, state, watched=_KeepsFiles)
     return m.crash()
 
 

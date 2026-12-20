@@ -497,7 +497,8 @@ class FullReplay:
 
 def forget(log: TenantLog, start: int, reason: str = "ttl") -> RetentionForced:
     """The fact retention writes before it deletes the oldest closed segment `start`
-    (TimeSeriesStore._forget): the log refuses the delete without it."""
+    (the retention pass of TimeSeriesStore.deliver): the log refuses the delete
+    without it."""
     end = next(s.end for s in log.segments() if s.start == start)
     fact = RetentionForced(start, end, reason, 0)
     log.append(fact)
