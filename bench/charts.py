@@ -314,10 +314,8 @@ def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str]
     fig, ax = _frame(fmt, title, subtitle, meta, LOWER_BOUND)
     xs = [r["n"] for r in pushes]
     labels = []
-    values = []
     for q, style, name in (("p50", "-", "median"), ("p99", "--", "p99")):
         ys = [r[f"latency_{q}_ms"] for r in pushes]
-        values += ys
         ax.plot(xs, ys, style, color=C.push, lw=2, marker="o", ms=8, mec=C.surface, mew=1.5,
                 zorder=2)  # fmt: skip
         labels.append(Label(xs[-1], ys[-1], f"push, {name}: {_ms(ys[-1])}", C.push))
@@ -329,9 +327,10 @@ def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str]
     # in a quick run), where a log axis has no power of ten to tick, and its
     # 20 µs run-to-run noise would fill the height as a trend. The top is
     # the first tick at or above the highest value, so the axis is labelled
-    # at both ends.
-    top = max(values)
-    ax.set_ylim(0, min(t for t in ax.yaxis.get_major_locator().tick_values(0, top) if t >= top))
+    # at both ends. A median is never above its p99, so the p99s give the top.
+    top = max(r["latency_p99_ms"] for r in pushes)
+    # MaxNLocator's ticks stop at the first one at or above the max: the last is the top.
+    ax.set_ylim(0, ax.yaxis.get_major_locator().tick_values(0, top)[-1])
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _ms(v)))
     ax.set_ylabel("push detection latency")
     ax.set_xlim(xs[0] * 0.7, xs[-1] * 1.3)
