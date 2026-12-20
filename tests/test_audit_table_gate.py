@@ -9,7 +9,9 @@ pairs swapped are handed to mypy, with the configuration of the gate, in one
 run: each copy must fail, and an unswapped copy must pass (so the failures
 are the swaps', not the copying's). So must a copy with a row written as a
 plain tuple, past `_row`, whether its encoder is its own or another's: a
-row the table takes unchecked is the hole the swaps test, one level up.
+row the table takes unchecked is the hole the swaps test, one level up. And
+so must a copy that changes the table after it is built (an item set, an
+update, a merge): the table is read-only once `_from_rows` made it.
 
 The swaps are found in the table's own source: the encoders are the
 lowercase names in AUDITED's value that are not called (a row maker such as
@@ -94,6 +96,11 @@ def test_each_swapped_pair_of_encoders_fails_the_type_gate(tmp_path: Path) -> No
     assert row in source
     copies["audited_plain_own"] = source.replace(row, "(RetentionForced, _retention)")
     copies["audited_plain_other"] = source.replace(row, "(RetentionForced, _segment_compacted)")
+    # The table cannot be changed once built: a row set or merged in after it
+    # is a row `_row` never checked.
+    copies["audited_item_set"] = source + "\nAUDITED[RetentionForced] = _segment_compacted\n"
+    copies["audited_updated"] = source + "\nAUDITED.update({RetentionForced: _segment_compacted})\n"
+    copies["audited_merged"] = source + "\nAUDITED |= {RetentionForced: _segment_compacted}\n"
     for module, text in copies.items():
         (tmp_path / f"{module}.py").write_text(text)
     run = subprocess.run(
@@ -176,10 +183,34 @@ def test_a_row_built_past_row_is_found() -> None:
         "    ROW,\n"
         "    other._row(C, _c),\n"
         ")\n"
+        "LATER = other._Row(D, _d)\n"
+        "DEEPER = pkg.mod._Row(E, _e)\n"
     )
     assert past_row({"m.py": source}) == [
         "m.py:10 other._row(C, _c)",
+        "m.py:12 other._Row(D, _d)",
+        "m.py:13 pkg.mod._Row(E, _e)",
         "m.py:5 _Row(B, _b)",
         "m.py:8 _Row(RetentionForced, _segment_compacted)",
         "m.py:9 ROW",
     ]
+
+
+def test_the_table_is_assigned_once_by_from_rows() -> None:
+    # One assignment, the `_from_rows(...)` call: a second one (a dict
+    # literal) would replace the checked rows with unchecked ones.
+    tree = ast.parse(AUDIT_LOG.read_text())
+    assigned = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "AUDITED"
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        )
+    ]
+    assert len(assigned) == 1
+    [value] = assigned
+    assert isinstance(value, ast.Call)
+    assert isinstance(value.func, ast.Name)
+    assert value.func.id == "_from_rows"

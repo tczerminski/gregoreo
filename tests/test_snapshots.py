@@ -2047,3 +2047,21 @@ def test_a_check_held_until_its_snapshot_is_asked_nothing_before_its_restore() -
     with _open(m, [asked], _down()):
         pass
     assert asked.asked[0] == "restore", asked.asked
+
+
+def test_a_check_back_from_its_hold_keeps_its_configured_place() -> None:
+    # A check held until its snapshot comes back in configured order, before
+    # a check configured after it that sat out nothing (new in the config,
+    # no section). Seen where the store's order of checks is observable: a
+    # series defined in a batch goes to the checks in that order, so two
+    # checks raising at its first sample are quarantined in that order.
+    m = MemoryMedium()
+    with _open(m, [Buggy("held", CPU, 50.0)], _down()) as s:
+        s.append(CPU, 1, 99.0)
+        s.append(CPU, 2, 10.0)
+        s.append(CPU, 3, 10.0)
+    assert "held@" + Buggy("held", CPU, 50.0).version in _snapshot_of(m, _segments(m)[-1]).checks
+    checks = [Buggy("held", CPU, 50.0), Buggy("new", CPU, 50.0)]
+    with _open(m.crash(), checks, _down()) as s:
+        s.append({**CPU, "host": "b"}, 4, 13.0)
+        assert [q.projection for q in s.quarantined] == checks

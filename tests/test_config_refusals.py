@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from gregoreo.facts.domain.checks.check import Check
 from gregoreo.ingest.application.config import load_config
 
 GOOD: dict[str, object] = {
@@ -115,12 +116,75 @@ def test_a_threshold_that_is_no_finite_number_is_the_config_s_wrong_type(
     assert _refusal(tmp_path, content) == "c.json: 'threshold' has the wrong type"
 
 
-def test_a_threshold_too_large_for_a_float_is_refused_naming_the_file(tmp_path: Path) -> None:
-    # An integer of 400 digits is a JSON number and an int; as a float it
-    # overflows. Refused with the file's name like every other fault, not as
-    # an OverflowError naming nothing.
-    assert _refusal(tmp_path, _with(threshold=10**400)) == (
-        "c.json: 'threshold' is too large, the most is 1.7976931348623157e+308"
+TOO_LARGE = "'threshold' is too large, the most is 1.7976931348623157e+308"
+# The largest float, 2**1024 - 2**971, written out: an expected value never
+# comes from the code under test, sys.float_info included.
+FLOAT_MAX = 2**1024 - 2**971
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        str(10**400),
+        str(-(10**400)),
+        str(FLOAT_MAX + 1),
+        str(-FLOAT_MAX - 1),
+        str(2**1024),
+        # A JSON number with a fraction or an exponent past the largest float:
+        # json.loads reads it as infinity, but what the file says is a number
+        # too large, the same fault as the integer above, so the same
+        # message. The tokens NaN and Infinity are no JSON numbers at all:
+        # those stay "the wrong type" (the test above).
+        "1e400",
+        "-1e400",
+        "1E400",
+        "1.7976931348623159e308",
+    ],
+)
+def test_a_threshold_too_large_for_a_float_is_refused_naming_the_file(
+    tmp_path: Path, written: str
+) -> None:
+    # A number of 400 digits is a JSON number; as a float it overflows.
+    # Refused with the file's name like every other fault, not as an
+    # OverflowError naming nothing, and alike for both signs: the bound is
+    # on the size, the most a float holds.
+    content = _with().replace('"threshold": 0.9', f'"threshold": {written}')
+    assert _refusal(tmp_path, content) == f"c.json: {TOO_LARGE}"
+
+
+@pytest.mark.parametrize(
+    ("written", "threshold"),
+    [
+        (str(FLOAT_MAX), FLOAT_MAX),
+        (str(-FLOAT_MAX), -FLOAT_MAX),
+        ("1.7976931348623157e308", FLOAT_MAX),
+        # Between a tenth of the largest float and the largest: loads.
+        (str(10**308), 10**308),
+        (str(-(10**308)), -(10**308)),
+    ],
+)
+def test_a_threshold_up_to_the_largest_float_loads(
+    tmp_path: Path, written: str, threshold: float
+) -> None:
+    path = tmp_path / "checks" / "c.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(_with().replace('"threshold": 0.9', f'"threshold": {written}'))
+    [check] = load_config(tmp_path).checks
+    assert isinstance(check, Check)
+    assert check.threshold == threshold
+
+
+def test_a_check_name_used_twice_names_both_files(tmp_path: Path) -> None:
+    # Two files, one name: the second in file-name order is refused, naming
+    # the first, with the whole message.
+    checks = tmp_path / "checks"
+    checks.mkdir()
+    (checks / "a.json").write_text(_with())
+    (checks / "b.json").write_text(_with(threshold=0.5))
+    with pytest.raises(ValueError) as refused:
+        load_config(tmp_path)
+    assert str(refused.value) == (
+        f"{checks / 'b.json'}: check name 'cpu' is already used by {checks / 'a.json'}"
     )
 
 
@@ -152,6 +216,16 @@ TWO_FAULTS = [
     ),
     (_with(max_gap=60, independent_by="host"), f"'max_gap' must be {DURATION}, not 60"),
     (_with(max_gap=60, independent_by=["a", "a"]), f"'max_gap' must be {DURATION}, not 60"),
+    # The size of the threshold is refused with its type, before the keys
+    # after it and after the keys before it.
+    (_with(threshold=10**400, debounce=0), TOO_LARGE),
+    (_with(threshold=10**400, resolve_debounce=0), TOO_LARGE),
+    (_with(threshold=10**400, max_gap=60), TOO_LARGE),
+    (_with(threshold=10**400, independent_by="host"), TOO_LARGE),
+    (_with(name=1, threshold=10**400), "'name' must be a string"),
+    (_with(matcher=[], threshold=10**400), "'matcher' must be an object of strings"),
+    (_with(debounce=0).replace('"threshold": 0.9', '"threshold": 1e400'), TOO_LARGE),
+    (_with(name=1).replace('"threshold": 0.9', '"threshold": 1e400'), "'name' must be a string"),
     (
         _with(independent_by=1, debounce=2**32),
         "'debounce' count is too large, the most is 4294967295",

@@ -486,6 +486,145 @@ def test_a_base_written_as_a_class_s_inner_class_is_followed() -> None:
     assert classify({"m.py": family}, {})[1:] == ([], [])
 
 
+def test_a_function_s_class_and_its_subclass_there_are_one_tree() -> None:
+    # Two classes of one function, one the other's base, named by a bare
+    # name: mypy exports no reference for such a base, so the guard reads it
+    # from the source, as the second checker does. B._h overrides A._h:
+    # neither is a helper.
+    family = (
+        "def f():\n"
+        "    class A:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 0\n"
+        "\n"
+        "    class B(A):\n"
+        "        def _h(self):\n"
+        "            return 1\n"
+        "\n"
+        "    return B\n"
+    )
+    assert violations({"m.py": family}) == ([], [])
+    assert classify({"m.py": family}, {})[1:] == ([], [])
+    # The base's helper called by `self` in the subclass too: two callers.
+    calling = family.replace(
+        "    class B(A):\n        def _h(self):\n            return 1\n",
+        "    class B(A):\n        def go(self):\n            return self._h()\n",
+    )
+    assert violations({"m.py": calling}) == ([], [])
+    assert classify({"m.py": calling}, {})[1:] == ([], [])
+    # The control: B unrelated to A, its call reaches nothing of A's.
+    unrelated = calling.replace("class B(A):", "class B:")
+    found = ["m.py:6 f.A._h (only caller: f.A.run)"]
+    assert violations({"m.py": unrelated}) == (found, [])
+    assert classify({"m.py": unrelated}, {})[1:] == (found, [])
+    # In a nested function and under an `if`, the nearest enclosing
+    # function's class is the base.
+    nested = (
+        "def f(x):\n"
+        "    class A:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 0\n"
+        "\n"
+        "    def g():\n"
+        "        if x:\n"
+        "            class B(A):\n"
+        "                def _h(self):\n"
+        "                    return 1\n"
+        "\n"
+        "            return B\n"
+        "        return A\n"
+        "\n"
+        "    return g\n"
+    )
+    assert violations({"m.py": nested}) == ([], [])
+    assert classify({"m.py": nested}, {})[1:] == ([], [])
+
+
+def test_an_inner_class_of_a_function_s_class_is_named_by_its_own_line() -> None:
+    # mypy names a class anywhere under a function by its line, an inner
+    # class of a function's class too (`m.S@3`, not `m.A@2.S`): named
+    # otherwise, its helper's one caller through `self` would reach nothing.
+    inner = (
+        "def f():\n"
+        "    class A:\n"
+        "        class S:\n"
+        "            def run(self):\n"
+        "                return self._h()\n"
+        "\n"
+        "            def _h(self):\n"
+        "                return 0\n"
+        "\n"
+        "    return A\n"
+    )
+    found = ["m.py:7 f.A.S._h (only caller: f.A.S.run)"]
+    assert violations({"m.py": inner}) == (found, [])
+    assert classify({"m.py": inner}, {})[1:] == (found, [])
+    # And a subclass in the function written `A.S` (a base mypy resolves,
+    # by that line) overrides it.
+    family = inner.replace(
+        "    return A\n",
+        "    class B(A.S):\n        def _h(self):\n            return 1\n\n    return B\n",
+    )
+    assert violations({"m.py": family}) == ([], [])
+    assert classify({"m.py": family}, {})[1:] == ([], [])
+
+
+def test_dotted_bases_of_any_length_are_followed() -> None:
+    # `a.A.State` through `import a`, the same through `import a as x`, and
+    # `A.B.State` of the module's own: each subclass's `_h` overrides the
+    # inner class's, in both checkers.
+    nested = (
+        "class A:\n"
+        "    class B:\n"
+        "        class State:\n"
+        "            def run(self):\n"
+        "                return self._h()\n"
+        "\n"
+        "            def _h(self):\n"
+        "                return 0\n"
+        "\n"
+        "    class State:\n"
+        "        def run(self):\n"
+        "            return self._h()\n"
+        "\n"
+        "        def _h(self):\n"
+        "            return 0\n"
+    )
+    own = (
+        f"{nested}\n\n"
+        "class C(A.State):\n    def _h(self):\n        return 1\n\n\n"
+        "class D(A.B.State):\n    def _h(self):\n        return 1\n"
+    )
+    assert violations({"a.py": own}) == ([], [])
+    assert classify({"a.py": own}, {})[1:] == ([], [])
+    for imported, written in (("import a", "a"), ("import a as x", "x")):
+        child = (
+            f"{imported}\n\n\n"
+            f"class C({written}.A.State):\n    def _h(self):\n        return 1\n\n\n"
+            f"class D({written}.A.B.State):\n    def _h(self):\n        return 1\n"
+        )
+        assert violations({"a.py": nested, "b.py": child}) == ([], []), imported
+        assert classify({"a.py": nested, "b.py": child}, {})[1:] == ([], []), imported
+
+
+def test_an_aliased_import_beside_the_module_s_own_helper_of_its_name() -> None:
+    # `from a import _h as h` in b.py names a's `_h`, never b's own `_h`:
+    # b's, called by g alone, is still a helper used by one function.
+    helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
+    elsewhere = (
+        "from a import _h as h\n\n\ndef _h():\n    return 2\n\n\ndef g():\n    return _h() + h()\n"
+    )
+    found = ["b.py:4 _h (only caller: g)"]
+    assert violations({"a.py": helper, "b.py": elsewhere}) == (found, [])
+    assert classify({"a.py": helper, "b.py": elsewhere}, {})[1:] == (found, [])
+
+
 def test_the_exemptions_are_counted() -> None:
     # How many private module and class functions each rule keeps out of
     # the guard once every single-use helper is folded (the fixpoint: a fold
@@ -684,6 +823,51 @@ _SHAPES: dict[str, tuple[str, str, str, str | tuple[tuple[str, str], ...] | None
         "",
         "",
         (("fN.HN._hN", "fN.HN.run"), ("gN.HN._hN", "gN.HN.run")),
+    ),
+    # A function's class and its subclass there, the base a bare name mypy
+    # exports no reference for: one tree, so an override.
+    "a function's class and its subclass there": (
+        "def fN():\n    class CN:\n        def run(self):\n            return self._hN()\n\n"
+        "        def _hN(self):\n            return 1\n\n"
+        "    class DN(CN):\n        def _hN(self):\n            return 2\n\n    return DN\n",
+        "",
+        "",
+        None,
+    ),
+    "a function's class's helper called by self in its subclass there": (
+        "def fN():\n    class CN:\n        def run(self):\n            return self._hN()\n\n"
+        "        def _hN(self):\n            return 1\n\n"
+        "    class DN(CN):\n        def gN(self):\n            return self._hN()\n\n    return DN\n",
+        "",
+        "",
+        None,
+    ),
+    # An inner class of a function's class: named by its own line.
+    "an inner class of a function's class": (
+        "def fN():\n    class AN:\n        class CN:\n            def run(self):\n"
+        "                return self._hN()\n\n"
+        "            def _hN(self):\n                return 1\n\n    return AN\n",
+        "",
+        "",
+        (("fN.AN.CN._hN", "fN.AN.CN.run"),),
+    ),
+    "a function's subclass of a function's inner class": (
+        "def fN():\n    class AN:\n        class CN:\n            def run(self):\n"
+        "                return self._hN()\n\n"
+        "            def _hN(self):\n                return 1\n\n"
+        "    class DN(AN.CN):\n        def _hN(self):\n            return 2\n\n    return DN\n",
+        "",
+        "",
+        None,
+    ),
+    # The module's own `_hN` beside `from b import _hN as hN`: still used by
+    # one function; b's `_hN`, used from a, is not a helper.
+    "an aliased import beside the module's own helper": (
+        "from b import _hN as hN\n\n\n"
+        "def _hN():\n    return 1\n\n\ndef fN():\n    return _hN() + hN()\n",
+        "def _hN():\n    return 2\n",
+        "",
+        "fN",
     ),
     "a test class of another base": (
         "class CN:\n    def run(self):\n        return self._hN()\n\n    def _hN(self):\n        return 1\n",
