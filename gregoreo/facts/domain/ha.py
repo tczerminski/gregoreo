@@ -122,7 +122,8 @@ class HALeaders:
         - the replica label renamed, its values changing with it, and the
           store restarted quickly: no replica is the leader any more, so the
           cluster's samples are dropped until `t > last_seen + timeout`, a
-          gap of up to `failover_timeout`;
+          gap longer than `failover_timeout` by up to one scrape interval
+          (the first sample to take over is the first strictly after it);
         - a row for a cluster value no longer sent is never pruned (also
           those kept while HA is off), so it stays in every snapshot. A row
           is two short strings and a number per cluster ever seen.
