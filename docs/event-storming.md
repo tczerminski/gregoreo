@@ -17,9 +17,9 @@ commands from `TimeSeriesStore`.
 
 A dashed border means planned, not built yet: escalations, cold storage,
 the `compact`, `downsample`, `audit` and `deliver` processes reporting
-events to `ingest` (`deliver` exists and only journals), decisions
-recorded as WAL events, hash-linked audit chunks, the query side's PromQL (ADR 0032,
-ADR 0019 and ADR 0031, amendments of 2026-12-13), the check language
+events to `ingest` (`deliver` exists and only journals), hash-linked
+audit chunks, the query side's PromQL (ADR 0032, ADR 0019 and ADR 0031,
+amendments of 2026-12-13), the check language
 with its watermark and config compiler (ADR 0044), notification adapters,
 on-call schedules, overrides and escalation policies (ADR 0059), and
 aggregating shards (ADR 0020's amendment of 2026-12-17).

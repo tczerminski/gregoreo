@@ -2,7 +2,8 @@
 
 - Status: Accepted; amended by [0065](0065-one-directory-per-process.md) (one directory per process,
   held by an architecture test), [0066](0066-names-in-the-code-are-the-glossarys-terms.md)
-  (a glossary header's code name is the identifier)
+  (a glossary header's code name is the identifier); amended 2026-12-20
+  (the phase enum is `SeriesPhase`)
 - Date: 2026-12-14
 - Records: the practice the code has followed since ADR 0001; it adds no new
   mechanism
@@ -58,7 +59,8 @@ Decided: option 3.
   and free of side effects.
 - **Lifecycles are explicit finite state machines.** Anything with a
   lifecycle is modelled as an explicit state machine, not as a set of
-  booleans and timestamps: a check's series (`ThresholdPhase`: OK, PENDING,
+  booleans and timestamps: a check's series (`ThresholdPhase`, now
+  `SeriesPhase`: amended 2026-12-20, below; OK, PENDING,
   FIRING, RESOLVING; ADR 0005, ADR 0043), delivery (a two-state machine, ADR
   0038), and later alerts with escalation, silences, quarantine and re-arm.
   The states are an `Enum`; the allowed transitions are written in one place;
@@ -99,3 +101,13 @@ Decided: option 3.
   compare the same named facts.
 - The cost is discipline in every change: the glossary and the event storm
   are part of the change, not something done later.
+
+## Amended 2026-12-20: the phase enum is `SeriesPhase`
+
+The Decision names the states of a check's series `ThresholdPhase`. Since
+there is one kind of check and it has no type name (ADR 0043, ADR 0066),
+the enum is `SeriesPhase` (renamed by ADR 0064 and ADR 0066;
+`gregoreo/facts/domain/checks/phases.py`), with the same states, lowercase in the data: `ok`, `pending`, `firing`,
+`resolving`. The fact that records a change of it is `SeriesPhaseChanged`.
+The glossary's entry is "Series phase". Nothing in the decision changes;
+only the name.
