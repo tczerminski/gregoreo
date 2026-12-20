@@ -82,6 +82,10 @@ ONE_FAULT = [
     (_with(threshold="0.9"), "'threshold' has the wrong type"),
     (_with(threshold=True), "'threshold' has the wrong type"),
     (_with(threshold=[]), "'threshold' has the wrong type"),
+    (
+        _with(threshold=2**53 + 3),
+        "'threshold' 9007199254740995 is not exact as a float, the nearest is 9007199254740996.0",
+    ),
     (_with(debounce=0), "'debounce' is zero or null, omit it for no debounce"),
     (_with(resolve_debounce="0s"), "'resolve_debounce' is zero or null, omit it for no debounce"),
     (_with(debounce="30"), f"'debounce' must be {DURATION}, not '30'"),
@@ -184,10 +188,10 @@ def test_a_threshold_too_large_for_a_float_is_refused_naming_the_file(
         (str(-FLOAT_MAX), -FLOAT_MAX),
         ("1.7976931348623157e308", FLOAT_MAX),
         # Between a tenth of the largest float and the largest: loads.
-        (str(10**308), 10**308),
-        (str(-(10**308)), -(10**308)),
+        ("1e308", 1e308),
+        ("-1e308", -1e308),
     ],
-    ids=["float max", "-float max", "float max as a float literal", "10**308", "-10**308"],
+    ids=["float max", "-float max", "float max as a float literal", "1e308", "-1e308"],
 )
 def test_a_threshold_up_to_the_largest_float_loads(
     tmp_path: Path, written: str, threshold: float
@@ -203,26 +207,16 @@ def test_a_threshold_up_to_the_largest_float_loads(
 @pytest.mark.parametrize(
     "written",
     [
-        str(FLOAT_MAX + 1),
-        str(-FLOAT_MAX - 1),
-        str(HALFWAY - 1),
-        str(-HALFWAY + 1),
         f"{HALFWAY - 1}.0",
         f"{HALFWAY - 1}e0",
-        "17976931348623158" + "0" * 292,
         "17976931348623158e292",
         "1.7976931348623158e308",
         "1.797693134862315807937289714053e308",
         "-1.797693134862315807937289714053e308",
     ],
     ids=[
-        "float max + 1",
-        "-(float max + 1)",
-        "halfway - 1",
-        "-(halfway - 1)",
         "halfway - 1 with a fraction",
         "halfway - 1 with an exponent",
-        "17976931348623158 and 292 zeros",
         "17976931348623158e292",
         "1.7976931348623158e308",
         "just below halfway, exponent",
@@ -233,9 +227,10 @@ def test_a_threshold_below_halfway_past_the_largest_float_loads_as_it(
     tmp_path: Path, written: str
 ) -> None:
     # One limit for every spelling of a JSON number: too large exactly when
-    # float() of it overflows. Below halfway to 2**1024 a number rounds to
-    # the largest float, so an integer loads where its exponent spelling
-    # does: `17976931348623158` and 292 zeros as `17976931348623158e292`.
+    # float() of it overflows. Below halfway to 2**1024 a number with a
+    # fraction or an exponent rounds to the largest float and loads as it;
+    # an integer there is not exact as a float and is refused (the test
+    # below), as a fraction says it is a float and an integer does not.
     path = tmp_path / "checks" / "c.json"
     path.parent.mkdir(parents=True)
     path.write_text(_with().replace('"threshold": 0.9', f'"threshold": {written}'))
@@ -243,6 +238,79 @@ def test_a_threshold_below_halfway_past_the_largest_float_loads_as_it(
     assert isinstance(check, Check)
     assert abs(float(check.threshold)) == FLOAT_MAX
     assert (float(check.threshold) < 0) == written.startswith("-")
+
+
+# An integer threshold the check would hold as another number: a float
+# holds every integer up to 2**53 exactly, and above it only some, so 2**53
+# + 1 would be decided and hashed as 2**53. Refused naming the nearest
+# float, the number to write instead; the expected values are written out by
+# hand, never computed with float().
+NOT_EXACT = [
+    pytest.param(2**53 + 1, "9007199254740992.0", id="2**53 + 1"),
+    pytest.param(-(2**53 + 1), "-9007199254740992.0", id="-(2**53 + 1)"),
+    pytest.param(2**53 + 3, "9007199254740996.0", id="2**53 + 3"),
+    pytest.param(-(2**53 + 3), "-9007199254740996.0", id="-(2**53 + 3)"),
+    pytest.param(10**308, "1e+308", id="10**308"),
+    pytest.param(-(10**308), "-1e+308", id="-10**308"),
+    # Between the largest float and halfway to 2**1024: not too large (it
+    # rounds to the largest float), but not exact either.
+    pytest.param(FLOAT_MAX + 1, "1.7976931348623157e+308", id="float max + 1"),
+    pytest.param(-FLOAT_MAX - 1, "-1.7976931348623157e+308", id="-(float max + 1)"),
+    pytest.param(HALFWAY - 1, "1.7976931348623157e+308", id="halfway - 1"),
+    pytest.param(-HALFWAY + 1, "-1.7976931348623157e+308", id="-(halfway - 1)"),
+    pytest.param(
+        17976931348623158 * 10**292, "1.7976931348623157e+308", id="17976931348623158 and 292 zeros"
+    ),
+]
+
+
+@pytest.mark.parametrize(("written", "nearest"), NOT_EXACT)
+def test_an_integer_threshold_a_float_cannot_hold_is_refused_naming_the_nearest(
+    tmp_path: Path, written: int, nearest: str
+) -> None:
+    content = _with().replace('"threshold": 0.9', f'"threshold": {written}')
+    assert _refusal(tmp_path, content) == (
+        f"c.json: 'threshold' {written} is not exact as a float, the nearest is {nearest}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("written", "threshold"),
+    [
+        (2**53, 9007199254740992.0),
+        (-(2**53), -9007199254740992.0),
+        (2**53 + 2, 9007199254740994.0),
+        (-(2**53 + 2), -9007199254740994.0),
+        (2**53 + 4, 9007199254740996.0),
+        (FLOAT_MAX, 1.7976931348623157e308),
+        (-FLOAT_MAX, -1.7976931348623157e308),
+        (0, 0.0),
+        (90, 90.0),
+    ],
+    ids=[
+        "2**53",
+        "-2**53",
+        "2**53 + 2",
+        "-(2**53 + 2)",
+        "2**53 + 4",
+        "float max",
+        "-float max",
+        "0",
+        "90",
+    ],
+)
+def test_an_integer_threshold_a_float_holds_exactly_loads_as_that_float(
+    tmp_path: Path, written: int, threshold: float
+) -> None:
+    # Both sides of the bound: 2**53 + 2 has a float of its own, 2**53 + 1
+    # (above) has none. The check holds it as the float.
+    path = tmp_path / "checks" / "c.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(_with(threshold=written))
+    [check] = load_config(tmp_path).checks
+    assert isinstance(check, Check)
+    assert type(check.threshold) is float
+    assert check.threshold == threshold
 
 
 def test_a_check_name_used_twice_names_both_files(tmp_path: Path) -> None:
@@ -258,6 +326,10 @@ def test_a_check_name_used_twice_names_both_files(tmp_path: Path) -> None:
         f"{checks / 'b.json'}: check name 'cpu' is already used by {checks / 'a.json'}"
     )
 
+
+NOT_EXACT_2_53_1 = (
+    "'threshold' 9007199254740993 is not exact as a float, the nearest is 9007199254740992.0"
+)
 
 # Two faults each: the first in the loader's order is the one named. Each pair
 # is of neighbours in that order, so moving any check before its neighbour
@@ -297,6 +369,16 @@ TWO_FAULTS = [
     (_with(matcher=[], threshold=10**400), "'matcher' must be an object of strings"),
     (_with(debounce=0).replace('"threshold": 0.9', '"threshold": 1e400'), TOO_LARGE),
     (_with(name=1).replace('"threshold": 0.9', '"threshold": 1e400'), "'name' must be a string"),
+    # Not exact as a float is the threshold's own refusal too: after the
+    # keys before it, before the keys after it. Too large comes first: a
+    # number at halfway past the largest float is not exact either, and is
+    # named too large (the refusal above, TOO_LARGE).
+    (_with(threshold=2**53 + 1, debounce=0), NOT_EXACT_2_53_1),
+    (_with(threshold=2**53 + 1, resolve_debounce=0), NOT_EXACT_2_53_1),
+    (_with(threshold=2**53 + 1, max_gap=60), NOT_EXACT_2_53_1),
+    (_with(threshold=2**53 + 1, independent_by="host"), NOT_EXACT_2_53_1),
+    (_with(name=1, threshold=2**53 + 1), "'name' must be a string"),
+    (_with(matcher=[], threshold=2**53 + 1), "'matcher' must be an object of strings"),
     (
         _with(independent_by=1, debounce=2**32),
         "'debounce' count is too large, the most is 4294967295",

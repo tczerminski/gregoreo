@@ -28,7 +28,9 @@ from gregoreo.facts.domain.checks import (
     Cause,
     Check,
     CheckRemoved,
+    Duration,
     Notification,
+    Samples,
     SeriesPhase,
 )
 from gregoreo.facts.domain.open_alerts import OpenAlerts
@@ -556,3 +558,88 @@ def test_every_write_failure_during_a_config_change_loses_and_invents_nothing() 
         assert again.sent == []
 
     assert for_each_failure(scenario, check) > 5
+
+
+# A threshold the check decides on and the one its version hashes are one
+# value, a float (docs/adr/0026). 2**53 + 3 has no float of its own: the
+# nearest is 2**53 + 4, 9007199254740996.0, so the integer and that float
+# hash to one version. Compared as the integer, a sample of exactly
+# 9007199254740996.0 is above 2**53 + 3 but not above the float: one
+# identity deciding two ways, and a replay under the other spelling would
+# meet a decision its own check never made.
+BIG = 2**53 + 3
+NEAREST = 9007199254740996.0  # written out: 2**53 + 4, the float nearest BIG
+NEXT = 9007199254740998.0  # the next float above NEAREST
+
+
+def _big(threshold: float) -> Check:
+    return Check("big", CPU, threshold=threshold)
+
+
+def test_an_integer_threshold_and_its_nearest_float_are_one_check() -> None:
+    integer, nearest = _big(BIG), _big(NEAREST)
+    assert integer.identity == nearest.identity
+    # What each check sends: after a sample at the threshold (not above it,
+    # so nothing), and after one above it (fired).
+    heard: list[tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]] = []
+    for check in (integer, nearest):
+        n = RecordingNotifier()
+        with open_memory_store(MemoryMedium(), [check], n) as s:
+            s.append(CPU, 1, NEAREST)
+            at_threshold = [what(t) for t in n.sent]
+            s.append(CPU, 2, NEXT)
+        heard.append((at_threshold, [what(t) for t in n.sent]))
+    assert heard[0] == heard[1] == ([], [("big", OK, FIRING)])
+    # One value held, a float: the one the version hashes.
+    assert type(integer.threshold) is float
+    assert integer.threshold == nearest.threshold == NEAREST
+
+
+# Versions computed at the base of the change that made the check hold its
+# threshold as a float, written out: an exact threshold, as an integer or as
+# a float, keeps the identity it had, so no running check is announced anew.
+EXACT_VERSIONS = [
+    pytest.param(Check("cpu", CPU, threshold=0.9), "18036b30916f5483", id="0.9"),
+    pytest.param(Check("cpu", CPU, threshold=90), "659b7810df5c5fa1", id="90"),
+    pytest.param(Check("cpu", CPU, threshold=90.0), "659b7810df5c5fa1", id="90.0"),
+    pytest.param(Check("cpu", CPU, threshold=0), "9705b7824e264cd1", id="0"),
+    pytest.param(Check("cpu", CPU, threshold=0.0), "9705b7824e264cd1", id="0.0"),
+    pytest.param(Check("cpu", CPU, threshold=-5), "5aec9baf0cbcf6aa", id="-5"),
+    pytest.param(Check("cpu", CPU, threshold=-5.0), "5aec9baf0cbcf6aa", id="-5.0"),
+    pytest.param(Check("cpu", CPU, threshold=2**53), "b5dc610b5c6550c8", id="2**53"),
+    pytest.param(
+        Check("cpu", CPU, threshold=9007199254740992.0), "b5dc610b5c6550c8", id="2**53 as a float"
+    ),
+    pytest.param(Check("cpu", CPU, threshold=2**1024 - 2**971), "f5d793613c58278d", id="float max"),
+    pytest.param(
+        Check("cpu", CPU, threshold=1.7976931348623157e308),
+        "f5d793613c58278d",
+        id="float max as a float",
+    ),
+    pytest.param(
+        Check("cpu_high", {"job": "api"}, threshold=90, debounce=Duration(10_000)),
+        "f28eb6c4bca665e9",
+        id="cpu_high",
+    ),
+    pytest.param(
+        Check(
+            "flap",
+            {},
+            threshold=1,
+            debounce=Samples(3),
+            resolve_debounce=Duration(60_000),
+            max_gap=30_000,
+            independent_by=("host",),
+        ),
+        "3a9aa205432b1585",
+        id="every parameter",
+    ),
+    # Inexact as an integer, but the version always hashed the float: kept.
+    pytest.param(_big(BIG), "7f716adcf3fea54b", id="2**53 + 3"),
+    pytest.param(_big(NEAREST), "7f716adcf3fea54b", id="2**53 + 4 as a float"),
+]
+
+
+@pytest.mark.parametrize(("check", "version"), EXACT_VERSIONS)
+def test_a_threshold_held_as_a_float_keeps_every_version(check: Check, version: str) -> None:
+    assert check.version == version
