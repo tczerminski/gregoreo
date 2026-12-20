@@ -65,7 +65,7 @@ root [gotchas](../../../docs/gotchas.md).
   samples, not milliseconds.
 - **What to do:** write the old value as a duration string:
   `"debounce": "30s"` (or `"30000ms"`).
-- **Where:** `_RENAMED_KEYS` and `_parse_debounce` in
+- **Where:** `_RENAMED_KEYS` and `parse_debounce` in
   [`config.py`](../../ingest/application/config.py), ADR [0043](../../../docs/adr/0043-one-check-type.md).
 
 ### A check warms up from the hot tail only, not from all retained data

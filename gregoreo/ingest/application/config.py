@@ -34,7 +34,7 @@ check (Check.version), so reformatting a file is not a new version.
 import json
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeIs
@@ -171,7 +171,6 @@ def load_config(directory: str | Path) -> Config:
     def _build_check(path: Path) -> DecidingProjection:
         check_values = _read_object(path)
         kind = check_values.get("type")
-        spec = _CHECK_TYPES.get(kind) if isinstance(kind, str) else None
         if kind == "n_of_m":
             # Options: refuse as any unknown type (the list of types alone does not
             # say where "3 of 5" went), or name the way out (chosen): an old file
@@ -180,11 +179,13 @@ def load_config(directory: str | Path) -> Config:
                 f'{path}: check type "n_of_m" was removed, use "threshold" '
                 'with "debounce": <count> (consecutive samples above the threshold)'
             )
-        if spec is None:
-            raise ValueError(
-                f"{path}: unknown check type {kind!r} (one of {', '.join(_CHECK_TYPES)})"
-            )
-        build, required, optional = spec
+        # One kind of check (docs/adr/0043, docs/adr/0066): "threshold" is the
+        # only type, so its keys are read one by one below, each typed exactly.
+        # A table of types (per type a constructor and its keys' tests) stood
+        # here while there were several; with one, its constructor, typed to
+        # take any arguments, only hid the parameters' types from the type gate.
+        if kind != "threshold":
+            raise ValueError(f"{path}: unknown check type {kind!r} (one of threshold)")
         for old, new in _RENAMED_KEYS.items():
             if old in check_values:
                 # The old keys held milliseconds as a bare integer; the new ones
@@ -194,8 +195,12 @@ def load_config(directory: str | Path) -> Config:
                     f'{path}: {old!r} was renamed, use {new!r} (a count or e.g. "30s"); '
                     "an integer is now a count of samples, not milliseconds"
                 )
-        _only(check_values, {"type", "name", "matcher", *required, *optional}, path)
-        for key in ("name", "matcher", *required):
+        _only(
+            check_values,
+            {"type", "name", "matcher", "threshold", *_DEBOUNCES, "max_gap", "independent_by"},
+            path,
+        )
+        for key in ("name", "matcher", "threshold"):
             if key not in check_values:
                 raise ValueError(f"{path}: missing {key!r}")
         name, matcher = check_values["name"], check_values["matcher"]
@@ -205,18 +210,39 @@ def load_config(directory: str | Path) -> Config:
             isinstance(k, str) and isinstance(v, str) for k, v in matcher.items()
         ):
             raise ValueError(f"{path}: 'matcher' must be an object of strings")
-        params: dict[str, object] = {}
-        for key, ok in {**required, **optional}.items():
-            if key in check_values:
-                if not ok(check_values[key]):
-                    raise ValueError(f"{path}: {key!r} has the wrong type")
-                params[key] = (
-                    _PARSERS[key](check_values[key], key, path)
-                    if key in _PARSERS
-                    else check_values[key]
-                )
+        # The keys in this order, each refused with its own message: the
+        # first wrong one is the one named.
+        threshold = check_values["threshold"]
+        # json.loads accepts NaN and Infinity; a NaN threshold never fires, the
+        # silent failure strict loading exists to prevent.
+        if not (_is_int(threshold) or (isinstance(threshold, float) and math.isfinite(threshold))):
+            raise ValueError(f"{path}: 'threshold' has the wrong type")
+        debounce, resolve_debounce = (
+            parse_debounce(check_values[key], key, path) if key in check_values else None
+            for key in _DEBOUNCES
+        )
+        max_gap = (
+            parse_duration(check_values["max_gap"], "max_gap", path)
+            if "max_gap" in check_values
+            else None
+        )
+        # A list of strings; a label listed twice is refused by the check itself
+        # (Check), with a message saying so rather than "wrong type".
+        independent_by = check_values.get("independent_by", [])
+        if not isinstance(independent_by, list) or not all(
+            isinstance(label, str) for label in independent_by
+        ):
+            raise ValueError(f"{path}: 'independent_by' has the wrong type")
         try:
-            return build(name, matcher, **params)
+            return Check(
+                name,
+                matcher,
+                threshold,
+                debounce=debounce,
+                resolve_debounce=resolve_debounce,
+                max_gap=max_gap,
+                independent_by=independent_by,
+            )
         # The check's own rules, e.g. a label listed twice in independent_by.
         except ValueError as e:
             raise ValueError(f"{path}: {e}") from None
@@ -269,8 +295,11 @@ _DURATION_MS_MAX = 2**63 - 1  # timestamps are u64/i64 ms
 _DIGITS_MAX = len(str(_DURATION_MS_MAX))
 
 
-def _parse_duration(value: object, key: str, path: Path) -> int:
-    """`"<int><ms|s|m|h>"` as milliseconds, for `max_gap` and the debounces."""
+def parse_duration(value: object, key: str, path: Path) -> int:
+    """`"<int><ms|s|m|h>"` as milliseconds, for `max_gap` and the debounces.
+
+    Public: the check files' grammar, which the marble diagrams of
+    gregoreo/facts/docs/checks.md are written in too (tests/marble.py)."""
     found = _DURATION.fullmatch(value) if isinstance(value, str) else None
     if found is None:
         raise ValueError(
@@ -284,8 +313,10 @@ def _parse_duration(value: object, key: str, path: Path) -> int:
     return ms
 
 
-def _parse_debounce(value: object, key: str, path: Path) -> Debounce:
-    """A JSON integer >= 1 is a sample count, a duration string a data-time wait."""
+def parse_debounce(value: object, key: str, path: Path) -> Debounce:
+    """A JSON integer >= 1 is a sample count, a duration string a data-time wait.
+
+    Public, as `parse_duration` is, for the marble diagrams."""
 
     def _is_zero() -> bool:
         """Every way to write "no debounce" that should say "omit the key" instead.
@@ -304,7 +335,7 @@ def _parse_debounce(value: object, key: str, path: Path) -> Debounce:
     if _is_zero():
         raise ValueError(f"{path}: {key!r} is zero or null, omit it for no debounce")
     if isinstance(value, str):
-        return Duration(_parse_duration(value, key, path))
+        return Duration(parse_duration(value, key, path))
     if not _is_int(value) or value < 1:
         raise ValueError(
             f"{path}: {key!r} must be a whole number of samples (>= 1) or a duration "
@@ -316,69 +347,5 @@ def _parse_debounce(value: object, key: str, path: Path) -> Debounce:
     return Samples(value)
 
 
-def _is_number(value: object) -> bool:
-    # json.loads accepts NaN and Infinity; a NaN threshold never fires, the
-    # silent failure strict loading exists to prevent.
-    return _is_int(value) or (isinstance(value, float) and math.isfinite(value))
-
-
-def _anything(value: object) -> bool:
-    # Stands in for a type test where the parser (_PARSERS) gives a better message.
-    return True
-
-
-def _is_label_names(value: object) -> bool:
-    # A list of strings; a label listed twice is refused by the check itself
-    # (Check), with a message saying so rather than "wrong type".
-    return isinstance(value, list) and all(isinstance(name, str) for name in value)
-
-
-def _parse_check(
-    name: str,
-    matcher: dict[str, str],
-    threshold: float,
-    debounce: Debounce | None = None,
-    resolve_debounce: Debounce | None = None,
-    max_gap: int | None = None,
-    independent_by: Sequence[str] = (),
-) -> Check:
-    # Parameters are declared, not passed as **rest, so the types stay checked.
-    return Check(
-        name,
-        matcher,
-        threshold,
-        debounce=debounce,
-        resolve_debounce=resolve_debounce,
-        max_gap=max_gap,
-        independent_by=independent_by,
-    )
-
-
-# Keys read by a parser that names the key and file, in place of a type test.
-_PARSERS: dict[str, Callable[[object, str, Path], object]] = {
-    "debounce": _parse_debounce,
-    "resolve_debounce": _parse_debounce,
-    "max_gap": _parse_duration,
-}
 _RENAMED_KEYS = {"for_duration": "debounce", "resolve_for": "resolve_debounce"}
-
-# type -> (constructor, required parameters, optional ones), each with its type test.
-_CHECK_TYPES: dict[
-    str,
-    tuple[
-        Callable[..., DecidingProjection],
-        dict[str, Callable[[object], bool]],
-        dict[str, Callable[[object], bool]],
-    ],
-] = {
-    "threshold": (
-        _parse_check,
-        {"threshold": _is_number},
-        {
-            "debounce": _anything,
-            "resolve_debounce": _anything,
-            "max_gap": _anything,
-            "independent_by": _is_label_names,
-        },
-    ),
-}
+_DEBOUNCES = ("debounce", "resolve_debounce")
