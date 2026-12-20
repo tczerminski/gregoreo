@@ -12,8 +12,8 @@ stand-in `uv` and `uvx` on PATH: that a finding fails the job is checked,
 not only how the step's text looks.
 """
 
-import datetime
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -73,69 +73,44 @@ def test_the_nightly_audits_them_too_with_the_same_pip_audit() -> None:
     _audits(nightly["jobs"]["pip-audit"])
 
 
-# The five fields of a cron line, with the values each may take (GitHub's
-# POSIX cron: Sunday is 0).
-_CRON_FIELDS = (range(60), range(24), range(1, 32), range(1, 13), range(7))
+# A nightly cron is "M H * * *": a fixed minute and hour, every day, month
+# and weekday. A looser line is valid YAML and a schedule GitHub accepts, but
+# it may not fire every night (31 February never comes, "* * * * 0" is a
+# Sunday job); the shape is checked rather than the calendar read, because
+# the jobs are meant to be nightly.
+_EVERY_NIGHT = re.compile(r"(\d{1,2}) (\d{1,2}) \* \* \*")
 
 
-def _cron_values(field: str, allowed: range) -> set[int]:
-    """The values `field` (`*`, `a`, `a-b`, any with `/step`, comma lists)
-    matches; a value outside `allowed` fails the test."""
-    values: set[int] = set()
-    for part in field.split(","):
-        span, _, step = part.partition("/")
-        if span == "*":
-            first, last = allowed[0], allowed[-1]
-        else:
-            low, _, high = span.partition("-")
-            first, last = int(low), int(high or low)
-        assert first in allowed and last in allowed and first <= last, field
-        values.update(range(first, last + 1, int(step or 1)))
-    return values
-
-
-def _fires_in(cron: str, year: int) -> bool:
-    """Whether `cron` matches some minute of `year`. When both the day of the
-    month and the day of the week are restricted, either one matching is
-    enough, as cron reads them."""
-    fields = cron.split()
-    assert len(fields) == 5, cron
-    minutes, hours, days, months, weekdays = (
-        _cron_values(f, a) for f, a in zip(fields, _CRON_FIELDS, strict=True)
-    )
-    either = fields[2] != "*" and fields[4] != "*"
-    day = datetime.date(year, 1, 1)
-    while day.year == year:
-        on_day, on_weekday = day.day in days, day.isoweekday() % 7 in weekdays
-        if day.month in months and ((on_day or on_weekday) if either else (on_day and on_weekday)):
-            return bool(minutes and hours)
-        day += datetime.timedelta(days=1)
-    return False
+def _fires_every_night(cron: str) -> bool:
+    shape = _EVERY_NIGHT.fullmatch(cron)
+    return shape is not None and int(shape[1]) < 60 and int(shape[2]) < 24
 
 
 @pytest.mark.parametrize(
-    ("cron", "fires"),
+    ("cron", "nightly"),
     [
         ("17 3 * * *", True),
-        ("*/15 1-3,5 * * 1-5", True),
+        ("0 0 * * *", True),
+        ("59 23 * * *", True),
         ("17 3 31 2 *", False),
-        ("17 3 29 2 *", False),
-        # Day of month or day of week: 30 February never comes, Fridays do.
-        ("17 3 30 2 5", True),
+        ("17 3 1 1 *", False),
+        ("17 3 * * 0", False),
+        ("60 3 * * *", False),
+        ("17 24 * * *", False),
+        ("*/15 3 * * *", False),
     ],
 )
-def test_the_cron_reader_finds_the_nights_cron_would(cron: str, *, fires: bool) -> None:
-    assert _fires_in(cron, 2027) is fires
+def test_only_a_fixed_minute_and_hour_every_day_is_a_nightly_cron(
+    cron: str, *, nightly: bool
+) -> None:
+    assert _fires_every_night(cron) is nightly
 
 
-def test_every_nightly_schedule_fires() -> None:
-    # A cron that never matches (31 February) is valid YAML and a schedule
-    # GitHub accepts: the nightly, and its audit, would then never run. 2027
-    # is not a leap year, so a night that comes once in four years fails too.
+def test_every_nightly_schedule_fires_every_night() -> None:
     crons = [entry["cron"] for entry in _workflow("nightly.yml")["on"]["schedule"]]
     assert crons
     for cron in crons:
-        assert _fires_in(cron, 2027), cron
+        assert _fires_every_night(cron), cron
 
 
 def test_pip_audit_stays_out_of_the_lock() -> None:
