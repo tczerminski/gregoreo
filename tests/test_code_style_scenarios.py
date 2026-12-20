@@ -12,7 +12,12 @@ whose method holds it and of that class's bases. Any other receiver
 (`other._x`) it matches by name, where the guard has mypy's target: a
 same-named method of an unrelated class reached that way makes it answer
 "another module" or "two callers" where the guard says "one caller", which
-the agreement test makes loud.
+the agreement test makes loud. A class is named by its whole scope, the
+functions and classes it is defined in. A base it resolves is a name of the
+same body, the module or an import, `module.Class` through an import, or
+`A.Inner` of the module's own class A; a base held in a variable
+(`Base = C`, `class D(Base)`) neither checker follows, so both flag a true
+override as a helper, loud rather than silent.
 """
 
 import ast
@@ -74,8 +79,11 @@ def classify(
             node = parents[node]
         return ".".join(reversed(names))
 
-    # The classes of the sources, each named in full (`m.A.State`; one in a
-    # function by its module and its class chain, as the guard names it):
+    # The classes of the sources, each named in full by its whole scope, the
+    # functions and classes it is defined in (`m.A.State`, `m.f.Handler`):
+    # two `Handler`s of two functions of one module are two classes. The
+    # guard names one in a function by mypy's `m.Handler@26` instead; both
+    # tell the two apart, each its own way.
     # each one's bases, resolved here from the module's own names and its
     # imports (never mypy's), and the classes that define each method name.
     def dotted(path: str) -> str:
@@ -88,7 +96,7 @@ def classify(
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
                 chained, scope = [node.name], parents[node]
-                while isinstance(scope, ast.ClassDef):
+                while isinstance(scope, (ast.ClassDef, *_FUNCTIONS)):
                     chained.append(scope.name)
                     scope = parents[scope]
                 class_of[node] = ".".join([dotted(path), *reversed(chained)])
@@ -135,12 +143,12 @@ def classify(
             if named.id in imports[path]:
                 return followed(imports[path][named.id])
             return f"{dotted(path)}.{named.id}"
-        if (
-            isinstance(named, ast.Attribute)
-            and isinstance(named.value, ast.Name)
-            and named.value.id in imports[path]
-        ):
-            return followed(f"{imports[path][named.value.id]}.{named.attr}")
+        if isinstance(named, ast.Attribute) and isinstance(named.value, ast.Name):
+            if named.value.id in imports[path]:
+                return followed(f"{imports[path][named.value.id]}.{named.attr}")
+            # `A.State`: an inner class of the module's own class A.
+            own = f"{dotted(path)}.{named.value.id}.{named.attr}"
+            return own if own in known else None
         return None
 
     based_on: dict[str, set[str]] = {}
@@ -258,7 +266,9 @@ def classify(
             elif isinstance(node, ast.Attribute):
                 references.setdefault(node.attr, []).append((path, node))
             elif isinstance(node, ast.alias):
-                references.setdefault(node.asname or node.name, []).append((path, node))
+                # By the name imported, not the one bound: `from a import _h as
+                # h` names a's `_h`, from another module.
+                references.setdefault(node.name, []).append((path, node))
 
     why: Counter[str] = Counter()
     one, unused = [], []
@@ -444,6 +454,15 @@ def test_a_base_s_helper_called_by_self_in_a_subclass_has_two_callers() -> None:
     found = ["m.py:5 C._h (only caller: D.go)"]
     assert violations({"m.py": only_d}) == (found, [])
     assert classify({"m.py": only_d}, {})[1:] == (found, [])
+
+
+def test_a_helper_imported_under_another_name_has_a_caller_elsewhere() -> None:
+    # `from a import _h as h` in another module uses a's `_h` there: not a
+    # single-use helper, for both checkers, though the name bound is `h`.
+    helper = "def _h():\n    return 1\n\n\ndef f():\n    return _h()\n"
+    elsewhere = "from a import _h as h\n\n\ndef g():\n    return h()\n"
+    assert violations({"a.py": helper, "b.py": elsewhere}) == ([], [])
+    assert classify({"a.py": helper, "b.py": elsewhere}, {})[1:] == ([], [])
 
 
 def test_a_base_written_as_a_class_s_inner_class_is_followed() -> None:

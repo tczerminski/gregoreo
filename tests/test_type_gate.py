@@ -230,8 +230,9 @@ def _product() -> dict[str, str]:
 
 def anys(sources: dict[str, str]) -> list[str]:
     """`path: <the line, stripped>` for every line that names `typing.Any` in
-    code (its import and prose are not), or writes a `Callable[..., X]` (an
-    `Any` of every argument, unwritten), once per line, sorted."""
+    code, under any name typing or Any is imported as (its import and prose
+    are not), or writes a `Callable[..., X]` (an `Any` of every argument,
+    unwritten), once per line, sorted."""
     found = set()
     for path, source in sources.items():
         tree = ast.parse(source, path)
@@ -242,12 +243,20 @@ def anys(sources: dict[str, str]) -> list[str]:
             for alias in node.names
             if alias.name == "Any"
         }
+        # Every name the module binds to typing itself: `import typing as t`.
+        modules = {
+            alias.asname or alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+            if alias.name == "typing"
+        }
         for node in ast.walk(tree):
             if (isinstance(node, ast.Name) and node.id in names) or (
                 isinstance(node, ast.Attribute)
                 and node.attr == "Any"
                 and isinstance(node.value, ast.Name)
-                and node.value.id == "typing"
+                and node.value.id in modules
             ):
                 found.add((path, node.lineno, _line(path, source, node.lineno)))
             if (

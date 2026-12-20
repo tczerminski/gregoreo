@@ -31,7 +31,8 @@ classes of `tests/` are read for the methods they override (see "Exempt").
   an override: a method another class of its tree defines too (a base or
   a subclass, through any depth, each class named in full as mypy resolves
   its bases: two unrelated classes of one simple name, two inner `State`s,
-  are two trees), never a same-named method of an unrelated class, and
+  two `Handler`s of two functions, are two trees), never a same-named
+  method of an unrelated class, and
   never a module function; a method a class in `tests/`
   overrides, directly or through other test classes, its bases matched by
   simple name (a seam a test hooks into, not a single-use helper); a
@@ -75,7 +76,8 @@ class _Candidate:
     # The functions the candidate's module or class body lies inside (a
     # class defined in a function): empty for a module's or a top class's.
     inside: tuple[ast.AST, ...]
-    # Its class, named in full (`_qualified`); None for a module function.
+    # Its class, named in full as mypy names it (`m.A.State`, `m.Handler@26`
+    # for one in a function); None for a module function.
     owner: str | None
 
 
@@ -193,9 +195,15 @@ def _scan(
             return
         if isinstance(node, ast.ClassDef):
             # Named as mypy names it, so a base mypy resolves is this name:
-            # a class in a class is `m.A.State`, one in a function `m.Handler`
-            # (mypy's `m.Handler@26`, its line dropped by `_qualified`).
-            qualified = f"{owner}.{node.name}" if owner else f"{_module(path)}.{node.name}"
+            # a class in a class is `m.A.State`; one anywhere under a function
+            # is `m.Handler@26`, its line kept, so two `Handler`s of two
+            # functions of one module are two classes, not one tree.
+            if inside:
+                qualified = f"{_module(path)}.{node.name}@{node.lineno}"
+            elif owner:
+                qualified = f"{owner}.{node.name}"
+            else:
+                qualified = f"{_module(path)}.{node.name}"
             found["classes"][_class_key(path, node)] = qualified
             bases = found["bases"].setdefault(qualified, set())
             for written in node.bases:
@@ -203,7 +211,7 @@ def _scan(
                 if isinstance(named, ast.Name | ast.Attribute):
                     last = named.id if isinstance(named, ast.Name) else named.attr
                     place = (named.lineno, named.col_offset, last)
-                    bases |= {_qualified(target) for target in at.get(place, ())}
+                    bases |= at.get(place, set())
             for child in node.body:
                 if isinstance(child, functions):
                     found["methods"].setdefault(child.name, set()).add(_class_key(path, node))
@@ -236,10 +244,11 @@ def _scan(
         visit(child, "", (), False, True, None)
 
 
-def _qualified(target: str) -> str:
-    """A class's name as mypy gives it, without the line it adds to one defined
-    in a function: `m.Handler@26.Inner` -> `m.Handler.Inner`."""
-    return re.sub(r"@\d+", "", target)
+def _simple(qualified: str) -> str:
+    """A class's simple name, as a test class's base is matched by: `m.A.State`
+    -> `State`, `m.Handler@26` -> `Handler` (the line mypy adds to a class
+    defined in a function)."""
+    return re.sub(r"@\d+$", "", qualified.rsplit(".", 1)[-1])
 
 
 def _class_key(path: str, node: ast.ClassDef) -> tuple[str, int, int]:
@@ -401,7 +410,7 @@ def violations(
         found_by = []
         for target, references in by_target.items():
             through, _, name = target.rpartition(".")
-            if name == candidate.node.name and _qualified(through) in classes:
+            if name == candidate.node.name and through in classes:
                 found_by += references
         return found_by
 
@@ -412,7 +421,7 @@ def violations(
         if node.decorator_list or (owner is not None and an_override(owner, node.name)):
             continue
         # A method a test class overrides is a hook: its class by simple name.
-        if owner is not None and (owner.rsplit(".", 1)[-1], node.name) in overridden:
+        if owner is not None and (_simple(owner), node.name) in overridden:
             continue
         references = reaching(candidate)
         # Recursion: a reference inside the candidate itself is no caller.
