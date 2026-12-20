@@ -94,6 +94,8 @@ def _fires_every_night(cron: str) -> bool:
         ("59 23 * * *", True),
         ("17 3 31 2 *", False),
         ("17 3 1 1 *", False),
+        ("17 3 1 * *", False),
+        ("17 3 * 2 *", False),
         ("17 3 * * 0", False),
         ("60 3 * * *", False),
         ("17 24 * * *", False),
