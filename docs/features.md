@@ -413,7 +413,7 @@ unknown check type refuses the whole config and names the file.
 | `type` | yes | `"threshold"` |
 | `name` | yes | the check's name, unique in the config |
 | `matcher` | yes | an object of label names to values |
-| `threshold` | yes | a finite number; a sample above it is "above" |
+| `threshold` | yes | a finite number, at most the largest float (1.7976931348623157e+308) in size; a sample above it is "above" |
 | `debounce` | no | the wait before firing: an integer >= 1, a count of samples per series (at most 2^32 - 1), or a duration string matching `^[1-9][0-9]*(ms\|s\|m\|h)$` (no leading zero) such as `"30s"`; absent means fire on the first sample above |
 | `resolve_debounce` | no | the wait before resolving, in the same two forms; absent means resolve on the first sample at or below |
 | `max_gap` | no | a duration string only; a sample after a longer silence restarts a running wait |
@@ -423,7 +423,11 @@ A duration is one number and one unit (`"90s"`, not `"1m30s"`; no days in
 a check: `"24h"`). `0`, `null` and a zero duration are refused with "omit
 it for no debounce". The old keys `for_duration` and `resolve_for`, and
 `"type": "n_of_m"`, are refused with a message naming the replacement (ADR
-[0043](adr/0043-one-check-type.md)). See `gregoreo/ingest/application/config.py`.
+[0043](adr/0043-one-check-type.md)). A threshold past the largest float,
+written as an integer (`1` and 400 zeros) or with an exponent (`1e400`), of
+either sign, is refused as "too large"; the tokens `NaN`, `Infinity` and
+`-Infinity`, which are no JSON numbers, as "the wrong type". See
+`gregoreo/ingest/application/config.py`.
 
 ### Running `ingest`
 

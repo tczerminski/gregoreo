@@ -37,6 +37,7 @@ import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import TypeIs
 
@@ -131,8 +132,25 @@ def load_config(directory: str | Path) -> Config:
     # Read in two phases, the tenant's file, then each check's file; each
     # closure sits right before the phase that calls it.
     def _read_object(path: Path) -> dict[str, object]:
+
+        def _number(text: str) -> float | Decimal:
+            """A JSON number with a fraction or an exponent, kept exact past the largest float.
+
+            float() reads `1e400` as infinity, and so does json.loads the token
+            `Infinity`: after loading, a number too large and a token that is no
+            JSON number at all (RFC 8259) would be one value. Told apart here,
+            where the text is still seen. Options were a marker for the tokens
+            through `parse_constant` (then every other key's message would print
+            the marker), Decimal for every such number (thresholds would no
+            longer be floats), or Decimal only for the ones float() cannot hold
+            (chosen): an exact number, which every key but the threshold refuses
+            as the wrong type, as it refused infinity before.
+            """
+            value = float(text)
+            return value if math.isfinite(value) else Decimal(text)
+
         try:
-            value = json.loads(path.read_text(encoding="utf-8"))
+            value = json.loads(path.read_text(encoding="utf-8"), parse_float=_number)
         # ValueError, not only JSONDecodeError (one of its subclasses): json
         # turns a number of over 4300 digits into an int, and int() refuses it
         # with a plain ValueError (Python's guard against quadratic-time
@@ -214,15 +232,21 @@ def load_config(directory: str | Path) -> Config:
         # The keys in this order, each refused with its own message: the
         # first wrong one is the one named.
         threshold = check_values["threshold"]
+        # A JSON number of any size loads: an integer as an int, one with a
+        # fraction or an exponent past the largest float as a Decimal
+        # (_number). Neither has a float of its value, and the check's
+        # definition, its identity, holds the threshold as a float (Check.
+        # version): there float() would raise an OverflowError naming no file.
+        # Refused here instead, naming the file.
+        # One fault, one message, whatever the spelling or the sign.
+        if isinstance(threshold, Decimal) or (
+            _is_int(threshold) and abs(threshold) > sys.float_info.max
+        ):
+            raise ValueError(f"{path}: 'threshold' is too large, the most is {sys.float_info.max}")
         # json.loads accepts NaN and Infinity; a NaN threshold never fires, the
         # silent failure strict loading exists to prevent.
         if not (_is_int(threshold) or (isinstance(threshold, float) and math.isfinite(threshold))):
             raise ValueError(f"{path}: 'threshold' has the wrong type")
-        # An integer of any size is a JSON number, and samples are compared as
-        # floats: one past the largest float would overflow there (an
-        # OverflowError naming no file). Refused with the type, naming the file.
-        if _is_int(threshold) and abs(threshold) > sys.float_info.max:
-            raise ValueError(f"{path}: 'threshold' is too large, the most is {sys.float_info.max}")
         debounce, resolve_debounce = (
             parse_debounce(check_values[key], key, path) if key in check_values else None
             for key in _DEBOUNCES
