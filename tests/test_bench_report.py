@@ -612,8 +612,11 @@ def test_the_latency_charts_value_axis_is_linear_from_zero_and_labelled(
         (((100, 0.03, 0.05),), 0.05, ()),
         # The highest p99 (45 µs) is at the last N, not the first (30 µs), so
         # the top is 50 µs; a larger K=10 row (95 µs) is not the drawn K=1.
-        (((100, 0.02, 0.03), (1000, 0.02, 0.035), (100_000, 0.02, 0.045)), 0.05,
-         ((100, 0.09, 0.095),)),
+        (
+            ((100, 0.02, 0.03), (1000, 0.02, 0.035), (100_000, 0.02, 0.045)),
+            0.05,
+            ((100, 0.09, 0.095),),
+        ),
     ],
 )
 def test_the_latency_charts_value_axis_ends_at_the_first_tick_at_or_above_the_highest_value(
