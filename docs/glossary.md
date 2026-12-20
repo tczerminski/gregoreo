@@ -1136,6 +1136,15 @@ log's files. Nothing was acknowledged there, so `gregoreo verify` exits 2
 `WALCorrupted` (65), not this.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
+**Log port (`EventLog[Encoded]`, `Log`).** What the store holds of its
+log, in `ingest/application/store.py`: `EventLog[Encoded]` is the port a
+log implements (`TenantLog` does), generic in its own encoding, the opaque
+token `encode` returns and `append_encoded` takes back; `Log` is the same
+port without the encoding, what the store keeps once its constructor has
+bound `encode` to `append_encoded`, so only a log's own encoding ever goes
+back to it. → [ADR 0068](adr/0068-types-are-checked-at-the-strictest-level.md),
+[`ingest/README.md`](../gregoreo/ingest/README.md)
+
 **LSN.** A record's log sequence number: its byte offset in the log
 (`.seg` files are named by their first LSN). Each sample in a group-committed
 record has its own LSN, its entry's offset. In a `.col` the LSNs are
@@ -1259,6 +1268,13 @@ A resent sample no longer held (past the hot tail, past the TTL) is out of
 order too: it can no longer be told from a late one.
 → [ADR 0033](adr/0033-remote-write-ingestion.md),
 [`ingest/domain/registry.py`](../gregoreo/ingest/domain/registry.py)
+
+**Outage (`ShardView.outage`).** The `DeliveryFailing` that opened the
+open *delivery problem*, as `query`'s view holds it; None while delivery
+works. A second `DeliveryFailing` inside one outage leaves it the first's,
+as the problem stays the first's: the problem's id, and what `blocked_by`
+names as `fact`, is that first one's LSN. `DeliveryRestored` ends it.
+→ `query/domain/shard_view.py`, [ADR 0038](adr/0038-problems-are-facts.md)
 
 **Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: one
 at or after a failing delivery's LSN that no delivery has acknowledged,

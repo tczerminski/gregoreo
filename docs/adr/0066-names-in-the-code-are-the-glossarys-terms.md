@@ -156,9 +156,10 @@ allow-list.
 - **References are resolved, not matched by name** (see the second
   amendment below). Matching first went by name, conservatively: a
   same-named attribute anywhere counted as a reference.
-- **Exemptions by rule, never by name:** a decorated candidate; a name
-  defined as a method in more than one class of `gregoreo/` (an override,
-  a base or a Protocol hook); a method a class in `tests/` overrides,
+- **Exemptions by rule, never by name:** a decorated candidate; an
+  override, a method another class of its own inheritance tree defines too
+  (a base, a subclass or a Protocol hook; first matched by name across
+  every class, see the amendment "overrides follow inheritance" below); a method a class in `tests/` overrides,
   directly or through other test classes, found by inheritance with each
   base matched by its simple name (a seam a test hooks into); a candidate
   referenced from more than one function, from module or class level, or
@@ -190,8 +191,10 @@ allow-list.
   - once per delivery round: `TimeSeriesStore.deliver`'s three (`_forget`,
     `_retain`, `_snapshot`) and `_deliver_round`'s two (`_record_round`,
     `_delivery_fact`);
-  - once per compaction job started: `Compactor.maybe_start`'s six, defined
-    below its early returns, so a batch that starts no job pays nothing.
+  - once per compaction job started: `Compactor.maybe_start`'s eight (six
+    steps, the `run` each `_step` wraps, and the build's done callback),
+    defined below its early returns, so a batch that starts no job pays
+    nothing.
 
   Where only a rare branch calls them they are defined in it, so an
   in-order sample pays nothing: `CanonicalOrder.place`'s `_fail` and
@@ -268,3 +271,58 @@ docstrings split between the two classes. Decided:
   `status_view`), which `TimeSeriesStore` satisfies structurally: the
   writer's view of its store, no one else's, so nested as this ADR's
   inner-types rule asks. A test's double needs those four, not a store.
+
+## Amended 2026-12-20: overrides follow inheritance, each class named in full
+
+The override exemption first read "a name defined as a method in more than
+one class of `gregoreo/`". Matched by name, an unrelated class's method
+hid a helper: `DecisionLedger._opened` had one caller and escaped because
+`TenantLog` also has an `_opened`. Then matched along inheritance but by
+the classes' simple names, two unrelated classes of one simple name still
+exempted each other: two inner `State`s, which this ADR's inner-types rule
+makes the likeliest pair, or two modules' `State`.
+
+Decided: a method is exempt as an override only when another class of its
+own inheritance tree defines it too, a base or a subclass at any depth,
+each class named in full (`a.A.State`, not `State`). The guard takes the
+classes' bases as mypy resolved them; the second checker resolves them
+from the source alone (the module's own classes and its imports, through
+re-exports), so neither trusts a simple name. Options were:
+
+- **by name** (the first rule): any same-named method anywhere exempts; an
+  unrelated class's method hides a helper, and each fold exposed helpers a
+  collision had hidden;
+- **by inheritance, simple names**: closer, but a class's simple name is
+  not its identity, and the inner types this ADR asks for share names by
+  design;
+- **by inheritance, full names** (chosen): exact for the classes of
+  `gregoreo/`. Its cost: the second checker carries a small resolver of
+  its own for bases and imports.
+
+What it found: twelve single-use helpers in `gregoreo/` that a same-named
+method elsewhere had exempted, each folded into its one caller.
+
+The second checker is independent in shape, not in every answer: it
+resolves `self._x` and `cls._x` to the class holding the method and its
+bases, and matches any other receiver by name, so where two unrelated
+classes share a private name reached through another receiver it answers
+"two callers" or "another module" where the guard, by mypy's targets,
+answers "one caller". The package's answer is the same from both (a test
+holds them equal), and the scenario tests pin each checker's answer to
+the same-named-classes shapes separately.
+
+## Amended 2026-12-20: no table of check types
+
+`ingest`'s config loader read a check through a table of check types, per
+type a constructor typed to take any arguments and its keys' tests; one
+row, `threshold`, was left (renamed `_parse_check` above). The table's
+reason, several kinds of check, ended with ADR 0043 and this ADR, and its
+untyped constructor hid the parameters' types from the type gate
+(ADR 0068). Decided: the loader reads the one type's keys one by one, each
+typed exactly, and builds `Check` itself; `_parse_check` and the table are
+gone. Every refusal and its message is as before, in the same key order.
+The two parsers the table named, `parse_duration` and `parse_debounce`,
+are public: the marble diagrams of `gregoreo/facts/docs/checks.md` are
+written in the check files' grammar and read through them, a second user
+outside the package (as private names, the closure rule would fold the
+debounce parser into its one caller in `gregoreo/`).
