@@ -238,13 +238,23 @@ def load_config(directory: str | Path) -> Config:
         threshold = check_values["threshold"]
         # A JSON number of any size loads: an integer as an int, one with a
         # fraction or an exponent past the largest float as a PastMax
-        # (_number). Neither has a float of its value, and the check's
-        # definition, its identity, holds the threshold as a float (Check.
-        # version): there float() would raise an OverflowError naming no file.
-        # Refused here instead, naming the file.
-        # One fault, one message, whatever the spelling or the sign.
+        # (_number). The check holds its threshold as a float (Check), so the
+        # limit is where float() overflows, the same for every spelling: a
+        # number that rounds to the largest float loads as it, one that
+        # rounds past it is too large. For a fraction or an exponent,
+        # float() itself tells (PastMax). For an integer the limit is halfway
+        # from the largest float to the next power of two, 2**1024 - 2**970:
+        # from there float() rounds up (a tie goes to the even neighbour,
+        # and the largest float's mantissa is odd) and raises. Options were
+        # float() inside an OverflowError catch (a statement where the other
+        # refusals are one condition) or that bound, derived from the largest
+        # float and its ulp (chosen). Refused here, not left to Check: an
+        # integer past it would raise an OverflowError there (math.isfinite)
+        # and a PastMax, infinity, a ValueError of Check's own, neither
+        # naming the file. One fault, one message naming the file, whatever
+        # the spelling or the sign.
         if isinstance(threshold, PastMax) or (
-            _is_int(threshold) and abs(threshold) > sys.float_info.max
+            _is_int(threshold) and abs(threshold) >= _FLOAT_OVERFLOWS
         ):
             raise ValueError(f"{path}: 'threshold' is too large, the most is {sys.float_info.max}")
         # json.loads accepts NaN and Infinity; a NaN threshold never fires, the
@@ -303,6 +313,10 @@ def _is_int(value: object) -> TypeIs[int]:
     # or `# type: ignore` at every use (hides real type errors too).
     return isinstance(value, int) and not isinstance(value, bool)
 
+
+# The smallest integer float() rounds to infinity (OverflowError): the
+# largest float plus half its ulp (see the threshold's refusal).
+_FLOAT_OVERFLOWS = int(sys.float_info.max) + int(math.ulp(sys.float_info.max)) // 2
 
 # Why one strict grammar for a check's durations, `<int><ms|s|m|h>`.
 # Options considered:
