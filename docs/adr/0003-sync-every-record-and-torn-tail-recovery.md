@@ -13,7 +13,8 @@ what an invalid record means.
 
 - Every append is synced before it returns: `F_FULLFSYNC` on macOS (plain
   `fsync` doesn't flush the drive's cache there), `fdatasync` elsewhere. CI
-  runs both.
+  runs both. (Since ADR 0052 gregoreo runs on Linux only: `fdatasync`
+  alone.)
 - Hence at most the last record can be torn. On recovery, an invalid record
   with no valid record after it is a torn tail and is truncated (it was never
   acknowledged); an invalid record followed by a valid one is corruption, and
@@ -32,6 +33,10 @@ what an invalid record means.
 
 ## Consequences
 
-- The sync is ~96% of an append (2.33 of 2.44 ms with `F_FULLFSYNC` on an M3
-  Pro, benchmark of 2026-12-09). Group commit is the planned way out, as ONE
+- The sync is most of an append. Measured first on macOS, before
+  ADR 0052: ~96% (2.33 of 2.44 ms with `F_FULLFSYNC` on an M3 Pro,
+  benchmark of 2026-12-09), kept as history. The measurement that holds is
+  the published Linux run (`fdatasync`, `docs/bench/push-poll/SUMMARY.md`),
+  where the sync is still the larger part; Python timings stay internal
+  (ADR 0046). Group commit is the planned way out, as ONE
   record per batch under one CRC (ADR 0013, not implemented).

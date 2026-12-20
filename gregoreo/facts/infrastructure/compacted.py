@@ -121,11 +121,10 @@ MAX_BLOCK_SAMPLES = 4096
 # - a medium capability for unsynced appends (2 fsyncs a file): a new medium
 #   capability, which the record-file form exists to avoid; deferred.
 # Why 64 KiB was chosen, measured on real data (docs/adr/0040,
-# "Measurements"): an 8 MiB segment of node_exporter samples makes a `.col`
-# of 13 to 14 records, 33 to 41 ms of fsyncs per roll on an M3 Pro
-# (F_FULLFSYNC, about 2.7 ms each whatever the size, measured on macOS before
-# ADR 0052); 16 KiB would double that, 4 KiB make it eight times, for a
-# smaller read per block.
+# "Measurements", Linux, fdatasync): an 8 MiB segment of node_exporter
+# samples makes a `.col` of 13 to 15 records, so 13 to 15 syncs per roll;
+# 16 KiB would double that, 4 KiB make it about eight times, for a smaller
+# read per block. Counts, not milliseconds: those stay internal (ADR 0046).
 #
 # Part of the on-disk format, not a tuning knob: streams are cut every
 # COL_RECORD_TARGET bytes and blocks packed greedily under it, and `expand`

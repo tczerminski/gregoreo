@@ -323,8 +323,8 @@ class WriteAheadLog:
         # One sync per record, before append returns (docs/adr/0003, 0013). This is the simplest
         # rule that makes "append returned" mean "durable", and recovery
         # depends on it: at most the last record can be torn. The price is
-        # that the sync is nearly the whole cost of an append (about 96% with
-        # F_FULLFSYNC on macOS, measured before ADR 0052, see the benchmark).
+        # that the sync is most of an append's cost (fdatasync on Linux, ADR
+        # 0052; docs/bench/push-poll/SUMMARY.md, the published run).
         # Decided: group commit as ONE record per batch (many samples
         # under one CRC), not several records per sync: separate
         # records in one write could reach the disk out of order and break

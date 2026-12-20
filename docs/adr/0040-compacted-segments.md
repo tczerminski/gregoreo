@@ -5,7 +5,10 @@
   rule a range read holds a record to); noted 2026-12-13: `threshold` is
   the only check type ([0043](0043-one-check-type.md)); measured
   2026-12-13 against VictoriaMetrics on the same samples
-  ([0041](0041-codec-corpus.md))
+  ([0041](0041-codec-corpus.md)); "The read API" overtaken by
+  [0045](0045-query-process-and-explain.md) and
+  [0065](0065-one-directory-per-process.md); the writer's syncs per roll
+  measured again on Linux, 2026-12-20
 - Date: 2026-12-12
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
   forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
@@ -122,7 +125,7 @@ truth, derived files allowed" (ADR 0018): the WAL is the segments in
 Every append on a medium is synced (ADR 0003, 0039), so a `.col` costs the
 writer thread **one fsync per record**. The first layout had one record
 per block, which made fsyncs scale with the number of series: 100,000
-series, 100,000 `F_FULLFSYNC`s per roll. So blocks are packed, greedily and
+series, 100,000 syncs per roll. So blocks are packed, greedily and
 in order, into `COL_BLOCK` records of up to `COL_RECORD_TARGET` (64 KiB),
 and the index locates a block by its record's offset and its place inside
 the record. Fsyncs now scale with the `.col`'s size, about one per 64 KiB.
@@ -446,6 +449,12 @@ in.
 
 ### The read API
 
+Overtaken by [0045](0045-query-process-and-explain.md) and
+[0065](0065-one-directory-per-process.md): `query` reads through its own
+readers (a `LogFollower` under a `SeriesCache`), not through
+`TimeSeriesStore.read_series`, and `ingest` keeps no read API for it. The
+two layers below are what exists in `ingest` and `facts` today.
+
 Series and time range in, samples out, in two layers:
 
 - **`TenantLog.read_series(series_ids, start_ts, end_ts) ->
@@ -585,7 +594,8 @@ remote writes to gregoreo, which compacts in the background as `ingest`
 does. For each `.col`, the test prints the `.seg` it replaced and itself:
 the same segment in both forms. The `.seg`'s bytes are `end - start`; the
 `.col`'s are its file size; both whole files, head and snapshot included.
-Podman 5.5.2 on an Apple M3 Pro, macOS 26.6.2, 2026-12-12.
+Podman 5.5.2 on an Apple M3 Pro, macOS 26.6.2, 2026-12-12 (Linux in
+Podman's VM; bytes per sample are a count and hold on any host).
 
 | segment_size | samples per series per segment | `.seg` B/sample | `.col` B/sample | ratio |
 |---|---|---|---|---|
@@ -691,14 +701,27 @@ as `TenantLog.write_compaction` does on the writer thread. Same machine
 (APFS on the internal SSD, `F_FULLFSYNC`). The commit's fact, its audit
 record and the `.seg`'s unlink add a fixed few syncs, not measured here.
 
+**The measurement that holds (Linux, 2026-12-20).** gregoreo runs on
+Linux only (ADR 0052), so the count was taken again in the Linux
+container (Linux 6.12 aarch64, overlay fs, `fdatasync`): the
+node_exporter corpus `bench/corpus/node-1s.jsonl.zst` replayed by
+`append_batch` into 8 MiB segments, then `python -m bench compaction`
+over the 8 closed segments at the default 64 KiB. **13 to 15 syncs per
+roll** (= `.col` records; `.col` 370 to 441 KB; COL_BLOCK records 6 to 7,
+mean 57 to 62 KB): the same count as on macOS. The count transfers;
+the milliseconds stay internal (ADR 0046) and are not given.
+
+The first run, on macOS before ADR 0052, kept as history with its
+platform named:
+
 | `COL_RECORD_TARGET` | fsyncs per roll (= `.col` records) | sync time per roll | per fsync | COL_BLOCK record, mean (what a block read reads) |
 |---|---|---|---|---|
 | 64 KiB | 13 to 14 | 33 to 41 ms | 2.4 to 3.0 ms | 59 to 62 KB |
 | 16 KiB | 29 to 32 | 76 to 86 ms | 2.6 to 2.7 ms | 15 to 16 KB |
 | 4 KiB | 106 to 113 | 290 to 324 ms | 2.7 to 2.9 ms | 3.6 KB |
 
-- **An fsync costs about the same whatever its size** (2.4 to 3.0 ms,
-  `F_FULLFSYNC` flushing the drive's cache), so the writer's time per
+- **An fsync costs about the same whatever its size** (on macOS: 2.4 to
+  3.0 ms, `F_FULLFSYNC` flushing the drive's cache), so the writer's time per
   roll is the number of records, and that is the `.col`'s size divided by
   the target. A smaller target buys a smaller read per block at a linear
   cost in fsyncs; the file barely changes (0.1% larger at 16 KiB, 0.5% at
@@ -708,13 +731,13 @@ record and the `.seg`'s unlink add a fixed few syncs, not measured here.
   compaction is being written.
 - **At the 64 MiB default, extrapolated, not measured:** about 3.0 MB of
   `.col` per segment at this data's ~1.1 bytes a sample, so about 46
-  records and some 120 ms of fsyncs per roll on this machine, in about 12
+  records and some 120 ms of fsyncs per roll on that macOS machine, in about 12
   slices. A roll at 64 MiB comes every 70 minutes at node_exporter's rate
   here.
 - **Why 64 KiB was chosen for the format.** It is the WAL's own cap, the
   read it costs (one record, at most 64 KiB) is what a dashboard query
-  pays per block anyway, and the writer's cost is tens of milliseconds per
-  roll, spread out. Fixed in format version 1: another value is a new
+  pays per block anyway, and the writer's cost is 13 to 15 syncs per
+  roll at 8 MiB segments, spread out. Fixed in format version 1: another value is a new
   format version or a migration ("Packed records"). The unsynced-append
   capability stays deferred: at this cost it would save little, and it
   would be a new medium capability.

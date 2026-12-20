@@ -7,7 +7,10 @@
   process exists, and explains alerts
   ([0045](0045-query-process-and-explain.md)); PromQL is still planned;
   amended by [0065](0065-one-directory-per-process.md): `deliver` exists, minimal, and follows the
-  audit into a journal
+  audit into a journal; the refinement of 2026-12-12 (the read API
+  `query` would build on) overtaken by 0045; the amendment of 2026-12-13
+  on memory corrected 2026-12-20: the held samples have one user, the
+  duplicate check, and the memory budget's bounded window replaces them
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -99,6 +102,11 @@ has to promise:
   not change for it: no near-miss events, nothing extra on the write path.
 
 ## Refinement (2026-12-12): what the query process will read
+
+Overtaken by [0045](0045-query-process-and-explain.md): `query` did not
+build on `read_series`; it built its own readers, a `LogFollower` under a
+`SeriesCache` for charts, checked in tests against a fresh read
+(`LogSeries`). The format below holds; the read API named here is history.
 
 ADR [0040](0040-compacted-segments.md). Closed segments but the newest are
 now `.col` files: columnar per series, with an index of each block's
@@ -195,22 +203,29 @@ the same idea as state in stream processing. The snapshot at a segment's
 start is built from this list too.
 
 Today the registry also keeps the hot tail's samples (about 410 MiB at
-64 MiB segments, ADR 0042). Two things use them. `read_series` is the read
-path still living in this process; it moves to `query`. The other is
-writing: a resent batch is accepted as duplicates because the registry
-finds each resent sample, at any time it holds, with the same value
-(`SeriesRegistry._is_duplicate`; ADR 0033, "Idempotent retries"). With
+64 MiB segments, ADR 0042). One thing uses them: writing. A resent batch
+is accepted as duplicates because the registry finds each resent sample,
+at any time it holds, with the same value (`RecordBatch.record`'s
+`_is_duplicate`, through `Series.value_at`; ADR 0033, "Idempotent
+retries"). `read_series` does not: it reads the log on disk, never the
+held samples, so moving it to `query` frees none of them. `latest` reads
+only each series' newest. (Corrected 2026-12-20: this paragraph first
+named `read_series` as a second user.) With
 only each series' newest sample in memory, a resend of a sample older than
 its series' newest is refused as late: `OutOfOrderSample`, a 400 for the
 whole request. A sender whose queue fell behind resends batches that span
 several scrapes, so this would refuse retries that are accepted today, as
 a resend older than the hot tail's start already is (ADR 0042, "The
-behaviour that changes for users"). Whether a resent batch of several
-scrapes must stay idempotent, and how, is open, and is decided in the
-writer's own project. The options known now are the hot tail's
-`(series, time) -> value` kept in memory (what costs the 410 MiB, without
-the read path), or a read of the hot tail on disk for a sample at or below
-its series' newest time (a read on the write path, only for resends).
+behaviour that changes for users"). The options were the hot tail's
+`(series, time) -> value` kept in memory (what costs the 410 MiB), a read
+of the hot tail on disk for a sample at or below its series' newest time
+(a read on the write path, only for resends), or a bounded window per
+series. Decided 2026-12-13 (the memory budget): the hot tail in memory
+costs about 3.2 times the segment size, which GiB segments cannot afford,
+so the duplicate check gets a bounded window per series (each series'
+last k samples) and the samples stay on disk. A resend older than the
+window is refused as late; k, as a number, is set in the writer's own
+project, which builds it.
 Once the samples leave memory, the largest remaining item is the labels. A Rust version
 could keep only a 16-byte hash of the labels to `series_id` in memory, with
 the labels on disk in the definitions index, read back only to rule out a
