@@ -55,6 +55,22 @@ recorded. A gotcha that spans packages stays in the root
 - **Where:** [docs/features.md](../../../docs/features.md#group-commit), ADR [0013](../../../docs/adr/0013-group-commit-one-record-per-batch.md),
   [0037](../../../docs/adr/0037-labels-normalized-at-ingest.md).
 
+### An integer threshold of `2**53 + 1` is refused, `2**53 + 2` loads
+
+- **You might expect:** any integer threshold up to the largest float loads.
+- **What happens:** the config refuses an integer threshold a float cannot
+  hold exactly, naming the nearest float: `9007199254740993` is refused
+  ("not exact as a float, the nearest is 9007199254740992.0"), while
+  `9007199254740994` loads. Above `2**53` only some integers have a float
+  of their own, so `10**308` is refused too, and is written `1e308`. A number
+  with a fraction or an exponent says it is a float and is not refused.
+- **Why:** the check holds its threshold as a float, the one value it
+  compares and its version hashes. Rounding silently would decide on a
+  number the file does not say.
+- **Where:** `load_config` (`_build_check`), `Check.__init__`, ADR
+  [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)
+  (amendment 2026-12-20).
+
 ## Delivery
 
 ### A notification can arrive twice

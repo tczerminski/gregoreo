@@ -315,7 +315,10 @@ future Wasm plugins and the Rust port too. →
 **Check identity (`name@version`).** What a running check is known by: its
 name and a 16-hex-char hash of its definition (`Check.identity`). Change any
 parameter and it is a new identity, which starts fresh. Not the name alone:
-two versions of `cpu_high` are two identities.
+two versions of `cpu_high` are two identities. The threshold is held as a
+float (`Check.threshold`), the one value the version hashes and `evaluate`
+compares; the config refuses an integer threshold a float cannot hold
+exactly (`2**53 + 1`), naming the nearest float.
 → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
 **Check language (planned).** gregoreo's own rule language, not PromQL

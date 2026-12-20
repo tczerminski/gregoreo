@@ -182,7 +182,9 @@ class Check:
         # here too, as a check built in code is no less configured.
         if not math.isfinite(threshold):
             raise ValueError(f"threshold must be a finite number, not {threshold}")
-        self.threshold = threshold
+        # One float, compared and hashed: as given, 2**53 + 3 hashed as 2**53 + 4 but
+        # decided as itself. Options and cost: docs/adr/0026 (amendment 2026-12-20).
+        self.threshold = float(threshold)
         self.debounce = debounce
         self.resolve_debounce = resolve_debounce
         self.max_gap = max_gap
@@ -225,8 +227,8 @@ class Check:
             "semantics": EVALUATION_SEMANTICS,
             "name": self.name,
             "matcher": dict(self._matcher),
-            # float(): 1 and 1.0 are the same threshold but different JSON.
-            "threshold": float(self.threshold),
+            # A float (__init__): 1 and 1.0 are one threshold and one JSON.
+            "threshold": self.threshold,
             "debounce": _describe(self.debounce),
             "resolve_debounce": _describe(self.resolve_debounce),
             "max_gap": self.max_gap,
