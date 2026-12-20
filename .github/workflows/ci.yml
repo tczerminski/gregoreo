@@ -177,9 +177,14 @@ jobs:
     # What it reads: an export of uv.lock, not an installed environment, so
     # it audits what the lock pins whatever the runner has. The export is
     # pinned and hashed, so --disable-pip reads it as it is; pip resolving
-    # it again could audit other versions than the lock's. On the runner's
-    # own Python: pip-audit only reads the list, CPython's patch cannot
-    # change what it finds.
+    # it again could audit other versions than the lock's. --strict: a
+    # package pip-audit cannot collect fails the audit instead of passing
+    # unread. --all-extras and --no-emit-project change nothing today (no
+    # extras; no [build-system], so the project is not exported); they keep
+    # the export to the lock's packages, all of them, when either arrives.
+    # No `if` on the job or a step: an audit that runs only on some events
+    # is no audit on the others. On the runner's own Python: pip-audit only
+    # reads the list, CPython's patch cannot change what it finds.
     runs-on: ubuntu-latest
     # Measured 2026-12-20 in the dev image: well under a minute, most of it
     # the first download of pip-audit; 5 stops a hung advisory server.

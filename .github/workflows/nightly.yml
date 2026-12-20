@@ -123,55 +123,58 @@ jobs:
     # constant or condition of a function at a time and runs the tests that
     # reach that function; a mutant no test kills is a missing test. Too
     # slow for every push, and too slow over all of gregoreo/ for one night
-    # (some 110 files; a mutant costs a test run), so a night mutates only
-    # the files that changed. Which files: on the schedule, the ones changed
-    # by commits of the last 26 hours, the day since the last night plus a
-    # margin for a late start (GitHub delays scheduled runs when busy); a
-    # file changed and reverted within the day is mutated for nothing. By
-    # hand (workflow_dispatch) on a branch, the branch's own changes against
-    # origin/master, as a scheduled run on master diffed against master
-    # would always be empty.
+    # (113 files, some 24,000 mutants; a mutant costs a test run), so a
+    # night mutates only the functions whose code changed: the size of the
+    # night follows the size of the change, a docstring or a comment selects
+    # nothing, and every survivor belongs to the change that made it. A
+    # survivor in a function nobody touches waits until that function next
+    # changes. Which change: on the schedule, the tree of HEAD against the
+    # tree master had 26 hours ago (the day since the last night plus a
+    # margin for a late start, as GitHub delays scheduled runs when busy).
+    # Trees, not commits: `git log --since` filters by each commit's own
+    # date and lists no files for a merge, so a merged branch of older
+    # commits would be missed. By hand (workflow_dispatch) on a branch, the
+    # branch's tree against where it left origin/master, as a scheduled run
+    # on master diffed against master would always be empty.
     runs-on: ubuntu-latest
     # Measured 2026-12-20 in the dev image on a laptop VM (6 CPUs, 3.7 GiB,
-    # two children), for gregoreo/facts/domain/checks/check.py alone: 1 min
-    # to generate the mutants of all of gregoreo/, 17 min for the traced
-    # run of the fast gate's tests that maps tests to functions (paid once
-    # a night, whatever the number of files), then about 75 of the file's
-    # 513 mutants a minute, slower for the mutants that time out. The cost
-    # beyond the fixed part grows with the changed files; 180 leaves a busy
-    # day room and still stops a hang well before GitHub's 6 hours.
+    # two children): 1 min to generate the mutants of all of gregoreo/,
+    # 17 min for the traced run of the fast gate's tests that maps tests to
+    # functions, then 7 to 9 min for the clean run and the forced-fail check
+    # (that part is paid once a night, whatever the change), then 24 to 75
+    # mutants a minute, by how many tests reach the function. The mutation
+    # step stops mutmut at 150 minutes and still lists what it judged; 180
+    # leaves the image build and that list room, and stops a hang well
+    # before GitHub's 6 hours.
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The whole history: a shallow clone (the default, depth 1) has
-          # neither the last day's commits nor origin/master.
+          # neither the tree of a day ago nor origin/master.
           fetch-depth: 0
-      # The files, as mutmut's mutant names: a module's dotted path, then
-      # `x` and its function's name (`gregoreo.ingest.x*` for
-      # gregoreo/ingest/__init__.py). Only Python files under gregoreo/ that
-      # still exist and define a function: tests/, bench/ and docs are not
-      # mutated, and a deleted file, or one of imports and constants (most
-      # `__init__.py`), has no mutant, while mutmut refuses a run whose names
-      # match none. An empty list skips the mutation step, so a night with
-      # no change in gregoreo/ ends green at once.
-      - name: Files changed
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      # The functions, as mutmut's mutant names (tools/changed_functions.py
+      # says how they are found and named). On the runner, as the image has
+      # no git; by uv on the project's CPython, which parses gregoreo's
+      # syntax where the runner's own python3 may not; without the groups,
+      # as the script needs the standard library only. No base (the
+      # history is younger than the window) or no changed function: an empty
+      # list, which skips the mutation step, so the night ends green at once.
+      - name: Functions changed
         id: changed
         run: |
           case "$GITHUB_EVENT_NAME" in
-            schedule) changed=$(git log --since="26 hours ago" --name-only --format=) ;;
-            *) changed=$(git diff --name-only origin/master...HEAD) ;;
+            schedule) base=$(git rev-list -1 --first-parent --before="26 hours ago" HEAD) ;;
+            *) base=$(git merge-base origin/master HEAD) ;;
           esac
           globs=
-          for file in $(printf '%s\n' $changed | sort -u); do
-            case "$file" in gregoreo/*.py) ;; *) continue ;; esac
-            [ -f "$file" ] || continue
-            grep -qE '^[[:space:]]*(async[[:space:]]+)?def ' "$file" || continue
-            module=${file%.py}
-            module=${module%/__init__}
-            globs="$globs ${module//\//.}.x*"
-          done
-          echo "globs=${globs# }" >> "$GITHUB_OUTPUT"
+          if [ -n "$base" ]; then
+            globs=$(uv run --locked --no-default-groups python tools/changed_functions.py "$base" HEAD)
+          fi
+          echo "globs=${globs//$'\n'/ }" >> "$GITHUB_OUTPUT"
           echo "mutating: ${globs:-nothing}"
       # In the gates' image, as the time-lapses: a survivor found here must
       # reproduce in the `dev` service on the same CPython. mutmut pinned,
@@ -180,38 +183,79 @@ jobs:
       # fast gate's tests, pytest's own selection, without the coverage gate.
       # The image works on a copy of the tree, so the mutants that were not
       # killed leave it on stdout, one `    <mutant>: <status>` line each
-      # (`mutmut results`, less the unselected files' "not checked"), and
-      # mutmut's progress goes to stderr. The image's build may print to
-      # stdout too (it does under Podman), so survivors.txt keeps only the
-      # lines that name a mutant. `set -f`: the globs reach mutmut
-      # unexpanded. The selected names arrive through env, not pasted into
-      # the script. `shell: bash` runs it with pipefail, so a failed run
-      # fails the step through tee.
-      - name: Mutants of the changed files
+      # (`mutmut results`, less the unselected functions' "not checked"),
+      # and mutmut's progress goes to stderr. The list is printed whatever
+      # `mutmut run` did, so a night that failed or ran out of time keeps
+      # what it judged: `timeout` stops mutmut (SIGINT, which it handles by
+      # stopping its children) at 150 minutes, before the job's own timeout
+      # would kill the container and the list with it. The step still fails
+      # then, with mutmut's status or timeout's 124. One failure is no
+      # failure: mutmut refuses a run whose names match no mutant, and a
+      # changed function can have none (a decorated function other than a
+      # lone staticmethod or classmethod, a Protocol's method, a body with
+      # nothing to mutate); that night has nothing to run. `set -f`: the
+      # globs reach mutmut unexpanded. The selected names arrive through
+      # env, not pasted into the script. `shell: bash` runs it with
+      # pipefail, so a failed run fails the step through tee.
+      - name: Mutants of the changed functions
         if: steps.changed.outputs.globs != ''
         shell: bash
         env:
           GLOBS: ${{ steps.changed.outputs.globs }}
         run: |
           set -f
-          script='uv run --locked --with mutmut==3.10.0 mutmut run "$@" >&2; uv run --locked --with mutmut==3.10.0 mutmut results | { grep -v ": not checked$" || true; }'
+          script=$(cat <<'SCRIPT'
+          status=0
+          timeout --signal=INT 150m uv run --locked --with mutmut==3.10.0 mutmut run "$@" 2>&1 | tee run.log >&2 || status=$?
+          if grep -q "Filtered for specific mutants, but nothing matches" run.log; then status=0; fi
+          uv run --locked --with mutmut==3.10.0 mutmut results | { grep -v ": not checked$" || true; }
+          exit "$status"
+          SCRIPT
+          )
           docker compose --profile dev run --rm -T dev bash -euo pipefail -c "$script" mutmut $GLOBS | tee mutmut.out
-          grep -E '^    gregoreo[.][^ ]*: ' mutmut.out > survivors.txt || [ $? -eq 1 ]
-      # The list must outlive the log. `if: always()`: a night that failed
-      # half-way keeps what it found.
+      # What the night found, sorted by what it asks for. The image's build
+      # may print to stdout too (it does under Podman), so only the lines
+      # that name a mutant count. A survivor and a mutant no test reaches
+      # ("no tests": code only the slow suites run) each ask for a test. A
+      # timeout counts as killed: a mutant that makes a loop endless is
+      # caught by its timeout, and no test can catch it better. Any other
+      # status (segfault, which is also what an out-of-memory kill gives,
+      # suspicious, interrupted) is a problem of the run, not a missing
+      # test, and is listed apart. `if: always()`: a night that failed
+      # half-way keeps what it judged.
+      - name: Survivors and run problems
+        if: always() && steps.changed.outputs.globs != ''
+        run: |
+          grep -E '^    gregoreo[.][^ ]*: (survived|no tests)$' mutmut.out > survivors.txt || [ $? -eq 1 ]
+          grep -E '^    gregoreo[.][^ ]*: ' mutmut.out | grep -vE ': (survived|no tests|timeout)$' > problems.txt || [ $? -eq 1 ]
+      # The lists must outlive the log.
       - name: Keep the survivors
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutmut-survivors
-          path: survivors.txt
+          path: |
+            survivors.txt
+            problems.txt
           if-no-files-found: ignore
-      # A survivor fails the night. Options: a green night with the list in
-      # an artifact (read by nobody, so a missing test stays missing) or a
-      # red one. Decided: red, as a surviving mutant is a missing test to
-      # write, never a result to rule away; an equivalent mutant is a sign
-      # the code can be simpler. Cost: a red night until that test or that
+      # A survivor fails the night, and so does a run problem, each under
+      # its own heading. Options: a green night with the list in an artifact
+      # (read by nobody, so a missing test stays missing) or a red one.
+      # Decided: red, as a surviving mutant is a missing test to write,
+      # never a result to rule away; an equivalent mutant is a sign the code
+      # can be simpler. Cost: a red night until that test or that
       # simplification lands.
       - name: No mutant survived
         run: |
-          if [ -s survivors.txt ]; then cat survivors.txt; exit 1; fi
+          status=0
+          if [ -s survivors.txt ]; then
+            echo "Mutants no test kills, each a missing test:"
+            cat survivors.txt
+            status=1
+          fi
+          if [ -s problems.txt ]; then
+            echo "Mutants the run could not judge, a problem of the run:"
+            cat problems.txt
+            status=1
+          fi
+          exit "$status"

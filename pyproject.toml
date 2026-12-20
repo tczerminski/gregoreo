@@ -56,23 +56,24 @@ show_missing = true
 # tests reach which function on its own. mutmut runs the tests in a copy of
 # the package, tests/ and the lock files; the rest of the tree the tests
 # import or read is named in also_copy (the benchmark, the docs the marble
-# and glossary tests read, the workflows and compose.yaml the CI tests read).
+# and glossary tests read, the workflows, compose.yaml and the nightly's
+# selection script the CI tests read or run).
 #
 # The tests that read gregoreo's source rather than run it are left out:
 # mutmut's copy is rewritten (every function becomes a trampoline that
 # imports mutmut and dispatches to a mutated twin), so the import rules, the
 # closure and style rules, the type gate's census, the module sizes, the
-# platform rule and the pure-fold rule all fail on the copy before any mutant runs, the style
-# scenarios run out of memory on it, and the ingest profile finds its
-# functions' shares of a cProfile run through the trampolines (over 100%).
-# And `-k "not __mutmut_"`: a test parametrized over a class's methods, as
-# found on the class, also finds the mutated twins mutmut adds beside each
-# (`xǁTenantLogǁcatalog_entries__mutmut_1`), which are no method of the
-# model; the test keeps every real parameter. They judge the form of the code,
-# which a mutant does not change in a way they are written to see; the
-# behaviour tests are what a mutant must fail. Found 2026-12-20 by running
-# the fast gate's tests in the copy; a new test that reads the source joins
-# this list.
+# platform rule and the pure-fold rule all fail on the copy before any
+# mutant runs, the style scenarios run out of memory on it, and the ingest
+# profile finds its functions' shares of a cProfile run through the
+# trampolines (over 100%). And `-k "not __mutmut_"`: a test parametrized
+# over a class's methods, as found on the class, also finds the mutated
+# twins mutmut adds beside each (`xǁTenantLogǁcatalog_entries__mutmut_1`),
+# which are no method of the model; the test keeps every real parameter.
+# They judge the form of the code, which a mutant does not change in a way
+# they are written to see; the behaviour tests are what a mutant must fail.
+# Found 2026-12-20 by running the fast gate's tests in the copy; a new test
+# that reads the source joins this list.
 source_paths = ["gregoreo/"]
 pytest_add_cli_args = [
     "--no-cov",
@@ -91,7 +92,7 @@ pytest_add_cli_args = [
     "-k",
     "not __mutmut_",
 ]
-also_copy = ["bench/", "docs/", ".github/", "compose.yaml", "README.md"]
+also_copy = ["bench/", "docs/", ".github/", "tools/", "compose.yaml", "README.md"]
 
 [dependency-groups]
 # cramjam and protobuf are in both groups: the benchmark encodes remote write
@@ -135,7 +136,7 @@ default-groups = ["dev", "bench"]
 # error codes it leaves off. The closure guard reads the references mypy
 # resolves (tests/test_code_style.py, ADR 0066).
 python_version = "3.14"
-files = ["gregoreo", "tests", "bench"]
+files = ["gregoreo", "tests", "bench", "tools"]
 # tests/ is a namespace package (`tests.stores`), with a conftest.py in
 # tests/containers too: modules are named from the root, as pytest imports them.
 explicit_package_bases = true
@@ -183,3 +184,6 @@ select = [
 #   (docker, git, the gregoreo processes): starting them is the test.
 "tests/*" = ["E501", "S101", "S310", "S311", "S603", "S607"]
 "bench/*" = ["S101", "S310", "S311", "S603", "S607"]
+# tools/: scripts for CI, not part of gregoreo; the nightly's selection runs
+# git, found on PATH, with a list (S603/S607 as above).
+"tools/*" = ["S603", "S607"]
