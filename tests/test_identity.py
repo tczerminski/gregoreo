@@ -595,6 +595,21 @@ def test_an_integer_threshold_and_its_nearest_float_are_one_check() -> None:
     assert integer.threshold == nearest.threshold == NEAREST
 
 
+def test_an_integer_threshold_that_rounds_down_is_held_as_the_float_below() -> None:
+    # 2**53 + 1 lies halfway between 2**53 and 2**53 + 2; the tie goes to the
+    # even neighbour, 2**53, below it. Held as 2**53, a sample of 2**53 + 2 is
+    # above the threshold and fires, as it does for the float spelling.
+    below = 9007199254740992.0  # written out: 2**53, the float nearest 2**53 + 1
+    integer, nearest = _big(2**53 + 1), _big(below)
+    assert integer.threshold == nearest.threshold == below
+    assert integer.identity == nearest.identity
+    for check in (integer, nearest):
+        n = RecordingNotifier()
+        with open_memory_store(MemoryMedium(), [check], n) as s:
+            s.append(CPU, 1, 9007199254740994.0)  # 2**53 + 2, the next float above
+        assert [what(t) for t in n.sent] == [("big", OK, FIRING)]
+
+
 # Versions computed at the base of the change that made the check hold its
 # threshold as a float, written out: an exact threshold, as an integer or as
 # a float, keeps the identity it had, so no running check is announced anew.
@@ -635,6 +650,8 @@ EXACT_VERSIONS = [
         id="every parameter",
     ),
     # Inexact as an integer, but the version always hashed the float: kept.
+    # 2**53 + 1 is a tie that rounds down, to 2**53, so it is 2**53's check.
+    pytest.param(Check("cpu", CPU, threshold=2**53 + 1), "b5dc610b5c6550c8", id="2**53 + 1"),
     pytest.param(_big(BIG), "7f716adcf3fea54b", id="2**53 + 3"),
     pytest.param(_big(NEAREST), "7f716adcf3fea54b", id="2**53 + 4 as a float"),
 ]
