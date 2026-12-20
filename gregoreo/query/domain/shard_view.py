@@ -369,9 +369,7 @@ class ShardView:
                             # announcement can share a removal's LSN (a sample's LSN holds
                             # lifecycle edges and transitions, never a removal), so the
                             # LSN says it.
-                            if episode is None or not (
-                                episode.closed_by == "removed" and episode.closing_lsn == entry.lsn
-                            ):
+                            if episode is None or episode.closing != (entry.lsn, "removed"):
                                 episode = EpisodeRecord(
                                     name, entry.version, group, group_key(group), entry
                                 )
@@ -380,7 +378,7 @@ class ShardView:
                                 self._by_address[(name, episode.key, episode.opening_lsn)] = episode
                             # A version change's episode already holds the config that
                             # made it, before the removal (_removed).
-                            episode.closing_lsn = episode.closed_by = None
+                            episode.closing = None
                             self._open[(name, group)] = episode
                         else:
                             _unhold(episode)
@@ -402,10 +400,7 @@ class ShardView:
                         _unhold(episode)
                         del self._open[(name, group)]
                         dropped = entry.cause is Cause.SERIES_DROPPED
-                        episode.closing_lsn, episode.closed_by = (
-                            entry.lsn,
-                            "drop" if dropped else "sample",
-                        )
+                        episode.closing = (entry.lsn, "drop" if dropped else "sample")
                     episode.facts.append(_held(entry))
                     self._decisions[(name, entry.version, group, entry.lsn)] = episode
                     _decision(entry.lsn, (name, entry.version, group, entry.lsn), [episode])
@@ -432,7 +427,7 @@ class ShardView:
                 closed = list(self._open_by_identity.pop(identity, {}).values())
                 for episode in closed:
                     del self._open[(episode.check, episode.group)]
-                    episode.closing_lsn, episode.closed_by = entry.lsn, "removed"
+                    episode.closing = (entry.lsn, "removed")
                     episode.facts.append(config)
                     episode.facts.append(held)
                 self._removals[(entry.check, entry.version, entry.lsn)] = closed

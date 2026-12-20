@@ -126,8 +126,9 @@ class EpisodeRecord:
     group: Labels
     key: str
     opening: TransitionEntry
-    closing_lsn: int | None = None
-    closed_by: ClosedBy | None = None
+    # What closed it, its LSN and its cause: one value, so the two are set
+    # and cleared together (a version change reopens it).
+    closing: tuple[int, ClosedBy] | None = None
     facts: list[Held[AuditEntry]] = field(default_factory=list)
     # Each holds its round's entry with one delivery (`ShardView.apply`'s `_deliver`).
     deliveries: list[Held[DeliveredEntry]] = field(default_factory=list)
@@ -137,14 +138,15 @@ class EpisodeRecord:
         return self.opening.lsn
 
     def answer(self) -> Episode:
+        closing_lsn, closed_by = self.closing if self.closing is not None else (None, None)
         return Episode(
             self.check,
             self.version,
             self.group,
             self.key,
             self.opening,
-            self.closing_lsn,
-            self.closed_by,
+            closing_lsn,
+            closed_by,
             tuple(held.entry for held in self.facts),
             tuple(held.position() for held in self.facts),
             tuple(held.entry for held in self.deliveries),

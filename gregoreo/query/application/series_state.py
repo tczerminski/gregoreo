@@ -123,7 +123,6 @@ class State:
         self.manifest: dict[int, ManifestEntry] = {}
         # The hot tail, oldest first: at most two segments, the last active.
         self.hot: dict[int, State.Hot] = {}
-        self.active: int | None = None
         self.cold: OrderedDict[int, Cold.Variant] = OrderedDict()
         self.cold_bytes = 0
         # The oldest retained segment's newest time per series before it
@@ -132,6 +131,13 @@ class State:
         # The newest sample time folded into this state: the shard's data-time
         # "now", which an open alert's chart ends at (chart.py, `chart_window`).
         self.newest: int | None = None
+
+    @property
+    def active(self) -> int | None:
+        """The active segment's start: the hot tail's last (a dict keeps insertion
+        order), None before the first roll. Read from `hot`, never kept beside it:
+        a second field could name a segment `hot` no longer holds."""
+        return next(reversed(self.hot), None)
 
     def with_catalog(self) -> State:
         """A new state holding this one's catalog only: what a fold starts from
@@ -161,7 +167,6 @@ class State:
                         old, Cold.Seg(series, size=sum(map(columns_bytes, series.values())))
                     )
             self.hot[start] = State.Hot()
-            self.active = start
 
         match change:
             case Rolled(start, manifest):
@@ -175,9 +180,9 @@ class State:
                 lsn, event = change.lsn, change.event
                 # A LogFeed rolls into a segment before any of its events (the port's
                 # contract); a feed that doesn't is refused rather than guessed at.
-                if self.active is None:
+                if (active := self.active) is None:
                     raise ValueError("an event before any segment")
-                hot = self.hot[self.active]
+                hot = self.hot[active]
                 match event:
                     case SampleAppended(series_id, sample):
                         columns = hot.series.get(series_id)
