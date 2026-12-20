@@ -31,7 +31,9 @@ classes of `tests/` are read for the methods they override (see "Exempt").
   an override: a method another class of its tree defines too (a base or
   a subclass, through any depth, each class named in full as mypy resolves
   its bases: two unrelated classes of one simple name, two inner `State`s,
-  two `Handler`s of two functions, are two trees), never a same-named
+  two `Handler`s of two functions, are two trees; a base mypy exports no
+  reference for, a bare name of a class of an enclosing function, is read
+  from the source, the nearest such class), never a same-named
   method of an unrelated class, and
   never a module function; a method a class in `tests/`
   overrides, directly or through other test classes, its bases matched by
@@ -159,10 +161,40 @@ def _scan(
     at: dict[tuple[int, int, str], set[str]] = {}
     for ref in refs:
         target, place = ref["target"], (ref["line"], ref["column"])
-        last = target.rsplit(".", 1)[-1]
+        # A class under a function is `m.S@3`: its name, `S`, without the line.
+        last = re.sub(r"@\d+$", "", target.rsplit(".", 1)[-1])
         if last not in attributes.get(place, ()) and place in names:
             last = names[place]
         at.setdefault((*place, last), set()).add(target)
+
+    def local_base(named: ast.expr, node: ast.ClassDef, inside: tuple[ast.AST, ...]) -> set[str]:
+        """The class a base of `node` names where mypy resolves none: a bare
+        name of a class defined in an enclosing function (`def f(): class A:
+        ...; class B(A): ...`), for which mypy exports no reference (it does
+        for `A.State` there, and for any base outside a function). As Python
+        finds it: the nearest enclosing function whose own scope (not a
+        nested function's or class's) defines a class of that name before
+        `node`, the last such one. An empty set if none: the base then
+        stays unfollowed, and an override through it is flagged, loud."""
+        if not isinstance(named, ast.Name):
+            return set()
+        for function in reversed(inside):
+            found_here = None
+            todo = list(ast.iter_child_nodes(function))
+            while todo:
+                child = todo.pop()
+                if isinstance(child, ast.ClassDef):
+                    if (
+                        child.name == named.id
+                        and child.lineno < node.lineno
+                        and (found_here is None or child.lineno > found_here.lineno)
+                    ):
+                        found_here = child
+                elif not isinstance(child, (*functions, ast.Lambda)):
+                    todo += ast.iter_child_nodes(child)
+            if found_here is not None:
+                return {found["classes"][_class_key(path, found_here)]}
+        return set()
 
     def visit(
         node: ast.AST,
@@ -196,8 +228,9 @@ def _scan(
         if isinstance(node, ast.ClassDef):
             # Named as mypy names it, so a base mypy resolves is this name:
             # a class in a class is `m.A.State`; one anywhere under a function
-            # is `m.Handler@26`, its line kept, so two `Handler`s of two
-            # functions of one module are two classes, not one tree.
+            # is `m.Handler@26`, its line kept (an inner class of such a class
+            # too: `m.State@27`, not through its owner), so two `Handler`s of
+            # two functions of one module are two classes, not one tree.
             if inside:
                 qualified = f"{_module(path)}.{node.name}@{node.lineno}"
             elif owner:
@@ -211,7 +244,7 @@ def _scan(
                 if isinstance(named, ast.Name | ast.Attribute):
                     last = named.id if isinstance(named, ast.Name) else named.attr
                     place = (named.lineno, named.col_offset, last)
-                    bases |= at.get(place, set())
+                    bases |= at.get(place) or local_base(named, node, inside)
             for child in node.body:
                 if isinstance(child, functions):
                     found["methods"].setdefault(child.name, set()).add(_class_key(path, node))

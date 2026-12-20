@@ -13,11 +13,16 @@ whose method holds it and of that class's bases. Any other receiver
 same-named method of an unrelated class reached that way makes it answer
 "another module" or "two callers" where the guard says "one caller", which
 the agreement test makes loud. A class is named by its whole scope, the
-functions and classes it is defined in. A base it resolves is a name of the
-same body, the module or an import, `module.Class` through an import, or
-`A.Inner` of the module's own class A; a base held in a variable
-(`Base = C`, `class D(Base)`) neither checker follows, so both flag a true
-override as a helper, loud rather than silent.
+functions and classes it is defined in. A base it resolves is a dotted
+chain of any length (`A`, `A.State`, `a.A.State`, `x.A.B.State` through
+`import a as x`) whose first name is a class of the body the class is
+defined in or of an enclosing block or function, else an import, else the
+module's own; each attribute after it is followed through re-exports. A base
+held in a variable (`Base = C`, `class D(Base)`) or a call neither checker
+follows, so both flag a true override as a helper, loud rather than silent.
+Two classes of one name in one function (`if x: class H` / `else: class
+H`) are one class here and two for the guard; mypy refuses the second
+definition, so the type gate holds that shape, not this agreement.
 """
 
 import ast
@@ -131,25 +136,36 @@ def classify(
         return name
 
     def resolved(path: str, node: ast.ClassDef, written: ast.expr) -> str | None:
-        """A base as the class it names in full; None if this scan can't say."""
+        """A base as the class it names in full; None if this scan can't say
+        (a call, a subscript of a subscript)."""
         named = written.value if isinstance(written, ast.Subscript) else written
-        if isinstance(named, ast.Name):
-            # A class of the same body first (a sibling inner class), then
-            # an import, then the module's own.
-            scope = parents[node]
-            for sibling in getattr(scope, "body", []):
-                if isinstance(sibling, ast.ClassDef) and sibling.name == named.id:
-                    return class_of[sibling]
+        # A dotted chain of any length, `a.A.State` or `A.B.State`: its first
+        # name resolved, then each attribute in turn, through re-exports.
+        attributes = []
+        while isinstance(named, ast.Attribute):
+            attributes.append(named.attr)
+            named = named.value
+        if not isinstance(named, ast.Name):
+            return None
+        # A class of the body the class is defined in first (a sibling),
+        # then of each enclosing block and function, outward (a class's body
+        # is no scope for what is nested in it, so only the nearest body may
+        # be a class's), then an import, then the module's own.
+        name, scope, nearest = None, parents[node], True
+        while name is None and not isinstance(scope, ast.Module):
+            if nearest or not isinstance(scope, ast.ClassDef):
+                for sibling in getattr(scope, "body", []):
+                    if isinstance(sibling, ast.ClassDef) and sibling.name == named.id:
+                        name = class_of[sibling]
+            scope, nearest = parents[scope], False
+        if name is None:
             if named.id in imports[path]:
-                return followed(imports[path][named.id])
-            return f"{dotted(path)}.{named.id}"
-        if isinstance(named, ast.Attribute) and isinstance(named.value, ast.Name):
-            if named.value.id in imports[path]:
-                return followed(f"{imports[path][named.value.id]}.{named.attr}")
-            # `A.State`: an inner class of the module's own class A.
-            own = f"{dotted(path)}.{named.value.id}.{named.attr}"
-            return own if own in known else None
-        return None
+                name = followed(imports[path][named.id])
+            else:
+                name = f"{dotted(path)}.{named.id}"
+        for attribute in reversed(attributes):
+            name = followed(f"{name}.{attribute}")
+        return name
 
     based_on: dict[str, set[str]] = {}
     defined_in: dict[str, list[str]] = {}
@@ -240,6 +256,16 @@ def classify(
         """Whether `ref` may name the candidate of `path` (its class `owner`,
         None for a module function)."""
         method = owner is not None
+        if isinstance(ref, ast.alias):
+            # `from a import _h as h` names a's `_h`: a candidate of the
+            # module imported from, never the importing module's own `_h`.
+            statement = parents[ref]
+            return (
+                not method
+                and isinstance(statement, ast.ImportFrom)
+                and statement.module is not None
+                and modules.get(statement.module) == path
+            )
         if isinstance(ref, ast.Name):
             return ref_path == path  # elsewhere: that module's own name
         if isinstance(ref, ast.Attribute) and isinstance(ref.value, ast.Name):
