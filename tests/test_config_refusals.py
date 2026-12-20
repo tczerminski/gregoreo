@@ -250,3 +250,61 @@ def test_of_two_faults_the_first_in_key_order_is_named(
     tmp_path: Path, content: str, message: str
 ) -> None:
     assert _refusal(tmp_path, content) == f"c.json: {message}"
+
+
+# A number past the largest float, written in a key that is not the
+# threshold: refused by that key's own rule, with the message it had while
+# json.loads read the number as infinity (`inf`, `-inf`). The loader keeps
+# such a number exact (a Decimal) for the threshold's sake; that type is the
+# loader's own and never appears in a message an operator reads.
+PAST_MAX_IN_A_CHECK = [
+    ('"type": 1e400', "unknown check type inf (one of threshold)"),
+    ('"type": -1e400', "unknown check type -inf (one of threshold)"),
+    ('"name": 1e400', "'name' must be a string"),
+    ('"matcher": 1e400', "'matcher' must be an object of strings"),
+    ('"matcher": {"host": 1e400}', "'matcher' must be an object of strings"),
+    ('"debounce": 1e400', f"'debounce' must be {COUNT}, not inf"),
+    ('"debounce": -1e400', f"'debounce' must be {COUNT}, not -inf"),
+    ('"resolve_debounce": 1E400', f"'resolve_debounce' must be {COUNT}, not inf"),
+    ('"max_gap": 1e400', f"'max_gap' must be {DURATION}, not inf"),
+    ('"max_gap": -1e400', f"'max_gap' must be {DURATION}, not -inf"),
+    ('"independent_by": 1e400', "'independent_by' has the wrong type"),
+    ('"independent_by": [1e400]', "'independent_by' has the wrong type"),
+]
+
+
+@pytest.mark.parametrize(("pair", "message"), PAST_MAX_IN_A_CHECK)
+def test_a_number_past_the_largest_float_in_another_check_key_reads_as_before(
+    tmp_path: Path, pair: str, message: str
+) -> None:
+    key = pair.split(":")[0].strip('"')
+    values = dict(GOOD)
+    values[key] = "PLACEHOLDER"
+    content = json.dumps(values).replace(f'"{key}": "PLACEHOLDER"', pair)
+    assert _refusal(tmp_path, content) == f"c.json: {message}"
+
+
+TENANT_DURATION = "is not a duration like '15d' (units ms, s, m, h, d)"
+PAST_MAX_IN_THE_TENANT = [
+    ('{"retention": 1e400}', f"inf {TENANT_DURATION}"),
+    ('{"retention": -1e400}', f"-inf {TENANT_DURATION}"),
+    ('{"future_margin": 1e400}', f"inf {TENANT_DURATION}"),
+    ('{"max_disk_bytes": 1e400}', "'max_disk_bytes' must be a positive integer"),
+    ('{"segment_size": 1e400}', "'segment_size' must be a positive integer"),
+    ('{"ha": 1e400}', "'ha' must be an object"),
+    ('{"ha": {"cluster_label": 1e400}}', "'ha.cluster_label' must be a string"),
+    ('{"ha": {"replica_label": 1e400}}', "'ha.replica_label' must be a string"),
+    ('{"ha": {"failover_timeout": 1e400}}', f"inf {TENANT_DURATION}"),
+    ("1e400", "expected a JSON object"),
+]
+
+
+@pytest.mark.parametrize(("content", "message"), PAST_MAX_IN_THE_TENANT)
+def test_a_number_past_the_largest_float_in_the_tenant_file_reads_as_before(
+    tmp_path: Path, content: str, message: str
+) -> None:
+    path = tmp_path / "tenant.json"
+    path.write_text(content)
+    with pytest.raises(ValueError) as refused:
+        load_config(tmp_path)
+    assert str(refused.value) == f"{path}: {message}"
