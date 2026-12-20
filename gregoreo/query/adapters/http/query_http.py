@@ -516,7 +516,7 @@ def handler(
 
         @override
         def send_error(
-            self, code: int, message: str | None = None, explain: str | None = None
+            self, code: int, message: str | None = None, _explain: str | None = None
         ) -> None:
             """The standard library's own refusals, before a request reaches a
             route (a target past 64 KiB: 414; too many or too long headers:

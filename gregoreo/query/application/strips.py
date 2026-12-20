@@ -81,7 +81,6 @@ LANE = 18
 FONT = 11
 """The strip's text size, and its event icons' width and height."""
 GAP = 4
-CAPTION = 12
 WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
 """What a wall-clock mark's title says of its place on a data-time axis."""
 _PLACES = {
