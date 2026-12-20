@@ -105,8 +105,8 @@ class Episode:
     group: Labels
     group_key: str
     opening: TransitionEntry
-    closing_lsn: int | None
-    closed_by: ClosedBy | None
+    # What closed it, its LSN and its cause: one value, both or neither.
+    closing: tuple[int, ClosedBy] | None
     facts: tuple[AuditEntry, ...]
     positions: tuple[Position, ...]
     deliveries: tuple[DeliveredEntry, ...]
@@ -115,6 +115,14 @@ class Episode:
     @property
     def opening_lsn(self) -> int:
         return self.opening.lsn
+
+    @property
+    def closing_lsn(self) -> int | None:
+        return None if self.closing is None else self.closing[0]
+
+    @property
+    def closed_by(self) -> ClosedBy | None:
+        return None if self.closing is None else self.closing[1]
 
 
 @dataclass(slots=True)
@@ -138,15 +146,13 @@ class EpisodeRecord:
         return self.opening.lsn
 
     def answer(self) -> Episode:
-        closing_lsn, closed_by = self.closing if self.closing is not None else (None, None)
         return Episode(
             self.check,
             self.version,
             self.group,
             self.key,
             self.opening,
-            closing_lsn,
-            closed_by,
+            self.closing,
             tuple(held.entry for held in self.facts),
             tuple(held.position() for held in self.facts),
             tuple(held.entry for held in self.deliveries),
