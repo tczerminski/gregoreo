@@ -601,6 +601,28 @@ def test_the_latency_charts_value_axis_is_linear_from_zero_and_labelled(
         assert ticks[0][0] <= value <= ticks[-1][0]
 
 
+@pytest.mark.parametrize(
+    ("drawn", "top"),
+    [
+        # Highest 85 µs, ticked every 20 µs: the first tick above is 100 µs.
+        (DRAWN, 0.1),
+        # Highest 50 µs, itself a tick (every 10 µs here, and every 20 µs
+        # on a 0 to 100 µs range): the axis ends there, not at 60 µs.
+        (((100, 0.03, 0.05),), 0.05),
+    ],
+)
+def test_the_latency_charts_value_axis_ends_at_the_first_tick_at_or_above_the_highest_value(
+    drawn: tuple[tuple[int, float, float], ...], top: float
+) -> None:
+    drawn_chart = chart_latency([latency_row(*r) for r in drawn], META, BLOG)
+    assert drawn_chart is not None
+    figure, _ = drawn_chart
+    [ax] = figure.axes
+    limits = ax.get_ylim()
+    plt.close(figure)
+    assert limits == pytest.approx((0, top), abs=1e-12)
+
+
 def test_the_latency_charts_n_axis_and_end_labels(tmp_path: Path) -> None:
     """N on a log axis (100 to 1,000 is half as wide as 1,000 to 100,000),
     ticked at each N with its separator; each line's label at its own last
