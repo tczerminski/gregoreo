@@ -184,9 +184,12 @@ def chart_cpu(totals: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] |
         f"{_cores(g['cpu'])} of CPU; VictoriaMetrics + vmalert every {vm['interval']} s use "
         f"{_cores(vm['cpu'])}"
     )
+    # The input follows meta.json, as `_input_path` words it in the report: a run from
+    # before remote write has no `protocol` and was fed the text format.
+    fed = "text format" if meta.get("protocol", "text") == "text" else "remote write"
     subtitle = (
         "CPU (user + system) of every process of the stack, from the OS, over the run. Both "
-        "receive the same scrapes over HTTP (Prometheus remote write); mixed workload, one "
+        f"receive the same scrapes over HTTP (Prometheus {fed}); mixed workload, one "
         f"scrape every {meta['scrape_s']} s, real time. 'storage only': no checks / no vmalert."
     )
     fig, ax = _bars(totals, "cpu", _cores, title, subtitle, meta, fmt)
