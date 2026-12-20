@@ -324,8 +324,15 @@ cannot occur: the type gate refuses them (mypy: name already defined).
 
 Where mypy exports no reference for a base, a bare name of a class of an
 enclosing function, the guard reads it from the source: the class of that
-name in the nearest enclosing function's body, outward. So a true override
-between two local classes is one tree in both checkers. The second checker
+name in the nearest enclosing function, in its body or under an `if`, a
+`try`, a `with` or a loop of it (never inside a function or class nested
+in it), outward. So a true override between two local classes is one tree
+in both checkers. A base named before its function's own class is defined
+is refused (`m.py:6 class B: its base A is the function's class of line
+10, named before it is defined (an UnboundLocalError at run time)`): it
+fails at run time, and mypy does not report it. A class of an enclosing
+function defined after the inner function is followed: it is bound by the
+time the inner function runs. The second checker
 follows a dotted base of any length (`a.A.State`, `A.B.State`, and
 `x.A.State` through `import a as x`): its first name is looked up in the
 class's own body, then each enclosing body outward, then the imports, then
@@ -333,7 +340,15 @@ the module. It also takes an import under another name as a use of the
 imported name (`from a import _h as h` is a use of `_h`). A base held in a
 variable (`Base = C`, `class D(Base)`) or made by a call is followed by
 neither: both flag the true override as a helper, a loud failure rather
-than a silent exemption.
+than a silent exemption. Not followed either, each loud or held by the
+type gate, none in `gregoreo/`: a parameter or local variable shadowing an
+enclosing function's class used as a base (exempt silently in both
+checkers; mypy refuses the base); a bare base naming both a module class
+and a class the enclosing function defines after the inner function (the
+guard follows mypy's module class, the second checker the function's); in
+the second checker, a relative import (`from .a import _h as h`, reaches
+nothing) and an aliased import never used (a use there, none for the
+guard).
 
 ## Amended 2026-12-20: no table of check types
 
