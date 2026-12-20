@@ -9,7 +9,10 @@ time: a cost by another name).
 """
 
 import csv
+import json
+import re
 import statistics
+import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -17,8 +20,8 @@ from typing import Any, cast
 import matplotlib.pyplot as plt
 import pytest
 
-from bench.charts import BLOG, chart_latency
-from bench.presets import Preset
+from bench.charts import BLOG, chart_latency, render
+from bench.presets import FULL, Preset
 from bench.run import COLUMNS, attach_eval_cost, row, run
 from bench.runner import run_poll, run_push
 from bench.summary import write_summary
@@ -248,37 +251,86 @@ def test_the_texts_give_poll_a_data_time_delay_not_a_latency(tmp_path: Path) -> 
     assert "Use it for data-time delay and misses;" in text
 
 
-def test_the_validation_caveat_quotes_no_poll_time(tmp_path: Path) -> None:
-    """validate.json keeps poll's tick times and latency differences (the
-    virtual clock's check); the published caveat quotes push's alone."""
-    validation = {
-        "pass": True,
+def validation(
+    push_worst_ms: float = 15.141, push_pass: bool = True, poll_pass: bool = True
+) -> dict[str, Any]:
+    """validate.json as `bench validate` writes it: a verdict per model, and
+    the run's verdict, both models' together."""
+    return {
+        "pass": push_pass and poll_pass,
         "config": {"n": 100, "k": 10},
         "tolerance_ms": 20,
         "push": {
-            "worst_diff_ms": 15.141,
+            "pass": push_pass,
+            "worst_diff_ms": push_worst_ms,
             "median_diff_ms": 0.812,
             "median_late_wake_ms": 0.511,
             "virtual_processing_median_ms": 0.1,
             "real_processing_median_ms": 0.42,
         },
         "poll": {
-            "worst_diff_ms": 14.158,
+            "pass": poll_pass,
+            "worst_diff_ms": 14.158 if poll_pass else 31.26,
             "median_diff_ms": 0.913,
             "median_late_wake_ms": 0.617,
             "virtual_processing_median_ms": 0.792,
             "real_processing_median_ms": 5.7816,
         },
     }
-    write_summary(tmp_path, rows(), META, validation, [])
-    text = (tmp_path / "SUMMARY.md").read_text()
 
+
+def validation_caveat(tmp_path: Path, report: dict[str, Any]) -> str:
+    write_summary(tmp_path, rows(), META, report, [])
+    text = (tmp_path / "SUMMARY.md").read_text()
     [caveat] = [line for line in text.splitlines() if "Virtual clock vs real time" in line]
+    return caveat
+
+
+def test_the_validation_caveat_quotes_no_poll_time(tmp_path: Path) -> None:
+    """validate.json keeps poll's tick times and latency differences (the
+    virtual clock's check); the published caveat quotes push's alone."""
+    caveat = validation_caveat(tmp_path, validation())
+
     for poll_number in ("14.158", "7.3x", "0.792", "5.78", "0.913", "0.617"):
         assert poll_number not in caveat
     assert "per tick" not in caveat
     assert "15.141 ms for push" in caveat
     assert "4.2x slower" in caveat
+
+
+@pytest.mark.parametrize(
+    ("push_worst_ms", "push_pass", "poll_pass", "verdict", "polls_part"),
+    [
+        (15.141, True, True, "PASS", "poll's stayed within it"),
+        # Poll alone exceeded the tolerance: the caveat says so, or its FAIL
+        # stands next to a push number within the tolerance, unexplained.
+        (15.141, True, False, "FAIL", "poll's exceeded it"),
+        (28.472, False, True, "FAIL", "poll's stayed within it"),
+        (28.472, False, False, "FAIL", "poll's exceeded it"),
+    ],
+)
+def test_the_validation_caveat_says_which_model_exceeded_the_tolerance(
+    tmp_path: Path,
+    push_worst_ms: float,
+    push_pass: bool,
+    poll_pass: bool,
+    verdict: str,
+    polls_part: str,
+) -> None:
+    """The verdict is both models' together; push's difference is quoted,
+    poll's is not (a tick time reads as poll's cost), so the caveat says
+    whether poll's stayed within the tolerance, without its number."""
+    report = validation(push_worst_ms, push_pass, poll_pass)
+
+    caveat = validation_caveat(tmp_path, report)
+
+    assert caveat.startswith(
+        f"- **Virtual clock vs real time ({verdict}).** `validate` ran N=100, K=10 in real "
+        "time: the same anomalies were detected, and the worst per-anomaly latency "
+        f"difference was {push_worst_ms} ms for push (tolerance 20 ms; {polls_part}). "
+    ), caveat
+    assert "31.26" not in caveat
+    assert "checked against it too" not in caveat
 
 
 def test_a_run_writes_poll_rows_without_cost(tmp_path: Path) -> None:
@@ -343,7 +395,7 @@ def test_a_run_writes_poll_rows_without_cost(tmp_path: Path) -> None:
 
 def test_the_latency_chart_draws_push_alone() -> None:
     """Push's detection latency, median and p99, over N. Poll's data-time
-    delay is 0 at a 1 s interval, which a log axis cannot draw, and is
+    delay is a data-time quantity, not a wall-clock latency, and is
     published in the key table; whatever a poll row holds, the chart reads
     none of it."""
     data = []
@@ -375,7 +427,8 @@ def test_the_latency_chart_draws_push_alone() -> None:
         "-": [r["latency_p50_ms"] for r in pushes],
         "--": [r["latency_p99_ms"] for r in pushes],
     }
-    assert ylabel == "push detection latency (log scale)"
+    # A linear axis from 0 (tests below): no "(log scale)".
+    assert ylabel == "push detection latency"
     assert title.startswith("Push fires ")
     assert title.endswith(" after the anomalous sample is written at the median, with 40 series")
     assert "poll" not in title
@@ -384,3 +437,217 @@ def test_the_latency_chart_draws_push_alone() -> None:
         "detected anomalies; steady scenario, K=2 check, memory mode. Poll's data-time delay "
         "is in the key table."
     ) in texts
+
+
+# ------------------------------------------------- the latency chart, drawn
+
+# Push at the smallest K, steady, memory mode: (N, median ms, p99 ms). Every
+# value lies inside one decade (53 to 85 µs), as a quick run's do. N is 100,
+# 1,000 and 100,000: on a log x axis the second gap is twice the first, by
+# index the two gaps are equal.
+DRAWN = ((100, 0.053, 0.085), (1000, 0.057, 0.080), (100_000, 0.061, 0.074))
+
+
+def latency_row(
+    n: int,
+    p50: float | None,
+    p99: float | None,
+    *,
+    scenario: str = "steady",
+    mode: str = "memory",
+    k: int = 1,
+    model: str = "push",
+    repeat: int = 0,
+) -> dict[str, Any]:
+    """A results.csv row as `bench charts` loads it, its numbers parsed."""
+    r: dict[str, Any] = dict.fromkeys(COLUMNS)
+    r.update(
+        scenario=scenario, mode=mode, n=n, k=k, model=model, repeat=repeat,
+        interval=0 if model == "push" else 15, ticks=4, duration_s=60, anomalies=4,
+        detected=4, missed=0, unseen=0, merged=0, data_delay_p50_s=0,
+        latency_p50_ms=p50, latency_p99_ms=p99,
+    )  # fmt: skip
+    return r
+
+
+def test_the_latency_chart_selects_push_steady_memory_at_the_smallest_k() -> None:
+    """Rows of every other kind sit beside the drawn ones, N descending, each
+    with latencies a wrong selection would draw: a larger K, group commit,
+    the spike, poll, and a repeat of the noise run."""
+    data = [latency_row(n, p50, p99) for n, p50, p99 in reversed(DRAWN)]
+    for n, _, _ in DRAWN:
+        data += [
+            latency_row(n, 0.2, 0.3, k=10),
+            latency_row(n, 14.0, 15.0, mode="wal-batch"),
+            latency_row(n, 0.5, 0.9, scenario="spike"),
+            latency_row(n, None, None, model="poll"),
+        ]
+    data.append(latency_row(100, 9.9, 9.9, repeat=1))
+
+    drawn = chart_latency(data, META, BLOG)
+
+    assert drawn is not None
+    figure, title = drawn
+    [ax] = figure.axes
+    lines = {
+        line.get_linestyle(): (
+            list(cast("Sequence[float]", line.get_xdata())),
+            list(cast("Sequence[float]", line.get_ydata())),
+        )
+        for line in ax.get_lines()
+    }
+    texts = " ".join(" ".join(t.get_text().split()) for t in figure.texts)
+    plt.close(figure)
+    assert lines == {
+        "-": ([100, 1000, 100_000], [0.053, 0.057, 0.061]),
+        "--": ([100, 1000, 100_000], [0.085, 0.080, 0.074]),
+    }
+    # The median at the largest N, 0.061 ms, in µs; N with its separator.
+    assert title == (
+        "Push fires 61 µs after the anomalous sample is written at the median, with 100,000 series"
+    )
+    assert "steady scenario, K=1 check, memory mode." in texts
+
+
+def test_the_latency_chart_needs_push_steady_memory_rows() -> None:
+    data = [
+        latency_row(100, 0.5, 0.9, scenario="spike"),
+        latency_row(100, 14.0, 15.0, mode="wal-batch"),
+        latency_row(100, None, None, model="poll"),
+    ]
+
+    assert chart_latency(data, META, BLOG) is None
+
+
+SVG = "{http://www.w3.org/2000/svg}"
+TIME = re.compile(r"(\d+(?:\.\d+)?) (µs|ms|s)")
+MS_PER = {"µs": 0.001, "ms": 1.0, "s": 1000.0}
+
+
+def _numbers(d: str) -> list[float]:
+    return [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", d)]
+
+
+def _rendered(tmp_path: Path) -> Path:
+    """results.csv and meta.json of a run holding the DRAWN rows alone,
+    rendered by `bench charts`."""
+    with open(tmp_path / "results.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, COLUMNS)
+        writer.writeheader()
+        for n, p50, p99 in DRAWN:
+            writer.writerow(
+                {c: "" if v is None else v for c, v in latency_row(n, p50, p99).items()}
+            )
+    (tmp_path / "meta.json").write_text(json.dumps(META))
+    names = [name for name, _ in render(tmp_path)]
+    assert "latency" in names
+    return tmp_path / "charts"
+
+
+@pytest.mark.parametrize("svg", ["latency.svg", "latency-dark.svg", "latency-slide.svg"])
+def test_the_latency_charts_value_axis_is_linear_from_zero_and_labelled(
+    tmp_path: Path, svg: str
+) -> None:
+    """Push alone lies inside one decade (53 to 85 µs here), where a log axis
+    has no power of ten to tick: the axis drew no number, and its 20 µs
+    run-to-run noise filled the whole height as a trend. A linear axis from
+    0, read off the SVG: at least two labelled ticks, evenly spaced, 0 at
+    the axes' bottom edge, and every drawn point at its value between the
+    lowest and the highest tick."""
+    root = ET.parse(_rendered(tmp_path) / svg).getroot()  # noqa: S314 (our own chart)
+    axes = root.find(f".//{SVG}g[@id='axes_1']")
+    assert axes is not None
+    frame = axes.find(f"{SVG}g[@id='patch_2']/{SVG}path")
+    assert frame is not None
+    frame_ys = _numbers(frame.get("d", ""))[1::2]
+    bottom = max(frame_ys)
+
+    ticks: list[tuple[float, float]] = []  # (value in ms, y in the SVG)
+    for tick in axes.iterfind(f".//{SVG}g[@id='matplotlib.axis_2']/{SVG}g"):
+        if not tick.get("id", "").startswith("ytick_"):
+            continue
+        text = "".join(t.text or "" for t in tick.iter(f"{SVG}text")).strip()
+        mark = next(tick.iter(f"{SVG}use"), None)
+        if not text or mark is None:
+            continue
+        match = TIME.fullmatch(text)
+        assert match, text
+        ticks.append((float(match[1]) * MS_PER[match[2]], float(mark.get("y", "nan"))))
+    ticks.sort()
+    assert len(ticks) >= 2, ticks
+
+    (v0, y0), (v1, y1) = ticks[0], ticks[1]
+    px_per_ms = (y1 - y0) / (v1 - v0)
+    assert px_per_ms < 0  # up the page, larger values
+    for value, y in ticks:
+        assert y == pytest.approx(y0 + (value - v0) * px_per_ms, abs=0.01), ticks
+    assert v0 == 0
+    assert y0 == pytest.approx(bottom, abs=0.01)
+
+    def value_at(y: float) -> float:
+        return v0 + (y - y0) / px_per_ms
+
+    drawn = []
+    for line in axes.iterfind(f"{SVG}g"):
+        path = line.find(f"{SVG}path")
+        if not line.get("id", "").startswith("line2d_") or path is None:
+            continue
+        drawn.append([value_at(y) for y in _numbers(path.get("d", ""))[1::2]])
+    expected = sorted([[p50 for _, p50, _ in DRAWN], [p99 for _, _, p99 in DRAWN]])
+    assert len(drawn) == 2
+    for got, want in zip(sorted(drawn), expected, strict=True):
+        assert got == pytest.approx(want, abs=1e-4)
+    for value in (v for line in drawn for v in line):
+        assert ticks[0][0] <= value <= ticks[-1][0]
+
+
+def test_the_latency_charts_n_axis_and_end_labels(tmp_path: Path) -> None:
+    """N on a log axis (100 to 1,000 is half as wide as 1,000 to 100,000),
+    ticked at each N with its separator; each line's label at its own last
+    point, naming the curve and its value there."""
+    root = ET.parse(_rendered(tmp_path) / "latency.svg").getroot()  # noqa: S314 (our own chart)
+    axes = root.find(f".//{SVG}g[@id='axes_1']")
+    assert axes is not None
+    texts = {t.text: t for t in axes.iter(f"{SVG}text") if t.text}
+
+    xticks = [
+        (t.get("id", ""), "".join(x.text or "" for x in t.iter(f"{SVG}text")))
+        for t in axes.iterfind(f".//{SVG}g[@id='matplotlib.axis_1']/{SVG}g")
+    ]
+    assert [label for id_, label in xticks if id_.startswith("xtick_")] == [
+        "100", "1,000", "100,000",
+    ]  # fmt: skip
+    assert "series N (log scale)" in texts
+
+    lines = sorted(
+        (
+            list(zip(_numbers(p.get("d", ""))[0::2], _numbers(p.get("d", ""))[1::2], strict=True))
+            for g in axes.iterfind(f"{SVG}g")
+            if g.get("id", "").startswith("line2d_") and (p := g.find(f"{SVG}path")) is not None
+        ),
+        key=lambda xy: -xy[-1][1],
+    )
+    assert len(lines) == 2
+    median, p99 = lines  # the median's last point lies lower on the page
+    xs = [x for x, _ in median]
+    assert xs[2] - xs[1] == pytest.approx(2 * (xs[1] - xs[0]), abs=0.01)
+
+    for name, line, value in (("median", median, "61 µs"), ("p99", p99, "74 µs")):
+        label = texts[f"push, {name}: {value}"]
+        last_x, last_y = line[-1]
+        assert float(label.get("x", "nan")) > last_x
+        assert float(label.get("y", "nan")) == pytest.approx(last_y, abs=5)
+
+
+def test_the_full_presets_cap_names_poll_delay_not_latency() -> None:
+    assert FULL.caps[1] == (
+        "With 60 s of data, N=10000 sees a single 60 s poll tick: its delay and miss "
+        "statistics come from smaller N."
+    )
+
+
+def test_the_key_tables_separator_has_a_cell_per_column(tmp_path: Path) -> None:
+    lines = summary(tmp_path, rows()).splitlines()
+    start = lines.index(KEY_TABLE_HEADER)
+    header, separator = lines[start], lines[start + 1]
+    assert separator.count("|") == header.count("|") == 17
