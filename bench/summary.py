@@ -179,10 +179,9 @@ def _caveats(
             "`append_batch`: one sync per scrape (a scrape over 64 KiB is split into several "
             "records, each synced), and checks see a sample only once its batch is durable. "
             "Push latency and processing there are the whole batch's wall time, so they grow "
-            "with N, unlike in the other modes, where they are one append's. Poll's latency, "
-            "as specified, is tick time minus anomaly start plus the tick's cost: it does not "
-            "count writing the scrape that made the sample visible, so next to group commit "
-            "it is the more flattering of the two."
+            "with N, unlike in the other modes, where they are one append's. Poll's data-time "
+            "delay does not count writing the scrape that made the sample visible, so next to "
+            "group commit it is the more flattering of the two."
         )
 
     few = sorted({(r["mode"], r["n"], r["interval"], r["ticks"]) for r in main
@@ -191,7 +190,7 @@ def _caveats(
         cases = ", ".join(f"{m} N={n:,} every {i} s: {t} tick(s)" for m, n, i, t in few)
         out.append(
             "- **Short runs have few ticks.** Data time shrinks with N, so some polls tick "
-            f"only a few times ({cases}). Their latency and miss statistics are not a fair "
+            f"only a few times ({cases}). Their delay and miss statistics are not a fair "
             "average, and the latency and miss charts use the N with the longest run "
             "instead."
         )
@@ -208,15 +207,16 @@ def _caveats(
         out.append(
             "- **Storm phase.** The storm starts at half the run plus 7 s, off the ticks on "
             f"purpose ({phases}). Starting on a tick would be poll's best case, just before "
-            "one its worst; this is one arbitrary phase, and the storm rows' poll latency "
+            "one its worst; this is one arbitrary phase, and the storm rows' poll delay "
             "depends on it."
         )
     out += [
         "- **One run per configuration.** Except the repeated configuration in Noise, every "
         "number is a single run; read small differences against the noise table.",
         "- **Poll reports no cost.** Poll's write pass has no checks; each poll interval is a "
-        "separate evaluator over that same pass, timed on its own only for its detection "
-        "latency. Its write time is the no-check baseline of push's evaluation cost.",
+        "separate evaluator over that same pass, reported by its outcomes and its data-time "
+        "delay only: its latency would add its tick time, a cost. Its write time is the "
+        "no-check baseline of push's evaluation cost.",
     ]
     return out
 
@@ -239,7 +239,8 @@ def write_summary(
         f"ran {meta['runtime_s']} s",
         "",
         "Data time is virtual: the workload advances a simulated clock and nothing sleeps. "
-        "Latency is data-time delay plus measured processing wall time; utilization is "
+        "Push's latency is data-time delay plus measured processing wall time; poll's "
+        "rows give the data-time delay alone. Utilization is push's "
         "processing wall time per second of data time (above 1.0 the system cannot keep up "
         "in real time). Both models run the same `Check` (no debounce) over the "
         "same seeded data; `tests/test_bench.py` checks that polling at the scrape interval "
@@ -248,7 +249,7 @@ def write_summary(
         "**Poll here is a model of when a poller looks, not of what it costs.** It runs in "
         "the same process and queries the store with a function call: no rule engine "
         "process, no HTTP, no query parsing or serialization, no TSDB work. Use it for "
-        "latency and misses; the cost of real polling (VictoriaMetrics + vmalert as their "
+        "data-time delay and misses; the cost of real polling (VictoriaMetrics + vmalert as their "
         "own processes) is measured by `python -m bench stack`, see STACK.md there.",
         "",
         "## Charts",

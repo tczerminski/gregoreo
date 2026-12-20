@@ -312,21 +312,28 @@ def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str]
         key=lambda r: r["interval"],
     )
     slowest = polls[-1]
+
+    # Poll's rows have no latency (it would add its tick time, a cost the
+    # report does not publish): poll is drawn by its data-time delay, in ms.
+    def delay_ms(p: Row, q: str) -> float:
+        ms: float = p[f"data_delay_{q}_s"] * 1000
+        return ms
+
     title = (
         f"Push fires {_ms(push['latency_p50_ms'])} after the anomalous sample is written; "
-        f"polling every {slowest['interval']} s fires {_ms(slowest['latency_p50_ms'])} "
+        f"polling every {slowest['interval']} s fires {_ms(delay_ms(slowest, 'p50'))} "
         "after it at the median"
     )
     subtitle = (
-        f"Detection latency (data-time delay + processing), median and p99 over the detected "
-        f"anomalies; steady scenario, N={n} series, K={k} check, memory mode, "
-        f"{push['anomalies']} anomalies"
+        f"Push: detection latency (data-time delay + processing); poll: data-time delay to "
+        f"the tick that fired. Median and p99 over the detected anomalies; steady scenario, "
+        f"N={n} series, K={k} check, memory mode, {push['anomalies']} anomalies"
     )
     fig, ax = _frame(fmt, title, subtitle, meta, LOWER_BOUND)
     xs = [p["interval"] for p in polls]
     labels = []
     for q, style, name in (("p50", "-", "median"), ("p99", "--", "p99")):
-        ys = [p[f"latency_{q}_ms"] for p in polls]
+        ys = [delay_ms(p, q) for p in polls]
         ax.plot(xs, ys, style, color=C.poll[15], lw=2, zorder=2)
         for p, y in zip(polls, ys, strict=True):
             _marker(ax, p["interval"], y, poll_colour(p["interval"]),
@@ -336,7 +343,7 @@ def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str]
             # Median and p99 within 3x share one label: on a log axis they sit
             # too close for two. Below and to the right of the point, clear of
             # poll's lines rising to the right and of the axis on the left.
-            lo, hi = p["latency_p50_ms"], p["latency_p99_ms"]
+            lo, hi = delay_ms(p, "p50"), delay_ms(p, "p99")
             if hi < 3 * lo:
                 if q == "p50":
                     text = f"median {_ms(lo)}, p99 {_ms(hi)}"
@@ -352,7 +359,7 @@ def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str]
     ax.minorticks_off()
     ax.set_xlabel("poll interval (log scale)")
     _log_ms_axis(ax)
-    ax.set_ylabel("detection latency (log scale)")
+    ax.set_ylabel("push latency, poll delay (log scale)")
     ax.set_xlim(xs[0] * 0.7, xs[-1] * 1.3)
     _place(fig, ax, fmt, labels)
     return fig, title

@@ -298,7 +298,8 @@ def run_poll(
 
     Evaluators are timed one by one: each stands for a separate rule
     evaluator reading the same database, and its tick time is part of its
-    detection latency.
+    detection latency. That latency is not reported (`bench/run.py`); only
+    `bench validate` reads it, and the tick times, against real time.
     """
     pairs = [(k, interval) for k in ks for interval in intervals]
     results = [RunResult(workload, mode, k, "poll", interval) for k, interval in pairs]

@@ -24,7 +24,7 @@ COLUMNS = [
     "scenario", "mode", "n", "k", "model", "interval", "repeat", "ticks",
     "duration_s", "samples", "series_peak", "anomalies", "detected", "missed", "unseen", "merged",
     "latency_p50_ms", "latency_p99_ms", "latency_max_ms",
-    "data_delay_p50_s", "processing_p50_ms", "processing_p99_ms",
+    "data_delay_p50_s", "data_delay_p99_s", "processing_p50_ms", "processing_p99_ms",
     "queue_p50_ms", "queue_p99_ms",
     "write_ms", "sync_ms", "write_cpu_ms",
     "utilization", "peak_utilization_1s", "write_us_per_sample", "eval_us_per_sample",
@@ -63,8 +63,10 @@ def row(result: RunResult, repeat: int) -> dict[str, Any]:
     # The in-process poll is a model of when a poller looks, not of what it
     # costs (a function call into the same process; the real poller's cost is
     # `python -m bench stack`). So a poll row reports outcomes and data-time
-    # delay, and no evaluation time or utilization; its write time stays, as
-    # the no-check baseline push's evaluation cost is measured against.
+    # delay, and no evaluation time, utilization, processing time or latency
+    # (its latency is its delay plus its tick time: the cost by another name);
+    # its write time stays, as the no-check baseline push's evaluation cost is
+    # measured against.
     # Push has no evaluation time of its own: its checks run inside its
     # writes, so its utilization is its write time.
     push = result.model == "push"
@@ -78,12 +80,13 @@ def row(result: RunResult, repeat: int) -> dict[str, Any]:
         "missed": sum(d.missed for d in detections),
         "unseen": sum(d.status == "unseen" for d in detections),
         "merged": sum(d.status == "merged" for d in detections),
-        "latency_p50_ms": _ms(percentile(latencies, 0.5)),
-        "latency_p99_ms": _ms(percentile(latencies, 0.99)),
-        "latency_max_ms": _ms(max(latencies, default=None)),
+        "latency_p50_ms": _ms(percentile(latencies, 0.5)) if push else None,
+        "latency_p99_ms": _ms(percentile(latencies, 0.99)) if push else None,
+        "latency_max_ms": _ms(max(latencies, default=None)) if push else None,
         "data_delay_p50_s": percentile(delays, 0.5),
-        "processing_p50_ms": _ms(percentile(processing, 0.5)),
-        "processing_p99_ms": _ms(percentile(processing, 0.99)),
+        "data_delay_p99_s": percentile(delays, 0.99),
+        "processing_p50_ms": _ms(percentile(processing, 0.5)) if push else None,
+        "processing_p99_ms": _ms(percentile(processing, 0.99)) if push else None,
         "queue_p50_ms": _ms(percentile(queues, 0.5)),
         "queue_p99_ms": _ms(percentile(queues, 0.99)),
         "write_ms": _ms(result.write_ns), "sync_ms": _ms(result.sync_ns),
