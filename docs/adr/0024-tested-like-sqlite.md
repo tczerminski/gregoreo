@@ -91,8 +91,9 @@ What we take, adapted to a Python prototype:
   durable scenarios through `for_each_failure` and fuzz their decoders.
 - The failure loop runs a scenario O(writes) times: scenarios stay small.
 - Coverage is not correctness: 100% says every branch ran, not that every
-  combination of conditions was checked. Mutation testing, by hand on
-  every change, is the answer to that.
+  combination of conditions was checked. Mutation testing is the
+  occasional answer to that (by hand on every change: amended 2026-12-20,
+  below).
 
 ## Real senders
 
@@ -207,7 +208,9 @@ the way this code is written and tested:
 - **Inner types and closures** (ADR 0066) are the house style, and mutmut
   3.10.0 makes no mutants for the methods of a class nested in a class
   (`TenantLog.Leaders`), and names a closure's mutants after its outer
-  function. The code the style asks for is the code it sees least.
+  function. A nested class's methods are never mutated at all; a closure
+  is mutated, but a survivor in it is reported under the outer function's
+  name, so it does not say which closure it is in.
 - **Tests that read the source** (the import, closure, style, purity and
   module size rules, the type gate's census) fail on mutmut's rewritten
   copy of the tree, in which every function is a trampoline to its mutated
@@ -218,10 +221,16 @@ the way this code is written and tested:
   change and pins every survivor with a test, and reviewers write mutants
   of their own.
 
-Measured on the branch that tried it, as evidence: a selection by changed
-file reached about 24,000 mutants and over 5 hours a night, against the
-job's 3-hour limit; and the fast gate run against mutmut's rewritten copy
-ran out of memory on a VM with 3.7 GiB.
+Evidence from the branch that tried it. A selection by changed file
+reached about 24,000 mutants (23,782 of 24,333 after an ordinary merge);
+at the 75 mutants a minute measured on one file, that is more than 5
+hours, against the job's 3-hour limit. No whole night was run, so the 5
+hours are that estimate, not a measurement. At mutmut's default of one
+child per CPU, the run was killed for memory on a VM with 3.7 GiB while
+generating the mutants; with two children (`--max-children 2`) the
+generation and the traced run of the fast gate finished, in about 17
+minutes. The decision rests on the three reasons above, not on these
+numbers.
 
 Hand-written mutants stay, by the test author and by reviewers. What would
 reopen this: a mutation tool that mutates nested classes and closures under
