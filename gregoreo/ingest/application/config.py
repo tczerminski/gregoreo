@@ -270,11 +270,13 @@ def load_config(directory: str | Path) -> Config:
         # or refusing it naming the nearest float, the number to write
         # instead (chosen, docs/adr/0026). The cost: a huge integer threshold
         # is written as its float. A fraction or an exponent says the number
-        # is a float, so it rounds as floats do and is not refused.
-        if _is_int(threshold) and float(threshold) != threshold:
+        # is a float, so it rounds as floats do and is not refused. The
+        # refusal above leaves only an int or a finite float here, and a
+        # finite float equals its own float(), so the test needs no int guard.
+        if float(threshold) != threshold:
             raise ValueError(
                 f"{path}: 'threshold' {threshold} is not exact as a float, "
-                f"the nearest is {float(threshold)!r}"
+                f"the nearest is {float(threshold)}"
             )
         debounce, resolve_debounce = (
             parse_debounce(check_values[key], key, path) if key in check_values else None
