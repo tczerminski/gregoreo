@@ -104,21 +104,19 @@ class RunResult:
     write_ns: int = 0  # wall time of all appends
     write_cpu_ns: int = 0
     sync_ns: int = 0  # part of write_ns spent in sync calls (wal mode)
-    eval_ns: int = 0  # poll: wall time of all ticks
-    eval_cpu_ns: int = 0
     fired: list[Fired] = field(default_factory=list)
     resolved: list[tuple[int, int]] = field(default_factory=list)  # (series, t) back to OK
     transitions: list[tuple[int, int, str, str]] = field(default_factory=list)
-    timeline: list[tuple[int, int, int]] = field(default_factory=list)  # (t, write_ns, eval_ns)
-
-    @property
-    def processing_ns(self) -> int:
-        return self.write_ns + self.eval_ns
+    # (t, write_ns, eval_ns): eval_ns is poll's tick time, 0 for push, whose
+    # checks run inside its writes. Only `bench validate` reads poll's, as
+    # the virtual processing time it checks against real time.
+    timeline: list[tuple[int, int, int]] = field(default_factory=list)
 
     @property
     def utilization(self) -> float:
-        """Processing wall time per second of data time; above 1.0 it cannot keep up."""
-        return self.processing_ns / (self.workload.duration * 1e9)
+        """Push's write wall time (checks included) per second of data time;
+        above 1.0 it cannot keep up. Poll's is not reported (`bench/run.py`)."""
+        return self.write_ns / (self.workload.duration * 1e9)
 
     def detections(self) -> list[Detection]:
         """Each anomaly paired with the first FIRING of its series inside its window."""
@@ -342,12 +340,9 @@ def run_poll(
             for result, evaluator in zip(results, evaluators, strict=True):
                 spent = 0
                 if evaluator.due(t):
-                    c0 = cpu()
                     e0 = perf()
                     transitions = evaluator.tick(t)
                     spent = perf() - e0
-                    result.eval_cpu_ns += cpu() - c0
-                    result.eval_ns += spent
                     for tr in transitions:
                         result.transitions.append(_key(tr))
                         if tr.check == REFERENCE_CHECK:

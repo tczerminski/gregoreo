@@ -26,12 +26,12 @@ COLUMNS = [
     "latency_p50_ms", "latency_p99_ms", "latency_max_ms",
     "data_delay_p50_s", "processing_p50_ms", "processing_p99_ms",
     "queue_p50_ms", "queue_p99_ms",
-    "write_ms", "sync_ms", "eval_ms", "write_cpu_ms", "eval_cpu_ms",
+    "write_ms", "sync_ms", "write_cpu_ms",
     "utilization", "peak_utilization_1s", "write_us_per_sample", "eval_us_per_sample",
     "transitions", "checks_per_series", "by_duration",
 ]  # fmt: skip
 TIMELINE_COLUMNS = [
-    "scenario", "mode", "n", "k", "model", "interval", "t", "write_ms", "eval_ms", "utilization",
+    "scenario", "mode", "n", "k", "model", "interval", "t", "write_ms", "utilization",
 ]  # fmt: skip
 
 
@@ -63,10 +63,12 @@ def row(result: RunResult, repeat: int) -> dict[str, Any]:
     # The in-process poll is a model of when a poller looks, not of what it
     # costs (a function call into the same process; the real poller's cost is
     # `python -m bench stack`). So a poll row reports outcomes and data-time
-    # delay, and no utilization; its write time stays, as the no-check
-    # baseline push's evaluation cost is measured against.
+    # delay, and no evaluation time or utilization; its write time stays, as
+    # the no-check baseline push's evaluation cost is measured against.
+    # Push has no evaluation time of its own: its checks run inside its
+    # writes, so its utilization is its write time.
     push = result.model == "push"
-    peak = max(((wr + ev) / 1e9 for _, wr, ev in result.timeline), default=0.0)
+    peak = max((wr / 1e9 for _, wr, _ in result.timeline), default=0.0)
     return {
         "scenario": w.scenario, "mode": result.mode, "n": w.n, "k": result.k,
         "model": result.model, "interval": result.interval, "repeat": repeat,
@@ -85,8 +87,7 @@ def row(result: RunResult, repeat: int) -> dict[str, Any]:
         "queue_p50_ms": _ms(percentile(queues, 0.5)),
         "queue_p99_ms": _ms(percentile(queues, 0.99)),
         "write_ms": _ms(result.write_ns), "sync_ms": _ms(result.sync_ns),
-        "eval_ms": _ms(result.eval_ns),
-        "write_cpu_ms": _ms(result.write_cpu_ns), "eval_cpu_ms": _ms(result.eval_cpu_ns),
+        "write_cpu_ms": _ms(result.write_cpu_ns),
         "utilization": result.utilization if push else None,
         "peak_utilization_1s": peak if push else None,
         "write_us_per_sample": result.write_ns / w.samples / 1e3,
@@ -208,10 +209,12 @@ def run(preset: Preset, out_root: Path = RESULTS) -> Path:
             for r in results:
                 rows.append(row(r, job.repeat))
                 if job.scenario in ("spike", "storm") and job.repeat == 0:
-                    for t, wr, ev in r.timeline:
+                    # Poll's rows carry the shared no-check write time only
+                    # (the spike chart's series creation), not its cost.
+                    for t, wr, _ in r.timeline:
                         timeline.writerow([
                             job.scenario, job.mode, job.n, r.k, r.model, r.interval, t,
-                            f"{wr / 1e6:.4f}", f"{ev / 1e6:.4f}", f"{(wr + ev) / 1e9:.5f}",
+                            f"{wr / 1e6:.4f}", f"{wr / 1e9:.5f}" if r.model == "push" else "",
                         ])  # fmt: skip
             elapsed = time.perf_counter() - t_start
             print(
