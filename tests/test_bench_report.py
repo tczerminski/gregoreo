@@ -15,7 +15,7 @@ from bench.summary import write_summary
 from bench.workload import Workload
 
 POLL_COST = ("utilization", "peak_utilization_1s", "eval_us_per_sample")
-OUTCOMES = ("ticks", "anomalies", "detected", "missed", "unseen", "merged", "data_delay_p50_s")
+OUTCOMES = ("ticks", "anomalies", "detected", "missed", "unseen", "merged")
 KEY_TABLE_HEADER = (
     "| scenario | mode | N | K | model | interval | ticks | anomalies | missed | "
     "of which merged | latency p50 | latency p99 | utilization | peak 1 s | eval µs/sample |"
@@ -71,6 +71,9 @@ def test_poll_rows_keep_outcomes_and_delay_and_drop_their_cost() -> None:
     for r in polls:
         assert all(r[column] is None for column in POLL_COST), r
         assert all(r[column] is not None for column in OUTCOMES), r
+        # The delay of what poll detected; nothing detected, no delay.
+        assert (r["data_delay_p50_s"] is None) == (r["detected"] == 0), r
+    assert any(r["detected"] for r in polls)
     for r in pushes:
         assert all(r[column] is not None for column in POLL_COST), r
     # Every row still fits the results.csv header.
