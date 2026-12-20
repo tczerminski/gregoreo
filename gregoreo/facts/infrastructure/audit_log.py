@@ -36,7 +36,7 @@ were writing the audit first (a crash would leave a fact the log never
 had) or both under one record (the audit would then age out with it).
 """
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -216,7 +216,12 @@ def _from_rows(*rows: _Row) -> dict[type, _Encoder]:
     return {row.kind: row.encode for row in rows}
 
 
-AUDITED: dict[type, _Encoder] = _from_rows(
+# Mapping, not dict: read-only to the type gate, so a row set, updated or
+# merged in after this line (a row `_row` never checked) fails it. Readers
+# only look rows up. Options were a MappingProxyType (read-only at run time
+# too, a second statement of what the gate already refuses) or a dict (any
+# module could add an unchecked row).
+AUDITED: Mapping[type, _Encoder] = _from_rows(
     _row(AlertTransition, _transition),
     _row(SeriesPhaseChanged, phase_entry),
     _row(AlertChanged, alert_entry),
