@@ -136,7 +136,9 @@ class State:
     def active(self) -> int | None:
         """The active segment's start: the hot tail's last (a dict keeps insertion
         order), None before the first roll. Read from `hot`, never kept beside it:
-        a second field could name a segment `hot` no longer holds."""
+        a second field could name a segment `hot` no longer holds. `hot` never
+        loses its last: a RetentionForced of the active segment is refused
+        (`apply`)."""
         return next(reversed(self.hot), None)
 
     def with_catalog(self) -> State:
@@ -199,6 +201,13 @@ class State:
                     case SeriesDropped(series_ids=series_ids):
                         hot.drops.append((lsn, series_ids))
                     case RetentionForced(start=start):
+                        # Retention never names the active segment; a feed that
+                        # does is broken. Refused before any change, not folded:
+                        # dropped, the hot tail's other segment would become the
+                        # active one and the next sample would land in a closed
+                        # segment. An illegal transition is refused, never remapped.
+                        if start == active:
+                            raise ValueError(f"retention of the active segment {start}")
                         # Out of the manifest, the hot tail and the LRU: retention owns
                         # it from its fact on, though its file may wait for the delete.
                         self.manifest.pop(start, None)
