@@ -13,11 +13,11 @@ import json
 import re
 import statistics
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 
 from bench.charts import BLOG, chart_latency, render
@@ -414,9 +414,10 @@ def test_the_latency_chart_draws_push_alone() -> None:
     assert drawn is not None
     figure, title = drawn
     [ax] = figure.axes
-    # get_ydata() is typed as any array-like; these lines were given floats.
+    # get_ydata() is typed as any array-like; these lines were given floats,
+    # read back through an array rather than asserted with a cast.
     lines = {
-        line.get_linestyle(): list(cast("Sequence[float]", line.get_ydata()))
+        line.get_linestyle(): [float(v) for v in np.asarray(line.get_ydata())]
         for line in ax.get_lines()
     }
     texts = " ".join(" ".join(t.get_text().split()) for t in figure.texts)
@@ -491,8 +492,8 @@ def test_the_latency_chart_selects_push_steady_memory_at_the_smallest_k() -> Non
     [ax] = figure.axes
     lines = {
         line.get_linestyle(): (
-            list(cast("Sequence[float]", line.get_xdata())),
-            list(cast("Sequence[float]", line.get_ydata())),
+            [float(v) for v in np.asarray(line.get_xdata())],
+            [float(v) for v in np.asarray(line.get_ydata())],
         )
         for line in ax.get_lines()
     }
