@@ -10,7 +10,7 @@
   audit into a journal; the refinement of 2026-12-12 (the read API
   `query` would build on) overtaken by 0045; the amendment of 2026-12-13
   on memory corrected 2026-12-20: the held samples have one user, the
-  duplicate check, and the memory budget's bounded window replaces them
+  duplicate check, and the memory budget rules them out at GiB segments
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -220,12 +220,16 @@ behaviour that changes for users"). The options were the hot tail's
 `(series, time) -> value` kept in memory (what costs the 410 MiB), a read
 of the hot tail on disk for a sample at or below its series' newest time
 (a read on the write path, only for resends), or a bounded window per
-series. Decided 2026-12-13 (the memory budget): the hot tail in memory
-costs about 3.2 times the segment size, which GiB segments cannot afford,
-so the duplicate check gets a bounded window per series (each series'
-last k samples) and the samples stay on disk. A resend older than the
-window is refused as late; k, as a number, is set in the writer's own
-project, which builds it.
+series. Decided 2026-12-13 (the memory budget, at least 8 to 16 GB for
+`ingest`): the hot tail in memory costs about 3.2 times the segment size,
+which GiB segments cannot afford, so the samples stay on disk. Still open,
+to be decided on data in the writer's own project: either a bounded window
+per series (each series' last k samples, about 256 MB per million series
+at k = 16), where a resend older than the window is refused as late, or a
+digest of each request kept in an LRU and stored in the batch's WAL record,
+so a resend is recognised without decoding it. The digest works only if
+senders resend identical bytes, which the real-sender containers must show
+first.
 Once the samples leave memory, the largest remaining item is the labels. A Rust version
 could keep only a 16-byte hash of the labels to `series_id` in memory, with
 the labels on disk in the definitions index, read back only to rule out a
