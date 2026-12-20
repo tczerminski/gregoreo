@@ -381,11 +381,11 @@ the answers' string `cause` key are *signature* tags; `Recorded.cause`
 and `BACK` are the *trigger*; `QuarantineCause`, *`DecidingSample`* and
 *`DropCause`* are the audit's readable copies of a cited fact. The audit
 copies, one hop, each cited fact whose kind it does not hold (a sample,
-a wall-clock tick). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+a `WallClockTicked`). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Clock (of a stream, planned; `"clock"` in evidence).** Which time a
 *stream* of the check language runs on: `data` (sample timestamps and the
-watermark) or `wall` (wall-clock ticks). Both are made of facts; no check
+watermark) or `wall` (`WallClockTicked` facts). Both are made of facts; no check
 reads a clock. An operator never mixes the two. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5
 
 **Closed by (`closed_by`; today the answers' string `cause`, planned
@@ -817,7 +817,7 @@ start and the live store (`LocalEqualsFullRead`).
 timeout: an alert nobody acknowledges within a level's timeout goes to
 the next level; acknowledge and resolve end it. An explicit finite state
 machine whose every transition is a fact, and whose timeouts are decided
-by *wall-clock ticks*, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
+by *`WallClockTicked`* facts, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **Evaluation semantics number (`EVALUATION_SEMANTICS`).** The number of
 what `Check.evaluate` and its phase machine decide, 1 today. It
@@ -1041,8 +1041,8 @@ ADR 0032; the query process is the other. Called `serve` before 2026-12-13
 (ADR 0032's amendment); the HTTP function `http_ingest.serve` keeps its name.
 Its memory is meant to be O(series + checks) with no samples: check
 states, the registry, routing and each series' newest sample. The hot
-tail's samples it holds today serve `read_series`, which leaves for
-`query`, and the duplicate check of a resent batch: with only the newest
+tail's samples it holds today serve one thing, the duplicate check of a
+resent batch (`read_series` reads the log on disk): with only the newest
 sample held, a resend older than it would be refused as late. Whether a
 resent batch of several scrapes stays idempotent there is open (ADR 0032's
 amendment, "What `ingest` keeps in memory"). The hot tail itself stays on
@@ -2002,7 +2002,7 @@ discarded, not delivered; a config-added check then announces where it
 ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
-**Wall-clock tick (planned).** A fact in the log that says "the wall clock
+**Wall-clock tick (`WallClockTicked`, planned).** A fact in the log that says "the wall clock
 read T", reported to `ingest` by `deliver`, for example every 10 s per
 tenant. The wall clock may decide only which facts are written to the
 log (a sample admitted at the gate, a TTL `SeriesDropped`, a tick); no

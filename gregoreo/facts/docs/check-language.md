@@ -165,7 +165,7 @@ sense only.
 | data time | (sample timestamps) | Time as the samples' timestamps say. |
 | tenant time | planned | How far a tenant's clock has reached, by facts only (Section 5.3). |
 | watermark | planned | The fact that advances a tenant's data time. |
-| wall-clock tick | planned | The fact, reported by `deliver`, that advances a tenant's wall time. |
+| `WallClockTicked` | planned | The fact, reported by `deliver`, that advances a tenant's wall time. |
 | condition | (`threshold`), `direction` planned | The comparison of the tree's value with the threshold. |
 | phase machine | `SeriesPhase`, `TRANSITIONS` | OK, PENDING, FIRING, RESOLVING per key (Section 10). |
 | debounce | `Debounce`, `Samples`, `Duration` | How long the condition must hold: a count or a duration. |
@@ -233,7 +233,7 @@ events an operator of this version reads:
 | a sample (`SampleAppended`) | `select` |
 | a series dropped (`SeriesDropped`) | every operator, as the end of a key (Section 6.6) |
 | a watermark (planned) | every operator on the `data` clock, as time advance |
-| a wall-clock tick (planned) | every operator on the `wall` clock, as time advance |
+| a `WallClockTicked` (planned) | every operator on the `wall` clock, as time advance |
 | a decision (`AlertChanged`) | `decision` |
 | a delivery (`Delivered`), an acknowledgement (planned) | `delivery` |
 
@@ -308,7 +308,7 @@ log. There are two clocks, and they measure different things:
 | Clock | Measures | Moved by | Used for |
 |---|---|---|---|
 | `data` | how much data has arrived | sample timestamps and the watermark | everything over samples |
-| `wall` | how much time has passed for people | wall-clock ticks reported by `deliver` | escalation over delivery facts |
+| `wall` | how much time has passed for people | `WallClockTicked` facts reported by `deliver` | escalation over delivery facts |
 
 The wall clock may decide only **which facts are written to the log**: a
 sample admitted at the gate, a series dropped by retention, a tick. No
@@ -324,7 +324,7 @@ Each event has one time and one clock, taken from its content:
 |---|---|---|
 | sample | the sample's timestamp | `data` |
 | watermark | the `T` it states | `data` |
-| wall-clock tick | the `T` it states | `wall` |
+| `WallClockTicked` | the `T` it states | `wall` |
 | decision (`SeriesPhaseChanged`, `AlertChanged`) | Section 5.6 | the clock of the deciding check's stream |
 | delivery (`Delivered`) | each delivery's `at` | `wall` |
 | acknowledgement (planned) | its `at` | `wall` |
@@ -342,7 +342,7 @@ only when a fact moves them:
 - **Data.** A watermark fact `W(T)` says "the tenant's data time has
   reached `T`". The tenant's data time becomes `max(previous, T)`. A sample
   does not move tenant time, whatever its timestamp.
-- **Wall.** A tick fact `Tick(T)` says "the wall clock read `T`". The
+- **Wall.** A fact `WallClockTicked(T)` says "the wall clock read `T`". The
   tenant's wall time becomes `max(previous, T)`.
 
 The first watermark of a tenant is a rise, from undefined to its `T`; so
@@ -5766,7 +5766,7 @@ Tokens of `series:`:
 |---|---|
 | `<name>` | a sample of the series `<name>` |
 | `WM` | a watermark stating the column's `t` |
-| `TICK` | a wall-clock tick stating the column's `t` |
+| `TICK` | a `WallClockTicked` stating the column's `t` |
 | `drop(<name>)` | the series `<name>` is dropped |
 | `sent(<name>)` | a `Delivered` fact holding the delivery, at the column's `t`, of the FIRING notification of the alert whose group is `<name>`, of the check the `delivery` node names |
 | `closed(<name>)` | as `sent`, for the alert's OK notification |
@@ -6358,7 +6358,7 @@ notify:  .     .     .         ●
 nobody acknowledges it for more than 15 minutes of wall time, a second
 check fires; its notification is the escalation. Nothing here is a
 timer: the 15 minutes are measured between a delivery fact and the
-wall-clock ticks that `deliver` reports.
+`WallClockTicked` facts that `deliver` reports.
 
 ```mermaid
 flowchart TD

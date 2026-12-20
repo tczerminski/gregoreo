@@ -175,7 +175,7 @@ flowchart LR
   notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round; the first failed round also writes DeliveryFailing (section 7)"}}:::policy
   retry --> deliver
   delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
-  ticks[WallClockTick, reported by deliver]:::planned --> escalate
+  ticks[WallClockTicked, reported by deliver]:::planned --> escalate
   escalate --> escalated[Escalated]:::planned
   notifier -.-> adapters[notification adapters: SMTP, webhook, Slack, PagerDuty, Opsgenie, gregoreo]:::planned
   oncall([on-call lead]):::actor -.-> override[override: this person instead, from then until then]:::planned
@@ -535,7 +535,7 @@ flowchart LR
   appended[SampleAppended]:::event --> ops[operators: increase / rate, ratio by key, absent; state per key declared]:::planned
   facts[AlertTransition · Delivered · CheckQuarantined · ConfigApplied · SeriesDropped]:::event --> ops
   watermark[Watermark: tenant data time reached T]:::planned --> ops
-  ticks[WallClockTick: the wall clock read T, reported by deliver]:::planned --> ops
+  ticks[WallClockTicked: the wall clock read T, reported by deliver]:::planned --> ops
   ops --> stale{{"series silent past stale_after in data time → leaves the aggregate, named in the evidence"}}:::planned
   ops --> machine[series phase machine, debounce]:::aggregate
   machine --> transition[AlertTransition with evidence]:::event
