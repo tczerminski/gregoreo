@@ -22,7 +22,9 @@ level, or one directly in the body of a class at the top level. A function
 nested in either, a lambda or a class inside one, is part of it: mutmut
 gives its mutants the outer function's name. A method of a class nested in
 a class is no function mutmut mutates, nor is a `def` under a module-level
-`if`, so a change there selects nothing. Code, not text: a change to a
+`if`, so a change there selects nothing; the command line names each such
+change on stderr as not mutable, the night's blind spot. Code, not text: a
+change to a
 docstring (the function's or one nested in it), a comment or the layout is
 no change; a change to a decorator, the signature or the body is. A deleted
 function, or a deleted file, has no mutant to run.
@@ -36,6 +38,7 @@ reaching another function whose name starts with this one's.
 
 import fnmatch
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -452,3 +455,32 @@ def test_the_command_line_fails_on_a_head_file_that_does_not_parse(tmp_path: Pat
     run = _cli(tmp_path, {"0123abc": BASE, "HEAD": broken}, "0123abc", "HEAD")
     assert run.returncode != 0
     assert M in run.stderr
+
+
+def test_the_command_line_says_which_changed_code_mutmut_cannot_mutate(tmp_path: Path) -> None:
+    # mutmut 3.10.0 gives no mutant to a method of a class nested in a class
+    # (TenantLog.Leaders.check) or to a `def` under a module-level `if`: a
+    # change there is a blind spot of the night. No glob for it (one would
+    # match nothing), but a line on stderr naming the file and the function,
+    # so the log says what went unmutated.
+    nested = "class C:\n    class State:\n        def f(self):\n            return {}\n"
+    guarded = "import sys\nif sys.platform:\n    def g():\n        return {}\n"
+    base = {M: nested.format(1), "gregoreo/facts/n.py": guarded.format(1)}
+    head = {M: nested.format(2), "gregoreo/facts/n.py": guarded.format(2)}
+    run = _cli(tmp_path, {"0123abc": base, "HEAD": head}, "0123abc", "HEAD")
+    assert run.returncode == 0, run.stderr
+    assert run.stdout == ""
+    [state_f] = [line for line in run.stderr.splitlines() if "C.State.f" in line]
+    assert M in state_f
+    assert "not mutable" in state_f
+    [g] = [line for line in run.stderr.splitlines() if "gregoreo/facts/n.py" in line]
+    assert re.search(r"\bg\b", g)
+    assert "not mutable" in g
+
+
+def test_the_command_line_is_silent_on_stderr_when_every_change_is_mutable(
+    tmp_path: Path,
+) -> None:
+    run = _cli(tmp_path, {"0123abc": BASE, "HEAD": HEAD}, "0123abc", "HEAD")
+    assert run.returncode == 0, run.stderr
+    assert run.stderr == ""
