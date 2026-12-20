@@ -602,19 +602,26 @@ def test_the_latency_charts_value_axis_is_linear_from_zero_and_labelled(
 
 
 @pytest.mark.parametrize(
-    ("drawn", "top"),
+    ("drawn", "top", "other_k"),
     [
         # Highest 85 µs, ticked every 20 µs: the first tick above is 100 µs.
-        (DRAWN, 0.1),
+        (DRAWN, 0.1, ()),
         # Highest 50 µs, itself a tick (every 10 µs here, and every 20 µs
         # on a 0 to 100 µs range): the axis ends there, not at 60 µs.
-        (((100, 0.03, 0.05),), 0.05),
+        (((100, 0.03, 0.05),), 0.05, ()),
+        # The highest p99 (45 µs) is at the last N, not the first (30 µs), so
+        # the top is 50 µs; a larger K=10 row (95 µs) is not the drawn K=1.
+        (((100, 0.02, 0.03), (1000, 0.02, 0.035), (100_000, 0.02, 0.045)), 0.05,
+         ((100, 0.09, 0.095),)),
     ],
 )
 def test_the_latency_charts_value_axis_ends_at_the_first_tick_at_or_above_the_highest_value(
-    drawn: tuple[tuple[int, float, float], ...], top: float
+    drawn: tuple[tuple[int, float, float], ...],
+    top: float,
+    other_k: tuple[tuple[int, float, float], ...],
 ) -> None:
-    drawn_chart = chart_latency([latency_row(*r) for r in drawn], META, BLOG)
+    rows = [latency_row(*r) for r in drawn] + [latency_row(*r, k=10) for r in other_k]
+    drawn_chart = chart_latency(rows, META, BLOG)
     assert drawn_chart is not None
     figure, _ = drawn_chart
     [ax] = figure.axes
