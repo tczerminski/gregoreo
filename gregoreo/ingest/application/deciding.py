@@ -68,7 +68,6 @@ class Deciding:
 
     def __init__(
         self,
-        checks: Collection[DecidingProjection],
         by_id: Mapping[int, DecidingProjection],
         applied: Collection[str],
         routes: Mapping[SeriesId, Sequence[Projection]],
@@ -78,8 +77,10 @@ class Deciding:
         # one sample per batch (the push model) that is per sample. A sample's
         # work must grow with the checks it is routed to only, so a check is
         # asked whether it is applied when a sample reaches it. `by_id` holds
-        # the `checks` by id (a route holds plain projections too).
-        self._checks, self._by_id, self._applied = checks, by_id, applied
+        # the checks by id, in configured order (a route holds plain
+        # projections too); its values are the checks, so they are passed
+        # once and cannot disagree with the lookup.
+        self._by_id, self._applied = by_id, applied
         self._routes = routes
         self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
@@ -112,7 +113,7 @@ class Deciding:
                 case SeriesDefined(series_id):
                     defined = series_id
                     self._defined[series_id] = [
-                        c for c in self._checks if wants(c, labels) and c.identity in self._applied
+                        c for c in self._by_id.values() if wants(c, labels) and c.identity in self._applied
                     ]
                 case SampleAppended(series_id, sample):
                     appended = event

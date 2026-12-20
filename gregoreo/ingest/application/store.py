@@ -372,7 +372,6 @@ class TimeSeriesStore:
         snapshot: Snapshot
         checks: list[Check]
         projections: list[Projection]
-        all_checks: list[DecidingProjection]
 
     def __init__[Encoded](
         self,
@@ -681,12 +680,7 @@ class TimeSeriesStore:
                 and c.identity not in removed
             ]
             ids = {id(c) for c in taken}
-            kept = TimeSeriesStore.Held(
-                snapshot,
-                taken,
-                list(self._projections),
-                self._checks,
-            )
+            kept = TimeSeriesStore.Held(snapshot, taken, list(self._projections))
             self._projections = [p for p in self._projections if id(p) not in ids]
             self._checks_by_id = {i: c for i, c in self._checks_by_id.items() if i not in ids}
             return kept
@@ -748,7 +742,12 @@ class TimeSeriesStore:
             # samples and every route keeps projection order.
             alive = {id(p) for p in (*self._projections, *held.checks)}
             self._projections = [p for p in held.projections if id(p) in alive]
-            self._checks_by_id = {id(c): c for c in held.all_checks if id(c) in alive}
+            # The checks are the deciding ones of those projections, in that
+            # order, picked as __init__ picks them: the hold keeps the
+            # configured order once, not a second list of the checks beside it.
+            self._checks_by_id = {
+                id(p): p for p in self._projections if isinstance(p, DecidingProjection)
+            }
             self._routes = {
                 series_id: tuple(p for p in self._projections if wants(p, series_labels))
                 for series_id, series_labels in labels.items()
@@ -1364,9 +1363,7 @@ class TimeSeriesStore:
         # admission's (ingest/application/admission.py).
         # docs/adr/0049. The applied checks decide each sample on the side
         # first (Deciding), so its decisions are written in its unit.
-        deciding = Deciding(
-            self._checks_by_id.values(), self._checks_by_id, self._applied, self._routes
-        )
+        deciding = Deciding(self._checks_by_id, self._applied, self._routes)
         registry, ha = self._registry.batch(*_bounds()), self._ha.batch()
         admitted, write = self._admit(samples, registry, ha, deciding)
         lsns: list[int | None] = [None] * admitted.count
