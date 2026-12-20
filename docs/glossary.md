@@ -184,7 +184,8 @@ audit log from closed WAL segments: it copies every event but the samples
 into *audit chunks*, and resolves each decision's reference to its deciding
 sample into labels, value and time, so entries still read on their own.
 Its progress comes back to `ingest` as a fact, and retention waits for it.
-Today `ingest` writes `audit.log` itself, and decisions are not in the WAL.
+Today `ingest` writes `audit.log` itself; a sample's decisions are already
+in the WAL ([ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md)).
 → [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)
 
 **Axis tick (`chart_text.axis_ticks`, `g.x-tick`).** A label on an

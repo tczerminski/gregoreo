@@ -36,9 +36,9 @@ moment a sample arrives: no timer, no polling. Every decision is recorded
 with the sample that caused it, the version of the check and its position
 in the log; when and to whom it was delivered is a fact in the log.
 Replaying the log rebuilds every decision exactly, and an audit log
-derived from it keeps each one past retention. Recording the decisions in
-the log itself is planned ([ADR
-0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
+derived from it keeps each one past retention. Each decision is recorded
+in the log itself too, in its sample's record ([ADR
+0049](docs/adr/0049-decisions-are-facts-in-the-wal.md)).
 
 > An alert is a materialized view over metrics, so let the database compute it.
 
