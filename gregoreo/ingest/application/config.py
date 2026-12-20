@@ -239,22 +239,21 @@ def load_config(directory: str | Path) -> Config:
         # A JSON number of any size loads: an integer as an int, one with a
         # fraction or an exponent past the largest float as a PastMax
         # (_number). The check holds its threshold as a float (Check), so the
-        # limit is where float() overflows, the same for every spelling: a
+        # limit is where float() overflows, the same for every spelling. A
         # number with a fraction or an exponent that rounds to the largest
-        # float loads as it, one that rounds past it is too large (an
-        # integer that rounds to it is not exact, refused below). For a
-        # fraction or an exponent,
-        # float() itself tells (PastMax). For an integer the limit is halfway
-        # from the largest float to the next power of two, 2**1024 - 2**970:
-        # from there float() rounds up (a tie goes to the even neighbour,
-        # and the largest float's mantissa is odd) and raises. Options were
-        # float() inside an OverflowError catch (a statement where the other
-        # refusals are one condition) or that bound, derived from the largest
-        # float and its ulp (chosen). Refused here, not left to Check: an
-        # integer past it would raise an OverflowError there (math.isfinite)
-        # and a PastMax, infinity, a ValueError of Check's own, neither
-        # naming the file. One fault, one message naming the file, whatever
-        # the spelling or the sign.
+        # float loads as it, and one that rounds past it is too large; an
+        # integer that rounds to it is not exact, refused below. For a
+        # fraction or an exponent, float() itself tells (PastMax). For an
+        # integer the limit is halfway from the largest float to the next
+        # power of two, 2**1024 - 2**970: from there float() rounds up (a tie
+        # goes to the even neighbour, and the largest float's mantissa is
+        # odd) and raises. Options were float() inside an OverflowError catch
+        # (a statement where the other refusals are one condition) or that
+        # bound, derived from the largest float and its ulp (chosen). Refused
+        # here, not left to Check: an integer past it would raise an
+        # OverflowError there (math.isfinite) and a PastMax, infinity, a
+        # ValueError of Check's own, neither naming the file. One fault, one
+        # message naming the file, whatever the spelling or the sign.
         if isinstance(threshold, PastMax) or (
             _is_int(threshold) and abs(threshold) >= _FLOAT_OVERFLOWS
         ):

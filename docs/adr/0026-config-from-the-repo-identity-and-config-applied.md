@@ -226,3 +226,9 @@ An integer between the largest float and halfway to `2**1024`, which
 loaded as the largest float, is now refused as not exact. The cost: an
 operator with a huge integer threshold writes it as its float. A check
 built in code with such an integer is held as its nearest float.
+
+A log decided with an integer threshold that is not exact (possible only
+before this change), restarted with the config rewritten to its nearest
+float (the same identity), is quarantined for a `DecisionMismatch` on
+replay. Accepted: nothing is deployed, and the alternative would keep two
+values for one check.
