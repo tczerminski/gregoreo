@@ -10,6 +10,7 @@
 [![CI](https://github.com/tczerminski/gregoreo/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/tczerminski/gregoreo/actions/workflows/ci.yml)
 [![Benchmark](https://github.com/tczerminski/gregoreo/actions/workflows/bench.yml/badge.svg?branch=master)](https://github.com/tczerminski/gregoreo/actions/workflows/bench.yml)
 [![branch coverage: 100%, enforced](https://img.shields.io/badge/branch%20coverage-100%25%2C%20enforced-brightgreen)](docs/adr/0024-tested-like-sqlite.md)
+[![mypy: strict, 0 errors, enforced](https://img.shields.io/badge/mypy-strict%2C%200%20errors%2C%20enforced-brightgreen)](docs/adr/0068-types-are-checked-at-the-strictest-level.md)
 [![tested like SQLite](https://img.shields.io/badge/tested%20like-SQLite-0f80cc)](#how-it-is-tested)
 [![Python 3.14](https://img.shields.io/badge/python-3.14-3776ab)](pyproject.toml)
 [![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)](pyproject.toml)
