@@ -37,7 +37,6 @@ import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import Decimal
 from pathlib import Path
 from typing import TypeIs
 
@@ -131,23 +130,28 @@ def load_config(directory: str | Path) -> Config:
 
     # Read in two phases, the tenant's file, then each check's file; each
     # closure sits right before the phase that calls it.
+    class PastMax(float):
+        """A JSON number past the largest float: infinity, told apart from the token `Infinity`."""
+
     def _read_object(path: Path) -> dict[str, object]:
 
-        def _number(text: str) -> float | Decimal:
-            """A JSON number with a fraction or an exponent, kept exact past the largest float.
+        def _number(text: str) -> float:
+            """A JSON number with a fraction or an exponent, marked when past the largest float.
 
             float() reads `1e400` as infinity, and so does json.loads the token
             `Infinity`: after loading, a number too large and a token that is no
             JSON number at all (RFC 8259) would be one value. Told apart here,
-            where the text is still seen. Options were a marker for the tokens
-            through `parse_constant` (then every other key's message would print
-            the marker), Decimal for every such number (thresholds would no
-            longer be floats), or Decimal only for the ones float() cannot hold
-            (chosen): an exact number, which every key but the threshold refuses
-            as the wrong type, as it refused infinity before.
+            where the text is still seen. float() of a number's text is never
+            NaN (the tokens NaN and Infinity reach parse_constant, not this
+            hook), so infinity is the one case to mark. Options were a marker
+            for the tokens through `parse_constant` (then every other key's
+            message would print the marker), a Decimal for the ones float()
+            cannot hold (it printed as `Decimal('1E+400')` in every other key's
+            message), or the infinity itself as a `PastMax`, a float (chosen):
+            every key but the threshold reads and prints it as `inf`, as before.
             """
             value = float(text)
-            return value if math.isfinite(value) else Decimal(text)
+            return PastMax(value) if math.isinf(value) else value
 
         try:
             value = json.loads(path.read_text(encoding="utf-8"), parse_float=_number)
@@ -233,13 +237,13 @@ def load_config(directory: str | Path) -> Config:
         # first wrong one is the one named.
         threshold = check_values["threshold"]
         # A JSON number of any size loads: an integer as an int, one with a
-        # fraction or an exponent past the largest float as a Decimal
+        # fraction or an exponent past the largest float as a PastMax
         # (_number). Neither has a float of its value, and the check's
         # definition, its identity, holds the threshold as a float (Check.
         # version): there float() would raise an OverflowError naming no file.
         # Refused here instead, naming the file.
         # One fault, one message, whatever the spelling or the sign.
-        if isinstance(threshold, Decimal) or (
+        if isinstance(threshold, PastMax) or (
             _is_int(threshold) and abs(threshold) > sys.float_info.max
         ):
             raise ValueError(f"{path}: 'threshold' is too large, the most is {sys.float_info.max}")
