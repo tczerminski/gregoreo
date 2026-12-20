@@ -192,7 +192,11 @@ type _Encoder = Callable[[Audited, Any], AuditEntry]
 
 @dataclass(frozen=True, slots=True)
 class _Row:
-    """One row of AUDITED, its pairing checked by `_row`, which alone builds it.
+    """One row of AUDITED, its pairing checked by `_row`, which alone builds it:
+    the type gate cannot see a `_Row(...)` written directly (its encoder is
+    erased), so `tests/test_audit_table_gate.py`
+    (`test_every_row_of_the_table_is_made_by_row`) holds that every row of
+    the table is a `_row` call and `_Row` is built in `_row` only.
 
     Not a tuple: `_from_rows` takes rows only, so a row written as a plain
     `(kind, encode)` tuple, past `_row`, fails the type gate instead of

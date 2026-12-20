@@ -159,7 +159,8 @@ allow-list.
 - **Exemptions by rule, never by name:** a decorated candidate; an
   override, a method another class of its own inheritance tree defines too
   (a base, a subclass or a Protocol hook; first matched by name across
-  every class, see the amendment "overrides follow inheritance" below); a method a class in `tests/` overrides,
+  every class, see the amendment "overrides follow inheritance" below); a
+  method a class in `tests/` overrides,
   directly or through other test classes, found by inheritance with each
   base matched by its simple name (a seam a test hooks into); a candidate
   referenced from more than one function, from module or class level, or
@@ -310,6 +311,19 @@ classes share a private name reached through another receiver it answers
 answers "one caller". The package's answer is the same from both (a test
 holds them equal), and the scenario tests pin each checker's answer to
 the same-named-classes shapes separately.
+
+A class's full name is its whole scope. A class defined in a function is
+named by the guard as mypy names it, `m.Handler@26` (its line kept: the
+line is what tells it from another `Handler`), and by the second checker
+by the functions and classes it is defined in, `m.f.Handler`. Named by
+module and simple name alone, two `Handler`s of two functions of one
+module (an HTTP adapter's per-factory handler is the shape) exempted each
+other's helpers in both checkers. The second checker also follows a base
+written as an inner class of the module's own class (`class B(A.State)`)
+and an import under another name (`from a import _h as h` is a use of
+`_h`). A base held in a variable (`Base = C`, `class D(Base)`) is followed
+by neither: both flag the true override as a helper, a loud failure
+rather than a silent exemption.
 
 ## Amended 2026-12-20: no table of check types
 

@@ -582,7 +582,10 @@ wait), `Samples(n)` (the n-th sample in a row on the same side, the one
 that opened the window counted as the first, so `Samples(1)` is the same
 as no debounce) or `Duration(ms)` (a sample at least `ms` of data time
 after the window's first). In a check file, an integer is a count and a
-string like `"30s"` a duration. Counted **per series**: each series has
+string like `"30s"` a duration: the check files' grammar, read by
+`parse_debounce` (a count or a duration) and `parse_duration` (a duration
+string, as `max_gap` and a debounce's duration are written), which the
+marble diagrams read too. Counted **per series**: each series has
 its own window, so `debounce: 3` means three samples of that series. A
 NaN neither counts nor breaks a window; a gap past `max_gap` restarts it
 at 1. A window counts at most `MAX_SAMPLES` (2^32 - 1, a u32 in the
@@ -590,7 +593,8 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 `Duration` window's count stops there. → [ADR 0043](adr/0043-one-check-type.md),
 [ADR 0005](adr/0005-data-time-in-checks.md),
 [`checks/debounce.py`](../gregoreo/facts/domain/checks/debounce.py),
-[`checks/check.py`](../gregoreo/facts/domain/checks/check.py)
+[`checks/check.py`](../gregoreo/facts/domain/checks/check.py),
+[`ingest/application/config.py`](../gregoreo/ingest/application/config.py)
 
 **Deciding (`Deciding`).** The write path's tentative side: per batch,
 each applied check's *check batch*, asked for a sample's decisions before
