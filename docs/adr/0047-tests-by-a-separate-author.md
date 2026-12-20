@@ -89,14 +89,16 @@ Decided:
   implementer's commits, and before review, the test author mutates the
   lines that diff changed and pins every survivor with a test that fails
   on the mutant. An equivalent mutant is not ruled away: it is a sign that
-  the code can be simpler, and goes back to the implementer. Review then
+  the code can be simpler, and goes back to the implementer, unless the
+  mutant only adds to the code or spells it longer, so that the code is
+  already the simpler one. Review then
   starts from a diff no known mutant survives.
 - **Bench code is written by an implementer.** The test author writes only
   the tests of `bench/`; the code they test is an implementer's, under the
   same rules as `gregoreo/`.
 
 Cost: one more step between the implementation and its review, and a
-second author for a change to `bench/`. Options were the review finding the
-survivors (a whole round trip later) or the nightly mutation run (ADR
-0024, amendment of 2026-12-20), which catches them only after the change
-is on master.
+second author for a change to `bench/`. The other option was the review
+finding the survivors, a whole round trip later. The mutants are written
+by hand: a mutation tool was tried and dropped (ADR 0024, amendment of
+2026-12-20).

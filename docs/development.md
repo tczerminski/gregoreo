@@ -55,6 +55,7 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 | `-m timelapse` | yes, `dev` | nightly, `timelapse`, same image |
 | `-m js` | no: the image has no node and no Chrome | `js` job, runner's CPython |
 | `-m containers`, `-m lazyfs` | no: the image has no container runtime, and the tests run gregoreo in the test process | `containers` and `lazyfs` jobs; the corpus replay in `corpus-replay.yml` and nightly's `codec-corpus`; runner's CPython |
+| pip-audit over `uv.lock`, not a gate (below) | yes, `dev`, by hand | `pip-audit` job in `ci.yml` and in nightly |
 
 The suites marked "no" run on a Linux host that has what they need, or in CI
 only. The CI jobs that run on the runner's CPython (whatever patch
@@ -64,22 +65,23 @@ Chrome), `containers`, `lazyfs`, `corpus-replay` and `codec-corpus` (a
 container runtime), and `bench-smoke` (it runs where `bench.yml` measures).
 A failure only one of them shows may come from that difference.
 
-### Two checks that are not gates
+### A check that is not a gate
 
-Two more CI jobs check the tree without being gates: nothing in a change
-has to make them green before review, and each is red for a reason the
-gates cannot see. Neither tool is in `uv.lock` or in the gates' image;
-each is pinned where it runs ([ADR 0024](adr/0024-tested-like-sqlite.md),
+One more CI job checks the tree without being a gate: nothing in a change
+has to make it green before review, and it is red for a reason the gates
+cannot see. The tool is not in `uv.lock` or in the gates' image; it is
+pinned where it runs ([ADR 0024](adr/0024-tested-like-sqlite.md),
 amendment of 2026-12-20).
 
 **pip-audit: known vulnerabilities in the locked packages.** pip-audit
 2.10.1 reads an export of `uv.lock` (every group and extra; the runtime
 has no dependencies) and looks each pinned version up in the OSV and PyPI
-advisory databases. It runs in `ci.yml` on every push and pull request,
-which catches a change that locks a known-vulnerable version, and in
-`nightly.yml` every night, which catches an advisory published with no
-commit. Not a gate: nothing in the tree can make it green, as an advisory
-published today turns it red with no change. By hand, in the container:
+advisory databases. It runs in `ci.yml` on every pull request and every
+push to `master`, which catches a change that locks a known-vulnerable
+version, and in `nightly.yml` every night, which catches an advisory
+published with no commit. Not a gate: nothing in the tree can make it
+green, as an advisory published today turns it red with no change. By
+hand, in the container:
 
 ```sh
 docker compose --profile dev run --rm dev bash -euo pipefail -c 'uv export --locked --all-groups --all-extras --no-emit-project --format requirements.txt --output-file /tmp/requirements.txt && uvx pip-audit==2.10.1 --disable-pip --strict -r /tmp/requirements.txt'
@@ -87,31 +89,6 @@ docker compose --profile dev run --rm dev bash -euo pipefail -c 'uv export --loc
 
 On a finding, bump the package in a change of its own. The first run,
 2026-12-20: 44 pinned packages, no known vulnerabilities.
-
-**mutmut: a mutant no test kills is a missing test.** mutmut 3.10.0, the
-`mutmut` job of `nightly.yml`, in the gates' image. It changes one
-operator, constant or condition of a function at a time and runs the
-tests that reach that function: the fast gate's tests, pytest's own
-selection, with `--no-cov` (`[tool.mutmut]` in `pyproject.toml`). It
-mutates only the Python files under `gregoreo/` that define a function
-and changed: on the schedule, by commits to master of the last 26 hours;
-by `workflow_dispatch` on a branch, against `origin/master`. Any survivor
-fails the night, and the survivors are uploaded as the artifact
-`mutmut-survivors`. A survivor gets a test, or, if it is equivalent, the
-code gets simpler. One file by hand, in the container:
-
-```sh
-docker compose --profile dev run --rm dev bash -c 'uv run --locked --with mutmut==3.10.0 mutmut run --max-children 2 "gregoreo.facts.domain.checks.check.x*" && uv run --locked --with mutmut==3.10.0 mutmut results'
-```
-
-`--max-children 2` on a laptop VM with 3.7 GiB: the default, one child per
-CPU, was killed for memory while generating the mutants. Measured there
-(6 CPUs, 2 children) on 2026-12-20, for `check.py` alone: 1 minute to
-generate the mutants, 17 minutes for the traced run of the fast gate's
-tests that maps tests to functions (paid once, whatever the number of
-files), then about 75 mutants a minute; `check.py` has 513. These Python
-timings stay internal (ADR 0046); they set the job's timeout. What
-surprises on a first run is in [gotchas](gotchas.md#mutmut-runs-the-tests-on-a-rewritten-copy-of-the-tree).
 
 ## How it is tested
 
@@ -185,7 +162,8 @@ speed later ([ADR 0022](adr/0022-python-prototype-correctness-first-rust-later.m
   heading that doesn't exist.
 
 What isn't there, and why: MC/DC (no maintained tool measures it for
-Python; mutation testing is the stronger check, run every night, below) and
+Python; mutation testing is the stronger check, done by hand on every
+change, ADR 0047) and
 out-of-memory injection (Python has no reliable hook, and the prototype
 doesn't promise to survive it).
 

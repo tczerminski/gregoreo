@@ -3,8 +3,8 @@
 - Status: Accepted; refined by [0039](0039-the-disk-medium.md) (a
   system-call power-cut sweep, `kill -9` of real processes, LazyFS); CI on
   Linux only, and no other platform's sync to exclude (0052); amended
-  2026-12-20: mutation testing every night over the changed files, and an
-  audit of the locked packages
+  2026-12-20: an audit of the locked packages; mutation testing by mutmut
+  tried and dropped
 - Date: 2026-12-10
 
 ## Context
@@ -69,8 +69,8 @@ What we take, adapted to a Python prototype:
 - **MC/DC.** What SQLite requires of TH3. No maintained tool measures it
   for Python. Mutation testing (`mutmut`) is the stronger check we have:
   it flips conditions and expects a test to fail. Too slow for every run,
-  so it is not a gate: it runs every night over the files that changed
-  (amendment of 2026-12-20, below).
+  so it is not a gate. Mutants are written by hand on every change instead;
+  mutmut was tried and dropped (amendment of 2026-12-20, below).
 - **Failures injected by monkeypatching `os`.** Works against the real
   WAL, but each test fakes its own failure, and a torn write has to be
   built by hand each time. The memory medium makes both one argument.
@@ -91,8 +91,8 @@ What we take, adapted to a Python prototype:
   durable scenarios through `for_each_failure` and fuzz their decoders.
 - The failure loop runs a scenario O(writes) times: scenarios stay small.
 - Coverage is not correctness: 100% says every branch ran, not that every
-  combination of conditions was checked. Mutation testing, every night
-  over the files that changed, is the answer to that.
+  combination of conditions was checked. Mutation testing, by hand on
+  every change, is the answer to that.
 
 ## Real senders
 
@@ -181,56 +181,48 @@ has nothing on disk) or this.
 - What they found about the real senders goes into the ADR of the feature
   (ADR 0033, "What the real senders do").
 
-## Amended 2026-12-20: mutation testing every night, and an audit of the locked packages
+## Amended 2026-12-20: an audit of the locked packages
 
-Mutation testing was an occasional check, run by hand, so a missing test
-stayed missing until someone thought to run it. Decided: it runs every
-night, and a surviving mutant fails the night.
-
-- **What runs.** mutmut 3.10.0, the `mutmut` job of
-  `.github/workflows/nightly.yml`, in the gates' image, so a survivor
-  reproduces in the `dev` service on the same CPython. It mutates one
-  operator, constant or condition of a function at a time and runs the
-  tests that reach that function: the fast gate's tests, pytest's own
-  selection, with `--no-cov` (`[tool.mutmut]` in `pyproject.toml`).
-- **Over which files.** Not all of `gregoreo/`: 113 files, a test
-  run per mutant, is more than a night. On the schedule (master), the
-  Python files under `gregoreo/` that define a function and were changed
-  by commits of the last 26 hours (a day, plus a margin for a late
-  start); by `workflow_dispatch` on a branch, the files the branch
-  changed against `origin/master`. No such file, no mutation step: the
-  night ends green at once.
-- **What fails.** Any survivor. The survivors (`mutmut results`, less the
-  unselected files' "not checked") are uploaded as the artifact
-  `mutmut-survivors`, also when the night fails half-way. Options were a
-  green night with the list in an artifact, which nobody reads, or a red
-  one (chosen): a surviving mutant is a missing test to write, and an
-  equivalent mutant is a sign that the code can be simpler. Cost: a red
-  night until that test or that simplification lands.
-- **What it costs.** Measured 2026-12-20 in the `dev` image on a laptop
-  VM (6 CPUs, 3.7 GiB, two children), for
-  `gregoreo/facts/domain/checks/check.py` alone: 1 minute to generate the
-  mutants of all of `gregoreo/` (mutmut generates every file's, whatever
-  it runs), 17 minutes for the traced run of the fast gate's tests that
-  maps tests to functions (paid once a night), then about 75 mutants a
-  minute; the file has 513. The job's timeout, 180 minutes, comes from
-  these numbers; they are Python timings and stay internal (ADR 0046).
-- **What it leaves out.** The tests that read `gregoreo/`'s source instead
-  of running it (the import, closure, style, purity, platform and module
-  size rules, the type gate's census): mutmut runs the tests on a
-  rewritten copy, in which every function is a trampoline to its mutated
-  twins, so those tests fail before any mutant runs. They judge the form
-  of the code; the behaviour tests are what a mutant must fail. The list,
-  with its reasons, is in `[tool.mutmut]`.
-
-Beside it, the locked packages are audited: pip-audit 2.10.1 over an
-export of `uv.lock` (`uv export --locked`, every group and extra), against
-the OSV and PyPI advisory databases, in `ci.yml` on every push and pull
-request and in `nightly.yml` every night. Not a gate either: nothing in the
-tree can make it green, since an advisory published today turns it red
+The locked packages are audited: pip-audit 2.10.1 over an export of
+`uv.lock` (`uv export --locked`, every group and extra), against the OSV
+and PyPI advisory databases, in `ci.yml` on every pull request and every
+push to master, and in `nightly.yml` every night. Not a gate: nothing in
+the tree can make it green, since an advisory published today turns it red
 with no change here. The pull request catches a known-vulnerable version
 being locked; the night catches the advisory that arrives with no commit.
 
-Neither tool is in `uv.lock` or in the gates' image: each is pinned where
-it runs (`uvx pip-audit==2.10.1`, `uv run --with mutmut==3.10.0`), so its
-own dependencies never enter what the gates test.
+pip-audit is not in `uv.lock` or in the gates' image: it is pinned where it
+runs (`uvx pip-audit==2.10.1`), so its own dependencies never enter what
+the gates test.
+
+## Amended 2026-12-20: mutmut tried and dropped
+
+Mutation testing was an occasional check, run by hand. A nightly job was
+tried: mutmut 3.10.0 in the gates' image, over the functions or files a
+change touched, with any surviving mutant failing the night.
+
+Decided: mutmut is dropped, the tool and the nightly job. It does not fit
+the way this code is written and tested:
+
+- **Inner types and closures** (ADR 0066) are the house style, and mutmut
+  3.10.0 makes no mutants for the methods of a class nested in a class
+  (`TenantLog.Leaders`), and names a closure's mutants after its outer
+  function. The code the style asks for is the code it sees least.
+- **Tests that read the source** (the import, closure, style, purity and
+  module size rules, the type gate's census) fail on mutmut's rewritten
+  copy of the tree, in which every function is a trampoline to its mutated
+  twins. They had to be excluded from its runs, by a list that each new
+  such test would have had to join.
+- **Mutation is already done by hand** on every implementer's diff before
+  review (ADR 0047, amended 2026-12-20): the test author mutates the
+  change and pins every survivor with a test, and reviewers write mutants
+  of their own.
+
+Measured on the branch that tried it, as evidence: a selection by changed
+file reached about 24,000 mutants and over 5 hours a night, against the
+job's 3-hour limit; and the fast gate run against mutmut's rewritten copy
+ran out of memory on a VM with 3.7 GiB.
+
+Hand-written mutants stay, by the test author and by reviewers. What would
+reopen this: a mutation tool that mutates nested classes and closures under
+their own names and runs the tests unmodified.
