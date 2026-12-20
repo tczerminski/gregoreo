@@ -232,7 +232,8 @@ def anys(sources: dict[str, str]) -> list[str]:
     """`path: <the line, stripped>` for every line that names `typing.Any` in
     code, under any name typing or Any is imported as (its import and prose
     are not), or writes a `Callable[..., X]` (an `Any` of every argument,
-    unwritten), once per line, sorted."""
+    unwritten), once per line, sorted; in a string annotation too (`"Any"`),
+    as mypy reads it."""
     found = set()
     for path, source in sources.items():
         tree = ast.parse(source, path)
@@ -251,14 +252,40 @@ def anys(sources: dict[str, str]) -> list[str]:
             for alias in node.names
             if alias.name == "typing"
         }
-        for node in ast.walk(tree):
+        # A string in an annotation is the type it spells (`x: "Any"`):
+        # parsed, its nodes are read as the annotation's own, at the
+        # string's line. A string anywhere else is a value, never a type.
+        annotations = [
+            annotation
+            for node in ast.walk(tree)
+            for annotation in (
+                [node.annotation]
+                if isinstance(node, ast.arg | ast.AnnAssign)
+                else [node.returns]
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+                else []
+            )
+            if annotation is not None
+        ]
+        nodes: list[tuple[ast.AST, int]] = [
+            (node, node.lineno) for node in ast.walk(tree) if isinstance(node, ast.expr)
+        ]
+        for annotation in annotations:
+            for node in ast.walk(annotation):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    try:
+                        spelled = ast.parse(node.value, mode="eval")
+                    except SyntaxError:  # a Literal's text, no type
+                        continue
+                    nodes += [(part, node.lineno) for part in ast.walk(spelled)]
+        for node, line in nodes:
             if (isinstance(node, ast.Name) and node.id in names) or (
                 isinstance(node, ast.Attribute)
                 and node.attr == "Any"
                 and isinstance(node.value, ast.Name)
                 and node.value.id in modules
             ):
-                found.add((path, node.lineno, _line(path, source, node.lineno)))
+                found.add((path, line, _line(path, source, line)))
             if (
                 isinstance(node, ast.Subscript)
                 and isinstance(node.value, ast.Name | ast.Attribute)
@@ -269,7 +296,7 @@ def anys(sources: dict[str, str]) -> list[str]:
                 and isinstance(node.slice.elts[0], ast.Constant)
                 and node.slice.elts[0].value is Ellipsis
             ):
-                found.add((path, node.lineno, _line(path, source, node.lineno)))
+                found.add((path, line, _line(path, source, line)))
     return sorted(line for _, _, line in found)
 
 
@@ -437,8 +464,8 @@ def test_the_census_counts_an_any_quoted_in_an_annotation() -> None:
     # A string annotation is read by mypy as the type it spells: `"Any"` is
     # the same hatch as `Any`, at any depth of an annotation, in a
     # parameter, a return or an annotated assignment. A string that is no
-    # annotation (a value, a cast's argument) is none, nor is a quoted name
-    # of another `Any`.
+    # annotation (a value) is none, nor is a quoted name of another `Any`,
+    # nor a Literal's text that spells no type.
     source = (
         "import typing as t\n"
         "from typing import Any, Callable\n"
@@ -448,6 +475,7 @@ def test_the_census_counts_an_any_quoted_in_an_annotation() -> None:
         "s = 'Any'\n"
         "z: 'other.Any' = 1\n"
         "def g(c: 'Callable[[int], int]') -> 'int': ...\n"
+        "w: Literal['a b'] = 'a b'\n"
     )
     assert anys({"m.py": source}) == [
         "m.py: def f(a: 'Any', b: list['t.Any']) -> 'Callable[..., int]': ...",

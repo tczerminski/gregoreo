@@ -33,7 +33,9 @@ classes of `tests/` are read for the methods they override (see "Exempt").
   its bases: two unrelated classes of one simple name, two inner `State`s,
   two `Handler`s of two functions, are two trees; a base mypy exports no
   reference for, a bare name of a class of an enclosing function, is read
-  from the source, the nearest such class), never a same-named
+  from the source, the nearest such class, under a block of that function
+  too; one named before its class in the same function is refused, an
+  UnboundLocalError at run time), never a same-named
   method of an unrelated class, and
   never a module function; a method a class in `tests/`
   overrides, directly or through other test classes, its bases matched by
@@ -47,6 +49,13 @@ classes of `tests/` are read for the methods they override (see "Exempt").
   import time, not a module body's.
 - A class is told apart by its module's path and its place in it, never by
   `id()`: a scanned tree may be freed and a later class reuse its id.
+- Not followed, each loud or held by the type gate, none in `gregoreo/`: a
+  parameter or a local variable that shadows an enclosing function's class
+  and is then a base (the override is exempt silently, but mypy refuses
+  such a base: "Variable ... is not valid as a type"); a subclass in an
+  inner function whose bare base names both a module class and a class the
+  enclosing function defines after the inner function (mypy's module class
+  is followed, where Python takes the function's: one helper is flagged).
 
 Why an AST scan over mypy's references and not a linter: no linter knows
 "one caller"; names alone can't tell `self._run` from another module's
@@ -62,7 +71,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -167,22 +176,42 @@ def _scan(
             last = names[place]
         at.setdefault((*place, last), set()).add(target)
 
-    def local_base(named: ast.expr, inside: tuple[ast.AST, ...]) -> set[str]:
-        """The class a base names where mypy resolves none: a bare name of a
-        class defined in an enclosing function (`def f(): class A: ...;
-        class B(A): ...`), for which mypy exports no reference (it does for
-        `A.State` there, and for any base outside a function). The nearest
-        enclosing function whose body holds a class of that name, as Python
-        looks a name up; an empty set if none, the base then unfollowed and
-        an override through it flagged, loud."""
+    def local_base(named: ast.expr, node: ast.ClassDef, inside: tuple[ast.AST, ...]) -> set[str]:
+        """The class a base of `node` names where mypy resolves none: a bare
+        name of a class defined in an enclosing function (`def f(): class A:
+        ...; class B(A): ...`), for which mypy exports no reference (it does
+        for `A.State` there, and for any base outside a function). The
+        nearest enclosing function holding a class of that name, as Python
+        looks a name up: in its body or under an `if`, a `try`, a `with` or
+        a loop of it, never inside a function or a class nested in it. An
+        empty set if none, the base then unfollowed and an override through
+        it flagged, loud. A class of the function `node` lies in, defined
+        after `node`, is refused: the name is that function's local, unbound
+        when `node` is made."""
+        if not isinstance(named, ast.Name):
+            return set()
+
+        def classes(nodes: Iterable[ast.AST]) -> Iterator[ast.ClassDef]:
+            """The classes among `nodes` and under them, never entering a
+            class or a function."""
+            for child in nodes:
+                if isinstance(child, ast.ClassDef):
+                    yield child
+                elif not isinstance(child, functions):
+                    yield from classes(ast.iter_child_nodes(child))
+
         for function in reversed(inside):
-            for statement in getattr(function, "body", []):
-                if (
-                    isinstance(statement, ast.ClassDef)
-                    and isinstance(named, ast.Name)
-                    and statement.name == named.id
-                ):
-                    return {found["classes"][_class_key(path, statement)]}
+            for statement in classes(getattr(function, "body", [])):
+                if statement.name != named.id:
+                    continue
+                if function is inside[-1] and statement.lineno > node.lineno:
+                    raise ValueError(
+                        f"{path}:{node.lineno} class {node.name}: its base {named.id} is the "
+                        f"function's class of line {statement.lineno}, named before it is "
+                        "defined (an UnboundLocalError at run time)"
+                    )
+                # Named as `visit` names a class under a function.
+                return {f"{_module(path)}.{statement.name}@{statement.lineno}"}
         return set()
 
     def visit(
@@ -233,7 +262,7 @@ def _scan(
                 if isinstance(named, ast.Name | ast.Attribute):
                     last = named.id if isinstance(named, ast.Name) else named.attr
                     place = (named.lineno, named.col_offset, last)
-                    bases |= at.get(place) or local_base(named, inside)
+                    bases |= at.get(place) or local_base(named, node, inside)
             for child in node.body:
                 if isinstance(child, functions):
                     found["methods"].setdefault(child.name, set()).add(_class_key(path, node))

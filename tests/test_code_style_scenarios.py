@@ -23,6 +23,14 @@ follows, so both flag a true override as a helper, loud rather than silent.
 Two classes of one name in one function (`if x: class H` / `else: class
 H`) are one class here and two for the guard; mypy refuses the second
 definition, so the type gate holds that shape, not this agreement.
+
+Not followed here, none in `gregoreo/` (absolute imports only): a relative
+import (`from .a import _h as h` reaches nothing, so a's `_h` is flagged
+where the guard sees a's caller); an aliased import never used (a use here,
+none for the guard). A base named before its function's own class is an
+answer here and a refusal by the guard; a parameter or a local variable
+shadowing an enclosing function's class exempts silently in both, the type
+gate refusing such a base.
 """
 
 import ast
@@ -101,9 +109,12 @@ def classify(
     for path, tree in trees.items():
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
+                # Through blocks too: a class under a function's `if` is
+                # the function's, not the module's.
                 chained, scope = [node.name], parents[node]
-                while isinstance(scope, (ast.ClassDef, *_FUNCTIONS)):
-                    chained.append(scope.name)
+                while not isinstance(scope, ast.Module):
+                    if isinstance(scope, (ast.ClassDef, *_FUNCTIONS)):
+                        chained.append(scope.name)
                     scope = parents[scope]
                 class_of[node] = ".".join([dotted(path), *reversed(chained)])
                 class_path[node] = path
@@ -153,11 +164,18 @@ def classify(
         # module's own. An outer class's body is searched too, where Python
         # would not look (a NameError at import, which the type gate refuses
         # first), so no valid program is answered otherwise.
+        # A body's classes include those under its blocks (`if`, `try`,
+        # `with`, a loop), never those of a function or class in it.
         name, scope = None, parents[node]
         while name is None and not isinstance(scope, ast.Module):
-            for sibling in getattr(scope, "body", []):
-                if isinstance(sibling, ast.ClassDef) and sibling.name == named.id:
-                    name = class_of[sibling]
+            todo = list(getattr(scope, "body", []))
+            while todo:
+                sibling = todo.pop(0)
+                if isinstance(sibling, ast.ClassDef):
+                    if sibling.name == named.id and name is None:
+                        name = class_of[sibling]
+                elif not isinstance(sibling, _FUNCTIONS):
+                    todo += ast.iter_child_nodes(sibling)
             scope = parents[scope]
         if name is None:
             if named.id in imports[path]:
@@ -678,7 +696,7 @@ def test_a_local_base_under_a_block_of_the_function_is_found() -> None:
         + flat(b)
         + "\n    return g, B\n"
     )
-    found = (["m.py:7 f.g.A._h (only caller: f.g.A.run)"], ["m.py:14 f.B._h (no caller)"])
+    found = (["m.py:7 f.g.A._h (only caller: f.g.A.run)"], ["m.py:13 f.B._h (no caller)"])
     assert violations({"m.py": hidden}) == found
     assert classify({"m.py": hidden}, {})[1:] == found
 
