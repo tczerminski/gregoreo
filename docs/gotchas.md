@@ -506,6 +506,31 @@ test here, and to the Rust port, which is tested against this version.
   collisions by name, and say why.
 - **Where:** `COLLIDING` in `tests/test_fragments.py`.
 
+### mutmut runs the tests on a rewritten copy of the tree
+
+- **You might expect:** the nightly mutation run (ADR
+  [0024](adr/0024-tested-like-sqlite.md), amendment of 2026-12-20) runs
+  the fast gate's tests as they are, against one mutant at a time.
+- **What happens:** mutmut copies `gregoreo/`, `tests/` and the lock files
+  into `mutants/` and rewrites every function of the copy into a
+  trampoline that imports mutmut and dispatches to mutated twins
+  (`xǁTenantLogǁcatalog_entries__mutmut_1`) defined beside it. A test that
+  reads the source instead of running it (the import rules, the closure
+  and style rules, the type gate's census, the module sizes, the platform
+  rule) sees the trampolines and fails before any mutant runs, and the
+  night fails at mutmut's traced run ("failed to collect stats"). A test
+  parametrized over a class's methods also finds the twins. And mutmut
+  generates the mutants of every file of `gregoreo/`, even when the night
+  names one: the names only pick which are run.
+- **Rule:** a new test that reads `gregoreo/`'s source joins the exclusion
+  list in `[tool.mutmut]` in `pyproject.toml` (`--ignore` for a file,
+  `--deselect` for one test), with its reason in the comment there; the
+  twins are left out by `-k "not __mutmut_"`. A new file outside
+  `gregoreo/` and `tests/` that a test reads joins `also_copy`, or the
+  test fails in the copy for want of it.
+- **Where:** `[tool.mutmut]` in `pyproject.toml`; the `mutmut` job of
+  `.github/workflows/nightly.yml`.
+
 ### A structural test proves a call is made, not that it is needed
 
 - **What happened:** a test pins that every deleting crash sweep cuts the
