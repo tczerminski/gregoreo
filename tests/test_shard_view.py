@@ -271,7 +271,6 @@ def test_a_firing_opens_an_episode() -> None:
         group_key(WEB),
         firing(7),
         None,
-        None,
         (firing(7),),
         (Position(101, 0),),
         (),
@@ -406,7 +405,6 @@ def test_a_version_change_continues_the_episode() -> None:
         WEB,
         group_key(WEB),
         firing(7),
-        None,
         None,
         (
             firing(7),

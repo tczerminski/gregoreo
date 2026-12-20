@@ -346,11 +346,9 @@ ANYS = [
     # value's parameter, so each row is checked where it is made (`_row`),
     # and the table holds the checked encoders under this one alias.
     "gregoreo/facts/infrastructure/audit_log.py: type _Encoder = Callable[[Audited, Any], AuditEntry]",
-    # `Callable[..., X]`: any arguments, unchecked. The check types' parsers,
-    # called with a config's keys as keywords, each kind its own.
-    "gregoreo/ingest/application/config.py: Callable[..., DecidingProjection],",
-    # threading.Timer's own signature (interval, function, args, kwargs),
-    # which a test replaces with a timer it fires by hand.
+    # `Callable[..., X]`: any arguments, unchecked. threading.Timer's own
+    # signature (interval, function, args, kwargs), which a test replaces
+    # with a timer it fires by hand.
     "gregoreo/ingest/infrastructure/compactor.py: timer: Callable[..., threading.Timer] = threading.Timer,",
 ]
 

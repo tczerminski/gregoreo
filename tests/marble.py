@@ -75,7 +75,7 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.checks import Alert, Check, SeriesPhase, SeriesPhaseChanged, SeriesState
 from gregoreo.facts.domain.checks.debounce import Debounce
-from gregoreo.ingest.application.config import _parse_debounce, _parse_duration
+from gregoreo.ingest.application.config import parse_debounce, parse_duration
 
 # The order rows are drawn in: inputs, then what the check is expected to do.
 ROWS = ("check", "series", "t", "value", "count", "phase", "fact", "notify")
@@ -173,10 +173,10 @@ def _check_spec(text: str, where: str) -> CheckSpec:
             return None
         word = found[key]
         # As in a check file: an integer is a count, a string is a duration.
-        return _parse(_parse_debounce, int(word) if word.isdigit() else word, key, where)
+        return _parse(parse_debounce, int(word) if word.isdigit() else word, key, where)
 
     max_gap = (
-        _parse(_parse_duration, found["max_gap"], "max_gap", where) if "max_gap" in found else None
+        _parse(parse_duration, found["max_gap"], "max_gap", where) if "max_gap" in found else None
     )
     return CheckSpec(threshold, debounce("debounce"), debounce("resolve_debounce"), max_gap)
 
