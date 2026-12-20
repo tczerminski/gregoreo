@@ -219,17 +219,21 @@ a resend older than the hot tail's start already is (ADR 0042, "The
 behaviour that changes for users"). The options were the hot tail's
 `(series, time) -> value` kept in memory (what costs the 410 MiB), a read
 of the hot tail on disk for a sample at or below its series' newest time
-(a read on the write path, only for resends), or a bounded window per
-series. Decided 2026-12-13 (the memory budget, at least 8 to 16 GB for
-`ingest`): the hot tail in memory costs about 3.2 times the segment size,
-which GiB segments cannot afford, so the samples stay on disk. Still open,
-to be decided on data in the writer's own project: either a bounded window
-per series (each series' last k samples, about 256 MB per million series
-at k = 16), where a resend older than the window is refused as late, or a
-digest of each request kept in an LRU and stored in the batch's WAL record,
-so a resend is recognised without decoding it. The digest works only if
-senders resend identical bytes, which the real-sender containers must show
-first.
+(a read on the write path, only for resends), a bounded window per series,
+or a digest of each request. Decided 2026-12-13 (the memory budget, at
+least 8 to 16 GB for `ingest`): the hot tail in memory costs about 3.2
+times the hot tail's two segments on disk (410 MiB against 128 MiB; 6.4
+times one 64 MiB segment; about 6.5 GiB at 1 GiB segments), which GiB
+segments cannot afford, so the samples stay on disk. Still open, to be
+decided on data in the writer's own project, between two forms. (B) A
+bounded window per series (each series' last k samples, about 256 MB per
+million series at k = 16, rebuilt from the on-disk hot tail at a start),
+where a resend older than the window is refused as late. (C) A digest of
+each request kept in an LRU and stored in the batch's WAL record, so a
+resend is recognised without decoding it; it works only if senders resend
+identical bytes, which the real-sender containers must show first. The
+read of the hot tail on disk is not chosen: it puts a read on the write
+path.
 Once the samples leave memory, the largest remaining item is the labels. A Rust version
 could keep only a 16-byte hash of the labels to `series_id` in memory, with
 the labels on disk in the definitions index, read back only to rule out a

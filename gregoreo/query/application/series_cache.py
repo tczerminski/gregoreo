@@ -6,7 +6,7 @@ chart costs its window, not a read of the log (query/application/chart.py's
 folds what the log appended since the last poll; request handlers call
 `series_window` or `episode_chart` with the cache as their log. What a read
 answers is, exactly, what a fresh read of the same files answers
-(`LogSeries`, a local start per chart): the same points, the same series
+(`LogSeries`, a fresh read of the files): the same points, the same series
 for the same labels at the same LSN, the same `beyond_retention`, the same
 notes. That fresh read is the cache's oracle in the tests.
 

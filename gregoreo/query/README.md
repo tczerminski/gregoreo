@@ -20,8 +20,8 @@ delay an alert.
   `LiveShard`), and the page: fragments, pages, cards, strips, marble
   diagrams and SVG.
 - `infrastructure/`: the log followed read-only for the series cache
-  (`series_follower.py`, `LogFollower`) and read fresh for a chart
-  (`series_log.py`, `LogSeries`).
+  (`series_follower.py`, `LogFollower`) and read fresh as the cache's
+  oracle in tests (`series_log.py`, `LogSeries`).
 - `adapters/http/`: the HTTP server (`query_http.py`, `serve_query`) and
   the static files, vendored ones pinned by sha256 (`static_files.py`,
   `static/`).

@@ -165,7 +165,7 @@ sense only.
 | data time | (sample timestamps) | Time as the samples' timestamps say. |
 | tenant time | planned | How far a tenant's clock has reached, by facts only (Section 5.3). |
 | watermark | planned | The fact that advances a tenant's data time. |
-| `WallClockTicked` | planned | The fact, reported by `deliver`, that advances a tenant's wall time. |
+| wall-clock tick | planned (`WallClockTicked`) | The fact, reported by `deliver`, that advances a tenant's wall time. |
 | condition | (`threshold`), `direction` planned | The comparison of the tree's value with the threshold. |
 | phase machine | `SeriesPhase`, `TRANSITIONS` | OK, PENDING, FIRING, RESOLVING per key (Section 10). |
 | debounce | `Debounce`, `Samples`, `Duration` | How long the condition must hold: a count or a duration. |
