@@ -59,17 +59,13 @@ encode_catalog  # tenant_log: a DEFINITIONS payload, against decode_catalog
 drop_series  # an operator's drop: the ingest port over Unix domain sockets will call it
 subscribe  # a check added at runtime: checks as facts in the WAL settle whether it stays
 
-# Public names nothing in gregoreo reads but a test or a bench holds as a
-# contract: the record a rule is checked against.
-CAUSES  # the one vocabulary of every decision's cause; tests hold cause_of to it
-LINK  # palette token, shard.css's --link; tests/test_palette.py holds the two equal
-PROBLEM_GROUND  # palette token, shard.css's --problem-ground; the palette test holds it
-PROBLEM_BORDER  # palette token, shard.css's --problem-border; the palette test holds it
-QUARANTINED_GROUND  # palette token, shard.css's --quarantined-ground; held by the palette test
-QUARANTINED_BORDER  # palette token, shard.css's --quarantined-border; held by the palette test
+# Records read outside gregoreo/: the provenance of the static files (their
+# sources, hashes and licences), the sprite's URL, the WAL's sync call in
+# each benchmark run's metadata, and the hot tail's memory ADR 0045
+# measures. A name kept only so a test can read it is dead code instead:
+# the test holds its own expectation.
 COPIED  # the logo files' sources and sha256; tests hold the copies and docs/assets to them
 license  # Vendored.license: each vendored file's licence; tests hold it permissive
 icons  # Assets.icons: the sprite's versioned URL; tests hold the pages' icons to it
 SYNC_METHOD  # the WAL's sync call, named in each benchmark run's metadata (bench/run.py)
 hot_bytes  # SeriesCache.hot_bytes: the hot tail's memory, outside the budget (ADR 0045)
-time_text  # nothing in gregoreo calls it, only its test; it goes with that test

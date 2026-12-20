@@ -60,14 +60,7 @@ CLOCKS: dict[str, str] = {
     "data": "data clock: the sample's own time",
     "wall": "wall clock: the writer's time when it wrote the fact",
 }
-"""What each clock's initial (`time_text`) stands for: the page's `title` on it."""
-
-
-def time_text(at: int | None, clock: str | None) -> str:
-    """A row's time, ISO, with its clock's initial (d: data, w: wall); "—" for none."""
-    if at is None:
-        return "—"
-    return f"{iso_time(at)} {(clock or '?')[0]}"
+"""What each clock stands for: the page's `title` on a time."""
 
 
 def series_text(labels: LabelsObject) -> str:

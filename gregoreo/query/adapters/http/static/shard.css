@@ -3,9 +3,10 @@
    (gregoreo/query/application/svg_parts.py has the palette and its contrast
    ratios). No inline styles anywhere: the page's CSP allows this file only.
 
-   The palette is gregoreo/query/application/svg_parts.py's, token for
-   token: `--link` is LINK there, with the same value, and
-   tests/test_palette.py holds the two equal. Its values are derived in OKLCH, not picked (svg_parts.py shows
+   The palette holds every token. Each one Python draws with too is in
+   gregoreo/query/application/svg_parts.py under the same name (`--text` is
+   TEXT there) with the same value, and tests/test_palette.py holds the two
+   equal; `--link` and the banners' tints are this file's alone. Its values are derived in OKLCH, not picked (svg_parts.py shows
    each token's lightness, chroma and hue; docs/adr/0061). A state is
    filled where it is settled (ok, firing, quarantined), hatched where it
    is on its way (pending, resolving: the hatch in its destination's hue),

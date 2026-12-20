@@ -1338,8 +1338,10 @@ included; an end with nowhere to go is a `<span aria-disabled="true">`. A page h
 `--text`, `--green`, `--red`, `--yellow`, `--problem`, `--info`, `--link`,
 `--problem-ground`, `--problem-border`, `--quarantined-ground`,
 `--quarantined-border`).**
-The explorer's colours, one token per meaning, held in `svg_parts.py` and
-carried name for name by shard.css's `:root` (`LINK` is `--link`).
+The explorer's colours, one token per meaning, held in shard.css's `:root`;
+each one Python draws with is in `svg_parts.py` too, name for name (`TEXT`
+is `--text`), and `--link` and the banners' tints are the stylesheet's
+alone.
 Derived in OKLCH: the neutrals one hue on a rising lightness ramp, the six
 semantic hues one lightness and one chroma, the definition versions' hues
 (`NEUTRAL_HUES`) likewise, a banner's ground and border tints of its

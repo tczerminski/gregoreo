@@ -1,6 +1,7 @@
 # 69. Dead code is a gate: vulture over gregoreo/, with a pinned whitelist
 
-- Status: Accepted
+- Status: Accepted; amends [0061](0061-one-word-per-state-one-colour-per-word.md) (the
+  stylesheet holds the whole palette)
 - Date: 2026-12-20
 - Builds on: [0022](0022-python-prototype-correctness-first-rust-later.md) (the Python reference
   is written for a human reader), [0023](0023-core-first-over-a-storage-medium.md)
@@ -22,6 +23,11 @@ They fell into kinds that need different answers:
 - dead: a constant (`CAPTION`), a field nothing reads (`Vendored.package`),
   parameters a signature must have but the body does not use (`__exit__`'s
   traceback, `send_error`'s `explain`);
+- read only by tests: `time_text`, a function no page ever called; the
+  cause vocabulary `CAUSES`, which tests compared `cause_of` with; five
+  palette tokens nothing in Python drew with (`LINK`, `PROBLEM_GROUND`,
+  `PROBLEM_BORDER`, `QUARANTINED_GROUND`, `QUARANTINED_BORDER`), which a test
+  compared with the stylesheet;
 - read by the standard library by name, which no analysis of gregoreo/ sees:
   `do_POST`, `daemon_threads`, `request_queue_size`, `close_connection`,
   `__cause__`, and the keys of `TypedDict` answers, written and read as
@@ -36,13 +42,10 @@ They fell into kinds that need different answers:
   operator's command, for the planned ingest port over Unix domain sockets)
   and `TimeSeriesStore.subscribe` (a check added at runtime, which checks
   arriving as facts in the WAL settle);
-- public names a test or a bench holds as a contract though nothing in
-  gregoreo reads them: the palette tokens the stylesheet carries
-  (`LINK`, `PROBLEM_GROUND`, …, held equal to `shard.css` by
-  `tests/test_palette.py`), the closed vocabulary `CAUSES`, the static files'
-  provenance (`COPIED`, `Vendored.license`), `Assets.icons`, `SYNC_METHOD`
-  (in each benchmark run's metadata), and `SeriesCache.hot_bytes`, the hot
-  tail's memory that ADR 0045's table names.
+- records read outside `gregoreo/`: the static files' provenance (`COPIED`,
+  `Vendored.license`), `Assets.icons`, `SYNC_METHOD` (in each benchmark
+  run's metadata), and `SeriesCache.hot_bytes`, the hot tail's memory that
+  ADR 0045's table names.
 
 ## Options
 
@@ -80,8 +83,9 @@ and it must report nothing.
 `vulture_whitelist.py`, at the repository's root, holds the names kept on
 purpose, one `name  # reason` line each, grouped by kind: names the standard
 library reads, `TypedDict` keys, crash-model seams, codec halves fuzzed on
-their own, write paths waiting for their entry point, and public names a
-test or a bench holds as a contract. A seam is documented where it is
+their own, write paths waiting for their entry point, and records read
+outside `gregoreo/` (a bench's metadata, the vendoring record, a memory
+measurement). A seam is documented where it is
 defined: why it exists and who calls it.
 
 The whitelist is pinned. vulture matches by name only, so an entry keeps
@@ -96,17 +100,25 @@ is named with a leading underscore, which vulture reads as unused on
 purpose, rather than entered: an entry `explain` would also hide a dead
 function called `explain`.
 
-Decided per name, at the gate's start (55 findings, 44 names kept):
+A name that lives only so a test can read it is dead code, not a seam: an
+expected value held in gregoreo is gregoreo's own output used as the test's
+oracle. The test holds its own expectation (the cause vocabulary written
+out in the test, the stylesheet's tokens read from the stylesheet), and the
+name goes. A seam differs: the test drives behaviour through it (a crash, a
+step of the writer), which no expectation in the test can stand in for.
+
+Decided per name, at the gate's start (55 findings, 37 names kept):
 
 - removed: `CAPTION`, `Vendored.package` (the URL already names the npm
   package); `trace`, `*exc` and `explain` renamed with an underscore;
+- removed, as read only by tests: `time_text`, `CAUSES` (its rationale
+  stays as a comment by `cause_of`'s maps), and the five palette tokens
+  (shard.css's `:root` now holds every token; ADR 0061 amended);
 - `hot_bytes` kept: the measure of the hot tail's memory that ADR 0045's
   memory table names, outside `--cache-bytes`; the series cache's tests hold
   its two-segment bound by it;
 - `followers` kept as a test seam: the stream tests wait on it rather than
   sleep;
-- `time_text` kept for now: nothing in gregoreo has called it since it was
-  written, and only its own test does; it goes when that test does;
 - `TimeSeriesStore.audit` kept: vulture does not report it (the audit port's
   `audit` shares its name), and it is how tests observe the audit through
   the store's public API, as ADR 0031 says;
@@ -121,8 +133,9 @@ Decided per name, at the gate's start (55 findings, 44 names kept):
   pinning bounds this to names with a real use; short, common names
   (`dead`, `license`, `icons`) are the cost accepted for `TypedDict` keys and
   record fields.
-- A name that only a test reads is not used, to the gate. Keeping one is an
-  entry and a reason, read in review, not a silent pass.
+- A name that only a test reads is not used, to the gate, and is removed:
+  the test keeps its expectation itself. Only a seam the test drives, or a
+  record read outside `gregoreo/`, is an entry with its reason.
 - vulture is a dev dependency pinned exactly, as mypy is; a new version that
   reports more is a change of its own.
 - The Rust version is not bound by the whitelist: it is this reference's
