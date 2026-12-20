@@ -241,9 +241,10 @@ per configuration), `timeline.csv` (per second, spike and storm),
 
 Data time is virtual: nothing sleeps, and push's latency is data-time delay
 plus the measured processing time; poll's rows give the data-time delay alone.
-`validate` checks that against a real-time run; it also shows that a process sleeping between scrapes processes
-several times slower than the busy loop, so push's microsecond latencies
-are lower bounds. Read the caveats in `SUMMARY.md` before quoting a number.
+`validate` checks that against a real-time run; it also shows that a process
+sleeping between scrapes processes several times slower than the busy loop,
+so push's microsecond latencies are lower bounds. Read the caveats in
+`SUMMARY.md` before quoting a number.
 
 ### The whole stack against VictoriaMetrics + vmalert
 

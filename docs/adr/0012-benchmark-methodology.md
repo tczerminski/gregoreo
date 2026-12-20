@@ -33,8 +33,8 @@ benchmark honest enough to show on a slide.
 
 ## Amendment 2026-12-20
 
-Poll's rows publish outcome counts (fired, missed, merged) and data-time
-delay only; they carry no latency, no processing time and no utilization.
+Poll's rows publish outcome counts (detected, missed, unseen, merged) and
+data-time delay only; they carry no latency, no processing time and no utilization.
 Poll runs in the same process and asks the store with a function call, so
 its processing time is the cheapest poll there could be; published as a
 latency it would read as the cost of polling, which ADR 0014 measures
