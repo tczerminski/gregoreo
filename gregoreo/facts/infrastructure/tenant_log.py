@@ -841,9 +841,9 @@ class TenantLog:
         start = self._active.end
         if start - self._events_start < self._segment_size:
             return False
-        # A `.seg` holds exactly its records' bytes (base_of), so its size is
-        # its range: what the medium will report for it.
-        closing = snapshot_codec.seg_entry(old, start, self._hash.digest(), self._newest[old])
+        closing = snapshot_codec.seg_manifest_entry(
+            old, start, self._hash.digest(), self._newest[old]
+        )
         head = replace(snapshot(start), manifest=(*self._manifest.values(), closing))
         self._start_segment(start, closing.chain_hash, head)
         self._manifest[old] = closing
@@ -2082,7 +2082,7 @@ class TenantLog:
                     # Its entry as the roll that closed it wrote it, from what
                     # was just read: a `.seg`'s range, chain hash, newest time
                     # and size (a `.seg` holds exactly its records' bytes).
-                    manifest[start] = snapshot_codec.seg_entry(
+                    manifest[start] = snapshot_codec.seg_manifest_entry(
                         start, reader.end, previous, self._newest[start]
                     )
         # The catalog is written after the WAL, so it can't hold a definition

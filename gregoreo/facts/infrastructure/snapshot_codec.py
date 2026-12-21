@@ -461,20 +461,26 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     return snapshot
 
 
-# --- writing ----------------------------------------------------------------
-
-
-def seg_entry(start: int, end: int, chain_hash: bytes, newest: int | None) -> ManifestEntry:
-    """A closed `.seg`'s manifest entry: its size is its range (tenant_log.base_of)."""
+def seg_manifest_entry(
+    start: int, end: int, chain_hash: bytes, newest_timestamp: int | None
+) -> ManifestEntry:
+    """A closed `.seg`'s manifest entry, its size its range (tenant_log.base_of).
+    Here, beside the codec that refuses the same size rule on both sides; not on
+    `ManifestEntry` (its docstring keeps the medium's rule out of the domain),
+    nor in the log, where the concept sits: it moves to the log's manifest
+    part at the `TenantLog` split."""
     return ManifestEntry(
         start,
         end,
         chain_hash,
         compacted=False,
         physical_hash=None,
-        newest_timestamp=newest,
+        newest_timestamp=newest_timestamp,
         size=end - start,
     )
+
+
+# --- writing ----------------------------------------------------------------
 
 
 def encode_manifest(entries: Sequence[ManifestEntry]) -> bytes:
