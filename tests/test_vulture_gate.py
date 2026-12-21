@@ -5,9 +5,12 @@ vulture runs as the gates run it (compose.yaml, the CI lint job):
     vulture gregoreo/ vulture_whitelist.py --min-confidence 60 --ignore-decorators @override
 
 A name vulture reports is removed, wired, or kept on purpose. Kept on purpose
-means an entry in the whitelist, and only two kinds of name qualify: one the
-standard library reads by name (`do_POST`, `log_message`, `daemon_threads`)
-and a test seam the crash model needs (ADR 0023, ADR 0024).
+means an entry in the whitelist, under one of the groups ADR 0069 names (a
+name the standard library reads by name, such as `do_POST` or
+`daemon_threads`, or a test seam, among others). The entry is the only way:
+a `# noqa` comment, which vulture honours on a definition's line, and a
+`[tool.vulture]` table in pyproject.toml, which it reads from its working
+directory, would each keep a dead name with no reason, so both are refused.
 
 The whitelist's format, which these tests read:
 
@@ -16,7 +19,9 @@ The whitelist's format, which these tests read:
 - first a module docstring; then blank lines, full-line `#` comments, and
   entries;
 - an entry is one line: the bare name, two spaces, `#`, one space, and the
-  reason it is kept, e.g. `do_POST  # http.server calls do_<METHOD> by name`;
+  reason it is kept, in at least three words, e.g.
+  `do_POST  # http.server calls do_<METHOD> by name` (a token such as `x`
+  says nothing a reviewer can check);
 - one entry per name: vulture matches by name only, so `_.do_POST` or
   `Handler.do_POST` would mean the same as `do_POST`, and a second entry for
   the same name is one nothing needs.
@@ -32,6 +37,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,6 +89,8 @@ def entries(text: str) -> tuple[dict[str, int], list[str]]:
         match = _ENTRY.match(line)
         if match is None:
             problems.append(f"not `name  # reason`: {line!r}")
+        elif len(match["reason"].split()) < 3:
+            problems.append(f"a reason under three words: {line!r}")
         elif match["name"] in found:
             problems.append(f"entered twice: {match['name']}")
         else:
@@ -123,10 +131,17 @@ def test_every_whitelist_entry_is_still_needed(tmp_path: Path) -> None:
 
 
 def test_an_entry_without_a_reason_or_entered_twice_is_a_problem() -> None:
-    text = '"""Docstring.\n\nwith prose: do_POST\n"""\n\n# a comment\ndo_POST\ndo_HEAD  # r\ndo_HEAD  # r\n'
+    text = (
+        '"""Docstring.\n\nwith prose: do_POST\n"""\n\n# a comment\ndo_POST\n'
+        "do_HEAD  # read by name\ndo_HEAD  # read by name\ndo_GET  # x\n"
+    )
     found, problems = entries(text)
     assert found == {"do_HEAD": 7}
-    assert problems == ["not `name  # reason`: 'do_POST'", "entered twice: do_HEAD"]
+    assert problems == [
+        "not `name  # reason`: 'do_POST'",
+        "entered twice: do_HEAD",
+        "a reason under three words: 'do_GET  # x'",
+    ]
 
 
 def test_an_entry_nothing_needs_is_found(tmp_path: Path) -> None:
@@ -161,3 +176,26 @@ def test_a_dead_name_planted_in_gregoreo_is_reported(tmp_path: Path) -> None:
     )
     report = vulture("gregoreo/", WHITELIST.name, cwd=tmp_path)
     assert reported(report) >= {"gregoreo_planted_dead_name"}
+
+
+def test_no_noqa_comment_hides_a_dead_name(tmp_path: Path) -> None:
+    # vulture skips a finding on a line with a bare `# noqa` (or one naming a
+    # vulture code, or F401/F841): a dead name kept that way would have no
+    # entry and no reason. With every `# noqa` in a copy of gregoreo/
+    # stripped, the gate must still find nothing.
+    for source in (ROOT / "gregoreo").rglob("*.py"):
+        copy = tmp_path / source.relative_to(ROOT)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text(re.sub(r"# noqa.*", "", source.read_text(), flags=re.IGNORECASE))
+    shutil.copy(WHITELIST, tmp_path / WHITELIST.name)
+    report = vulture("gregoreo/", WHITELIST.name, cwd=tmp_path)
+    assert not report, report
+
+
+def test_vulture_has_no_configuration_but_the_gates_command() -> None:
+    # vulture reads a `[tool.vulture]` table from pyproject.toml in its
+    # working directory (its only configuration file; `--config` names
+    # another, and the gate passes none). `ignore_names` or `exclude` there
+    # would hide dead names from the gate with no entry and no reason.
+    tool = tomllib.loads((ROOT / "pyproject.toml").read_text()).get("tool", {})
+    assert "vulture" not in tool, tool["vulture"]
