@@ -542,16 +542,19 @@ def private_uses(sources: Mapping[str, str]) -> list[str]:
     (`setattr(os, "_exit", f)`), an object's own field (`setattr(self,
     f"_{name}", v)`). None is in the tree; a list of exceptions waits for one.
 
-    Not seen: a name put together at run time (of an f-string the written
-    parts are read); the attributes' dict through a method or a variable
-    (`vars(m).get("_x")`, `.pop`, `.update`, `m.__dict__.update(...)`,
-    `d = vars(m)`); a patcher under another name (`patch as p`); an import by
-    a string (`importlib.import_module("m._p")`, `pytest.importorskip`).
-    Following them takes the values of variables, or a list of methods with
-    no end. An attribute, `x._y`, is ruff's SLF001. Options
-    for the imports were ruff's PLC2701 (preview only, and blind to an import
-    inside one top-level package, so to every one between gregoreo's modules)
-    or this scan, which reads the strings too.
+    Not seen, among others (examples, not the whole list): a name put together
+    at run time (of an f-string the written parts are read); a dunder called
+    directly, but for `object.__setattr__` (`m.__setattr__("_x", 1)`,
+    `object.__delattr__(other, "_x")`, `m.__getattribute__("_x")`);
+    `operator.attrgetter("_x")`; the attributes' dict through a method or a
+    variable (`vars(m).get("_x")`, `.pop`, `.update`, `m.__dict__.update(...)`,
+    `d = vars(m)`); a patcher under another name (`patch as p`); an import by a
+    string (`importlib.import_module("m._p")`, `pytest.importorskip`).
+    Following them takes the values of variables, or a list of methods with no
+    end. An attribute, `x._y`, is ruff's SLF001. Options for the imports were
+    ruff's PLC2701 (preview only, and blind to an import inside one top-level
+    package, so to every one between gregoreo's modules) or this scan, which
+    reads the strings too.
 
     Sorted, one line each: `path:line name`."""
 
