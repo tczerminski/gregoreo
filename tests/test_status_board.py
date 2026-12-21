@@ -2587,7 +2587,7 @@ def test_the_icons_url_is_the_one_query_serves(board: Board) -> None:
     from gregoreo.query.adapters.http.static_files import url
     from gregoreo.query.application.page_parts import ICONS
 
-    assert ICONS == url("icons.svg")
+    assert url("icons.svg") == ICONS
     for html in board.pages():
         for target in use_targets(tree(html)):
             assert target.replace("&amp;", "&").startswith(f"{ICONS}#"), target
