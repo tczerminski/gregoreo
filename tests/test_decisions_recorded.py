@@ -499,9 +499,10 @@ def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> 
     # The next start obeys the fact, compares what fragile did record, and
     # writes nothing more.
     restarted = [RaisesWhenDeciding("fragile", CPU, 50.0), _per_host("sound")]
-    with _open(_copy(m), restarted) as s:
+    after = _copy(m)
+    with _open(after, restarted) as s:
         assert [(quarantined_check(q).name, q.lsn) for q in s.quarantined] == [("fragile", b1)]
-    assert [e.event for e in _log(m) if isinstance(e.event, CheckQuarantined)] == [fact]
+    assert [e.event for e in _log(after) if isinstance(e.event, CheckQuarantined)] == [fact]
 
 
 def test_a_check_raising_when_deciding_a_refused_sample_is_never_undone() -> None:
@@ -620,9 +621,10 @@ def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(
     [(_, _, decided)] = _decisions_by_sample(m)
     assert {d.check for d in decided} == {c.name for c in checks()}  # the raising one too
     _fold_agrees(m, checks())
-    with _open(_copy(m), checks()) as s:
+    after = _copy(m)
+    with _open(after, checks()) as s:
         assert s.quarantined == ()
-    assert not [e for e in _log(m) if holds(e, CheckQuarantined)]
+    assert not [e for e in _log(after) if holds(e, CheckQuarantined)]
 
 
 def test_a_refused_unit_keeps_an_earlier_raise_s_silence() -> None:
@@ -696,12 +698,13 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     ]
     stream = _audit_stream(m)
     again = Seen()
-    with run(_copy(m), again) as s:
+    after = _copy(m)
+    with run(after, again) as s:
         assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == [
             (NanBuggy().identity, a2)
         ]
         assert s.pending == pending
-    assert _audit_stream(m) == stream
+    assert _audit_stream(after) == stream
     assert again.decisions == live.decisions
 
 
@@ -770,9 +773,10 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
     assert fact.event.failed_lsn == a and fact.event.error == _forgotten(1)
     assert fact.event.cause == QuarantineCause(Labels.of(host("a")), 1, 99.0, a)
     found = _files(m)
-    with _open(_copy(m), [Forgetful("forgetful", CPU, 50.0)]) as s:
+    after = _copy(m)
+    with _open(after, [Forgetful("forgetful", CPU, 50.0)]) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
-    assert _files(m) == found  # obeyed: nothing more written
+    assert _files(after) == found  # obeyed: nothing more written
 
 
 def test_a_live_mismatch_mid_batch_quarantines_once_at_its_sample() -> None:
@@ -1115,9 +1119,10 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     whole = _audit_stream(m)
     # A restart leaves the audit as it is; one that lost the drop's audit
     # write derives the same closings again.
-    with _open(_copy(m), [check()], restart_tools.down()):
+    after = _copy(m)
+    with _open(after, [check()], restart_tools.down()):
         pass
-    assert _audit_stream(m) == whole
+    assert _audit_stream(after) == whole
     m = m.crash()
     m.replace(AUDIT, m.content(AUDIT)[:audited])
     with _open(m, [check()], restart_tools.down()) as s:
@@ -1467,9 +1472,10 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     [fact] = [e for e in _log(m) if holds(e, CheckQuarantined)]
     assert fact.lsn > end and (fact.event.failed_lsn, fact.event.error) == (seven, error)
     found = _files(m)
-    with _open(_copy(m), checks()) as s:
+    after = _copy(m)
+    with _open(after, checks()) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
-    assert _files(m) == found
+    assert _files(after) == found
 
 
 # --- order independence (T4-4) and the differential --------------------------------------
