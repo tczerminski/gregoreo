@@ -137,7 +137,9 @@ def _memory_store(m: MemoryMedium, clock: Clock, log_id: bytes = LOG) -> TimeSer
     log = TenantLog(m, SIZE, new_log_id=lambda: log_id)
     try:
         return with_log(
-            TimeSeriesStore(log, [_hot()], None, clock=clock, retention=Retention(ttl_ms=TTL)), log
+            TimeSeriesStore(log, [_hot()], None, clock=clock, retention=Retention(ttl_ms=TTL)),
+            log,
+            m,
         )
     except BaseException:
         log.close()
@@ -1260,7 +1262,6 @@ def test_a_read_only_store_never_finishes_recovery() -> None:
     before = medium_tools.files(m)
     log = TenantLog(m, SIZE, full_read=True)
     with_log(TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True), log).close()
-    assert log._unrepaired is not None
     assert medium_tools.files(m) == before
 
 

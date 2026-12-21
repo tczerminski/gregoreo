@@ -319,7 +319,7 @@ def _open(
     except BaseException:
         tenant.close()
         raise
-    return with_log(opened, tenant)
+    return with_log(opened, tenant, m)
 
 
 class _Boundaries:

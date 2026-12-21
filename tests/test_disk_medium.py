@@ -367,7 +367,7 @@ def _store(
 ) -> TimeSeriesStore:
     log = TenantLog(m, segment_size)
     try:
-        return with_log(TimeSeriesStore(log, [], clock=clock, retention=retention), log)
+        return with_log(TimeSeriesStore(log, [], clock=clock, retention=retention), log, m)
     except BaseException:
         log.close()
         raise

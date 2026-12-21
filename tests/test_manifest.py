@@ -24,7 +24,7 @@ from gregoreo.facts.domain import RetentionForced, SegmentCompacted, SeriesId
 from gregoreo.facts.domain.audit import RetentionEntry
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     SegmentHeader,
@@ -83,7 +83,7 @@ def _store(
     log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
     try:
         return with_log(
-            TimeSeriesStore(log, (), None, clock=clock or (lambda: 0), retention=retention), log
+            TimeSeriesStore(log, (), None, clock=clock or (lambda: 0), retention=retention), log, m
         )
     except BaseException:
         log.close()
@@ -127,10 +127,15 @@ def derive(
     return tuple(entries)
 
 
-def _chain(log: TenantLog, start: int) -> bytes:
-    """A segment's chain hash, recomputed over its logical records."""
+def _chain(m: Medium, entry: ManifestEntry) -> bytes:
+    """A closed segment's chain hash, recomputed over its logical records, read by
+    name from the medium."""
+    name = compacted_name(entry.start) if entry.compacted else segment_name(entry.start)
+    file = m.open(name, base_of(name))
+    records = list(file.recover(strict=True))
+    file.close()
     h = hashlib.sha256()
-    for record in log._logical(start):
+    for record in compacted.expand(records) if entry.compacted else records:
         hash_record(h, *record)
     return h.digest()
 
@@ -154,12 +159,11 @@ def _agrees(log: Log, m: Medium) -> None:
     }
     for name, size in expected:
         assert m.size(name) == size, name
-    job = log._compaction
-    others = {segment_name(active)} | ({compacted_name(job.start)} if job else set())
+    # And nothing else: no compaction is open here, so no `.col` beside its `.seg`.
     held = {n for n in m.names() if n.startswith("wal/")}
-    assert held == {name for name, _ in expected} | others
+    assert held == {name for name, _ in expected} | {segment_name(active)}
     for e in manifest:
-        assert _chain(log, e.start) == e.chain_hash, e.start
+        assert _chain(m, e) == e.chain_hash, e.start
 
 
 # --- a roll writes the manifest -------------------------------------------------------

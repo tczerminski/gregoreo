@@ -65,7 +65,7 @@ def _store(
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG)
     return with_log(
-        TimeSeriesStore(tenant, (), clock=clock or Clock(0), retention=retention), tenant
+        TimeSeriesStore(tenant, (), clock=clock or Clock(0), retention=retention), tenant, m
     )
 
 

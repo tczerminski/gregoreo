@@ -361,7 +361,7 @@ def _full(
     """The full read's start: every retained segment replayed, older ones included."""
     log = TenantLog(m, segment_size, full_read=True)
     try:
-        return with_log(TimeSeriesStore(log, list(checks), notifier, Clock(AT)), log)
+        return with_log(TimeSeriesStore(log, list(checks), notifier, Clock(AT)), log, m)
     except BaseException:
         log.close()
         raise

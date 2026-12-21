@@ -69,9 +69,9 @@ from tests.ingest_process import ROOT, write
 from tests.stores import (
     compact_inline,
     log_of,
+    medium_of,
     open_disk_store,
     read_segment,
-    tenant_log,
     with_log,
 )
 from tests.test_compaction_store import (
@@ -194,9 +194,9 @@ def _pump(writer: Writer) -> None:
 
 
 def _roll(writer: Writer, store: TimeSeriesStore, first: int = 1) -> int:
-    """Batches until a segment is compactable or a job is open; the next time."""
+    """Batches until a segment is compactable; the next time."""
     t = first
-    while store.compactable() is None and store._compacting is None:
+    while store.compactable() is None:
         writer.submit(_batch(t))
         assert writer.pump_once()
         t += 1
@@ -263,7 +263,7 @@ def test_build_from_path_builds_what_compacted_build_builds(tmp_path: Path) -> N
         store.append_batch(_batch(t))
     start = store.compactable()
     assert start is not None
-    expected = compacted.build(store.log_id, start, read_segment(tenant_log(store)._medium, start))
+    expected = compacted.build(store.log_id, start, read_segment(medium_of(store), start))
     path = str(_data(tmp_path) / segment_name(start))
     before = (os.stat(path).st_mtime_ns, Path(path).read_bytes())
     assert build_from_path(path, store.log_id, start) == expected
@@ -824,15 +824,19 @@ def test_slices_interleave_with_batches(tmp_path: Path, monkeypatch: pytest.Monk
     writer, compactor = _wired(store, _on_disk(tmp_path), slice_bytes=1)
     t = _roll(writer, store)
     assert writer.pump_once()  # the build's answer: begin, and the first slice queued
-    count = len(_job(compactor).built.records)
+    job = _job(compactor)
+    count, seg = len(job.built.records), _data(tmp_path) / segment_name(job.start)
     order.clear()
     waiting = []
-    while store._compacting is not None:
+    while seg.exists():  # until the commit retires it
         waiting.append(writer.submit(_batch(t)))
         t += 1
         assert writer.pump_once()
+        assert len(waiting) < PUMP_LIMIT, "the job never finished"
     first = list(order)  # the first job's; the backlog's next jobs follow in the drain
     _pump(writer)
+    starts = [s.start for s in log_of(store).segments()]
+    assert not any(compaction_write(start, []) for start in starts)  # no job left open
     assert all(f.done() for f in waiting)
     slices = [i for i, step in enumerate(first) if step != "batch"]
     assert [first[i] for i in slices] == [1] * count and count > 1
@@ -947,7 +951,7 @@ def test_retention_cancels_a_job_with_a_warning(
     assert job.start not in [s.start for s in log_of(store).segments()]
     [warning] = _warnings(caplog)
     assert f"segment {job.start}" in warning and "cancelled" in warning
-    assert store._compacting is None and compactor._job is None
+    assert not store.compaction_write(job.start, []) and compactor._job is None
     # Retention took every segment the TTL had passed, so nothing was left
     # to retry: later rolls are compacted as ever (no delay here).
     for t in range(101, 105):
@@ -1029,12 +1033,13 @@ def test_close_mid_job_drops_its_queued_steps(tmp_path: Path) -> None:
     writer, compactor = _wired(store, _on_disk(tmp_path))
     pool = compactor._executor_factory
     t = _roll(writer, store)
+    start = _job(compactor).start
     executor = compactor._executor
     assert isinstance(executor, InlineExecutor)
     compactor.close()
     assert executor.shut and pool is InlineExecutor
     _pump(writer)  # the build's answer: dropped
-    assert store._compacting is None
+    assert not store.compaction_write(start, [])  # no job was opened
     writer.submit(_batch(t))
     _pump(writer)  # a batch's maybe_start: closed, nothing starts
     assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
@@ -1070,8 +1075,10 @@ def test_disk_compactor_reads_the_segment_files_of_its_directory(tmp_path: Path)
     assert os.path.isabs(path) and path == str(_data(tmp_path) / segment_name(7))
     try:
         _roll(writer, store)
-        _pump_until(writer, lambda: store._compacting is None and compactor[0]._job is None, "it")
+        _pump_until(writer, lambda: _compacted_fully(tmp_path), "the compaction")
         assert any(n.endswith(".col") for n in _wal(tmp_path))
+        starts = [s.start for s in log_of(store).segments()]
+        assert not any(store.compaction_write(start, []) for start in starts)  # no job left open
     finally:
         writer.stop()
         compactor[0].close()
@@ -1320,15 +1327,14 @@ class _WriterLapse(TimeLapse):
         super()._open()
         store = self.stores[0]
         self.through = _ThroughWriter(store, self.media[0])
-        # A proxy in the store's place: it answers the writes itself and
-        # hands every other attribute to the store (__getattr__), which no
-        # type says. Options were a Protocol of every store member the
-        # lapse touches (its private `_compacting` included, restated here
-        # and kept in step by hand) or a subclass of the store that is no
-        # store; the proxy keeps one script for both lapses. The store's log
-        # is the proxy's too, for the lapse's `log_of`.
+        # A proxy in the store's place: it answers the writes itself and hands
+        # every other attribute to the store (__getattr__), which no type says.
+        # Options were a Protocol of every store member the lapse touches
+        # (restated here and kept in step by hand) or a subclass of the store
+        # that is no store; the proxy keeps one script for both lapses. The
+        # store's log and medium are the proxy's too, for the lapse's `log_of`.
         self.stores[0] = self.through  # type: ignore[call-overload]
-        with_log(self.stores[0], log_of(store))
+        with_log(self.stores[0], log_of(store), self.media[0])
 
     @override
     def _compact(self) -> None:
@@ -1336,7 +1342,9 @@ class _WriterLapse(TimeLapse):
         self.through.drain()
         # The writer kept up: once its queue ran dry, nothing is left to
         # compact (no `.seg` backlog beyond the hot tail).
-        assert subject.compactable() is None and subject._compacting is None
+        assert subject.compactable() is None
+        starts = [s.start for s in log_of(subject).segments()]
+        assert not any(subject.compaction_write(start, []) for start in starts)
         while (start := twin.compactable()) is not None:
             assert compact_inline(twin, start) == start
             self.compactions += 1

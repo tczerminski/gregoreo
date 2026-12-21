@@ -98,7 +98,7 @@ def open_store(
     except BaseException:
         tenant.close()
         raise
-    return with_log(store, tenant)
+    return with_log(store, tenant, m)
 
 
 def refuses(

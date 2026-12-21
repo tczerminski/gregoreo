@@ -109,7 +109,9 @@ def _store(
 ) -> TimeSeriesStore:
     tenant = log(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
     return with_log(
-        TimeSeriesStore(tenant, projections, clock=clock or Clock(0), retention=retention), tenant
+        TimeSeriesStore(tenant, projections, clock=clock or Clock(0), retention=retention),
+        tenant,
+        m,
     )
 
 
@@ -700,7 +702,9 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
     # The log held here, not read back from the store, which holds it without
     # its encoding (its port, Log): this writes past the store.
     tenant = TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
-    store = with_log(TimeSeriesStore(tenant, clock=clock, retention=Retention(ttl_ms=10)), tenant)
+    store = with_log(
+        TimeSeriesStore(tenant, clock=clock, retention=Retention(ttl_ms=10)), tenant, m
+    )
     store.append_batch(_batch(1))
     # Into the active segment, past the store's admission: the write path
     # does not record decisions yet, and the log holds them as it will. After
@@ -1163,11 +1167,13 @@ class TimeLapse:
         segments = tenant_log(subject).segments()
         hot = min(2, len(segments))
         assert [s.compacted for s in segments] == [True] * (len(segments) - hot) + [False] * hot
-        assert subject._compacting is None and twin._compacting is None
+        # (An empty slice is written to an open job alone, whichever segment's.)
+        assert not any(s.compaction_write(start, []) for s in self.stores for start in self.seen)
         wal = [n for n in self.media[0].names() if n.startswith("wal/")]
         assert wal == [s.name for s in segments]  # no `.col` beside a `.seg`, none stray
         assert not [s for s in log_of(twin).segments() if s.compacted]
-        assert set(tenant_log(twin)._facts) == {s.start for s in segments if s.compacted}
+        named = {e.start for e in log_of(twin).manifest() if e.compacted}
+        assert named == {s.start for s in segments if s.compacted}
         if self.retention.max_disk_bytes is not None:
             # What makes a disk limit force the same deletions on both. Only
             # then: after a restart the twin builds each compacted segment

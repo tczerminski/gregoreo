@@ -53,11 +53,17 @@ from gregoreo.ingest.application.store import Log, Quarantine, Segment
 # reads it with `log_of`. Weak keys, so a store a test let go takes its log
 # with it.
 _LOGS: weakref.WeakKeyDictionary[TimeSeriesStore, Log] = weakref.WeakKeyDictionary()
+# And the medium that log is on, for a test that reads a segment's file by its
+# name, as the builder's child does (`compact_inline`): the log keeps it private.
+_MEDIA: weakref.WeakKeyDictionary[TimeSeriesStore, Medium] = weakref.WeakKeyDictionary()
 
 
-def with_log(store: TimeSeriesStore, log: Log) -> TimeSeriesStore:
-    """`store`, which a test built over `log`: `log_of(store)` is `log` from now on."""
+def with_log(store: TimeSeriesStore, log: Log, medium: Medium | None = None) -> TimeSeriesStore:
+    """`store`, which a test built over `log`: `log_of(store)` is `log` from now on,
+    and `medium_of(store)` the `medium` the test gave that log, if it says so."""
     _LOGS[store] = log
+    if medium is not None:
+        _MEDIA[store] = medium
     return store
 
 
@@ -66,6 +72,12 @@ def log_of(store: TimeSeriesStore) -> Log:
     test that built it itself (`with_log`)."""
     assert store in _LOGS, "a store not opened by a test opener (tests/stores.py)"
     return _LOGS[store]
+
+
+def medium_of(store: TimeSeriesStore) -> Medium:
+    """The medium `store`'s log is on, by an opener that told `with_log`."""
+    assert store in _MEDIA, "a store whose opener did not say its medium (with_log)"
+    return _MEDIA[store]
 
 
 def open_test_store(
@@ -100,7 +112,7 @@ def open_test_store(
     except BaseException:
         log.close()
         raise
-    return with_log(store, log)
+    return with_log(store, log, medium)
 
 
 def open_test_tenant_store(
@@ -227,7 +239,7 @@ def written(store: TimeSeriesStore, labels: Mapping[str, str], timestamp: int, v
 
 def tenant_log(store: TimeSeriesStore) -> TenantLog:
     """The store's log as the TenantLog it is, or the one inside a FullReplay,
-    for what only that log has (its medium, its segments' names)."""
+    for what only that log has (its segments' names)."""
     log = log_of(store)
     log = log.log if isinstance(log, FullReplay) else log
     assert isinstance(log, TenantLog)
@@ -614,7 +626,7 @@ def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int
     if start is None:
         return None
     log = tenant_log(store)  # the one log with segments to compact
-    built = compacted.build(log.log_id, start, read_segment(log._medium, start))
+    built = compacted.build(log.log_id, start, read_segment(medium_of(store), start))
     assert store.compaction_begin(start)
     n = len(built.records)
     for i in range(slices):
@@ -647,7 +659,7 @@ def open_keeping_store(
     except BaseException:
         log.close()
         raise
-    return with_log(store, log)
+    return with_log(store, log, medium)
 
 
 # --- local recovery: the full read kept as the oracle ---------------------------------
@@ -694,7 +706,7 @@ def open_full_read_store(
     except BaseException:
         log.close()
         raise
-    return with_log(store, log)
+    return with_log(store, log, medium)
 
 
 def forge_snapshots(log: TenantLog, change: Callable[[Snapshot], Snapshot]) -> None:

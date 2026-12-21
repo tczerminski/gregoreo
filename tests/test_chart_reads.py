@@ -53,7 +53,14 @@ from gregoreo.query.infrastructure.series_log import LogSeries
 from gregoreo.verify import verify_log
 from tests.explain_store import WALL, Receipts, hot, tenant, warm
 from tests.explain_store import A as TEMP_A
-from tests.stores import compact_inline, log_of, open_disk_store, read_segment, tenant_log
+from tests.stores import (
+    compact_inline,
+    log_of,
+    medium_of,
+    open_disk_store,
+    read_segment,
+    tenant_log,
+)
 from tests.test_retention import Clock
 
 SIZE = 256
@@ -228,7 +235,7 @@ def test_a_col_being_written_beside_its_seg_is_not_read(data: Path) -> None:
         start = store.compactable()
         assert start is not None
         built = compacted.build(
-            tenant_log(store).log_id, start, read_segment(tenant_log(store)._medium, start)
+            tenant_log(store).log_id, start, read_segment(medium_of(store), start)
         )
         assert store.compaction_begin(start)
         assert store.compaction_write(start, built.records[:2])

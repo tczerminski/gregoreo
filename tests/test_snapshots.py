@@ -75,6 +75,7 @@ from tests.stores import (
     delete_oldest,
     forge_snapshots,
     log_of,
+    medium_of,
     quarantined_check,
     read_segment,
     tenant_log,
@@ -262,11 +263,13 @@ def test_a_snapshot_spans_several_records_in_order() -> None:
         s.append_batch([({**CPU, "host": str(h)}, 1, 1.0) for h in range(5_000)])
     m = m.crash()
     with restart_tools.open_store(m, [], segment_size=1 << 20) as s:
-        log = tenant_log(s)
-        before = len(log.segments())
+        before = len(log_of(s).segments())
         s.deliver()  # the store's roll, after its delivery round
+        assert len(log_of(s).segments()) == before
+    m = m.crash()
+    with restart_tools.open_store(m, [], segment_size=1) as s:  # past the limit now: roll
+        log = tenant_log(s)
         assert len(log.segments()) == before
-        log._segment_size = 1  # past the limit now: roll
         s.deliver()
         assert len(log.segments()) == before + 1
         newest = log.segments()[-1].name
@@ -1466,7 +1469,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         built = []
         for store in self.stores:
             log = tenant_log(store)
-            built.append(compacted.build(log.log_id, start, read_segment(log._medium, start)))
+            built.append(compacted.build(log.log_id, start, read_segment(medium_of(store), start)))
             assert store.compaction_begin(start)
         self.job = _Job(start, built)
 

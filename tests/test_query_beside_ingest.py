@@ -35,6 +35,7 @@ from tests.stores import (
     after_each_roll,
     before_each_delete,
     log_of,
+    medium_of,
     open_disk_store,
     read_segment,
     tenant_log,
@@ -122,7 +123,7 @@ class Ingest:
         if start is None:
             return False
         log = tenant_log(self.store)
-        built = compacted.build(log.log_id, start, read_segment(log._medium, start))
+        built = compacted.build(log.log_id, start, read_segment(medium_of(self.store), start))
         assert self.store.compaction_begin(start)
         self.tick()
         n = len(built.records)

@@ -770,7 +770,7 @@ def _deciding_store(m: DiskMedium, checks: list[Any] | None = None) -> TimeSerie
     # One log ID for every run, so the references' `.col` hashes are the crashed runs'.
     log = TenantLog(m, _DECIDING_SIZE, new_log_id=lambda: bytes(16))
     try:
-        return with_log(TimeSeriesStore(log, checks, restart_tools.down(), Clock(1_000)), log)
+        return with_log(TimeSeriesStore(log, checks, restart_tools.down(), Clock(1_000)), log, m)
     except BaseException:
         log.close()
         raise

@@ -1104,8 +1104,9 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
                     ha=snap.HA_CONFIGS[self.ha],
                 ),
                 log,
+                m,
             )
-            for log, n, configured in zip(logs, self.notifiers, checks, strict=True)
+            for log, m, n, configured in zip(logs, self.media, self.notifiers, checks, strict=True)
         ]
 
     @override

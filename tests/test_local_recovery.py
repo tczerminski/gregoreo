@@ -102,6 +102,7 @@ def _store(
                 log, list(projections), None, clock=clock or Clock(), retention=retention
             ),
             log,
+            m,
         )
     except BaseException:
         log.close()
