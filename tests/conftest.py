@@ -5,6 +5,7 @@ import pytest
 # The Hypothesis profiles (ci, deep) and the rule for which one a run loads
 # live in tests/hypothesis_profiles.py, where tests can import them
 # (`examples`) and test them (tests/test_hypothesis_profiles.py).
+from tests.drawn_types import check_drawn_types
 from tests.hypothesis_profiles import load
 
 load()
@@ -29,3 +30,12 @@ NOT_LINUX = (
 def pytest_configure() -> None:
     if sys.platform != "linux":
         pytest.exit(NOT_LINUX, returncode=2)
+
+
+# A drawn argument's type is checked against its annotation on every example
+# (tests/drawn_types.py says why and what it checks). Each test function once:
+# parametrized items and inherited methods share one, and a second wrap would
+# check twice.
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for test in {item.function for item in items if isinstance(item, pytest.Function)}:
+        check_drawn_types(test)
