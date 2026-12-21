@@ -20,7 +20,7 @@ What is compared:
 - `--ha`: an HA pair of senders (see `_drive`, ADR 0034). Each scrape is sent
   twice, by replicas r0 and r1 with the same `gregoreo_cluster`; gregoreo
   keeps the leader's samples, VictoriaMetrics drops the replica label and
-  deduplicates (see `_run_vm`).
+  deduplicates (see `run_vm`).
 - Storage alone (K=0: VictoriaMetrics without vmalert, gregoreo without
   checks), so the totals can be split into storing and alerting. This part is
   mostly Go against Python, and is reported as such.
@@ -329,7 +329,7 @@ def _wait_healthy(url: str, timeout: float = 30) -> None:
     raise RuntimeError(f"{url} did not become healthy")
 
 
-def _tree_cpu(process: psutil.Process) -> float:
+def tree_cpu(process: psutil.Process) -> float:
     """CPU seconds, user and system, of a process and its descendants.
 
     The whole tree, not the process alone: gregoreo's compaction builds in
@@ -352,8 +352,8 @@ def _tree_cpu(process: psutil.Process) -> float:
     return total
 
 
-def _tree_rss(process: psutil.Process) -> int:
-    """RSS of a process and its live descendants, summed (see _tree_cpu for why
+def tree_rss(process: psutil.Process) -> int:
+    """RSS of a process and its live descendants, summed (see tree_cpu for why
     the tree). Pages they share (a spawned child shares few: spawn starts a
     fresh interpreter) count once per process: an overcount, kept for being
     what `ps` shows."""
@@ -374,12 +374,12 @@ class _Meter:
         self._thread = threading.Thread(target=self._sample, daemon=True)
 
     def _cpu(self) -> dict[str, float]:
-        return {n: _tree_cpu(p) for n, p in self.procs.items()}
+        return {n: tree_cpu(p) for n, p in self.procs.items()}
 
     def _sample(self) -> None:
         while not self._stop.wait(1.0):
             for n, p in self.procs.items():
-                self.rss[n].append(_tree_rss(p))
+                self.rss[n].append(tree_rss(p))
 
     def start(self) -> None:
         self.t0, self.cpu0 = time.time(), self._cpu()
@@ -531,7 +531,7 @@ def _stop_all(procs: dict[str, subprocess.Popen[Any]]) -> None:
             p.kill()
 
 
-def _run_vm(
+def run_vm(
     cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ticks: int
 ) -> dict[str, Any]:
     vm_port = _free_port()
@@ -608,7 +608,7 @@ def _run_vm(
     return row
 
 
-def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict[str, Any]:
+def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict[str, Any]:
     port = _free_port()
     out = d / "fired.json"
     (d / "wal").mkdir()
@@ -721,9 +721,9 @@ def run_stack(
             work = Path(tmp)
             try:
                 if cfg.system == "vm":
-                    row = _run_vm(cfg, workload, rules, work, ticks)
+                    row = run_vm(cfg, workload, rules, work, ticks)
                 else:
-                    row = _run_gregoreo(cfg, workload, work, ticks)
+                    row = run_gregoreo(cfg, workload, work, ticks)
             finally:
                 # Logs, rules and relabeling are kept with the results, failed runs included.
                 for kept in [*work.glob("*.log"), *work.glob("*.yml")]:
