@@ -142,7 +142,7 @@ class _Reader:
         return tag >> 3, tag & 0b111
 
 
-# TIMESERIES(1, TimeSeries) | METADATA(3, skipped)
+# Field 1 is a TimeSeries; field 3, the metadata, is skipped.
 def decode(data: bytes) -> list[TimeSeries]:
     """Decode one WriteRequest (already un-snappied) into its time series."""
 
@@ -152,7 +152,7 @@ def decode(data: bytes) -> list[TimeSeries]:
         if wire_type != expected:
             raise ProtobufError(f"protobuf {what} has wire type {wire_type}, expected {expected}")
 
-    # VALUE(1, fixed64 double) | TIMESTAMP(2, varint int64)
+    # Field 1 is the value, a fixed64 double; field 2 the timestamp, a varint int64.
     def _sample(reader: _Reader) -> tuple[int, float]:
         timestamp = 0
         value = 0.0
@@ -171,7 +171,7 @@ def decode(data: bytes) -> list[TimeSeries]:
                 reader.skip(wire_type)
         return timestamp, value
 
-    # LABELS(1, Label) | SAMPLES(2, Sample) | EXEMPLARS(3, skipped) | HISTOGRAMS(4, counted)
+    # Field 1 is a Label, 2 a Sample; 3, an exemplar, is skipped, and 4, a histogram, counted.
     def _time_series(reader: _Reader) -> TimeSeries:
         labels: list[tuple[str, str]] = []
         samples: list[tuple[int, float]] = []
@@ -192,7 +192,7 @@ def decode(data: bytes) -> list[TimeSeries]:
                 reader.skip(wire_type)  # exemplars (3) and anything newer
         return TimeSeries(tuple(labels), tuple(samples), histograms)
 
-    # NAME(1, string) | VALUE(2, string)
+    # Field 1 is the name, field 2 the value, both strings.
     def _label(reader: _Reader) -> tuple[str, str]:
         name = value = ""  # proto3: an absent field is its default
         while not reader.at_end():

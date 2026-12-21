@@ -507,7 +507,7 @@ def handler(
     class Handler(BaseHTTPRequestHandler):
         timeout: ClassVar[float | None] = request_timeout
 
-        def do_GET(self) -> None:  # noqa: N802 (http.server's name)
+        def do_GET(self) -> None:  # http.server's name
             # The query is ignored, not part of the path: `/status?x=1` is /status
             # (a monitor may add one to defeat a cache on its way).
             path = self.path.partition("?")[0]
@@ -541,9 +541,9 @@ def handler(
 
         # HEAD is GET without the body (RFC 9110): the same status and headers,
         # Content-Length included; _reply leaves the body out.
-        do_HEAD = do_GET  # noqa: N815 (http.server's name)
+        do_HEAD = do_GET  # http.server's name
 
-        def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+        def do_POST(self) -> None:  # http.server's name
             path, _, query = self.path.partition("?")
             if path == PATH:
                 # The same limits as remote write: the writer's queue bounds
