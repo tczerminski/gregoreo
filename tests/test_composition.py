@@ -86,7 +86,8 @@ def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path: Pa
     # oldest retained segment, and the first samples went with theirs.
     events = [r.event for r in disk_events(tmp_path)]
     times = [e.sample.timestamp for e in events if isinstance(e, SampleAppended)]
-    assert times and min(times) > 1
+    assert times
+    assert min(times) > 1
 
 
 def test_the_store_does_not_close_the_medium(tmp_path: Path) -> None:

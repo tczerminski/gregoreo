@@ -246,7 +246,8 @@ class PhaseMachine(RuleBasedStateMachine):
             taken = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
             expected = None if taken is None else taken[0]
             assert after == m.state()
-            assert before is not None and after is not None  # the series is defined
+            assert before is not None
+            assert after is not None
             edge = Check.edge(before, after)
             assert (None if edge is None else edge.name) == expected
             assert decided == self._decisions(lane, was, taken, self.series)

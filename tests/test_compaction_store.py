@@ -343,12 +343,14 @@ def test_retention_cancels_compaction(how: str) -> None:
     if how == "forced":
         assert [(f.start, f.reason) for f in forced] == [(start, "max_disk_bytes")]
     else:
-        assert closed[0] == start and len(closed) == 3
+        assert closed[0] == start
+        assert len(closed) == 3
         assert [(f.start, f.reason) for f in forced] == [(s, "ttl") for s in closed]
     # A later job of another segment is not held back by the cancelled one.
     store.append_batch(batch_at(101))
     later = store.compactable()
-    assert later is not None and compact_inline(store) == later
+    assert later is not None
+    assert compact_inline(store) == later
     files = medium_tools.files(m)
     events = list(log_of(store).replay(0))
     store.close()
@@ -610,7 +612,8 @@ def test_the_keeping_log_appends_the_same_fact_and_keeps_the_seg() -> None:
     # The same records at the same LSNs, the fact included.
     assert list(log_of(subject).replay(0)) == list(log_of(twin).replay(0))
     assert list(subject.audit()) == list(twin.audit())
-    assert segment_name(0) in twin_m.names() and compacted_name(0) not in twin_m.names()
+    assert segment_name(0) in twin_m.names()
+    assert compacted_name(0) not in twin_m.names()
     # The same next segment; the twin's sizes are the subject's.
     assert subject.compactable() == twin.compactable()
     assert log_of(subject).size() == log_of(twin).size()
@@ -1005,7 +1008,8 @@ class TimeLapse:
         batch = [(_labels(h), t, _value(h, t)) for h in hosts]
         results = self._do(lambda store: store.append_batch(batch))
         assert results[0].lsns == results[1].lsns
-        assert not results[0].rejected and not results[0].duplicates
+        assert not results[0].rejected
+        assert not results[0].duplicates
         for labels, ts, value in batch:
             self.model.setdefault(_key(labels), []).append((ts, value))
         self._compact()
@@ -1198,7 +1202,8 @@ class TimeLapse:
         if len(segments) > 2 and self.cutoff is not None:
             newest = segments[0].newest_timestamp
             if self.retention.max_disk_bytes is None:
-                assert newest is not None and newest >= self.cutoff
+                assert newest is not None
+                assert newest >= self.cutoff
             else:  # a forced delete may leave a segment of facts alone oldest
                 assert newest is None or newest >= self.cutoff
         # A random window within what retention keeps reads as the model

@@ -26,7 +26,8 @@ DRIVER = Path(__file__).resolve().parent / "lazyfs" / "driver.py"
 @pytest.fixture(scope="module")
 def driver() -> ModuleType:
     spec = importlib.util.spec_from_file_location("lazyfs_driver", DRIVER)
-    assert spec is not None and spec.loader is not None, DRIVER
+    assert spec is not None, DRIVER
+    assert spec.loader is not None, DRIVER
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

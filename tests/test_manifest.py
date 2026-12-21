@@ -101,7 +101,8 @@ def read_head(m: Medium, start: int) -> tuple[SegmentHeader, Snapshot]:
     """A `.seg`'s header and snapshot, read by name from the medium."""
     reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
     assert reader.read_head()
-    assert reader.header is not None and reader.snapshot is not None
+    assert reader.header is not None
+    assert reader.snapshot is not None
     return reader.header, snapshot_codec.decode(reader.snapshot)
 
 

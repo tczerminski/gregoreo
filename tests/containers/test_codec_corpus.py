@@ -34,7 +34,9 @@ def test_victoria_metrics_stores_the_corpus(host_alias: str) -> None:
     # The read-back reaches the real export, and VictoriaMetrics holds every
     # sample sent and nothing more. Whether values differ is reported, not asserted.
     back = row.read_back
-    assert back is not None and back.missing == 0 and back.extra == 0
+    assert back is not None
+    assert back.missing == 0
+    assert back.extra == 0
     print(
         f"\nread back: {back.compared} compared, {back.values_differ} differ, "
         f"{back.missing} missing, {back.extra} extra, "

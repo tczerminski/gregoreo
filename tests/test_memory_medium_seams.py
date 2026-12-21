@@ -34,7 +34,8 @@ def test_content_shows_a_torn_tail_as_torn() -> None:
     m = _written()
     m.tear(NAME)
     *_, last = m.content(NAME)
-    assert last is TORN and isinstance(last, Torn)
+    assert last is TORN
+    assert isinstance(last, Torn)
 
 
 def test_content_is_a_copy() -> None:

@@ -122,7 +122,8 @@ def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path: Path) -> Non
     with open_disk_store(path) as store:
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
     lsns = [lsn for lsn in result.lsns if lsn is not None]
-    assert len(lsns) == len(result.lsns) and lsns == sorted(set(lsns))
+    assert len(lsns) == len(result.lsns)
+    assert lsns == sorted(set(lsns))
 
     recovered = events(path)
     assert [type(r.event) for r in recovered] == [
@@ -195,7 +196,8 @@ def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(
     assert parts > 1  # one sync per record, never several records per sync
     start = [RecordType.SEGMENT_HEADER, RecordType.SNAPSHOT, RecordType.SNAPSHOT_END]
     assert [rtype for _, rtype in records(path)] == start + [RecordType.EVENTS] * parts
-    assert result.rejected == () and len(set(result.lsns)) == 4000
+    assert result.rejected == ()
+    assert len(set(result.lsns)) == 4000
     with open_disk_store(path) as store:
         assert len(store.latest({"__name__": "cpu"})) == 4000
 
@@ -378,20 +380,24 @@ def test_same_timestamp_other_value_is_a_conflict() -> None:
     )
 
     [(i0, e0), (i1, e1)] = result.rejected
-    assert (i0, i1) == (0, 1) and result.duplicates == ()
-    assert isinstance(e0, SampleConflict) and isinstance(e1, SampleConflict)
+    assert (i0, i1) == (0, 1)
+    assert result.duplicates == ()
+    assert isinstance(e0, SampleConflict)
+    assert isinstance(e1, SampleConflict)
     for name in ("series 1", "at 1", "0.1", "1.0"):
         assert name in str(e0)
     assert _written(medium) == before
     assert _samples(store, CPU_A) == [Sample(1, 0.1)]
-    assert check.states()[SeriesId(1)].phase is SeriesPhase.OK and transitions == []
+    assert check.states()[SeriesId(1)].phase is SeriesPhase.OK
+    assert transitions == []
 
 
 def test_a_conflict_inside_one_batch_leaves_no_trace() -> None:
     medium, store = _medium_store()
     result = store.append_batch([(CPU_A, 1, 0.0), (CPU_A, 1, -0.0)])
     [(index, error)] = result.rejected
-    assert index == 1 and isinstance(error, SampleConflict)
+    assert index == 1
+    assert isinstance(error, SampleConflict)
     assert _samples(store, CPU_A) == [Sample(1, 0.0)]
     entries = memory_events(medium)
     assert [type(r.event) for r in entries] == [SeriesDefined, SampleAppended]
@@ -409,11 +415,13 @@ def test_a_staleness_nan_resent_after_a_restart_is_a_duplicate() -> None:
     before = _written(medium)
 
     result = restarted.append_batch([(CPU_A, 1, STALE_NAN)])
-    assert result.rejected == () and result.duplicates == (0,)
+    assert result.rejected == ()
+    assert result.duplicates == (0,)
     assert _written(medium) == before
     # Another NaN at that time is not the same sample, after a restart too.
     [(index, error)] = restarted.append_batch([(CPU_A, 1, OTHER_NAN)]).rejected
-    assert index == 0 and isinstance(error, SampleConflict)
+    assert index == 0
+    assert isinstance(error, SampleConflict)
 
 
 def test_nan_duplicate_is_bitwise() -> None:
@@ -422,7 +430,8 @@ def test_nan_duplicate_is_bitwise() -> None:
     result = store.append_batch([(CPU_A, 1, STALE_NAN), (CPU_A, 1, OTHER_NAN)])
     assert result.duplicates == (0,)
     [(index, error)] = result.rejected
-    assert index == 1 and isinstance(error, SampleConflict)
+    assert index == 1
+    assert isinstance(error, SampleConflict)
 
 
 def test_a_gap_timestamp_is_still_out_of_order() -> None:
@@ -462,8 +471,10 @@ def test_checks_do_not_see_duplicates() -> None:
     assert store.append_batch(scrape).rejected == ()
     for _ in range(2):  # two resends: accepted as duplicates, not refused
         result = store.append_batch(scrape)
-        assert result.rejected == () and result.duplicates == (0,)
+        assert result.rejected == ()
+        assert result.duplicates == (0,)
     assert timed.states()[SeriesId(1)].phase is SeriesPhase.PENDING
     # Three samples above the threshold would fire; the check saw one.
     state = counted.states()[SeriesId(1)]
-    assert isinstance(state, SeriesState.Pending) and state.window.count == 1
+    assert isinstance(state, SeriesState.Pending)
+    assert state.window.count == 1

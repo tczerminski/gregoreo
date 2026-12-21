@@ -197,7 +197,8 @@ def test_the_json_round_trips_to_the_evidence(
         expected = evidence(explorer.view, "hot", KEY_A, second.opening_lsn, explorer.definition)
     assert json.loads(out) == expected
     # JSON any parser takes: the infinity is a string, not a bare Infinity.
-    assert "Infinity" not in out and '"+Inf"' in out
+    assert "Infinity" not in out
+    assert '"+Inf"' in out
     assert out.endswith("}\n")
 
 
@@ -222,7 +223,8 @@ def test_the_text_marks_derived_claims_and_context(
     assert code == 0
     lines = out.splitlines()
     held, blocked = found["quarantined_since"], found["blocked_by"]
-    assert held is not None and blocked is not None
+    assert held is not None
+    assert blocked is not None
     assert f"quarantined since LSN {failed} (derived from the fact at LSN {held['fact']})" in lines
     assert (
         f"blocked     decisions at LSN {opened} wait behind the failing delivery"
@@ -232,7 +234,8 @@ def test_the_text_marks_derived_claims_and_context(
     assert "deliveries  none" in lines
     assert "frozen" not in out.lower(), out
     code, out, _ = run(capsys, "nanny", "--group", episode.group_key, "--data", str(data), "--json")
-    assert code == 0 and "frozen" not in out.lower(), out
+    assert code == 0, out
+    assert "frozen" not in out.lower(), out
     assert json.loads(out)["quarantined_since"]["fact"] == held["fact"]
 
 
@@ -425,7 +428,8 @@ def test_explain_writes_nothing_and_runs_beside_a_writer_holding_the_lock(
             ["hot", "--group", KEY_A, "--json"],
         ):
             code, out, _ = run(capsys, *argv, "--data", str(data))
-            assert code == 0 and out
+            assert code == 0
+            assert out
         assert tree(tmp_path) == before
         store.append(A, 2_000, 0.1)  # and the writer writes on
     assert os.listdir(data)
@@ -642,7 +646,8 @@ def test_the_removal_a_config_made_is_a_sub_line_of_its_step(
     old, new = f"hot@{hot().version}", f"hot@{moved.version}"
     assert f"config changed {old} -> {new} (cause)" in rows[1]
     assert rows[2] == f"      closed the alert under {old} (check_removed)"
-    assert f'identity="{new}"' in rows[3] and 'cause="config"' in rows[3]
+    assert f'identity="{new}"' in rows[3]
+    assert 'cause="config"' in rows[3]
     assert " check_removed (" not in out  # never a row of its own
 
 
@@ -675,7 +680,8 @@ def test_a_config_change_is_a_step_between_the_rows_it_separates(
         "transition (cause)",
         f"config changed {old} -> {new} (cause)",
     ]
-    assert rows[0].startswith(f"  LSN {opened}  ") and f'identity="{old}"' in rows[0]
+    assert rows[0].startswith(f"  LSN {opened}  ")
+    assert f'identity="{old}"' in rows[0]
     assert rows[1].endswith(f"definition before: not recorded ({old})")
     assert rows[2:] == [f"      closed the alert under {old} (check_removed)"]
     under = [line for line in lines if line.startswith("            under ")]

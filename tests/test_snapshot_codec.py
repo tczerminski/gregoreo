@@ -790,7 +790,8 @@ def test_a_pending_alert_round_trips_with_each_cause() -> None:
         decoded = snapshot_codec.decode(snapshot_codec.encode(snapshot))
         assert decoded == snapshot
         [owed] = decoded.pending
-        assert isinstance(owed, AlertTransition) and owed.cause is pending.cause
+        assert isinstance(owed, AlertTransition)
+        assert owed.cause is pending.cause
 
 
 def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused() -> None:

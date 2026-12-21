@@ -175,7 +175,8 @@ def test_a_quarantine_without_a_cause_has_cause_null_too() -> None:
     # The key is there, null: one shape per problem, whatever the kind.
     _, body = _rendered(_view([_quarantine(cause=None)], {"high_latency@3f9a1c": 0}))
     [problem] = body["problems"]
-    assert "cause" in problem and problem["cause"] is None
+    assert "cause" in problem
+    assert problem["cause"] is None
     assert problem["impact"] == "the check is blind; 0 open alerts quarantined"
 
 
@@ -593,4 +594,5 @@ def test_the_store_says_a_batch_is_durable_before_its_round() -> None:
     # Durable through the sample's decisions, which follow it in its record.
     [(call, [durable])] = told
     assert lsn is not None
-    assert call == "notify" and durable > lsn
+    assert call == "notify"
+    assert durable > lsn

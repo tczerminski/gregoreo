@@ -461,7 +461,8 @@ def test_a_log_failure_fail_stops_the_writer_and_recovers(
         ops.fail_after(n, torn=partly, dies=False)
         fatal: list[bool] = []
         failed = _through_writer(journal, ops, fatal)
-        assert failed is not None and fatal == [True], f"no fail-stop at {call} {n}"
+        assert failed is not None, f"no fail-stop at {call} {n}"
+        assert fatal == [True], f"no fail-stop at {call} {n}"
         cause = failed.__cause__
         assert isinstance(cause, OSError)
         if call == "fsync":
@@ -509,7 +510,8 @@ def test_a_writer_refuses_every_batch_after_a_log_failure(tmp_path: Path) -> Non
         with pytest.raises(LogFailed) as failed:
             first.result()
         cause = failed.value.__cause__
-        assert isinstance(cause, OSError) and cause.errno == errno.ENOSPC
+        assert isinstance(cause, OSError)
+        assert cause.errno == errno.ENOSPC
         assert fatal == [True]
         with pytest.raises(LogFailed):
             writer.submit(_batch(2))
@@ -857,7 +859,8 @@ def test_the_deciding_scenario_records_rolls_compacts_and_quarantines_a_mismatch
         ("forgetful", a2, "DecisionMismatch"),
         ("liar", a2, "DecisionMismatch"),
     ]
-    assert pending and audit
+    assert pending
+    assert audit
     # Both drops' closings are audited: out of FIRING (no window) and out of
     # PENDING (the window it held), at their drops.
     from gregoreo.facts.domain.audit import PhaseEntry
@@ -948,7 +951,8 @@ def test_a_deciding_record_and_its_fact_cut_at_any_byte_recover_whole_or_not_at_
     ]
     start = len((base / segment).read_bytes())
     data = (full / segment).read_bytes()
-    assert data[:start] == (base / segment).read_bytes() and len(data) > start
+    assert data[:start] == (base / segment).read_bytes()
+    assert len(data) > start
     without = _deciding_state(copy_tree(base, tmp_path / "without"))
     whole = _deciding_state(copy_tree(full, tmp_path / "whole"))
     assert without != whole
@@ -1098,7 +1102,8 @@ def test_a_failed_sync_anywhere_in_a_deciding_history_raises_and_recovers(tmp_pa
     clean = _FailsOneSync(0)
     _sweep_history(tmp_path / "clean", clean)
     wal, audit, segments = _sweep_decisions(tmp_path / "clean")
-    assert wal and wal == audit
+    assert wal
+    assert wal == audit
     assert segments > 1, "the history never rolled its segment"
     assert clean.syncs > 20
     for at in range(1, clean.syncs + 1):
@@ -1151,7 +1156,8 @@ def test_unsynced_bytes_are_lost_unless_written_back(tmp_path: Path) -> None:
         ops.write(fd, b"ab")
         ops.fsync(fd)
         ops.write(fd, b"cd")
-        assert ops.fstat_size(fd) == 4 and ops.pread(fd, 3, 1) == b"bcd"
+        assert ops.fstat_size(fd) == 4
+        assert ops.pread(fd, 3, 1) == b"bcd"
         assert tree_bytes(ops.crash(writeback=writeback)) == {"f": expected}
 
 

@@ -137,7 +137,8 @@ def opening_lsn(url: str) -> int:
 def transition(line: bytes) -> dict[str, Any]:
     """A journal line without its audit position, which no input determines."""
     held: dict[str, Any] = json.loads(line)
-    assert type(held.pop("audit_offset")) is int and type(held.pop("audit_index")) is int
+    assert type(held.pop("audit_offset")) is int
+    assert type(held.pop("audit_index")) is int
     return held
 
 

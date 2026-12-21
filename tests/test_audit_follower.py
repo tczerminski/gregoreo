@@ -109,7 +109,8 @@ def test_follower_waits_for_the_last_record_of_a_multi_record_write(tmp_path: Pa
     follower = _reader(tmp_path)
     big = facts(100, 7000)
     records = write_records([encode_entry(a) for a in big])
-    assert len(records) >= 3 and all(len(r) == CHUNK + 1 for r in records[:-1])
+    assert len(records) >= 3
+    assert all(len(r) == CHUNK + 1 for r in records[:-1])
     file = medium.open(AUDIT)
     list(file.recover())
     for payload in records[:-1]:
@@ -230,7 +231,8 @@ def test_another_log_id_sets_problem(tmp_path: Path) -> None:
     audit.finish(OTHER)
     audit.append(facts(1))
     assert follower.poll() == []
-    assert follower.problem is not None and "log" in follower.problem
+    assert follower.problem is not None
+    assert "log" in follower.problem
     assert follower.lsn == 1
     medium.close()
 
@@ -527,7 +529,8 @@ def test_an_io_error_is_a_doubt_however_long_it_lasts(
         assert follower.doubt == str(ops.error), follower.doubt
     assert ops.fail == 0
     assert _lsns(follower.poll()) == [2]
-    assert follower.problem is None and follower.doubt is None
+    assert follower.problem is None
+    assert follower.doubt is None
     audit.append(facts(3))
     assert _lsns(follower.poll()) == [3]
     medium.close()

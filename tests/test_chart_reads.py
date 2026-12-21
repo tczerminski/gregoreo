@@ -135,7 +135,8 @@ def test_points_in_the_window_come_from_the_segs(data: Path) -> None:
         "beyond_retention": False,
         "note": None,
     }
-    assert answer["points"][0] == (100, 10.0) and answer["points"][-1] == (290, 29.0)
+    assert answer["points"][0] == (100, 10.0)
+    assert answer["points"][-1] == (290, 29.0)
 
 
 def test_points_in_the_window_come_from_the_cols_after_compaction(data: Path) -> None:
@@ -150,7 +151,8 @@ def test_points_in_the_window_come_from_the_cols_after_compaction(data: Path) ->
             compacted_.append(start)
     names = set(os.listdir(data / "wal"))
     for start in compacted_:
-        assert compacted_name(start)[4:] in names and segment_name(start)[4:] not in names
+        assert compacted_name(start)[4:] in names
+        assert segment_name(start)[4:] not in names
     after = _read(data, B, 0, 1_000)
     assert after == before
     assert after["points"] == _expected(written, B, 0, 1_000)
@@ -165,8 +167,10 @@ def test_a_window_before_retention_is_beyond_it(data: Path) -> None:
     kept = [t for lab, t, _ in written if lab == A]
     answer = _read(data, A, 0, 3_000)
     retained = [t for t, _ in answer["points"]]
-    assert retained == kept[-len(retained) :] and retained[0] > 0
-    assert answer["beyond_retention"] is True and answer["note"] is None
+    assert retained == kept[-len(retained) :]
+    assert retained[0] > 0
+    assert answer["beyond_retention"] is True
+    assert answer["note"] is None
     # From the first retained sample on, nothing of the window is gone.
     assert _read(data, A, retained[0], 3_000)["beyond_retention"] is False
     # Right before it: that sample, the newest deleted, was in the window.
@@ -186,7 +190,8 @@ def test_unknown_labels_have_no_points_and_a_note(data: Path) -> None:
     with ingest(data, clock) as store:
         fill(store, clock, range(0, 100, 10))
     answer = _read(data, {**CPU, "host": "zz"}, 0, 1_000)
-    assert answer["points"] == [] and answer["beyond_retention"] is False
+    assert answer["points"] == []
+    assert answer["beyond_retention"] is False
     assert answer["note"] == 'no series {"__name__": "cpu", "host": "zz"} in the retained log'
 
 
@@ -239,7 +244,8 @@ def test_a_col_being_written_beside_its_seg_is_not_read(data: Path) -> None:
         )
         assert store.compaction_begin(start)
         assert store.compaction_write(start, built.records[:2])
-        assert (data / compacted_name(start)).exists() and (data / segment_name(start)).exists()
+        assert (data / compacted_name(start)).exists()
+        assert (data / segment_name(start)).exists()
         answer = _read(data, A, 0, 1_000)  # beside the writer, which holds the lock
         assert answer["note"] is None
         assert answer["points"] == _expected(written, A, 0, 1_000)
@@ -264,7 +270,8 @@ def test_a_col_its_fact_names_damaged_beside_its_seg_is_a_note(data: Path) -> No
     answer = _read(data, A, 0, 1_000)
     assert answer["points"] == []
     note = answer["note"]
-    assert note is not None and note.startswith("the log refused the read: WAL corrupted at LSN ")
+    assert note is not None
+    assert note.startswith("the log refused the read: WAL corrupted at LSN ")
 
 
 def test_a_log_not_created_yet_is_a_note(data: Path) -> None:
@@ -341,9 +348,12 @@ def test_a_segment_deleted_between_list_and_read_is_read_again(data: Path) -> No
         Counting.passes = 0
         with Hooked(data, hook) as medium:
             answer = series_window(Counting(medium), Labels.of(A), 0, 10**9)
-        assert done and not (data / victim).exists()
-        assert answer["note"] is None and Counting.passes == 2
-        assert answer["points"] and answer["beyond_retention"] is True
+        assert done
+        assert not (data / victim).exists()
+        assert answer["note"] is None
+        assert Counting.passes == 2
+        assert answer["points"]
+        assert answer["beyond_retention"] is True
     finally:
         store.close()
 
@@ -387,8 +397,10 @@ def test_a_segment_retention_deletes_after_it_was_read_is_accepted(data: Path) -
             log = Deleting(medium)
             expected = series_window(LogSeries(medium), Labels.of(A), 0, 10**9)
             answer = series_window(log, Labels.of(A), 0, 10**9)
-        assert done and not (data / segment_name(done[0])).exists()
-        assert answer["note"] is None and answer["points"] == expected["points"]
+        assert done
+        assert not (data / segment_name(done[0])).exists()
+        assert answer["note"] is None
+        assert answer["points"] == expected["points"]
     finally:
         store.close()
 
@@ -409,8 +421,10 @@ def test_a_segment_retention_deletes_as_the_active_one_is_opened_is_read_again(d
         Counting.passes = 0
         with Hooked(data, hook) as medium:
             answer = series_window(Counting(medium), Labels.of(A), 0, 10**9)
-        assert done and Counting.passes == 2
-        assert answer["note"] is None and answer["points"]
+        assert done
+        assert Counting.passes == 2
+        assert answer["note"] is None
+        assert answer["points"]
     finally:
         store.close()
 
@@ -465,7 +479,8 @@ def test_a_disk_error_is_a_note(data: Path) -> None:
         answer = series_window(LogSeries(medium), Labels.of(A), 0, 10**9)
     assert answer["points"] == []
     note = answer["note"]
-    assert note is not None and note.startswith("the log refused the read: [Errno 13] denied")
+    assert note is not None
+    assert note.startswith("the log refused the read: [Errno 13] denied")
 
 
 # --- read-only ------------------------------------------------------------------------
@@ -523,14 +538,16 @@ def test_the_read_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path)
         ops = Spying()
         with DiskMedium(data, base_of, ops=ops, read_only=True) as medium:
             answer = series_window(LogSeries(medium), Labels.of(A), 0, 10**9)
-        assert answer["note"] is None and answer["points"]
+        assert answer["note"] is None
+        assert answer["points"]
         assert tree(data) == before
         named = {name for name, _ in ops.calls}
         assert named.isdisjoint(
             {"write", "truncate", "unlink", "fsync", "sync_directory", "lock", "mkdir"}
         )
         opens = [flags for name, flags in ops.calls if name == "open"]
-        assert opens and all(not f & (os.O_CREAT | os.O_RDWR | os.O_WRONLY) for f in opens)
+        assert opens
+        assert all(not f & (os.O_CREAT | os.O_RDWR | os.O_WRONLY) for f in opens)
 
 
 def test_the_layout_is_the_manifest_a_local_start_reads(data: Path) -> None:
@@ -570,7 +587,8 @@ def test_the_hot_tail_is_read_once_by_the_replay_not_again(
         hot_tail = [s.start for s in tenant_log(store).segments()[-2:]]
     answer = _read(data, A, 0, 1_000)
     assert answer["points"] == _expected(written, A, 0, 1_000)
-    assert segment_reads and not set(segment_reads) & set(hot_tail)
+    assert segment_reads
+    assert not set(segment_reads) & set(hot_tail)
 
 
 def test_segments_the_series_is_past_the_window_in_are_not_read(
@@ -611,7 +629,8 @@ def test_a_segment_retention_deleted_is_not_read_while_its_file_waits(data: Path
     finally:
         store.close()
     assert after == before
-    assert after["beyond_retention"] is True and after["note"] is None
+    assert after["beyond_retention"] is True
+    assert after["note"] is None
     assert oldest.newest_timestamp is not None
     assert after["points"][0][0] > oldest.newest_timestamp
 
@@ -643,7 +662,8 @@ def test_a_segments_snapshot_is_read_whatever_its_form_and_reading_state() -> No
         pass
     starts = log.replay_starts()
     *older, hot_, active = [s.start for s in log.segments()]
-    assert starts == [hot_, active] and older
+    assert starts == [hot_, active]
+    assert older
     for start in [*older, hot_, active]:
         assert log.snapshot_of(start).lsn == start
     # Read again after: the files read the same, the hot tail's included.
@@ -731,7 +751,8 @@ def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(
                 assert answer["points"] == _json(written, labels, start, end)
             while compact_inline(store) is not None:
                 pass
-        assert (data / compacted_name(0)).exists() and not (data / segment_name(0)).exists()
+        assert (data / compacted_name(0)).exists()
+        assert not (data / segment_name(0)).exists()
         for host in hosts:
             labels = {**CPU, "host": host}
             answer = _read(data, labels, start, end)
@@ -784,7 +805,8 @@ def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data: Path)
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
-    assert answer["series"] == TEMP_A and answer["points"] == [(1_000, 0.95)]
+    assert answer["series"] == TEMP_A
+    assert answer["points"] == [(1_000, 0.95)]
 
 
 NODE = {"__name__": "temp", "host": "a", "job": "node", "instance": "x:9100"}
@@ -802,7 +824,8 @@ def test_a_config_opened_episode_selects_its_series_by_subset(data: Path) -> Non
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
-    assert answer["series"] == NODE and answer["points"] == [(1_000, 0.95)]
+    assert answer["series"] == NODE
+    assert answer["points"] == [(1_000, 0.95)]
     assert answer["note"] is None
 
 
@@ -815,7 +838,8 @@ def test_a_group_of_two_series_is_not_guessed(data: Path) -> None:
     found = explained(data, tenant(hot(), warm()), "warm")
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
-    assert answer["series"] is None and answer["points"] == []
+    assert answer["series"] is None
+    assert answer["points"] == []
     assert answer["note"] == (
         'the group {"host": "a"} has 2 series of the check\'s matcher {"__name__": "temp"}, '
         "and no fact says which one decided"
@@ -832,7 +856,8 @@ def test_a_drop_closing_names_the_series_without_a_config(data: Path) -> None:
         store.drop_series({"instance": "x:9100"}, "decommissioned")
     found = explained(data, None, "warm")
     closed = found["closed"]
-    assert closed is not None and closed["drop"] is not None
+    assert closed is not None
+    assert closed["drop"] is not None
     assert closed["drop"]["series"] == NODE
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
@@ -870,12 +895,14 @@ def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(
     found = explained(data, None, "warm")
     assert found["opened"]["inputs"] == []
     closed = found["closed"]
-    assert closed is not None and closed["drop"] is not None
+    assert closed is not None
+    assert closed["drop"] is not None
     assert closed["drop"]["series"] == SECOND
     assert all(not row["inputs"] for row in found["facts"] if row["kind"] == "transition")
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
-    assert answer["series"] == SECOND and answer["note"] is None
+    assert answer["series"] == SECOND
+    assert answer["note"] is None
     assert answer["points"] == expected  # its last life, never the one before
 
 

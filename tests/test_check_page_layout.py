@@ -147,7 +147,8 @@ def test_the_harness_refuses_a_page_without_main(tmp_path_factory: pytest.TempPa
     loaded."""
     done = _harness(tmp_path_factory, ["/api/shard"])
     assert done.returncode != 0, done.stdout[:300]
-    assert "no <main> on" in done.stderr and "/api/shard" in done.stderr, done.stderr
+    assert "no <main> on" in done.stderr, done.stderr
+    assert "/api/shard" in done.stderr, done.stderr
 
 
 def _long_episodes(data: Path) -> None:

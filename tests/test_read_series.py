@@ -194,7 +194,8 @@ def test_an_empty_range_or_no_series_reads_nothing(monkeypatch: pytest.MonkeyPat
     assert list(log.read_series({1, 2, 3}, 40, 40)) == []
     assert list(log.read_series({1, 2, 3}, 50, 40)) == []
     assert list(log.read_series((), 0, 1000)) == []
-    assert decoded == [] and not m.reads
+    assert decoded == []
+    assert not m.reads
     assert list(log.read_series({99}, 0, 1000)) == []  # a series no segment has
     assert decoded == []
     store.close()
@@ -234,8 +235,10 @@ def test_a_segment_whose_samples_are_all_older_than_the_range_is_not_read() -> N
     col = [s for s in segments if s.compacted][-1]
     newest_col = col.newest_timestamp
     *_, newest_seg, active = segments
-    assert not newest_seg.compacted and active.newest_timestamp is None
-    assert newest_col is not None and newest_seg.newest_timestamp is not None
+    assert not newest_seg.compacted
+    assert active.newest_timestamp is None
+    assert newest_col is not None
+    assert newest_seg.newest_timestamp is not None
     m.reads.clear()
     assert list(log.read_series({1, 2, 3}, newest_seg.newest_timestamp + 1, 10**6)) == []
     assert not m.reads

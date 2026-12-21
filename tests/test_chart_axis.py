@@ -120,7 +120,8 @@ def assert_the_axis_ticks(svg: Node, events: list[int], said: object) -> None:
     assert ticks, (said, "no tick on the axis")
     times = [t for tick in ticks for t in tick_times(tick)]
     assert times == sorted({start, end, *events}), (said, times, sorted({start, end, *events}))
-    assert start in tick_times(ticks[0]) and end in tick_times(ticks[-1]), (said, times)
+    assert start in tick_times(ticks[0]), (said, times)
+    assert end in tick_times(ticks[-1]), (said, times)
     day = None
     width = view_box(svg)[2]
     scales = (1.0,) if width == PHONE_WIDTH else (1368 / 800, 1824 / 800, 2400 / 800)
@@ -384,7 +385,8 @@ def test_ticks_that_would_collide_merge_into_one_with_every_time_in_its_tooltip(
         [pair] = [t for t in x_ticks(svg) if T + 500 * SECOND in tick_times(t)]
         assert T + 501 * SECOND in tick_times(pair), (width, tick_times(pair))
         tooltip = _tooltip(pair)
-        assert "2024-12-12T10:48:20Z" in tooltip and "2024-12-12T10:48:21Z" in tooltip, tooltip
+        assert "2024-12-12T10:48:20Z" in tooltip, tooltip
+        assert "2024-12-12T10:48:21Z" in tooltip, tooltip
         if width == CHART_WIDTH:
             assert tick_times(pair) == [T + 500 * SECOND, T + 501 * SECOND], tick_times(pair)
             assert "10:48:20" in _label(pair), _label(pair)

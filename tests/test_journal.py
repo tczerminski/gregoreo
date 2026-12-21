@@ -90,7 +90,8 @@ def test_a_sample_transition_is_one_line_with_every_key(tmp_path: Path) -> None:
         None,
     )
     raw = _one_line(tmp_path, entry, (40960, 0))
-    assert raw.count(b"\n") == 1 and raw.endswith(b"\n")
+    assert raw.count(b"\n") == 1
+    assert raw.endswith(b"\n")
     line = json.loads(raw)
     assert line == {
         "notification": "alert_transition",
@@ -178,7 +179,8 @@ def test_a_non_finite_value_is_written_as_prometheus_spells_it(
 def test_labels_keep_their_unicode(tmp_path: Path) -> None:
     entry = transition(7, series=UNICODE, group=Labels.of({"rack": "東京"}))
     raw = _one_line(tmp_path, entry, (100, 0))
-    assert "zażółć-🔥".encode() in raw and "東京".encode() in raw
+    assert "zażółć-🔥".encode() in raw
+    assert "東京".encode() in raw
     assert b"\\u" not in raw
     assert json.loads(raw)["series"] == dict(UNICODE.pairs)
     assert raw.decode() == line_of(entry, (100, 0))
@@ -320,7 +322,8 @@ def test_a_write_that_fails_partway_refuses_the_next_line(
     # between nothing and whole, so nothing goes after it in this process.
     assert journal.tail is Journal.Tail.UNSYNCED
     half = hook.written
-    assert half and not half.endswith(b"\n")
+    assert half
+    assert not half.endswith(b"\n")
     held = path.read_bytes()
     assert held == first + half
     with pytest.raises(IllegalTransition):

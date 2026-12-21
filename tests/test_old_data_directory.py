@@ -88,7 +88,8 @@ def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path: P
     follower = AuditFollower(DiskMedium(data, read_only=True))
     assert follower.poll() == []
     assert follower.poll() == []
-    assert follower.problem is not None and "audit format version" in follower.problem
+    assert follower.problem is not None
+    assert "audit format version" in follower.problem
     assert _tree(data) == _tree(FIXTURE)
 
 

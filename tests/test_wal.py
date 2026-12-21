@@ -120,7 +120,8 @@ def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch: pytest.MonkeyPatch) -> l
     for name in ("wal", "disk_medium"):  # disk_medium imports wal: wal first
         qualified = f"gregoreo.facts.infrastructure.{name}"
         spec = importlib.util.spec_from_file_location(qualified, sys.modules[qualified].__file__)
-        assert spec is not None and spec.loader is not None, qualified
+        assert spec is not None, qualified
+        assert spec.loader is not None, qualified
         module = importlib.util.module_from_spec(spec)
         monkeypatch.setitem(sys.modules, qualified, module)
         monkeypatch.setattr(infrastructure, name, module)
@@ -236,7 +237,8 @@ def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(
     assert calls[0][0] == "open"
     flags = calls[0][1]
     assert flags is not None
-    assert flags & os.O_DIRECTORY and flags & os.O_CLOEXEC
+    assert flags & os.O_DIRECTORY
+    assert flags & os.O_CLOEXEC
     assert flags & os.O_ACCMODE == os.O_RDONLY
     assert calls[1:] == [("fsync", None)]
 
@@ -467,7 +469,8 @@ def test_recovery_makes_what_it_read_durable(tmp_path: Path) -> None:
     log.close()
     fresh = WriteAheadLog(path, ops=ops)
     read = [lsn for lsn, _, _ in fresh.recover()]
-    assert read[0] == first and len(read) == 2
+    assert read[0] == first
+    assert len(read) == 2
     fresh.close()
     survivor = WriteAheadLog(ops.crash() / "wal.bin")
     assert [lsn for lsn, _, _ in survivor.recover()] == read

@@ -379,7 +379,8 @@ def test_a_damaged_record_file_parses_a_prefix_or_is_corruption(
         parsed = parse_records(bytes(raw), base)
     except WALCorrupted:
         return
-    assert parsed == written[: len(parsed)] and len(parsed) < len(written)
+    assert parsed == written[: len(parsed)]
+    assert len(parsed) < len(written)
 
 
 @settings(deadline=None)
@@ -425,7 +426,8 @@ def test_parse_records_accepts_exactly_what_recovery_accepts_whole(
         wal.close()
     assert parsed == strict
     if parsed is not None:
-        assert whole == parsed and not torn
+        assert whole == parsed
+        assert not torn
     else:
         assert whole is None or torn
 
@@ -508,7 +510,8 @@ def test_a_damaged_closed_segment_builds_or_is_corruption(
     except WALCorrupted:
         return
     rebuilt = list(expand(on_medium(built.records)))
-    assert rebuilt == segment[: len(rebuilt)] and len(rebuilt) < len(segment)
+    assert rebuilt == segment[: len(rebuilt)]
+    assert len(rebuilt) < len(segment)
 
 
 _OK, _FIRING = Alert.State.OK, Alert.State.FIRING
@@ -1875,7 +1878,8 @@ def test_any_segment_frames_exactly_or_is_corruption(records: list[tuple[int, by
         assert all(r == RecordType.SNAPSHOT for r, _ in records[1:])
         assert not records or records[0] == (RecordType.SEGMENT_HEADER, _HEADER_PAYLOAD)
     else:
-        assert reader.header is not None and reader.snapshot is not None
+        assert reader.header is not None
+        assert reader.snapshot is not None
         head = [
             (RecordType.SEGMENT_HEADER, encode_segment_header(reader.header)),
             *((RecordType.SNAPSHOT, p) for p in reader.snapshot),
@@ -2982,7 +2986,9 @@ def test_a_group_argument_parses_exactly_or_is_refused(text: str) -> None:
         assert repr(text) in refusal
         assert not (len(text) == 16 and set(text) <= _HEX)
     elif labels is None:
-        assert key == text and len(key) == 16 and set(key) <= _HEX
+        assert key == text
+        assert len(key) == 16
+        assert set(key) <= _HEX
     else:
         assert key == group_key(labels)
 

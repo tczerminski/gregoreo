@@ -573,7 +573,8 @@ def shrink() -> int:
         assert os.path.getsize(data / SEGMENT) == cut + len(torn)
         medium, wal = _log(data, ops)
         assert [payload for _, _, payload in wal.recover()] == [b"first", b"second"]
-        assert wal.end == cut and os.path.getsize(data / SEGMENT) == cut
+        assert wal.end == cut
+        assert os.path.getsize(data / SEGMENT) == cut
         wal.close()
         medium.close()
         lazyfs.clear_cache()

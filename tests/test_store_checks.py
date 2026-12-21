@@ -224,7 +224,8 @@ def test_registry_still_stores_nan_samples(path: Path) -> None:
         [(_, _, sample)] = store.held(CPU)
         assert math.isnan(sample.value)
     state = check.state(SeriesId(1))
-    assert state is not None and state.last_seen is None  # the check saw no data
+    assert state is not None
+    assert state.last_seen is None
 
 
 def test_duplicate_check_names_are_rejected(path: Path) -> None:
@@ -633,4 +634,6 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
     # what a warm-up holds, and decisions to compare.
     assert len(_segments(m)) > 6
     assert bool(compacted) is compacting
-    assert any(changes) and bit and decided
+    assert any(changes)
+    assert bit
+    assert decided

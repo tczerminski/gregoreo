@@ -143,7 +143,8 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed: int) -> None
             for batch in restart_tools.workload(seed):
                 s.append_batch(batch)
         sent.append([restart_tools.without_lsn(n) for n in notifier.sent])
-    assert sent[0] == sent[1] and len(sent[0]) > 100
+    assert sent[0] == sent[1]
+    assert len(sent[0]) > 100
 
     def reopened(m: MemoryMedium, size: int) -> tuple[Any, ...]:
         checks = restart_tools.per_host()
@@ -200,7 +201,8 @@ def test_restart_mid_count_window_equals_live() -> None:
             for r in events
             if isinstance(r.event, SampleAppended) and r.event.series_id == cpu
         ]
-        assert len(cpu_samples) == 2 and max(cpu_samples) < log_of(s).hot_tail_start()
+        assert len(cpu_samples) == 2
+        assert max(cpu_samples) < log_of(s).hot_tail_start()
         [state] = hot[0].states().values()
         assert isinstance(state, SeriesState.Pending | SeriesState.Resolving)
         assert (state.window.since, state.window.count) == (1, 2)
@@ -252,7 +254,8 @@ def test_new_segment_begins_with_a_complete_snapshot() -> None:
     assert snapshot.lsn == medium_tools.segment_start(second_name)
     assert sorted(snapshot.checks) == identities
     assert snapshot.last_timestamps == {SeriesId(1): 1}
-    assert snapshot.config is not None and snapshot.config.identities == tuple(identities)
+    assert snapshot.config is not None
+    assert snapshot.config.identities == tuple(identities)
     # The notifier is down: what the sample decided is owed, and in the snapshot.
     assert [(n.check, n.lsn) for n in snapshot.pending] == [("flappy", first), ("hot", first)]
 
@@ -292,7 +295,8 @@ def test_crash_inside_a_snapshot_drops_the_new_segment() -> None:
     newest = medium_tools.segments(probe)[-1]
     rtypes = [r[1] for r in whole_records(probe, newest)]
     payloads = rtypes.count(RecordType.SNAPSHOT)
-    assert payloads > 1 and rtypes[-1] == RecordType.SNAPSHOT_END
+    assert payloads > 1
+    assert rtypes[-1] == RecordType.SNAPSHOT_END
     # The roll's writes are the last ones: header, payloads, end.
     for j in range(1, payloads + 1):
         for torn in (False, True):
@@ -383,10 +387,12 @@ def test_quarantined_check_has_no_section_and_warms_up() -> None:
         # It warmed up from the log and met its bug at the same record.
         assert [(q.projection, q.lsn) for q in s.quarantined] == [(checks[0], bad)]
         state = checks[1].state(SeriesId(1))
-        assert state is not None and state.firing
+        assert state is not None
+        assert state.firing
         s.append(CPU, 3, 10.0)  # the restored check is live again
         state = checks[1].state(SeriesId(1))
-        assert state is not None and not state.firing
+        assert state is not None
+        assert not state.firing
 
 
 class _DecidesNothing(CheckBatch):
@@ -480,7 +486,8 @@ def test_a_config_announcement_pending_in_a_snapshot_survives() -> None:
     m = m.crash()
     with restart_tools.open_store(m, [Check("hot", CPU, 50.0)], restart_tools.down()) as s:
         [announced] = s.pending
-        assert isinstance(announced, AlertTransition) and announced.value is None
+        assert isinstance(announced, AlertTransition)
+        assert announced.value is None
         s.append(CPU, 2, 99.0)  # rolls, with the announcement owed
     m = m.crash()
     assert [

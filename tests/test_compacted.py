@@ -339,7 +339,8 @@ def test_values_all_nan_have_a_nan_range() -> None:
     assert (entry.min_value, entry.max_value) == (0.5, 2.0)  # NaN is left out
     records = closed_segment([[sample_events(0, 1, float("nan"))]])
     [entry] = read_index(_compacted(records)).blocks
-    assert entry.min_value != entry.min_value and entry.max_value != entry.max_value
+    assert entry.min_value != entry.min_value
+    assert entry.max_value != entry.max_value
 
 
 # --- bounds -----------------------------------------------------------------
@@ -384,7 +385,8 @@ def test_a_block_too_big_for_a_record_is_halved() -> None:
     col = _compacted(records)
     assert list(expand(col)) == records
     counts = [e.count for e in read_index(col).blocks]
-    assert max(counts) < MAX_BLOCK_SAMPLES and sum(counts) == count
+    assert max(counts) < MAX_BLOCK_SAMPLES
+    assert sum(counts) == count
     assert all(len(p) <= MAX_PAYLOAD_SIZE for _, _, p in col)
 
 
@@ -396,7 +398,8 @@ def test_many_series_pack_into_few_records() -> None:
     col = _compacted(records)
     assert list(expand(col)) == records
     entries = read_index(col).blocks
-    assert len(entries) == 5_000 and {e.count for e in entries} == {10}
+    assert len(entries) == 5_000
+    assert {e.count for e in entries} == {10}
     block_bytes = sum(e.length for e in entries)
     packed = _of(col, RecordType.COL_BLOCK)
     assert len(packed) <= -(-block_bytes // COL_RECORD_TARGET) + 1
@@ -431,7 +434,8 @@ def test_streams_fill_their_records() -> None:
     col = _compacted(records)
     for rtype in _STREAMS:
         sizes = [len(p) for _, t, p in col if t == rtype]
-        assert all(size == COL_RECORD_TARGET for size in sizes[:-1]) and sizes[-1] > 0
+        assert all(size == COL_RECORD_TARGET for size in sizes[:-1])
+        assert sizes[-1] > 0
     index = [p for _, t, p in col if t == RecordType.COL_INDEX]
     assert len(index) > 1
     assert zstd.decompress(b"".join(index)) == compacted.encode_index(read_index(col).blocks)
@@ -466,10 +470,12 @@ def test_snapshot_reads_through_segment_reader() -> None:
     header = decode_segment_header(records[0][1], records[0][2])
     col = on_medium(build(header.log_id, closed.start, records).records)
     wal, compact = SegmentReader(records), SegmentReader(col[1:])
-    assert wal.read_head() and compact.read_head()
+    assert wal.read_head()
+    assert compact.read_head()
     assert compact.header == wal.header
     assert compact.snapshot == wal.snapshot
-    assert wal.snapshot is not None and len(wal.snapshot) >= 1
+    assert wal.snapshot is not None
+    assert len(wal.snapshot) >= 1
     # The chain hash in the header is what the next segment's PREV_HASH holds.
     first = next(m.open(following.name, following.start).recover())
     assert read_index(col).chain_hash == decode_segment_header(first[1], first[2]).prev_hash
@@ -824,7 +830,8 @@ def test_expand_refuses_a_stream_record_of_an_empty_stream(rtype: RecordType) ->
     log.finish_recovery()
     col = _compacted(list(m.open(segment_name(0), 0).recover()))
     head, blocks, streams = sections(col)
-    assert blocks == [] and not any(streams.values())
+    assert blocks == []
+    assert not any(streams.values())
     parts = [*head, (rtype, zstd.compress(b""))]
     with pytest.raises(WALCorrupted, match="for an empty stream"):
         list(expand(seal(parts)))

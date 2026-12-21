@@ -353,8 +353,10 @@ def test_a_new_firing_after_a_close_is_a_new_episode() -> None:
     view = fold(config(3, "cpu@v1"), firing(7), resolved(12), firing(15))
     assert [(e.opening_lsn, e.closing_lsn) for e in view.episodes("cpu")] == [(7, 12), (15, None)]
     first, second = view.episode("cpu", group_key(WEB), 7), view.episode("cpu", group_key(WEB), 15)
-    assert first is not None and first.closed_by == "sample"
-    assert second is not None and second.closed_by is None
+    assert first is not None
+    assert first.closed_by == "sample"
+    assert second is not None
+    assert second.closed_by is None
     assert view.episode("cpu", group_key(WEB), 8) is None
 
 

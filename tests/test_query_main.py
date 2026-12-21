@@ -71,7 +71,8 @@ def test_query_serves_until_a_signal_and_returns_0(
     thread.start()
     assert signals.installed.wait(10)
     err = capsys.readouterr().err
-    assert err.startswith("gregoreo listening on 127.0.0.1:") and err.count("\n") == 1
+    assert err.startswith("gregoreo listening on 127.0.0.1:")
+    assert err.count("\n") == 1
     url = "http://" + err.removeprefix("gregoreo listening on ").strip()
     wait_until(lambda: get_json(url, "/api/shard")[1]["reader"]["caught_up"])
     status, answer = get_json(url, "/api/checks/hot")
@@ -104,7 +105,8 @@ def test_query_with_a_bad_config_exits_2(
     data = tmp_path / "data"
     data.mkdir()
     code, err = refused(capsys, "--data", str(data), "--config", str(config), "--port", "0")
-    assert code == 2 and err.startswith(f"config directory {config}: ")
+    assert code == 2
+    assert err.startswith(f"config directory {config}: ")
 
 
 def test_query_on_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -115,7 +117,8 @@ def test_query_on_a_port_in_use_exits_2(capsys: pytest.CaptureFixture[str], tmp_
         taken.listen()
         port = taken.getsockname()[1]
         code, err = refused(capsys, "--data", str(data), "--port", str(port))
-    assert code == 2 and err.startswith(f"cannot listen on 127.0.0.1:{port}: ")
+    assert code == 2
+    assert err.startswith(f"cannot listen on 127.0.0.1:{port}: ")
 
 
 @pytest.mark.parametrize("value", ["-1", "lots"])
@@ -198,7 +201,8 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path) -> None:
             f"/api/series?check=hot&group_key={alert['group_key']}"
             f"&opening_lsn={alert['opened']['lsn']}",
         )
-        assert status == 200 and chart["points"] == [[now, 0.95]]
+        assert status == 200
+        assert chart["points"] == [[now, 0.95]]
     finally:
         query.send_signal(signal.SIGTERM)
         assert query.wait(20) == 0

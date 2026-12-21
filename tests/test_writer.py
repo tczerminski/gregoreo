@@ -344,9 +344,11 @@ def test_a_request_is_answered_with_its_own_part_of_the_batch() -> None:
     second = writer.submit([(CPU, 5, 1.0), (CPU, 6, 1.0), (CPU, 3, 1.0)])
     assert writer.pump_once()
     one, two = first.result(), second.result()
-    assert one.lsns[0] is not None and one.lsns[1] is None
+    assert one.lsns[0] is not None
+    assert one.lsns[1] is None
     assert [i for i, _ in one.rejected] == [1]
-    assert two.duplicates == (0,) and two.lsns[1] is not None
+    assert two.duplicates == (0,)
+    assert two.lsns[1] is not None
     assert [i for i, _ in two.rejected] == [2]  # its own index, not the batch's
     writer.stop()
 
@@ -415,7 +417,8 @@ def test_the_status_view_is_published_after_every_batch() -> None:
     published_view = status
     writer.submit([(CPU, 1, 1.0)])  # a duplicate: nothing written, a view all the same
     assert writer.pump_once()
-    assert writer.status == published_view and writer.status is not published_view
+    assert writer.status == published_view
+    assert writer.status is not published_view
     assert writer.durable_lsn == lsn
     writer.stop()
 
@@ -430,7 +433,8 @@ def test_start_publishes_a_view_before_it_returns() -> None:
     try:
         # On the writer thread, and before start() returns: a server started
         # after it never finds no view to answer /status with.
-        assert writer.status is not None and writer.status.as_of_lsn >= lsn
+        assert writer.status is not None
+        assert writer.status.as_of_lsn >= lsn
     finally:
         writer.stop()
 
@@ -570,7 +574,8 @@ def test_full_queue_is_503(submitted: threading.Semaphore) -> None:
         queued, queued_answer = _in_thread(post_body, url, "m 2 2")
         _wait_for(submitted, 2)  # the second fills the queue of one
         status, body = post_body(url, "m 3 3")
-        assert status == 503 and "queue" in body
+        assert status == 503
+        assert "queue" in body
         gated.release.set()
         _join(held)
         _join(queued)
@@ -644,8 +649,10 @@ def test_serve_answers_503_after_the_write_while_after_write_refuses(tmp_path: P
         refusing.clear()
         assert post_body(url, "m 1 1") == (204, "")  # the resend
     [written, resent] = results
-    assert written.lsns[0] is not None and written.duplicates == ()
-    assert resent.lsns == (None,) and resent.duplicates == (0,)
+    assert written.lsns[0] is not None
+    assert written.duplicates == ()
+    assert resent.lsns == (None,)
+    assert resent.duplicates == (0,)
     entries = disk_events(path)
     assert [e.event.sample.value for e in entries if isinstance(e.event, SampleAppended)] == [1.0]
 
@@ -693,7 +700,8 @@ def test_log_failure_answers_503_to_all_waiting_and_exits(submitted: threading.S
     samples = Counter(
         (e.series_id, e.sample.timestamp) for e in _data(restarted) if isinstance(e, SampleAppended)
     )
-    assert len(samples) == 5000 and set(samples.values()) == {1}
+    assert len(samples) == 5000
+    assert set(samples.values()) == {1}
     writer.stop()
 
 
@@ -1011,7 +1019,8 @@ def test_cached_label_sets_are_not_changed_by_writing(ha: HAConfig | None, line:
     writer.submit(samples)
     assert writer.pump_once()
     again, _ = parser.parse(f"{line} 2 2\n", now_ms=0)
-    assert again[0][0] is labels and labels == sent
+    assert again[0][0] is labels
+    assert labels == sent
     # The sample was written (HA on: the replica label stripped), so the
     # path that could change the dict was taken.
     stored = [dict(found.pairs) for _, found, _ in store.latest({"__name__": "m"})]
@@ -1080,7 +1089,8 @@ def test_a_posted_item_runs_in_order_with_batches() -> None:
     writer.post(lambda: store.calls.append("work"))
     second = writer.submit([(CPU, 2, 1.0)])
     assert writer.pump_once()  # the first batch, then the item it met
-    assert first.done() and not second.done()
+    assert first.done()
+    assert not second.done()
     assert store.calls == [1, "work"]
     assert writer.pump_once()
     assert second.result().lsns[0] is not None
@@ -1095,7 +1105,8 @@ def test_a_posted_item_alone_is_one_pump() -> None:
     ran = []
     writer.post(lambda: ran.append(threading.current_thread()))
     assert writer.pump_once()
-    assert ran == [threading.current_thread()] and store.calls == []
+    assert ran == [threading.current_thread()]
+    assert store.calls == []
     assert not writer.pump_once()
     writer.stop()
 
@@ -1200,7 +1211,8 @@ def test_a_posted_item_publishes_a_view() -> None:
     writer.post(write)
     assert writer.pump_once()
     after = writer.status
-    assert before is not None and after is not None
+    assert before is not None
+    assert after is not None
     assert after.as_of_lsn > before.as_of_lsn
     assert writer.durable_lsn == after.as_of_lsn
     writer.stop()

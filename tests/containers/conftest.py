@@ -548,7 +548,8 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
     are overridden here and keeps them methods."""
     # The hooks below override the handler's own methods: if `_read_body` were
     # ever folded away, the override would silently stop running.
-    assert "_read_body" in vars(Handler) and "_reply" in vars(Handler), Handler
+    assert "_read_body" in vars(Handler), Handler
+    assert "_reply" in vars(Handler), Handler
 
     class Logged(Handler):  # type: ignore[misc]
         _body: bytes | None = None

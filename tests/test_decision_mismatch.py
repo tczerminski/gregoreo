@@ -224,7 +224,8 @@ def _mismatch(
     at_k = [e for e in audit if isinstance(e, PhaseEntry | TransitionEntry) and e.lsn == k]
     if recorded is not None:
         assert isinstance(recorded, SeriesPhaseChanged), recorded
-        assert at_k and isinstance(at_k[0], PhaseEntry), at_k
+        assert at_k, at_k
+        assert isinstance(at_k[0], PhaseEntry), at_k
         assert (at_k[0].from_phase, at_k[0].to_phase, at_k[0].window) == (
             recorded.from_phase,
             recorded.to_phase,
@@ -543,7 +544,8 @@ def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absen
         for e in logged
         if isinstance(e.event, SeriesPhaseChanged) and e.event.to_phase is SeriesPhase.FIRING
     ]
-    assert len(fired) == 1 and configs[2].lsn < fired[0].lsn < configs[3].lsn
+    assert len(fired) == 1
+    assert configs[2].lsn < fired[0].lsn < configs[3].lsn
     assert len([n for n in m.names() if n.endswith(".seg")]) >= 3
     assert _facts(m) == []
 
@@ -596,7 +598,8 @@ def test_a_mismatch_at_a_dropped_series_last_sample_quarantines_at_it(then: str)
         if then == "sample":
             s.append_batch([(host("b"), 1_200, 10.0)])
     [dropped] = [e for e in logged_events(m) if isinstance(e.event, SeriesDropped)]
-    assert dropped.lsn > a and dropped.event.series_ids == (SeriesId(1),)
+    assert dropped.lsn > a
+    assert dropped.event.series_ids == (SeriesId(1),)
     assert not [e for e in logged_events(m) if a < e.lsn < dropped.lsn and e.cause is None]
     end = logged_events(m)[-1].lsn
     error = ErrorValue("DecisionMismatch", _message(None, _phase(1, OK, FIRING, 1_000, 1)))
@@ -618,7 +621,8 @@ def test_a_check_quarantined_at_a_sample_has_not_applied_the_next() -> None:
     m = MemoryMedium()
     with open_checked(m, [hot()], restart_tools.down()) as s:
         a, b = s.append_batch([(host("a"), 1, 33.0), (host("b"), 1, 99.0)]).lsns
-        assert a is not None and b is not None
+        assert a is not None
+        assert b is not None
     fresh = double(Eager33)
     for entry in logged_events(m):
         if entry.lsn <= a and entry.cause is None:
@@ -763,7 +767,8 @@ def test_a_mismatch_quarantines_the_check_it_names_once() -> None:
     quarantined = []
     mismatched(found, checks, lambda *args: quarantined.append(args))
     [(check, at, error)] = quarantined  # its first difference only
-    assert check is b and at == sample
+    assert check is b
+    assert at == sample
     assert isinstance(error, DecisionMismatch)
     assert str(error) == f"recorded nothing / recomputed {fired}"
 

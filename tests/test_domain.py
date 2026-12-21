@@ -211,7 +211,8 @@ def test_the_id_counter_survives_dropping_the_highest_series_and_only_moves_forw
     registry.restore_next_id(10)
     assert registry.next_id == 10
     defined = registry.batch().record(Labels.of({"a": "b"}), Sample(1, 1.0))[0]
-    assert isinstance(defined, SeriesDefined) and defined.series_id == 10
+    assert isinstance(defined, SeriesDefined)
+    assert defined.series_id == 10
 
 
 def test_a_series_never_sampled_can_be_dropped() -> None:

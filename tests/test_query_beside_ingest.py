@@ -181,8 +181,10 @@ def test_query_follows_appends_rolls_compactions_and_retention(
             charted = max(charted, _same_as_a_query_started_now(live, data))
         segments = log_of(ingest.store).segments()
         # What the history reached: otherwise the test proves less than it says.
-        assert ingest.retentions > 0 and segments[0].start > 0
-        assert compactions > 0 and any(s.compacted for s in segments)
+        assert ingest.retentions > 0
+        assert segments[0].start > 0
+        assert compactions > 0
+        assert any(s.compacted for s in segments)
         assert charted >= 6
 
 

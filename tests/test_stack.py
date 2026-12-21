@@ -414,7 +414,8 @@ def test_ha_run_sends_two_replicas(recorder: _Recorder, tmp_path: Path) -> None:
     [relabel] = [a.split("=", 1)[1] for a in vm_args if a.startswith("-relabelConfig=")]
     text = (tmp_path / "vm" / "relabel.yml").read_text()
     assert relabel == str(tmp_path / "vm" / "relabel.yml")
-    assert "action: labeldrop" in text and "regex: __replica__" in text
+    assert "action: labeldrop" in text
+    assert "regex: __replica__" in text
     assert "--ha" in node_args
 
 

@@ -876,7 +876,8 @@ def test_a_window_within_one_day_says_no_day(run: Mapping[str, Any]) -> None:
             within += one
             across += not one
     assert not found, "\n".join(map(str, found[:40]))
-    assert within and across, (within, across)
+    assert within, (within, across)
+    assert across, (within, across)
 
 
 def test_the_label_wraps_between_words_never_inside_one(run: Mapping[str, Any]) -> None:
@@ -936,7 +937,9 @@ def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run: Mapping[
                         found.append((*where, "on top", top, "not the dot in", h["stroke"]))
     assert not found, "\n".join(map(str, found[:40]))
     picked = sum(len(chart["picked"]) for _, chart in readouts(run))
-    assert decided and plain and picked, (decided, plain, picked)
+    assert decided, (decided, plain, picked)
+    assert plain, (decided, plain, picked)
+    assert picked, (decided, plain, picked)
 
 
 def _key(text: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -1093,7 +1096,8 @@ def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(
                 if lines[at].rstrip(" ·").split()[-1] != value:
                     found.append((*where, "breaks the value's line after", lines[at]))
     assert not found, "\n".join(map(str, found[:40]))
-    assert units and wrapped, (units, wrapped)
+    assert units, (units, wrapped)
+    assert wrapped, (units, wrapped)
 
 
 # The readout's other ways in and out: a finger, the keyboard's edges, focus
@@ -1338,7 +1342,8 @@ def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run: Mapping[st
             seen += 1
             paths.add(m["path"])
     assert not found, "\n".join(map(str, found[:40]))
-    assert seen and any("/slow/" in p for p in paths), sorted(paths)
+    assert seen, sorted(paths)
+    assert any("/slow/" in p for p in paths), sorted(paths)
 
 
 def test_the_last_sample_label_says_its_day_off_the_pages_day(run: Mapping[str, Any]) -> None:

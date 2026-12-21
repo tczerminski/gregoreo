@@ -487,14 +487,17 @@ def test_the_protocol_makes_its_durability_calls_in_order(tmp_path: Path) -> Non
     _on_disk(State(_plan("compact")))(probe)
     calls, on = probe.calls, probe.on
     (created,) = [n for n, c in enumerate(calls, 1) if c == "create" and _is_col(on.get(n, ""))]
-    assert calls[created] == "sync_directory" and on[created + 1] == "wal"
+    assert calls[created] == "sync_directory"
+    assert on[created + 1] == "wal"
     col_writes = [n for n, c in enumerate(calls, 1) if c == "write" and _is_col(on.get(n, ""))]
     assert len(col_writes) == _COL_RECORDS
     assert all(calls[n] == "fsync" for n in col_writes)
     fact = next(n for n in range(col_writes[-1] + 1, len(calls)) if calls[n - 1] == "write")
-    assert is_segment(on[fact]) and calls[fact] == "fsync"
+    assert is_segment(on[fact])
+    assert calls[fact] == "fsync"
     (unlinked,) = [n for n, c in enumerate(calls, 1) if c == "unlink"]
-    assert unlinked > fact and on[unlinked] == segment_name(_COMPACTED)
+    assert unlinked > fact
+    assert on[unlinked] == segment_name(_COMPACTED)
     assert calls[unlinked] == "sync_directory"
 
 

@@ -295,7 +295,8 @@ def test_the_ci_lint_job_runs_the_gate_command() -> None:
         if "vulture" in step.get("run", "")
     ]
     assert runs == [("lint", {"name": "Vulture", "run": GATE})]
-    assert "if" not in ci["jobs"]["lint"] and "continue-on-error" not in ci["jobs"]["lint"]
+    assert "if" not in ci["jobs"]["lint"]
+    assert "continue-on-error" not in ci["jobs"]["lint"]
 
 
 def hiding_aliases(root: Path) -> list[str]:

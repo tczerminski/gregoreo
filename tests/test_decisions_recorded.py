@@ -339,7 +339,8 @@ def test_nothing_recorded_for_a_subscribed_check() -> None:
         s.subscribe(check)
         s.append(host("a"), 1, 99.0)
         state = check.state(SeriesId(1))
-        assert state is not None and state.firing  # it did decide
+        assert state is not None
+        assert state.firing
     assert _decisions(m) == []
 
 
@@ -348,7 +349,8 @@ def test_nothing_recorded_for_a_nan() -> None:
     with _open(m, [Check("hot", CPU, 50.0, debounce=Samples(3))]) as s:
         s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, float("nan"))])
     [(_, first), (_, nan)] = _units(_log(m))
-    assert len(first) == 1 and nan == []
+    assert len(first) == 1
+    assert nan == []
 
 
 def test_nothing_recorded_for_a_duplicate() -> None:
@@ -442,8 +444,10 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
     with _open(twin, [check()]) as t:
         t.append_batch(batch[1:])
     [(index, error)] = result.rejected
-    assert index == 0 and isinstance(error, ValueError)
-    assert result.lsns[1] is not None and result.lsns[2] is not None
+    assert index == 0
+    assert isinstance(error, ValueError)
+    assert result.lsns[1] is not None
+    assert result.lsns[2] is not None
     assert files_of(m) == files_of(twin)
 
 
@@ -508,8 +512,10 @@ def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> 
         [],
     ]
     [fact] = [e.event for e in events if isinstance(e.event, CheckQuarantined)]
-    assert fact.identity == fragile.identity and fact.failed_lsn == b1 != a1
-    assert fact.error.type == "ZeroDivisionError" and fact.cause is not None
+    assert fact.identity == fragile.identity
+    assert fact.failed_lsn == b1 != a1
+    assert fact.error.type == "ZeroDivisionError"
+    assert fact.cause is not None
     assert (fact.cause.labels, fact.cause.timestamp, fact.cause.value, fact.cause.lsn) == (
         Labels.of(host("b")),
         1,
@@ -790,7 +796,8 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
         assert notifier.sent == []
         assert s.pending == ()
     assert not [e for e in _log(m) if holds(e, Delivered) and e.lsn < fact.lsn]
-    assert fact.event.failed_lsn == a and fact.event.error == _forgotten(1)
+    assert fact.event.failed_lsn == a
+    assert fact.event.error == _forgotten(1)
     assert fact.event.cause == QuarantineCause(Labels.of(host("a")), 1, 99.0, a)
     found = files_of(m)
     after = copy_of(m)
@@ -837,7 +844,8 @@ def test_an_alert_change_without_its_phase_change_is_refused_with_its_sample() -
         result = s.append_batch([(host("a"), 1, 99.0)])
         assert result.lsns == (None,)
         [(index, error)] = result.rejected
-        assert index == 0 and isinstance(error, ValueError)
+        assert index == 0
+        assert isinstance(error, ValueError)
         assert "an alert change not after its phase change" in str(error)
         assert s.quarantined == ()
         assert two.snapshot() == before
@@ -904,10 +912,12 @@ def test_subscribe_warms_up_with_what_dispatch_would_hand_over() -> None:
         if isinstance(e.event, SeriesPhaseChanged | AlertChanged)
         and not (e.event.check == "bad" and e.cause is not None and e.cause >= stop.lsn)
     ]
-    assert expected and len(expected) < len(
+    assert expected
+    assert len(expected) < len(
         [e for e in _log(m) if isinstance(e.event, SeriesPhaseChanged | AlertChanged)]
     )
-    assert live_plain.seen == expected and live_watching.seen == []
+    assert live_plain.seen == expected
+    assert live_watching.seen == []
     assert plain.seen == expected
     assert watching.seen == []
     assert spy.seen == []
@@ -962,7 +972,8 @@ def test_a_start_after_the_audit_s_last_write_was_cut_catches_up_that_write_alon
     m = MemoryMedium()
     checks = _flapping_hot_tail(m)
     last = calls[-1]
-    assert last and all(isinstance(e.event, SeriesPhaseChanged) for e in last)
+    assert last
+    assert all(isinstance(e.event, SeriesPhaseChanged) for e in last)
     m = m.crash()
     m.replace(AUDIT, m.content(AUDIT)[:-1])  # the last write: one record
     del calls[:]
@@ -1004,7 +1015,9 @@ def test_audit_holds_phase_entries_and_unchanged_transitions() -> None:
         result = s.append_batch([(host("a"), 1, 99.0), (host("a"), 2, 99.0), (host("a"), 3, 10.0)])
         audit = [e for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry)]
     one, two, three = result.lsns
-    assert one is not None and two is not None and three is not None
+    assert one is not None
+    assert two is not None
+    assert three is not None
     a = Labels.of(host("a"))
 
     def phase(
@@ -1281,11 +1294,14 @@ def test_the_decisions_outbox_stays_empty_between_writes() -> None:
         s.subscribe(late)
         assert late.decided() == []
         s.append_batch([(host("b"), 1_000, 99.0)])  # b PENDING in hot, FIRING in late
-        assert late.decided() == [] and check.decided() == []
+        assert late.decided() == []
+        assert check.decided() == []
         s.drop_series({"host": "b"}, "gone")  # both end b's lifecycle
-        assert late.decided() == [] and check.decided() == []
+        assert late.decided() == []
+        assert check.decided() == []
         s.append(host("a"), 2_000, 99.0)
-        assert late.decided() == [] and check.decided() == []
+        assert late.decided() == []
+        assert check.decided() == []
     replayed = Check("hot", CPU, 50.0, debounce=Samples(2))
     with _open(m.crash(), [replayed]):
         assert replayed.decided() == []
@@ -1490,7 +1506,8 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     with _open(m, checks()) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     [fact] = [e for e in _log(m) if holds(e, CheckQuarantined)]
-    assert fact.lsn > end and (fact.event.failed_lsn, fact.event.error) == (seven, error)
+    assert fact.lsn > end
+    assert (fact.event.failed_lsn, fact.event.error) == (seven, error)
     found = files_of(m)
     after = copy_of(m)
     with _open(after, checks()) as s:

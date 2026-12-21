@@ -165,11 +165,13 @@ def test_a_group_of_any_labels_is_reachable_by_its_key(tmp_path: Path) -> None:
     with serving(data) as (url, live):
         wait_until(lambda: live.shard()["lsn"] >= opened)
         status, answer = get_json(url, f"/api/alerts/hot/{key}/{opened}")
-        assert status == 200 and answer["group"] == group
+        assert status == 200
+        assert answer["group"] == group
         query = urllib.parse.urlencode({"check": "hot", "group_key": key, "opening_lsn": opened})
         status, chart = get_json(url, f"/api/series?{query}")
         assert status == 200
-        assert chart["series"] == labels and chart["points"] == [[1_000, 0.95]]
+        assert chart["series"] == labels
+        assert chart["points"] == [[1_000, 0.95]]
 
 
 def test_a_check_of_any_name_is_reachable_percent_encoded(tmp_path: Path) -> None:
@@ -183,14 +185,17 @@ def test_a_check_of_any_name_is_reachable_percent_encoded(tmp_path: Path) -> Non
         wait_until(lambda: live.shard()["lsn"] >= opened)
         quoted = urllib.parse.quote(name, safe="")
         status, answer = get_json(url, f"/api/checks/{quoted}")
-        assert status == 200 and answer["name"] == name
+        assert status == 200
+        assert answer["name"] == name
         status, answer = get_json(url, f"/api/alerts/{quoted}/{KEY_A}/{opened}")
-        assert status == 200 and answer["check"] == name
+        assert status == 200
+        assert answer["check"] == name
         series_query = urllib.parse.urlencode(
             {"check": name, "group_key": KEY_A, "opening_lsn": opened}
         )
         status, chart = get_json(url, f"/api/series?{series_query}")
-        assert status == 200 and chart["points"] == [[1_000, 0.95]]
+        assert status == 200
+        assert chart["points"] == [[1_000, 0.95]]
 
 
 # Refusals: 400, 404 and 405, with nothing changed.
@@ -443,7 +448,8 @@ def test_shutdown_ends_the_streams(tmp_path: Path) -> None:
     # serving's exit shut the server down; the stream ended with it.
     wait_until(lambda: live.followers == 0)
     rest = client.file.read()
-    assert rest.startswith(b": connected\n\nevent: reader\n") and rest.endswith(b"\n\n")
+    assert rest.startswith(b": connected\n\nevent: reader\n")
+    assert rest.endswith(b"\n\n")
     assert rest.count(b"event: ") == 1
     client.close()
 

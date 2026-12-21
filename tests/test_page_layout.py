@@ -252,7 +252,8 @@ def test_the_side_gutter_grows_to_48_px_and_a_phone_keeps_16(board: Board) -> No
             for part in parts
             for px in re.findall(r"(\d+(?:\.\d+)?)px", part)
         ]
-        assert phone and max(phone) <= PHONE_GUTTER, (kind, found)
+        assert phone, (kind, found)
+        assert max(phone) <= PHONE_GUTTER, (kind, found)
 
 
 # The groups: which sections sit side by side.
@@ -386,7 +387,9 @@ def test_an_lsn_link_and_a_time_never_wrap_inside_themselves(board: Board) -> No
         for time in page.tagged("time"):
             times += 1
             assert declared_values(time, "white-space") == {"nowrap"}, time.attrs
-    assert links and times and cards, (links, times, cards)
+    assert links, (links, times, cards)
+    assert times, (links, times, cards)
+    assert cards, (links, times, cards)
 
 
 # The alert page's chart and strip on a wide screen: wider, not taller.
@@ -460,7 +463,9 @@ def test_a_wide_chart_and_its_strip_draw_their_text_and_marks_at_the_pages_size(
             shares = [p for p in places if re.fullmatch(r"-?\d+(?:\.\d+)?%", p)]
             assert len(shares) == 1, (what, glyph.tag, glyph.attrs, places)
         sizes = font_sizes(svg)
-        assert sizes and min(sizes) >= MIN_FONT and max(sizes) <= MAX_FONT, (what, sizes)
+        assert sizes, (what, sizes)
+        assert min(sizes) >= MIN_FONT, (what, sizes)
+        assert max(sizes) <= MAX_FONT, (what, sizes)
 
 
 def test_a_wide_chart_and_its_strip_get_wider_not_taller(board: Board) -> None:  # noqa: F811
@@ -629,7 +634,8 @@ def test_a_check_page_is_headed_status_then_the_check(board: Board) -> None:  # 
         items = crumbs(page, name)
         trail = _trail(items)
         assert [(text, href) for text, href, _ in trail][:1] == [(FIRST_CRUMB, "/")], trail
-        assert len(trail) == 2 and trail[1][1] is None, trail
+        assert len(trail) == 2, trail
+        assert trail[1][1] is None, trail
         assert trail[1][0].split()[0] == name, trail
         _heading_crumb(page, items, name)
 
@@ -671,7 +677,8 @@ def test_a_grouped_checks_alert_page_is_headed_status_the_check_the_group_then_t
         group = items[2]
         assert group.tagged("a") == [], group.text()
         for name, value in alert["evidence"]["group"].items():
-            assert name in group.text() and value in group.text(), (group.text(), name, value)
+            assert name in group.text(), (group.text(), name, value)
+            assert value in group.text(), (group.text(), name, value)
 
 
 @pytest.fixture(scope="module")
@@ -760,10 +767,12 @@ def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board: Boa
                 assert font_px(link, screen) >= BODY_FONT, (link.attrs, screen)
             displays = declared_values(link, "display")
             boxes = {"inline-flex", "inline-block", "flex", "block", "inline-grid", "grid"}
-            assert displays and displays <= boxes, (link.attrs, displays)
+            assert displays, (link.attrs, displays)
+            assert displays <= boxes, (link.attrs, displays)
             for prop in ("min-height", "min-width"):
                 sizes = [_font_px(v) for v in declared_values(link, prop)]
-                assert sizes and min(s or 0 for s in sizes) >= TARGET, (link.attrs, prop, sizes)
+                assert sizes, (link.attrs, prop, sizes)
+                assert min(s or 0 for s in sizes) >= TARGET, (link.attrs, prop, sizes)
     assert links
 
 
@@ -1127,7 +1136,8 @@ def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(
     found = _anchor_targets(board)
     idents = {target.attrs["id"] for _, target in found}
     assert "problems" in idents, idents
-    assert any(i.startswith("f-") for i in idents) and any(i.startswith("d-") for i in idents)
+    assert any(i.startswith("f-") for i in idents)
+    assert any(i.startswith("d-") for i in idents)
     frames = _keyframes()
     for href, target in found:
         what = (href, target.tag, target.attrs.get("class"))
@@ -1167,7 +1177,8 @@ def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(
         margins += [tokens(v)[0] for body in always for v in _values(body, "scroll-margin")]
         margins += list(declared_values(target, "scroll-margin-top"))
         margins += [tokens(v)[0] for v in declared_values(target, "scroll-margin")]
-        assert margins and min(_length(m) for m in margins) >= CLEARANCE, (what, margins)
+        assert margins, (what, margins)
+        assert min(_length(m) for m in margins) >= CLEARANCE, (what, margins)
 
 
 # The alert page under its chart: no legend; its timeline beside its definition.
@@ -1259,7 +1270,8 @@ def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(
 
         timeline = main.by_id("episode-timeline")
         heading = one(timeline.tagged("h2"), "h2").text().lower()
-        assert heading.startswith(TIMELINE_HEADING) and "episode" not in heading, heading
+        assert heading.startswith(TIMELINE_HEADING), heading
+        assert "episode" not in heading, heading
         rows = [li for ol in timeline.tagged("ol") for li in ol.children if isinstance(li, Node)]
         assert [r.attrs.get("title", "").split(" ·")[0] for r in rows] == [
             f"LSN {f['lsn']}" for f in e["facts"]

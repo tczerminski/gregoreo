@@ -136,7 +136,8 @@ def test_nothing_shows_and_nothing_runs_on_load(page: Node) -> None:
     )
     texts, hidden, pending = answers
     assert all(t.strip() == "" for t in readouts(texts)), texts
-    assert hidden == [] and pending == 0
+    assert hidden == []
+    assert pending == 0
 
 
 def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(page: Node) -> None:
@@ -165,7 +166,9 @@ def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(pag
             )
             texts, crosshairs = answers
             shown = " ".join(readouts(texts))
-            assert v in shown and clock_text(t) in shown and "data" in shown, (shown, v, t)
+            assert v in shown, (shown, v, t)
+            assert clock_text(t) in shown, (shown, v, t)
+            assert "data" in shown, (shown, v, t)
             assert crosshairs, "no crosshair"
             for line in crosshairs:
                 assert abs(float(line["attrs"]["x1"]) - x) < 0.05
@@ -208,7 +211,8 @@ def test_the_keyboard_moves_the_readout_point_by_point(page: Node) -> None:
         (still_first, points[0]),
         (second, points[1]),
     ):
-        assert v in shown and clock_text(t) in shown, (shown, v)
+        assert v in shown, (shown, v)
+        assert clock_text(t) in shown, (shown, v)
     assert hidden_now(said[-1], active), gone
 
 

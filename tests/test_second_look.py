@@ -51,7 +51,8 @@ EDGES = {
 
 def test_the_table_is_the_machines_every_edge() -> None:
     assert dict(TRANSITIONS) == EDGES
-    assert set(Look) == {F, D, S} and set(Outcome) == {CLEAN, IO, DAMAGE, CHANGED}
+    assert set(Look) == {F, D, S}
+    assert set(Outcome) == {CLEAN, IO, DAMAGE, CHANGED}
 
 
 def _state(look: Look) -> SecondLook:
@@ -75,7 +76,8 @@ def test_each_edge_through_judge(edge: tuple[Look, Outcome, bool], to: Look) -> 
     elif to is D:
         assert (after.where, after.verdict) == (where, verdict)  # the doubt is this poll's
     else:
-        assert after.where is None and after.verdict == verdict  # a problem, never a doubt too
+        assert after.where is None
+        assert after.verdict == verdict
 
 
 def test_the_same_verdict_at_another_place_is_a_new_doubt() -> None:
@@ -142,7 +144,8 @@ def test_a_judgement_is_a_new_state() -> None:
     """Immutable: a follower swaps its state, never edits it."""
     state = SecondLook(F)
     after = judge(state, IO, "here", "EIO")
-    assert state == SecondLook(F) and after is not state
+    assert state == SecondLook(F)
+    assert after is not state
     with pytest.raises(AttributeError):
         after.look = F  # type: ignore[misc]  # frozen: refused at run time too
 
@@ -163,9 +166,11 @@ def test_the_audit_follower_is_the_machine(tmp_path: Path) -> None:
     ops.fail = 2
     for _ in range(2):
         follower.poll()
-        assert follower.look.look is D and follower.look.verdict == follower.doubt == str(EMFILE)
+        assert follower.look.look is D
+        assert follower.look.verdict == follower.doubt == str(EMFILE)
     follower.poll()
-    assert follower.look == SecondLook(F) and follower.doubt is None
+    assert follower.look == SecondLook(F)
+    assert follower.doubt is None
     medium.close()
 
 
@@ -189,7 +194,9 @@ def test_the_series_follower_is_the_machine(tmp_path: Path) -> None:
             fill(store, clock, [30], hosts="a")
             for _ in range(2):
                 list(follower.poll())
-                assert follower.look.look is D and follower.look.verdict == follower.doubt == EIO
+                assert follower.look.look is D
+                assert follower.look.verdict == follower.doubt == EIO
             ops.at = {}
             list(follower.poll())
-            assert follower.look == SecondLook(F) and follower.doubt is None
+            assert follower.look == SecondLook(F)
+            assert follower.doubt is None

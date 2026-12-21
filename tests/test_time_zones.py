@@ -210,7 +210,8 @@ def assert_moments_say_utc(root: Node, what: object) -> int:
         if when.startswith("PT"):
             shown = raw_text(time)
             assert "UTC" not in shown, (what, shown)
-            assert shown.endswith(f" {clock}") and AGE.match(shown.rsplit(" ", 1)[0]), (what, shown)
+            assert shown.endswith(f" {clock}"), (what, shown)
+            assert AGE.match(shown.rsplit(" ", 1)[0]), (what, shown)
             continue
         assert MOMENT.fullmatch(when), (what, when)
         found += 1
@@ -278,7 +279,8 @@ def test_every_page_runs_the_zone_script_from_this_server(board: Board) -> None:
     zone = getattr(ASSETS, "zone", None)
     assert zone is not None, "Assets has no `zone` (static/zone.js)"
     assert zone.startswith("/static/zone.js?v="), zone
-    assert (DIRECTORY / "zone.js").is_file() and "zone.js" in FILES
+    assert (DIRECTORY / "zone.js").is_file()
+    assert "zone.js" in FILES
     tag = f'<script src="{zone}" defer></script>'
     for what, html in [("status", board.status_html)] + [
         (name, html) for name, (_, html) in board.checks.items()

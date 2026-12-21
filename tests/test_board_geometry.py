@@ -279,7 +279,8 @@ def test_a_flapping_rows_every_history_column_reads_firing() -> None:
     section = tree(checks_section(page_model(view)["checks"]))
     [(_, strip)] = [(row, s) for row, s in row_strips(section) if row.attrs["data-check"] == "cpu"]
     history = segments(strip)[:-1]
-    assert history and {state for state, _, _, _ in history} == {"firing"}, history
+    assert history, history
+    assert {state for state, _, _, _ in history} == {"firing"}, history
 
 
 # A column's title: its state, its LSNs, and how many transitions fall in them.
@@ -307,7 +308,8 @@ def column_counts(strip: Node) -> list[tuple[int, int, int]]:
         assert found, title_of(g)
         n = int(found["n"] or 0)
         if found["n"] is not None:
-            assert n > 0 and found["word"] == ("transition" if n == 1 else "transitions"), found[0]
+            assert n > 0, found[0]
+            assert found["word"] == ("transition" if n == 1 else "transitions"), found[0]
         out.append((int(found["a"]), int(found["b"]), n))
     cap = title_of(segments(strip)[-1][3])
     assert "transition" not in cap, cap
@@ -359,7 +361,8 @@ def test_one_long_incident_reads_one_transition_and_the_quiet_after_none() -> No
     strip = strip_of(view, "cpu")
     states = [state for state, _, _, _ in segments(strip)[:-1]]
     counts = column_counts(strip)
-    assert states == ["firing", "ok"] and [n for _, _, n in counts] == [2, 0], (states, counts)
+    assert states == ["firing", "ok"], (states, counts)
+    assert [n for _, _, n in counts] == [2, 0], (states, counts)
 
 
 # The chart: ticks inside the plot; an open series' end, said.
@@ -398,7 +401,8 @@ def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board: Board) 
             labels = chart.having("data-last-sample")
             bands = chart.having("data-no-samples")
             if t >= end - 1:
-                assert labels == [] and bands == [], alert["check"]
+                assert labels == [], alert["check"]
+                assert bands == [], alert["check"]
                 continue
             ended += 1
             label = one(labels, f"last-sample labels on {alert['check']}'s open chart")

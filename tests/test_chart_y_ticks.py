@@ -91,7 +91,8 @@ def tick_value(text: str) -> Decimal:
     """The value a tick's text says: a decimal, whole or SI-prefixed."""
     power = PREFIXES.get(text[-1:])
     number = text[:-1] if power is not None else text
-    assert number and number[-1:].isdigit(), f"not a number: {text!r}"
+    assert number, f"not a number: {text!r}"
+    assert number[-1:].isdigit(), f"not a number: {text!r}"
     return Decimal(number).scaleb(power or 0)
 
 
@@ -107,7 +108,8 @@ def assert_y_ticks_in_the_gutter(svg: Node, said: object) -> None:
     height = float(svg.attrs["height"])
     for tick in y_ticks(svg):
         y = float(tick.attrs["y"])
-        assert y - 0.8 * 11 >= -EPS and y + 0.2 * 11 <= height + EPS, (said, tick.text(), y)
+        assert y - 0.8 * 11 >= -EPS, (said, tick.text(), y)
+        assert y + 0.2 * 11 <= height + EPS, (said, tick.text(), y)
         for scale in (*CONTRACT_SCALES, *WIDTHS[width]):
             left, right = extent(tick, scale)
             assert left >= -EPS, (said, scale, tick.text(), "past the picture's edge", left)

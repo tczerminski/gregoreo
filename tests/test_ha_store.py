@@ -198,7 +198,8 @@ def test_a_non_leader_s_sample_is_answered_as_accepted() -> None:
     with _open(MemoryMedium()) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         result = s.append_batch([(_pair("eu", "b"), 2, 1.0)])
-    assert result.not_leader == (0,) and result.lsns == (None,)
+    assert result.not_leader == (0,)
+    assert result.lsns == (None,)
     assert answer(result, []) == (204, b"")
 
 
@@ -223,7 +224,8 @@ def test_resending_a_batch_that_elected_changes_nothing() -> None:
         first = s.append_batch(batch)
         table, files = _leaders(s), medium_tools.files(m)
         again = s.append_batch(batch)
-        assert again.duplicates == (0, 2) and again.not_leader == (1,)
+        assert again.duplicates == (0, 2)
+        assert again.not_leader == (1,)
         assert first.not_leader == (1,)
         assert _leaders(s) == table
         assert medium_tools.files(m) == files  # nothing written, the audit included

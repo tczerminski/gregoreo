@@ -195,7 +195,8 @@ def test_the_bench_compacts_the_closed_segments_alone(
     second = _bench(tmp_path / "second", 200, 120, capsys)
     for store in ("with-check", "without-check"):
         a, b = _segments(tmp_path / "first" / store), _segments(tmp_path / "second" / store)
-        assert a == b and len(a) >= 2
+        assert a == b
+        assert len(a) >= 2
     assert first["col_bytes"]["with_check"] == second["col_bytes"]["with_check"]
     assert first["col_bytes"]["without_check"] == second["col_bytes"]["without_check"]
     # Its edges: those the WAL holds before the active segment, counted here.
@@ -231,7 +232,8 @@ def test_the_bench_refuses_a_data_directory_that_holds_something(
         flapping.main(["--series", "1", "--samples", "4", "--data", str(tmp_path)])
     assert exit_.value.code == 2
     err = capsys.readouterr().err
-    assert err.startswith("usage: python -m bench.flapping") and "error:" in err
+    assert err.startswith("usage: python -m bench.flapping")
+    assert "error:" in err
     assert "Traceback" not in err
     assert sorted(p.name for p in tmp_path.iterdir()) == ["note"]
     assert (tmp_path / "note").read_text() == "kept"

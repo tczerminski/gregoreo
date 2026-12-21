@@ -643,7 +643,8 @@ def test_an_error_value_is_made_from_names_and_messages_that_are_not_plain_str(
 ) -> None:
     value = ErrorValue.of(error)
     assert value == expected
-    assert type(value.type) is str and type(value.message) is str
+    assert type(value.type) is str
+    assert type(value.message) is str
     [(_, payload, _)] = pack_fact(CheckQuarantined("c@1", 0, None, value, 0))
     assert decode_check_quarantined(payload).error == value
 

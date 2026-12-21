@@ -236,7 +236,8 @@ def test_an_impure_import_is_refused_naming_module_and_import(source: str) -> No
 )
 def test_a_dynamic_import_is_refused(source: str) -> None:
     lines = refusals(source, "gregoreo.facts.domain.checks.fake")
-    assert lines and all("past the allowlist" in line for line in lines)
+    assert lines
+    assert all("past the allowlist" in line for line in lines)
 
 
 @pytest.mark.parametrize(
@@ -262,7 +263,8 @@ def test_a_dynamic_import_is_refused(source: str) -> None:
 )
 def test_a_builtin_escape_is_refused(source: str) -> None:
     lines = refusals(source, "gregoreo.facts.domain.checks.fake")
-    assert lines and all("past the allowlist" in line for line in lines)
+    assert lines
+    assert all("past the allowlist" in line for line in lines)
 
 
 @pytest.mark.parametrize(

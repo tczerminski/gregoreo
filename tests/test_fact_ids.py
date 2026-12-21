@@ -118,7 +118,8 @@ def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed: dict[str
                 continue
             lsn = _lsn_titled(row.attrs["title"])
             found = FACT_ID.fullmatch(row.attrs.get("id", ""))
-            assert found and int(found[1]) == lsn, (path, row.attrs.get("id"), lsn)
+            assert found, (path, row.attrs.get("id"), lsn)
+            assert int(found[1]) == lsn, (path, row.attrs.get("id"), lsn)
             by_lsn.setdefault(lsn, []).append(int(found[2]))
         for lsn, indices in by_lsn.items():
             assert len(set(indices)) == len(indices), (path, lsn, indices)
@@ -145,7 +146,8 @@ def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch: pytest.Mo
     view, _ = folded(*entries)
     delta = delta_fragments(view, rows_after(view, entries, 4))
     deleted = re.findall(r'<li hx-swap-oob="delete" id="([^"]+)">', delta)
-    assert deleted and all(FACT_ID.fullmatch(i) for i in deleted), deleted
+    assert deleted, deleted
+    assert all(FACT_ID.fullmatch(i) for i in deleted), deleted
     assert set(deleted) <= set(drawn), (deleted, drawn)
     page = apply_swaps(page_of(before), delta)
     assert shown(page) == shown(page_of(view))
@@ -377,7 +379,8 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
                     if not href.startswith("#"):
                         assert _lands(live, href), (i, href)
                         moved.add(href.partition("#")[0])
-        assert kinds.count("delta") > PAGE_ROWS and "reset" not in kinds, kinds
+        assert kinds.count("delta") > PAGE_ROWS, kinds
+        assert "reset" not in kinds, kinds
         assert moved, "the banner's fact never left the live list"
         assert shown(page) == shown(live.snapshot(page_of)[0])
 

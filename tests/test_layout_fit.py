@@ -369,7 +369,11 @@ def test_a_long_line_scrolls_inside_its_column_and_never_widens_it(board: Board)
                 seen += 1
                 for screen in SCREENS:
                     value = cascaded(node, "min-width", screen)
-                    assert value is not None and css_length(value, 13, screen) == 0, (
+                    assert value is not None, (
+                        node.attrs,
+                        value,
+                    )
+                    assert css_length(value, 13, screen) == 0, (
                         node.attrs,
                         value,
                     )
@@ -380,7 +384,8 @@ def test_a_long_line_scrolls_inside_its_column_and_never_widens_it(board: Board)
                         node, "overflow", screen
                     )
                     assert scrolls in ("auto", "scroll"), (screen, scrolls)
-    assert seen and pres, (seen, pres)
+    assert seen, (seen, pres)
+    assert pres, (seen, pres)
 
 
 def test_a_subgrid_row_takes_its_lists_columns(monkeypatch: pytest.MonkeyPatch) -> None:

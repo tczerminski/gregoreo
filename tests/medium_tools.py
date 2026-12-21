@@ -106,7 +106,8 @@ def segment_start(name: str) -> int:
 
 def snapshot_of(m: MemoryMedium, name: str) -> Snapshot:
     reader = SegmentReader(m.open(name, segment_start(name)).recover())
-    assert reader.read_head() and reader.snapshot is not None
+    assert reader.read_head()
+    assert reader.snapshot is not None
     return snapshot_codec.decode(reader.snapshot)
 
 

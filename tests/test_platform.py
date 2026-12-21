@@ -139,8 +139,10 @@ def test_every_command_refuses_another_platform_and_changes_nothing(
     assert code == 2, f"exit code {code}, stderr: {err!r}"
     assert out == ""
     # One sentence, on one line: what is supported, and the command to run instead.
-    assert err.count("\n") == 1 and err.endswith("\n"), err
-    assert "Linux" in err and "docker compose" in err, err
+    assert err.count("\n") == 1, err
+    assert err.endswith("\n"), err
+    assert "Linux" in err, err
+    assert "docker compose" in err, err
     # A refusal changes nothing: the data directory is byte for byte as it
     # was, the config too, and no catalog appeared (before the check existed,
     # a start on macOS left a 0-byte series.*.catalog behind).
@@ -206,7 +208,8 @@ def test_a_run_on_another_host_stops_with_one_sentence(tmp_path: Path, platform:
     assert NOT_LINUX in output
     assert "docker compose --profile dev run --rm gates" in NOT_LINUX
     assert "docker compose --profile dev run --rm dev uv run pytest" in NOT_LINUX
-    assert "\n" not in NOT_LINUX and ". " not in NOT_LINUX  # one sentence
+    assert "\n" not in NOT_LINUX
+    assert ". " not in NOT_LINUX
     # Stopped before collection: no test was collected.
     assert "test_check_purity.py::" not in output, output
 

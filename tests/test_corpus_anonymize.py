@@ -467,4 +467,5 @@ def test_round_cli(tmp_path: Path) -> None:
         text=True,
         check=False,
     )
-    assert bad.returncode == 2 and "no series named no_such_metric" in bad.stderr
+    assert bad.returncode == 2
+    assert "no series named no_such_metric" in bad.stderr

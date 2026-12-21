@@ -436,7 +436,8 @@ def test_child_dies_then_retries(tmp_path: Path, caplog: pytest.LogCaptureFixtur
     assert writer.pump_once()  # the failed build's answer: give up, the retry posted
     assert calls == [start]
     assert writer.pump_once()  # the retry, at once (no delay here)
-    assert len(_warnings(caplog)) == 1 and f"segment {start}" in _warnings(caplog)[0]
+    assert len(_warnings(caplog)) == 1
+    assert f"segment {start}" in _warnings(caplog)[0]
     assert segment_name(start).removeprefix("wal/") in _wal(tmp_path)
     assert compacted_name(start).removeprefix("wal/") not in _wal(tmp_path)
     assert calls == [start, start]
@@ -487,7 +488,8 @@ def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_d
     counts = [re.search(r"(\d+) segments? \(", w) for w in warnings]
     backlog = [int(count[1]) for count in counts if count is not None]
     assert len(backlog) == len(warnings)
-    assert backlog == sorted(backlog) and backlog[-1] > backlog[0] >= 1
+    assert backlog == sorted(backlog)
+    assert backlog[-1] > backlog[0] >= 1
     count, size = store.compaction_backlog()
     assert f"{count} segments ({size} bytes)" in warnings[-1]
     writer.stop()
@@ -539,7 +541,8 @@ def test_a_build_that_keeps_failing_with_no_delay_never_recurses(tmp_path: Path)
     answered = writer.submit(batch_at(t))
     for _ in range(3):
         writer.pump_once()
-    assert answered.done() and not fatal
+    assert answered.done()
+    assert not fatal
     writer.stop()
     compactor.close()
 
@@ -571,7 +574,8 @@ def test_a_build_that_comes_back_as_a_base_exception_is_a_warning(
     )
     t = _roll(writer, store)
     _pump(writer)
-    assert "KeyboardInterrupt" in _warnings(caplog)[0] and not fatal
+    assert "KeyboardInterrupt" in _warnings(caplog)[0]
+    assert not fatal
     assert writer.submit(batch_at(t)).done() is False
     _pump(writer)
     writer.stop()
@@ -641,7 +645,8 @@ def test_a_failed_build_keeps_its_pool(tmp_path: Path, caplog: pytest.LogCapture
     _roll(writer, store)
     _pump(writer)
     assert "WALCorrupted" in _warnings(caplog)[0]
-    assert len(pools) == 1 and not pools[0].shut
+    assert len(pools) == 1
+    assert not pools[0].shut
     assert not [n for n in _wal(tmp_path) if n.endswith(".col")]
     writer.stop()
     compactor.close()
@@ -671,7 +676,8 @@ def test_retry_waits_for_the_delay(tmp_path: Path, caplog: pytest.LogCaptureFixt
     )
     t = _roll(writer, store)
     _pump(writer)
-    assert len(calls) == 1 and len(_warnings(caplog)) == 1
+    assert len(calls) == 1
+    assert len(_warnings(caplog)) == 1
     assert "retried in 60" in _warnings(caplog)[0]
     now[0] += 59
     writer.submit(batch_at(t))
@@ -681,7 +687,8 @@ def test_retry_waits_for_the_delay(tmp_path: Path, caplog: pytest.LogCaptureFixt
     writer.submit(batch_at(t + 1))
     _pump(writer)
     # The same segment again, then (each job's end) the rest of the backlog.
-    assert len(calls) > 1 and calls[1] == calls[0]
+    assert len(calls) > 1
+    assert calls[1] == calls[0]
     assert compacted_name(calls[0]).removeprefix("wal/") in _wal(tmp_path)
     writer.stop()
     compactor.close()
@@ -734,7 +741,8 @@ def test_a_submit_that_fails_discards_the_pool(
     writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=factory, retry_after_s=0)
     _roll(writer, store)
     _pump(writer)
-    assert pools[0].shut and "could not start" in _warnings(caplog)[0]
+    assert pools[0].shut
+    assert "could not start" in _warnings(caplog)[0]
     assert any(n.endswith(".col") for n in _wal(tmp_path))
     writer.stop()
     compactor.close()
@@ -775,7 +783,8 @@ def test_timeout_kills_child(tmp_path: Path, caplog: pytest.LogCaptureFixture) -
         now[0] = 3600
         writer.submit(batch_at(t))
         assert writer.pump_once()  # the retry, in the batch's trigger
-        assert len(pools) == 2 and multiprocessing.active_children()
+        assert len(pools) == 2
+        assert multiprocessing.active_children()
         assert len(_warnings(caplog)) == 1  # the new pool took the build
     finally:
         writer.stop()
@@ -873,7 +882,8 @@ def test_slices_interleave_with_batches(tmp_path: Path, monkeypatch: pytest.Monk
     assert not any(compaction_write(start, []) for start in starts)  # no job left open
     assert all(f.done() for f in waiting)
     slices = [i for i, step in enumerate(first) if step != "batch"]
-    assert [first[i] for i in slices] == [1] * count and count > 1
+    assert [first[i] for i in slices] == [1] * count
+    assert count > 1
     assert all(b - a == 2 and first[a + 1] == "batch" for a, b in itertools.pairwise(slices))
     writer.stop()
     compactor.close()
@@ -895,7 +905,8 @@ def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
     writer, compactor = _wired(store, _on_disk(tmp_path), slice_bytes=slice_bytes)
     _roll(writer, store)
     _pump(writer)
-    assert slices and all(s for s in slices)
+    assert slices
+    assert all(s for s in slices)
     for i, sizes in enumerate(slices):
         assert len(sizes) == 1 or sum(sizes) <= slice_bytes
         if i + 1 < len(slices):  # full: the next record would not have fit
@@ -994,7 +1005,8 @@ def test_retention_cancels_a_job_with_a_warning(
     _pump(writer)
     assert start not in [s.start for s in log_of(store).segments()]
     [warning] = _warnings(caplog)
-    assert f"segment {start}" in warning and "cancelled" in warning
+    assert f"segment {start}" in warning
+    assert "cancelled" in warning
     assert {
         "begin": "no longer compactable",
         "write": "retention deleted its segment",
@@ -1046,7 +1058,8 @@ def test_a_job_whose_segment_retention_deleted_does_not_delay_the_next(
     executor.answer()  # the build's late answer: its job is cancelled at begin
     _pump(writer)
     [warning] = _warnings(caplog)
-    assert f"segment {first}" in warning and "gone" in warning
+    assert f"segment {first}" in warning
+    assert "gone" in warning
     assert any(s.compacted for s in log_of(store).segments())  # the next, at once
     writer.stop()
     compactor.close()
@@ -1470,7 +1483,8 @@ def test_time_lapse_through_the_writer() -> None:
 @pytest.mark.timelapse
 def test_time_lapse_through_the_writer_fixed() -> None:
     lapse = time_lapse(2, 12, _WriterLapse)
-    assert isinstance(lapse, _WriterLapse) and lapse.compactions > 20
+    assert isinstance(lapse, _WriterLapse)
+    assert lapse.compactions > 20
 
 
 def test_the_time_lapse_lapse_runs_compaction_through_the_writer() -> None:
@@ -1487,7 +1501,8 @@ def test_the_time_lapse_lapse_runs_compaction_through_the_writer() -> None:
 @pytest.mark.timelapse
 def test_time_lapse_through_the_writer_long() -> None:
     lapse = time_lapse(7, 36, _WriterLapse)
-    assert isinstance(lapse, _WriterLapse) and lapse.compactions > 100
+    assert isinstance(lapse, _WriterLapse)
+    assert lapse.compactions > 100
 
 
 # --- the real child, over HTTP -----------------------------------------------------------

@@ -184,7 +184,8 @@ def test_the_widest_label_is_written_into_every_moment_and_the_axis(board: Board
     alert = tree(board.alerts[0]["html"])
     page = zoned(alert, "UTC+14:00")
     moments = [t for t in page.tagged("time") if t.attrs.get("datetime", "").endswith("Z")]
-    assert moments and all("UTC+14:00" in t.text() for t in moments)
+    assert moments
+    assert all("UTC+14:00" in t.text() for t in moments)
     assert all("UTC+14:00" in n.text() for n in page.having("data-zone-at"))
     assert page.having("data-zone-at")
 

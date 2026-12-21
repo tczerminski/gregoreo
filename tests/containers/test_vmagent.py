@@ -87,7 +87,8 @@ def test_vmagent_stays_on_zstd(
 
     assert not [r for r in gregoreo.requests if r.query], "a current vmagent sent a probe"
     writes = _writes(gregoreo)
-    assert writes and set(writes) == {("zstd", 204)}
+    assert writes
+    assert set(writes) == {("zstd", 204)}
     contents = gregoreo.read_back()
     assert_acked_are_in_the_wal(gregoreo, contents)
     assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)

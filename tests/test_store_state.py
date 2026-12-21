@@ -118,7 +118,8 @@ def test_the_snapshot_is_the_one_the_next_roll_writes(
         assert log_of(store).segments()[-1].start == end
         snapshot = medium_tools.snapshot_of(m, medium_tools.segments(m)[-1])
     # The manifest is the log's own: it fills it in as it rolls.
-    assert snapshot.manifest and taken.manifest == ()
+    assert snapshot.manifest
+    assert taken.manifest == ()
     assert dataclasses.replace(snapshot, manifest=()) == taken
 
 
@@ -128,7 +129,8 @@ def test_the_snapshot_holds_every_part_of_the_state(store: TimeSeriesStore) -> N
     a, b = Labels.of({"host": "a"}), Labels.of({"host": "b"})
     assert taken.lsn == 12_345
     assert list(taken.checks) == [hot.identity, held.identity]
-    assert taken.pending == store.pending and len(taken.pending) == 1
+    assert taken.pending == store.pending
+    assert len(taken.pending) == 1
     assert taken.delivered == -1
     assert {(i, g, s) for i, g, _, s in taken.open_alerts.decided} == {
         (hot.identity, a, Alert.State.FIRING)
@@ -264,7 +266,10 @@ def test_a_snapshot_changed_by_its_holder_leaves_the_store_as_it_was(
         assert part
         part.clear()
     again = store.snapshot(0)
-    assert again.checks and again.last_timestamps and again.ha_leaders and again.newest_samples
+    assert again.checks
+    assert again.last_timestamps
+    assert again.ha_leaders
+    assert again.newest_samples
     # And the store decides as before: late, a duplicate, not the leader's.
     result = store.append_batch(
         [(A, 1, 0.5), (A, 3, 0.95), ({**PAIR, "__replica__": "r2"}, 4, 1.0)]

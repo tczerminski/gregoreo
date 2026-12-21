@@ -144,8 +144,10 @@ def test_oklch_is_ottossons() -> None:
     """Reference points: white and black, and sRGB red, green and blue as
     Ottosson's post and CSS Color 4 give them."""
     white, black = oklch("#ffffff"), oklch("#000000")
-    assert abs(white[0] - 1) < 1e-6 and white[1] < 1e-6
-    assert black[0] == 0 and black[1] == 0
+    assert abs(white[0] - 1) < 1e-6
+    assert white[1] < 1e-6
+    assert black[0] == 0
+    assert black[1] == 0
     for colour, (lightness, chroma, hue) in {
         "#ff0000": (0.62796, 0.25768, 29.2339),
         "#00ff00": (0.86644, 0.29483, 142.4953),
@@ -347,7 +349,8 @@ def test_every_badges_word_meets_aa_on_its_fill() -> None:
     assert {"ok", "firing", "quarantined", "closed", "pending", "resolving"} <= set(states)
     base_ink = _declared(".badge", "color")
     base_fill = _declared(".badge", "background")
-    assert base_ink is not None and base_fill is not None
+    assert base_ink is not None
+    assert base_fill is not None
     for state in states:
         ink = _colour(_declared(f".badge.st-{state}", "color") or base_ink)
         fill = _declared(f".badge.st-{state}", "background") or base_fill

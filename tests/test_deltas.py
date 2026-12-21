@@ -180,7 +180,8 @@ def test_a_failing_delivery_shows_as_a_banner_and_in_the_header() -> None:
 def test_a_delivered_alert_is_notified_on_its_row() -> None:
     page, _, _ = patched(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
     [row] = tree(page).by_id("open-alerts").having("data-notified")
-    assert row.attrs["data-notified"] == "yes" and "✓" in row.text()
+    assert row.attrs["data-notified"] == "yes"
+    assert "✓" in row.text()
 
 
 def test_rows_of_one_delta_are_prepended_newest_first() -> None:
@@ -238,7 +239,8 @@ def test_a_full_list_drops_its_oldest_row_for_each_new_one(three: None) -> None:
 
 def test_a_list_not_yet_full_deletes_nothing(three: None) -> None:
     _, _, delta = patched(config(1, "cpu@v1"), *leaders(2, 3), last=1)
-    assert 'hx-swap-oob="delete"' not in delta and "timeline-older" not in delta
+    assert 'hx-swap-oob="delete"' not in delta
+    assert "timeline-older" not in delta
 
 
 def test_more_new_rows_than_a_page_send_the_timeline_whole(three: None) -> None:
@@ -276,14 +278,16 @@ def test_an_alerts_card_compares_its_value_with_its_recorded_threshold() -> None
 
     assert "0.97 > 0.9" in row_text(page_of(view, definition=DEFINITIONS.get))
     unknown = row_text(page_of(view))
-    assert "0.97" in unknown and ">" not in unknown
+    assert "0.97" in unknown
+    assert ">" not in unknown
 
 
 def test_the_header_counts_the_open_problems() -> None:
     assert "1" in tree(page_of(every_kind())).by_id("problem-count").text()
     answer = shard(every_kind())
     two = tree(problem_count(answer | {"problems": answer["problems"] * 2})).by_id("problem-count")
-    assert re.search(r"\b2\b", two.text()) and two.attrs.get("href") == "#problems"
+    assert re.search(r"\b2\b", two.text())
+    assert two.attrs.get("href") == "#problems"
     none = tree(problem_count(answer | {"problems": []})).by_id("problem-count")
     assert not re.search(r"\d", none.text())
 

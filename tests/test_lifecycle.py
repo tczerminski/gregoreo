@@ -134,7 +134,8 @@ def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path: Pat
         for state, happened in outside:
             with pytest.raises(IllegalTransition) as refused:
                 step(table, state, happened)
-            assert state.name in str(refused.value) and happened.name in str(refused.value)
+            assert state.name in str(refused.value)
+            assert happened.name in str(refused.value)
             assert isinstance(refused.value, ValueError)
 
     refuses(DELIVERER_TABLE, Deliverer.State, Deliverer.Event)

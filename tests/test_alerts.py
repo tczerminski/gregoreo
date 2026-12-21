@@ -379,7 +379,8 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured() -> None:
     m = m.crash()
     with open_test_store(m, [cpu_high()], notifier) as store:
         config = [r for r in log_of(store).replay(0) if holds(r, ConfigApplied)]
-    assert len(config) == 2 and config[0].event.identities == config[1].event.identities
+    assert len(config) == 2
+    assert config[0].event.identities == config[1].event.identities
     assert notifier.sent == [CheckRemoved("hot", hot.version, config[1].lsn)]
     # Closed: the next start owes and writes nothing more.
     notifier = Recorder()
@@ -519,7 +520,8 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
             }
             owed = {(*_key(n), n.to_state) for n in store.pending if isinstance(n, AlertTransition)}
             durable = {r.lsn for r in log_of(store).replay(0)}
-        assert owed <= decided and delivered <= decided
+        assert owed <= decided
+        assert delivered <= decided
         assert {k for k in decided if k[3] in durable} <= owed | delivered
 
     assert for_each_failure(scenario, check) > 10

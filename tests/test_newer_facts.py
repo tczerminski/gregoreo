@@ -107,9 +107,8 @@ def test_an_open_episodes_page_listens_to_the_stream_from_where_it_was_rendered(
         body = _body(alert["html"])
         assert body.attrs.get("hx-ext") == "sse", body.attrs
         assert body.attrs.get("sse-connect") == _status_stream(board), body.attrs
-        assert page.having("sse-swap") == [] and page.having("data-sse-swap") == [], [
-            n.attrs for n in page.having("sse-swap")
-        ]
+        assert page.having("sse-swap") == [], [n.attrs for n in page.having("sse-swap")]
+        assert page.having("data-sse-swap") == [], [n.attrs for n in page.having("sse-swap")]
         listeners = [n for n in page.having("hx-trigger") if "sse:delta" in _triggers(n)]
         assert len(listeners) == 1, [n.attrs for n in page.having("hx-trigger")]
         [listener] = listeners
@@ -162,8 +161,10 @@ def test_a_closed_episodes_page_opens_no_stream_and_has_no_indicator(board: Boar
     for alert in closed:
         page = tree(alert["html"])
         body = _body(alert["html"])
-        assert "sse-connect" not in body.attrs and "hx-ext" not in body.attrs, body.attrs
-        assert page.having("sse-connect") == [] and page.having("sse-swap") == []
+        assert "sse-connect" not in body.attrs, body.attrs
+        assert "hx-ext" not in body.attrs, body.attrs
+        assert page.having("sse-connect") == []
+        assert page.having("sse-swap") == []
         assert page.having("id", "newer-facts") == []
         assert WORDS not in page.text()
 

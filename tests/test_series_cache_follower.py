@@ -69,7 +69,8 @@ def test_damage_needs_the_same_verdict_twice(data: Path) -> None:
             assert cache.problem is None  # once: a restart's rewrite, maybe
             cache.poll()
             problem = _problem(cache)
-            assert problem is not None and "corrupted" in problem
+            assert problem is not None
+            assert "corrupted" in problem
             answer = cached(cache, A, 0, 100)
             assert answer["points"] == []
             assert answer["note"] == f"the log refused the read: {cache.problem}"
@@ -532,7 +533,8 @@ def test_during_a_doubt_a_held_series_answers_and_an_unheld_one_says_why_not(dat
             unheld = cached(cache, C, 0, 100)
             assert unheld["points"] == []
             assert unheld["note"] == DOUBT_NOTE
-            assert "refused" not in unheld["note"] and "unreadable" not in unheld["note"]
+            assert "refused" not in unheld["note"]
+            assert "unreadable" not in unheld["note"]
 
 
 class NoOpen(_FailingFrom):
@@ -574,11 +576,13 @@ def test_an_io_doubt_is_never_believed_and_reads_on_once_it_goes(
                 said = "[Errno 24] Too many open files"
             for _ in range(polls):
                 cache.poll()
-                assert cache.problem is None and cache.doubt == said
+                assert cache.problem is None
+                assert cache.doubt == said
                 assert cached(cache, C, 0, 100)["points"] == []
             ops.at, ops.error = {}, None
             cache.poll()
-            assert cache.problem is None and cache.doubt is None
+            assert cache.problem is None
+            assert cache.doubt is None
             answer = cached(cache, C, 0, 100)
             assert (answer["points"], answer["note"]) == ([(30, 5.0)], None)
             assert cached(cache, A, 0, 100)["note"] is None

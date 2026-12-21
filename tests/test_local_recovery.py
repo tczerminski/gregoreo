@@ -227,7 +227,8 @@ def test_a_start_reads_only_the_hot_tail() -> None:
         assert m.reads.keys() == {*catalogs, AUDIT, hot, active}
         # Older segments were there to be read, in both forms.
         names = set(m.names())
-        assert compacted_name(base.older[0]) in names and segment_name(base.older[-1]) in names
+        assert compacted_name(base.older[0]) in names
+        assert segment_name(base.older[-1]) in names
     finally:
         store.close()
 
@@ -365,7 +366,8 @@ def rewrite_head(m: MemoryMedium, start: int, payloads: Sequence[bytes]) -> None
 
 def head_payloads(m: MemoryMedium, start: int) -> list[bytes]:
     reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
-    assert reader.read_head() and reader.snapshot is not None
+    assert reader.read_head()
+    assert reader.snapshot is not None
     return reader.snapshot
 
 
@@ -421,7 +423,8 @@ def test_refuses_a_hot_tail_whose_prev_hash_is_not_its_manifest_s() -> None:
     base = _base()
     m = copied(base.m)
     reader = SegmentReader(m.open(segment_name(base.hot), base.hot).recover(cut=False))
-    assert reader.read_head() and reader.header is not None
+    assert reader.read_head()
+    assert reader.header is not None
     _in_place(m, base.hot, header=dataclasses.replace(reader.header, prev_hash=bytes(32)))
     _refused(m, f"segment {base.hot} does not follow the one before it")
 
@@ -664,7 +667,8 @@ def test_forced_delete_of_the_newest_closed_local_start() -> None:
     try:
         assert log_of(store).replay_starts() == [active.start]
         first = log_of(store).first_snapshot()
-        assert first is not None and first.lsn == active.start
+        assert first is not None
+        assert first.lsn == active.start
         assert _answers(store, resends) == live
     finally:
         store.close()
@@ -681,7 +685,8 @@ def test_a_local_start_seeds_each_series_newest_from_the_hot_tail_s_snapshot() -
     for _ in range(3):
         b.roll()
     hot = b.log.hot_tail_start()
-    assert written is not None and written < hot
+    assert written is not None
+    assert written < hot
     [(_, _, sample)] = b.store.latest(MEM)
     resends = [(MEM, sample.timestamp, 7.0)]
     m = copied(b.m)
@@ -760,7 +765,8 @@ def test_live_subscribe_warms_from_the_hot_tail_like_a_restart() -> None:
     # From the hot tail: the definitions of the series alive below it, then
     # every event from it on. Nothing of x, defined and dropped before.
     below = [lsn for lsn, kind in live.entries if lsn < hot]
-    assert below and all(kind == "SeriesDefined" for lsn, kind in live.entries if lsn < hot)
+    assert below
+    assert all(kind == "SeriesDefined" for lsn, kind in live.entries if lsn < hot)
     assert len(below) == 2  # cpu's two hosts
 
 

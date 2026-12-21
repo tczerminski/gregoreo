@@ -70,7 +70,8 @@ def refused(capsys: pytest.CaptureFixture[str], argv: list[str], code: int = 2) 
     assert main(argv) == code
     out, err = capsys.readouterr()
     assert out == ""
-    assert err.count("\n") == 1 and err.endswith("\n"), err
+    assert err.count("\n") == 1, err
+    assert err.endswith("\n"), err
     return err
 
 
@@ -392,7 +393,8 @@ def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(
     *older, hot, _ = (s.start for s in log_of(store).segments())
     store.close()
     middle = older[1]
-    assert middle < hot and len(older) > 2
+    assert middle < hot
+    assert len(older) > 2
     (data / "wal" / f"{middle:020d}.seg").unlink()
     before = contents(data)
     err = refused(capsys, ingest_argv(config, data), code=65)
@@ -599,10 +601,12 @@ def test_a_data_directory_of_an_older_snapshot_format_exits_65_and_is_left_as_fo
     before = contents(data)
     older = f"data directory {data}: corrupted log: "
     err = refused(capsys, ingest_argv(config, data), code=65)
-    assert err.startswith(older) and "unknown snapshot version 3" in err
+    assert err.startswith(older)
+    assert "unknown snapshot version 3" in err
     assert contents(data) == before
     err = refused(capsys, ["verify", "--data", str(data)], code=65)
-    assert err.startswith(older) and "unknown snapshot version 3" in err
+    assert err.startswith(older)
+    assert "unknown snapshot version 3" in err
     assert contents(data) == before
 
 
@@ -747,7 +751,8 @@ def test_sigterm_closes_store_and_medium_and_returns_0(
     assert signals.installed.wait(10), "ingest did not bind within 10 s"
     assert set(signals.handlers) == {signal.SIGTERM, signal.SIGINT}
     err = capsys.readouterr().err
-    assert err.startswith("gregoreo listening on 127.0.0.1:") and err.count("\n") == 1
+    assert err.startswith("gregoreo listening on 127.0.0.1:")
+    assert err.count("\n") == 1
     url = "http://" + err.removeprefix("gregoreo listening on ").strip()
 
     now = int(time.time() * 1000)
@@ -832,5 +837,6 @@ def test_bad_data_directory_exits_2_in_a_real_process(tmp_path: Path, config: Pa
     before = tree(tmp_path)
     result = run_ingest(config, tmp_path / "nowhere")
     assert result.returncode == 2
-    assert result.stderr.count("\n") == 1 and str(tmp_path / "nowhere") in result.stderr
+    assert result.stderr.count("\n") == 1
+    assert str(tmp_path / "nowhere") in result.stderr
     assert tree(tmp_path) == before

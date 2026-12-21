@@ -247,7 +247,8 @@ def test_threshold_gap_is_per_series() -> None:
         feed(check, log.sample(2, ts, 0.1))
     assert feed(check, log.sample(1, 100, 1.0)) == []  # gap for host a: still PENDING
     state = check.state(SeriesId(1))
-    assert isinstance(state, SeriesState.Pending) and state.window.since == 100
+    assert isinstance(state, SeriesState.Pending)
+    assert state.window.since == 100
 
 
 # Every edge of the threshold automaton, as (phase, since, count) -> sample -> (phase, since, count).
@@ -588,7 +589,8 @@ def test_a_check_ignores_a_drop_of_series_it_does_not_track() -> None:
     _firing(check, log, [(1, {"__name__": "cpu"})])
     before = check.states()
     check.apply(_drop(500, 1, 7, 8))
-    assert check.drain() == [] and check.states() == before
+    assert check.drain() == []
+    assert check.states() == before
 
 
 def test_transition_cause_and_value_agree() -> None:
@@ -662,7 +664,8 @@ def test_definition_names_the_debounce_form() -> None:
         "samples": 3
     }
     plain = Check("c", {}, 1.0).definition()
-    assert plain["debounce"] is None and plain["resolve_debounce"] is None
+    assert plain["debounce"] is None
+    assert plain["resolve_debounce"] is None
 
 
 # --- Counting samples --------------------------------------------------------

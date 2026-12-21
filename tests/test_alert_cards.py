@@ -60,7 +60,8 @@ def test_a_delivery_the_episode_timeline_does_not_list_is_evidenced_on_the_strip
         else:
             assert href == f"/timeline?before={fact + 1}#f-{fact}-0", (alert["check"], fact, href)
             elsewhere += 1
-    assert strip and elsewhere, (strip, elsewhere)
+    assert strip, (strip, elsewhere)
+    assert elsewhere, (strip, elsewhere)
 
 
 def _status_says_no_duration(page: Node, what: str) -> None:
@@ -85,7 +86,8 @@ def test_an_episode_closed_on_the_wall_clock_says_no_duration(tmp_path: Path) ->
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
         assert found is not None
-    assert found["closed"] is not None and found["closed"]["clock"] == "wall", found["closed"]
+    assert found["closed"] is not None, found["closed"]
+    assert found["closed"]["clock"] == "wall", found["closed"]
     page = tree(episode_page(found, CHART))
     _status_says_no_duration(page, "a drop")
     [closing] = _card(page, "status").tagged("time")
@@ -104,7 +106,8 @@ def test_an_episode_closed_by_a_removal_says_no_duration(tmp_path: Path) -> None
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
         assert found is not None
-    assert found["closed"] is not None and found["closed"]["at"] is None, found["closed"]
+    assert found["closed"] is not None, found["closed"]
+    assert found["closed"]["at"] is None, found["closed"]
     _status_says_no_duration(tree(episode_page(found, CHART)), "a removal")
 
 

@@ -105,11 +105,13 @@ def test_each_row_id_is_its_lsn_and_its_place_in_its_write(dropped: tuple[Path, 
         n.attrs["id"]
         for n in doc.by_id("timeline-rows").all(lambda n: n.tag == "li" and "id" in n.attrs)
     ]
-    assert ids and all(FACT_ID.fullmatch(i) for i in ids), ids[:5]
+    assert ids, ids[:5]
+    assert all(FACT_ID.fullmatch(i) for i in ids), ids[:5]
     assert len(set(ids)) == len(ids)
     for row in doc.by_id("timeline-rows").all(lambda n: n.tag == "li" and "id" in n.attrs):
         said = re.match(r"LSN (\d+)", row.attrs.get("title", ""))
-        assert said and int(said[1]) == _fact_id(row.attrs["id"])[0], row.attrs
+        assert said, row.attrs
+        assert int(said[1]) == _fact_id(row.attrs["id"])[0], row.attrs
 
 
 def test_the_older_facts_button_shows_while_older_facts_remain(

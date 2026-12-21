@@ -302,7 +302,8 @@ def test_the_first_start_with_checks_writes_config_applied_before_any_sample() -
     with open_memory_store(m, [cpu_high()]) as s:
         lsn = s.append(CPU, 1, 1.0)
     [applied] = configs(m)
-    assert lsn is not None and applied.lsn < lsn
+    assert lsn is not None
+    assert applied.lsn < lsn
 
 
 def test_a_new_check_on_old_data_announces_where_its_warm_up_ended() -> None:
@@ -316,7 +317,8 @@ def test_a_new_check_on_old_data_announces_where_its_warm_up_ended() -> None:
     with open_memory_store(m, [cpu_high(), mem_high()], n):
         pass
     [t] = n.sent
-    assert isinstance(t, AlertTransition) and what(t) == ("cpu_high", OK, FIRING)
+    assert isinstance(t, AlertTransition)
+    assert what(t) == ("cpu_high", OK, FIRING)
     assert (t.lsn, t.timestamp) == (configs(m)[0].lsn, 3)
 
 

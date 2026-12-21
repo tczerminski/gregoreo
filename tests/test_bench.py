@@ -131,7 +131,8 @@ def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(
     segment = [p for p in syncs if p.endswith(".seg")]
     assert len(segment) == 2 * workload.duration + delivering + 1 + 2 * 5
     latencies = [d.latency_ns for d in batched.detections() if d.fired]
-    assert latencies and all(lat is not None and lat >= 0 for lat in latencies)
+    assert latencies
+    assert all(lat is not None and lat >= 0 for lat in latencies)
 
 
 def test_wal_mode_measures_its_syncs() -> None:
@@ -176,7 +177,8 @@ def test_mixed_checks_select_parts_of_the_series() -> None:
     workload = Workload.generate("mixed", n=400, duration=10, seed=2)
     rules = make_rules(workload, 100)
 
-    assert rules[0].check.name == REFERENCE_CHECK and rules[0].matcher == {}
+    assert rules[0].check.name == REFERENCE_CHECK
+    assert rules[0].matcher == {}
     assert len({r.check.name for r in rules}) == 100
     assert {type(r.check).__name__ for r in rules} == {"Check"}
     assert Samples(3) in {r.check.debounce for r in rules}

@@ -91,5 +91,6 @@ def test_the_first_launchs_wait_says_what_was_measured() -> None:
     (a CI run's or a PR's number)."""
     harness = HARNESS.read_text()
     comment = harness[: harness.index("const PORT_BOUND_MS")].rpartition("\n\n")[2]
-    assert "15 s" in comment and "4 s later" in comment, comment
+    assert "15 s" in comment, comment
+    assert "4 s later" in comment, comment
     assert not re.search(r"PR #\d+|\brun \d{6,}|\d{9,}", comment), comment

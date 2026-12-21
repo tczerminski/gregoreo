@@ -227,7 +227,8 @@ def test_retention_drops_a_segment_and_says_so() -> None:
     cache.poll()
     assert cache.layout() == Layout((), 100)
     answer = _cached(cache, A, 0, 100)
-    assert answer["points"] == [(3, 3.0)] and answer["beyond_retention"] is True
+    assert answer["points"] == [(3, 3.0)]
+    assert answer["beyond_retention"] is True
     assert _cached(cache, B, 0, 100)["beyond_retention"] is True
     assert ("head", 100) in script.calls
     calls = len(script.calls)
@@ -286,7 +287,8 @@ def test_a_roll_takes_the_old_hot_segment_out_of_the_hot_tail() -> None:
     assert script.calls == []  # moved into the LRU as they were: not read again
     # Its definition left with it: what the catalog holds is what stays.
     note = _cached(cache, C, 0, 100)["note"]
-    assert note is not None and note.startswith("no series")
+    assert note is not None
+    assert note.startswith("no series")
 
 
 def test_a_fresh_catalog_replaces_and_an_appended_one_adds() -> None:
@@ -305,7 +307,8 @@ def test_a_reset_forgets_everything() -> None:
     _points(cache, "a")
     script.queued = [Reset()]
     cache.poll()
-    assert cache.cold_bytes == 0 and cache.hot_bytes == 0
+    assert cache.cold_bytes == 0
+    assert cache.hot_bytes == 0
     assert _cached(cache, A, 0, 100)["note"] == (
         "the log refused the read: the log is not created yet"
     )
@@ -712,7 +715,8 @@ def _raised_by_both(error: Exception) -> tuple[BaseException, BaseException]:
     release.set()
     leader.join(5)
     waiter.join(5)
-    assert not leader.is_alive() and not waiter.is_alive()
+    assert not leader.is_alive()
+    assert not waiter.is_alive()
     [own], [waited] = leaders, waiters
     return own, waited
 

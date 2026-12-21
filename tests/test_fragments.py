@@ -96,7 +96,8 @@ def assert_html_whole(text: str) -> None:
     stack: list[str] = []
     for tag, _ in structure(text).tags:
         if tag.startswith("/"):
-            assert stack and stack[-1] == tag[1:], (tag, stack[-3:])
+            assert stack, (tag, stack[-3:])
+            assert stack[-1] == tag[1:], (tag, stack[-3:])
             stack.pop()
         elif tag not in ("meta", "link", "img"):
             stack.append(tag)
@@ -167,10 +168,12 @@ def test_the_reader_says_caught_up_catching_up_or_why_it_stopped() -> None:
     assert "caught up" in tree(reader_event(READER)).text()
     assert "catching up" in tree(reader_event({**READER, "caught_up": False})).text()
     degraded = reader_event({**READER, "audit_problem": "torn", "poller_failure": "E: x"})
-    assert "torn" in tree(degraded).text() and "E: x" in tree(degraded).text()
+    assert "torn" in tree(degraded).text()
+    assert "E: x" in tree(degraded).text()
     assert "degraded" in degraded
     event = reader_event(READER)
-    assert 'hx-swap-oob="true"' in event and 'id="reader"' in event
+    assert 'hx-swap-oob="true"' in event
+    assert 'id="reader"' in event
 
 
 @pytest.mark.parametrize(
@@ -186,7 +189,8 @@ def test_a_doubt_says_retrying_and_why_never_stopped(
     doubting[key] = "[Errno 24] Too many open files"
     found = tree(reader_event(doubting))
     text = found.text()
-    assert "retrying" in text and "stopped" not in text, text
+    assert "retrying" in text, text
+    assert "stopped" not in text, text
     assert f"{file} could not be read ([Errno 24] Too many open files); retrying" in text, text
     assert "retrying" not in tree(reader_event(READER)).text()
 
@@ -277,7 +281,8 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path: 
         groups = [g.classes() for g in svg.tagged("g")]
         assert sum("threshold" in c for c in groups) == 2
         assert sum("marker" in c for c in groups) == 2  # the opening and the closing decisions
-    assert "threshold 0.9" in html and "threshold 0.8" in html
+    assert "threshold 0.9" in html
+    assert "threshold 0.8" in html
     # Closed by a sample: closed, with its cause, never the green ok of a state.
     [h1] = tree(html).tagged("h1")
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
@@ -301,7 +306,8 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
     with explored(data) as explorer:
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
-    assert found is not None and found["closed"] is not None
+    assert found is not None
+    assert found["closed"] is not None
     html = episode_page(found, CHART)
     page = tree(html)
     [h1] = page.tagged("h1")
@@ -312,13 +318,15 @@ def test_an_episode_closed_by_removal_reads_closed_removed_and_its_strip_draws_n
     assert status.having("data-badge")[0].text() == "closed · removed"
     # Closed: its state will not change again, so no "current", and no stream.
     assert one(status.tagged("h2"), "headings").text() == "status"
-    assert page.having("sse-connect") == [] and page.having("id", "newer-facts") == []
+    assert page.having("sse-connect") == []
+    assert page.having("id", "newer-facts") == []
     assert page.having("data-span") == []
     [link] = [a for a in status.tagged("a") if "LSN" in a.text()]
     assert link.text() == f"LSN {found['closed']['lsn']}"
     assert page.by_id("strip").having("data-legend") == []  # a marble's own is required
     states = {s for strip in strips(page.by_id("strip")) for s in segment_states(strip)}
-    assert "pending" not in states and states, states
+    assert "pending" not in states, states
+    assert states, states
 
 
 def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_names_them() -> None:
@@ -330,7 +338,8 @@ def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_nam
     pending = 0
     for strip in strips(page.by_id("strip")):
         states = segment_states(strip)
-        assert "pending" in states and "resolving" not in states, states
+        assert "pending" in states, states
+        assert "resolving" not in states, states
         for g in strip.tagged("g"):
             if "s-pending" in g.classes():
                 [title] = [c for c in g.children if getattr(c, "tag", None) == "title"]

@@ -120,7 +120,8 @@ def test_titles_say_their_clock_or_that_there_is_none() -> None:
     }
     said = title(walled)
     assert said.startswith("LSN 5 · audit.log offset 7 index 2 · "), said
-    assert "1970-01-01T00:00:00" in said and "wall clock" in said, said
+    assert "1970-01-01T00:00:00" in said, said
+    assert "wall clock" in said, said
     assert not re.search(r"\b1 ms\b", said), said
 
 

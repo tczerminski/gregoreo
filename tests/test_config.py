@@ -27,7 +27,8 @@ def write(directory: Path, relative: str, content: object) -> None:
 def test_version_ignores_how_the_check_was_written() -> None:
     a = Check("cpu", {"host": "a", "__name__": "cpu"}, 0.9, debounce=Duration(30))
     b = Check("cpu", {"__name__": "cpu", "host": "a"}, 0.90, debounce=Duration(30))
-    assert a.version == b.version and a.identity == f"cpu@{a.version}"
+    assert a.version == b.version
+    assert a.identity == f"cpu@{a.version}"
     assert len(a.version) == 16
     assert Check("c", CPU, 1).version == Check("c", CPU, 1.0).version
 
@@ -277,8 +278,10 @@ def loaded(tmp_path: Path, **extra: object) -> Check:
 
 def test_debounce_integer_is_a_count(tmp_path: Path) -> None:
     check = loaded(tmp_path, debounce=3, resolve_debounce=2)
-    assert check.debounce == Samples(3) and check.resolve_debounce == Samples(2)
-    assert loaded(tmp_path).debounce is None and loaded(tmp_path).resolve_debounce is None
+    assert check.debounce == Samples(3)
+    assert check.resolve_debounce == Samples(2)
+    assert loaded(tmp_path).debounce is None
+    assert loaded(tmp_path).resolve_debounce is None
 
 
 @pytest.mark.parametrize(
@@ -286,7 +289,8 @@ def test_debounce_integer_is_a_count(tmp_path: Path) -> None:
 )
 def test_debounce_string_is_a_duration(tmp_path: Path, text: str, ms: int) -> None:
     check = loaded(tmp_path, debounce=text, resolve_debounce=text)
-    assert check.debounce == Duration(ms) and check.resolve_debounce == Duration(ms)
+    assert check.debounce == Duration(ms)
+    assert check.resolve_debounce == Duration(ms)
 
 
 def test_max_gap_is_a_duration_string(tmp_path: Path) -> None:

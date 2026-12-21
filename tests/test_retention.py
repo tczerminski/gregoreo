@@ -188,12 +188,14 @@ def test_retention_does_not_change_any_decision(seed: int) -> None:
         lsns.append([place[n.lsn] for n in notifier.sent])
         if retention is not None:
             facts = [e for _, e in recorder.entries if isinstance(e, RetentionForced)]
-            assert facts and {f.reason for f in facts} == {"ttl"}
+            assert facts
+            assert {f.reason for f in facts} == {"ttl"}
     # The same notifications. LSNs aside: every deletion is a fact first
     # (a RetentionForced, reason "ttl"), so B's records sit later than A's.
     # By exactly those facts and nothing else: without them B's log is A's,
     # record for record, and each notification names the same record.
-    assert sent[0] == sent[1] and len(sent[0]) > 100
+    assert sent[0] == sent[1]
+    assert len(sent[0]) > 100
     assert streams[0] == streams[1]
     assert lsns[0] == lsns[1]
     assert len(medium_tools.segments(b)) * 5 < len(medium_tools.segments(a))
@@ -233,8 +235,10 @@ def test_a_disk_limit_does_not_change_any_decision(seed: int) -> None:
                 s.append_batch(batch)
         sent.append([restart_tools.without_lsn(n) for n in notifier.sent])
         forced.append([e for e in recorder.events if isinstance(e, RetentionForced)])
-    assert sent[0] == sent[1] and len(sent[0]) > 100
-    assert not forced[0] and len(forced[1]) > 50
+    assert sent[0] == sent[1]
+    assert len(sent[0]) > 100
+    assert not forced[0]
+    assert len(forced[1]) > 50
     assert len(medium_tools.segments(b)) * 5 < len(medium_tools.segments(a))
     # And the same state after a restart, LSNs aside for the same reason.
     assert _reopened(b, clocks[1], retention, lsns=False) == _reopened(
@@ -398,7 +402,8 @@ def test_too_old_and_future_samples_are_rejected() -> None:
         assert [i for i, _ in result.rejected] == [0, 3]
         assert all(isinstance(e, ValueError) for _, e in result.rejected)
         # A rejected sample leaves no trace: no series defined for it.
-        assert result.lsns[0] is None and result.lsns[3] is None
+        assert result.lsns[0] is None
+        assert result.lsns[3] is None
         assert [d.labels for d in definitions(s)] == [Labels.of(_host(h)) for h in "bc"]
         with pytest.raises(TooOld):
             s.append({**CPU, "host": "b"}, 1, 1.0)
@@ -431,7 +436,8 @@ def test_old_samples_leave_ram_but_latest_still_answers() -> None:
         # The same labels written again are a new series.
         s.append({**CPU, "host": "old"}, 1101, 5.0)
         [(again, _, sample)] = s.held({"host": "old"})
-        assert again not in (new, SeriesId(1)) and sample == Sample(1101, 5.0)
+        assert again not in (new, SeriesId(1))
+        assert sample == Sample(1101, 5.0)
 
 
 def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list[Any]:
@@ -513,7 +519,8 @@ def test_a_resend_from_a_segment_a_disk_limit_deleted_is_answered_as_after_a_res
             clock.now = t
             s.append(_host("b"), t, float(t))
         # The segment of b's sample at t=1 went, within the TTL: forced.
-        assert _starts(s)[0] > 0 and _forced(s)
+        assert _starts(s)[0] > 0
+        assert _forced(s)
         resend = (_host("b"), 1, 1.0)
         with _store(copy_of(m), Clock(clock.now), limited) as restarted:
             expected = _resent(restarted, resend)
@@ -577,7 +584,8 @@ def test_bounds_are_checked_before_a_series_is_defined() -> None:
     with pytest.raises(TooFarInFuture):
         batch.record(Labels.of(CPU), Sample(21, 1.0))
     [definition, _] = batch.record(Labels.of(CPU), Sample(10, 1.0))
-    assert isinstance(definition, SeriesDefined) and definition.series_id == SeriesId(1)
+    assert isinstance(definition, SeriesDefined)
+    assert definition.series_id == SeriesId(1)
 
 
 # --- series past the TTL are dropped at the roll (docs/adr/0030) -------------------
@@ -754,7 +762,8 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
         for lsn in fired:
             assert lsn <= delivered or (Alert.State.FIRING, Cause.SAMPLE, lsn) in owed
         for drop in drops:
-            assert drop.event.reason is DropReason.TTL and drop.event.series_ids == (SeriesId(1),)
+            assert drop.event.reason is DropReason.TTL
+            assert drop.event.series_ids == (SeriesId(1),)
             assert Labels.of(_host("a")) not in alive
             assert drop.lsn <= delivered or (Alert.State.OK, Cause.SERIES_DROPPED, drop.lsn) in owed
         if not drops and fired:
@@ -1437,9 +1446,8 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl() -> None:
             for t, v in enumerate(values, 1):
                 clock.now = t
                 lsns.append(s.append(CPU, t, v))
-            assert (
-                lsns[0] is not None and log_of(s).hot_tail_start() > lsns[0]
-            )  # the 99 is before the hot tail
+            assert lsns[0] is not None
+            assert log_of(s).hot_tail_start() > lsns[0]
         restored, fresh = Check("hot", CPU, 50.0), Check("new", CPU, 50.0)
         with _store(copy_of(m), clock, retention, [restored], restart_tools.down()):
             pass
@@ -1485,7 +1493,8 @@ def test_the_retention_machine_deletes_an_older_col_under_an_open_job() -> None:
     machine.compaction_begin()
     assert machine.job is not None
     job = machine.job.start
-    assert len(older) == 2 and job > older[-1]
+    assert len(older) == 2
+    assert job > older[-1]
     machine.compaction_write(1)
     machine.append([99.0, 10.0, 60.0])
     wide()  # a roll at t=5: the TTL's cutoff deletes the two `.col`, not the job's `.seg`

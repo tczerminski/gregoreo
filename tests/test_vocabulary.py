@@ -238,7 +238,8 @@ def test_a_transition_sentence_spells_its_states_as_the_domain_does(board: Board
             assert want in text, (alert["check"], want)
             sentences += 1
         said_ = [m for m in markers if not any(m.startswith(f"{a} → ") for a in ALERT_STATES)]
-        assert markers and said_ == [], said_[:3]
+        assert markers, said_[:3]
+        assert said_ == [], said_[:3]
     assert sentences >= 10, sentences
 
 
@@ -295,7 +296,8 @@ def test_a_marble_diagram_explains_each_code_it_uses_in_a_legend(board: Board) -
         assert used <= set(entries), (where, used, sorted(entries))
         for code, entry in entries.items():
             words = re.findall(r"[A-Za-z]+", entry.text())
-            assert code in words and CODES[code] in words, (where, code, entry.text())
+            assert code in words, (where, code, entry.text())
+            assert CODES[code] in words, (where, code, entry.text())
 
 
 # 2. No page-only words.
@@ -539,7 +541,8 @@ def test_an_ended_quarantines_crumb_carries_no_marker(tmp_path: Path) -> None:
         evidence, _ = charted
         html = _get(live, alert_href("nanny", episode.group_key, episode.opening_lsn))
     held = evidence["quarantined_since"]
-    assert held is not None and held["until"] is not None, held
+    assert held is not None, held
+    assert held["until"] is not None, held
     assert badges(check_crumb(tree(html), "nanny")) == []
 
 
@@ -726,7 +729,8 @@ def test_a_settled_states_badge_is_filled_in_its_colour() -> None:
 def test_a_transitional_phases_badge_is_hatched_in_its_destinations_hue() -> None:
     for state, colour in HATCHED.items():
         background = declared(f".badge.st-{state}", "background")
-        assert background is not None and "repeating-linear-gradient" in background, state
+        assert background is not None, state
+        assert "repeating-linear-gradient" in background, state
         assert colour in var_names(background), (state, background)
         assert not set(var_names(background)) & (set(SEMANTIC) - {colour}), background
 
@@ -798,12 +802,14 @@ def test_strip_segments_and_hatches_are_drawn_in_the_stylesheets_colours(
                 assert fill == want[state], (path, state, fill)
             else:
                 assert state in MUTED, (path, state)
-                assert fill not in semantic and not fill.startswith("url("), (path, state, fill)
+                assert fill not in semantic, (path, state, fill)
+                assert not fill.startswith("url("), (path, state, fill)
         for pattern in page.tagged("pattern"):
             name = pattern.attrs["id"]
             if name.removeprefix("hatch-") in HATCHED:
                 stripes = {r.attrs["fill"].lower() for r in pattern.tagged("rect")}
                 hue = palette[HATCHED[name.removeprefix("hatch-")]]
-                assert hue in stripes and not (stripes - {hue}) & semantic, (name, stripes)
+                assert hue in stripes, (name, stripes)
+                assert not (stripes - {hue}) & semantic, (name, stripes)
                 seen.add(name)
     assert {"ok", "firing", "quarantined", "dead", "hatch-pending", "hatch-resolving"} <= seen, seen

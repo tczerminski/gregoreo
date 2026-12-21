@@ -358,7 +358,8 @@ def test_the_cache_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path
             {"write", "truncate", "unlink", "fsync", "sync_directory", "lock", "mkdir"}
         )
         opens = [flags for name, flags in ops.calls if name == "open"]
-        assert opens and all(not f & (os.O_CREAT | os.O_RDWR | os.O_WRONLY) for f in opens)
+        assert opens
+        assert all(not f & (os.O_CREAT | os.O_RDWR | os.O_WRONLY) for f in opens)
 
 
 class _Counting(FileOps):
@@ -389,7 +390,8 @@ def _preads_of_one_scrape(data: Path, history: int) -> int:
 def test_a_poll_costs_the_new_records_not_the_log(tmp_path: Path) -> None:
     short = _preads_of_one_scrape(tmp_path / "short", 200)
     long = _preads_of_one_scrape(tmp_path / "long", 4_000)
-    assert short == long and short < 20
+    assert short == long
+    assert short < 20
 
 
 # --- cold loads: one at a time, and no bigger than the budget ------------------------
@@ -434,7 +436,8 @@ def test_concurrent_first_readers_of_a_cold_seg_decode_it_once(data: Path) -> No
             thread.join(10)
             assert not thread.is_alive()
         # Each cold segment the window reaches, decoded once for the eight.
-        assert decodes.calls and len(decodes.calls) == len(set(decodes.calls))
+        assert decodes.calls
+        assert len(decodes.calls) == len(set(decodes.calls))
         assert answers == [_oracle(data, A, 0, 100)] * 8
 
 
@@ -449,7 +452,8 @@ def test_a_seg_bigger_than_the_budget_is_decoded_for_the_wanted_series_only(data
         cache.poll()
         for _ in range(2):
             same(cache, data, [(A, 0, 100), (B, 0, 100)])
-        assert decodes.calls and all(wanted is not None for _, wanted in decodes.calls)
+        assert decodes.calls
+        assert all(wanted is not None for _, wanted in decodes.calls)
         assert all(len(wanted) == 1 for _, wanted in decodes.calls)
         assert cache.cold_bytes <= 1
 
@@ -470,12 +474,14 @@ def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data: Path) -> N
             # read: more would evict the part-read entry from the budget.
             before, kept = tenant_log(store).segments()[1:3]
             older, newer = before.newest_timestamp, kept.newest_timestamp
-            assert older is not None and newer is not None
+            assert older is not None
+            assert newer is not None
             window = (older + 1, newer)
             assert cached(cache, A, *window)["points"]
             same(cache, data, [(A, *window)])
             [(start, wanted)] = decodes.calls  # for one series, and kept: read once
-            assert start == kept.start and len(wanted) == 1
+            assert start == kept.start
+            assert len(wanted) == 1
             assert cache.cold_bytes > 0
             while compact_inline(store) is not None:
                 pass
@@ -570,7 +576,8 @@ def test_a_chart_reads_its_window_not_the_history(tmp_path: Path) -> None:
     decoded are kept), nor does a chart in the hot tail (in memory)."""
     few, short = _chart_preads(tmp_path / "short", 1_000)
     many, long = _chart_preads(tmp_path / "long", 4_000)
-    assert few >= 2 and many >= 3 * few, (few, many)
+    assert few >= 2, (few, many)
+    assert many >= 3 * few, (few, many)
     assert short == long, (short, long)
     first, again, hot = short
     assert first > 0

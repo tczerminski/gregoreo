@@ -131,7 +131,8 @@ def test_lsns_are_global_across_segments() -> None:
     samples = [r.lsn for r in log.replay(0) if isinstance(r.event, SampleAppended)]
     assert samples == lsns
     second = lsns[1]
-    assert second is not None and second >= segments[1].start
+    assert second is not None
+    assert second >= segments[1].start
 
 
 def test_a_segment_may_exceed_the_limit_by_one_batch() -> None:

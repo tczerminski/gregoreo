@@ -299,7 +299,8 @@ def test_restore_newest_then_replay_equals_live(
     for series_id in defined.values():
         labels = _labels(series_id)
         live_series, replayed = live.get(labels), replay.get(labels)
-        assert live_series is not None and replayed is not None
+        assert live_series is not None
+        assert replayed is not None
         assert live_series.samples == replayed.samples
     assert live.latest({}) == replay.latest({})
     assert live.newest_samples() == replay.newest_samples()
@@ -532,7 +533,8 @@ def test_a_roll_reads_no_segment(retention: Retention | None) -> None:
     # Rolled, nothing to delete: no segment that was there before the roll
     # was read. The new one is, once: its `recover` on creation, which reads
     # an empty file to learn its end.
-    assert existing and not existing & set(m.reads), m.reads
+    assert existing, m.reads
+    assert not existing & set(m.reads), m.reads
     assert len(log_of(store).segments()) == count + 1  # nothing was deleted
     assert {n: c for n, c in m.reads.items() if n.startswith("wal/")} == {
         tenant_log(store).segments()[-1].name: 1

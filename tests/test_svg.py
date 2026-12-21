@@ -87,7 +87,8 @@ def test_the_stylesheet_uses_the_palette() -> None:
     assert variables["red"] == RED == STATE_COLOURS["firing"]
     assert variables["green"] == GREEN == STATE_COLOURS["ok"]
     assert variables["yellow"] == YELLOW == STATE_COLOURS["quarantined"]
-    assert "url(" not in css and "@import" not in css  # nothing fetched from elsewhere
+    assert "url(" not in css
+    assert "@import" not in css
 
 
 def test_each_state_has_its_decided_colour() -> None:
@@ -119,7 +120,8 @@ def test_yellow_means_quarantine_only() -> None:
             assert "quarantin" in head[-1], head[-1]
     note = chart_svg(window([], note="n") | {"end": 10, "series": None}, 100, 50)
     notes = [t for t in tree(note).tagged("text") if "note" in t.classes()]
-    assert notes and all(t.attrs.get("fill") == INFO for t in notes)
+    assert notes
+    assert all(t.attrs.get("fill") == INFO for t in notes)
 
 
 def test_no_rule_styles_a_hatched_badge_no_page_draws() -> None:
@@ -162,7 +164,8 @@ def test_a_million_points_decimate_to_four_per_column_keeping_min_and_max() -> N
     assert len(kept) <= 4 * 800
     assert max(v for _, v in kept) == 10_000.0
     assert min(v for _, v in kept) == -10_000.0
-    assert kept[0] == points[0] and kept[-1] == points[-1]
+    assert kept[0] == points[0]
+    assert kept[-1] == points[-1]
     assert [t for t, _ in kept] == sorted({t for t, _ in kept})  # in order, no repeats
     assert set(kept) <= set(points)
 
@@ -181,7 +184,8 @@ def test_decimation_keeps_extremes_order_and_at_most_four_per_column(
     assert len(kept) <= 4 * columns
     assert min(v for _, v in kept) == min(values)
     assert max(v for _, v in kept) == max(values)
-    assert kept[0] == points[0] and kept[-1] == points[-1]
+    assert kept[0] == points[0]
+    assert kept[-1] == points[-1]
     assert set(kept) <= set(points)
     assert kept == sorted(kept, key=lambda p: p[0])
 
@@ -197,7 +201,9 @@ def test_few_points_are_kept_whole_and_a_window_places_their_columns() -> None:
     # All in the first column of a wide window: still at most 4, ends kept.
     many = [(t, float(t % 7)) for t in range(50)]
     kept = decimate(many, 10, 0, 10_000)
-    assert len(kept) <= 4 and kept[0] == many[0] and kept[-1] == many[-1]
+    assert len(kept) <= 4
+    assert kept[0] == many[0]
+    assert kept[-1] == many[-1]
 
 
 def test_a_series_splits_at_values_that_are_not_finite() -> None:
@@ -236,13 +242,15 @@ def test_the_chart_draws_runs_thresholds_markers_and_the_firing_span() -> None:
         shade=(300, 2000),
     )
     assert drawn.count("<polyline") == 2  # the NaN is a gap
-    assert 'class="threshold"' in drawn and "threshold 0.9" in drawn
+    assert 'class="threshold"' in drawn
+    assert "threshold 0.9" in drawn
     # A marker may carry what the readout says of its decision (attributes).
     assert re.search(r'<g class="marker"[^>]*><title>LSN 7 · decision</title>', drawn), drawn
     assert f'fill="{RED}"' in drawn
     assert 'class="firing-span"' in drawn
     assert "1 not finite (gaps)" in drawn
-    assert drawn.startswith("<svg") and drawn.endswith("</svg>")
+    assert drawn.startswith("<svg")
+    assert drawn.endswith("</svg>")
 
 
 def test_a_chart_of_one_value_or_none_still_has_a_scale() -> None:
@@ -272,7 +280,8 @@ def test_the_chart_labels_its_time_axis_in_data_time() -> None:
     titles = " ".join(
         "".join(c for c in t.children if isinstance(c, str)) for t in drawn.tagged("title")
     )
-    assert "1970-01-01T00:00:00Z" in titles and "1970-01-02T00:00:00Z" in titles, titles
+    assert "1970-01-01T00:00:00Z" in titles, titles
+    assert "1970-01-02T00:00:00Z" in titles, titles
 
 
 def _segment(state: str, x: float, width: float, title: str) -> str:

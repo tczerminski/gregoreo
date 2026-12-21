@@ -302,7 +302,8 @@ def test_decisions_come_in_order_phase_change_then_alert_change() -> None:
     t.history(SeriesDefined(SeriesId(1), _labels(1)))
     t.settle()
     [change, alert] = t.check.batch().decide(SeriesId(1), Sample(10, 1.0))
-    assert isinstance(change, SeriesPhaseChanged) and isinstance(alert, AlertChanged)
+    assert isinstance(change, SeriesPhaseChanged)
+    assert isinstance(alert, AlertChanged)
 
 
 # --- undo ---------------------------------------------------------------------

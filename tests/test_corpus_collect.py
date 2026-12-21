@@ -213,7 +213,8 @@ def test_the_recorder_answers_400_and_remembers_what_it_refused() -> None:
     finally:
         server.shutdown()
         server.server_close()
-    assert len(recording.refused) == 1 and "conflict" in recording.refused[0]
+    assert len(recording.refused) == 1
+    assert "conflict" in recording.refused[0]
     # what was accepted before is still there
     assert recording.corpus({}).series == (series(UP, [(1000, 1.0)]),)
 
@@ -256,7 +257,9 @@ def test_bench_image_pins_match_the_containers_tests() -> None:
 def test_every_image_is_pinned_by_version_and_digest() -> None:
     for image in (PROMETHEUS_IMAGE, NODE_EXPORTER_IMAGE, VICTORIA_METRICS_IMAGE):
         name, _, digest = image.partition("@sha256:")
-        assert ":v" in name and len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+        assert ":v" in name
+        assert len(digest) == 64
+        assert set(digest) <= set("0123456789abcdef")
     assert VICTORIA_METRICS_IMAGE.startswith("docker.io/victoriametrics/victoria-metrics:v1.158.0@")
 
 
@@ -310,7 +313,8 @@ def test_threads_adding_interleaved_batches_give_the_sequential_corpus() -> None
         thread.join()
     assert concurrent.corpus({}) == sequential.corpus({})
     assert concurrent.duplicates == len(batches) * 10
-    assert concurrent.gaps == [] and concurrent.refused == []
+    assert concurrent.gaps == []
+    assert concurrent.refused == []
 
 
 def test_the_recorder_answers_500_to_a_failure_that_is_not_a_refusal_and_remembers_it() -> None:
@@ -324,7 +328,8 @@ def test_the_recorder_answers_500_to_a_failure_that_is_not_a_refusal_and_remembe
         server.shutdown()
         server.server_close()
     assert answer.startswith(b"HTTP/1.1 500")
-    assert len(recording.refused) == 1 and "ValueError" in recording.refused[0]
+    assert len(recording.refused) == 1
+    assert "ValueError" in recording.refused[0]
 
 
 def test_a_failed_write_leaves_the_file_that_was_there(tmp_path: Path) -> None:
@@ -437,7 +442,8 @@ def test_collect_with_everything_healthy_stops_prometheus_first_and_writes(tmp_p
     prometheus = FakeContainer(log=log, name="prometheus")
     clock = FakeClock()
     out, corpus, error = run_collect(tmp_path, exporter, prometheus, clock)
-    assert error is None and corpus is not None
+    assert error is None
+    assert corpus is not None
     assert clock.sleeps == [30.0, 30.0, 30.0, 10.0]
     # flushed before anything is removed, Prometheus before the exporter
     assert log.index("stop prometheus 60") < log.index("remove prometheus")
@@ -453,18 +459,21 @@ def test_collect_fails_naming_node_exporter_when_it_dies_mid_run(tmp_path: Path)
     prometheus = FakeContainer(log=log, name="prometheus")
     clock = FakeClock()
     out, corpus, error = run_collect(tmp_path, exporter, prometheus, clock)
-    assert isinstance(error, RuntimeError) and "node_exporter" in str(error)
+    assert isinstance(error, RuntimeError)
+    assert "node_exporter" in str(error)
     assert "exited" in str(error)
     assert len(clock.sleeps) == 2  # noticed at the second check, not at the end
     assert nothing_written(tmp_path)
-    assert "remove prometheus" in log and "remove exporter" in log  # cleaned up anyway
+    assert "remove prometheus" in log
+    assert "remove exporter" in log
     assert "stop prometheus 60" not in log
 
 
 def test_collect_fails_naming_prometheus_when_it_dies_mid_run(tmp_path: Path) -> None:
     prometheus = FakeContainer(statuses=["exited"])
     _, _, error = run_collect(tmp_path, FakeContainer(), prometheus, FakeClock())
-    assert isinstance(error, RuntimeError) and "Prometheus" in str(error)
+    assert isinstance(error, RuntimeError)
+    assert "Prometheus" in str(error)
     assert nothing_written(tmp_path)
 
 
@@ -476,9 +485,11 @@ def test_collect_fails_and_writes_nothing_when_prometheus_does_not_stop_cleanly(
     exporter = FakeContainer(log=log, name="exporter")
     prometheus = FakeContainer(exit_code=code, log=log, name="prometheus")
     _, _, error = run_collect(tmp_path, exporter, prometheus, FakeClock())
-    assert isinstance(error, RuntimeError) and f"exited with {code}" in str(error)
+    assert isinstance(error, RuntimeError)
+    assert f"exited with {code}" in str(error)
     assert nothing_written(tmp_path)  # no corpus, and no .part either
-    assert "remove prometheus" in log and "remove exporter" in log
+    assert "remove prometheus" in log
+    assert "remove exporter" in log
 
 
 def test_a_refusal_partway_through_aborts_at_the_next_check(
@@ -501,6 +512,9 @@ def test_a_refusal_partway_through_aborts_at_the_next_check(
 
     monkeypatch.setattr("bench.corpus_collect.Recording", capture)
     out, corpus, error = run_collect(tmp_path, FakeContainer(), prometheus, clock, 1000.0)
-    assert isinstance(error, CorpusError) and "refused" in str(error) and "conflict" in str(error)
+    assert isinstance(error, CorpusError)
+    assert "refused" in str(error)
+    assert "conflict" in str(error)
     assert len(clock.sleeps) == 2  # of 34: the run did not go on to the end
-    assert "stop prometheus 60" not in log and nothing_written(tmp_path)
+    assert "stop prometheus 60" not in log
+    assert nothing_written(tmp_path)

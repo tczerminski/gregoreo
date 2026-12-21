@@ -178,7 +178,8 @@ def test_a_drop_closing_is_audited_with_reason_and_note() -> None:
         drop, closing = [
             e for e in s.audit() if isinstance(e, OperatorDropEntry | TransitionEntry)
         ][1:]
-    assert isinstance(drop, OperatorDropEntry) and isinstance(closing, TransitionEntry)
+    assert isinstance(drop, OperatorDropEntry)
+    assert isinstance(closing, TransitionEntry)
     assert closing.lsn == drop.lsn
     assert (closing.from_state, closing.to_state, closing.cause) == (
         FIRING,
@@ -492,7 +493,8 @@ def test_a_drop_closing_owed_past_its_segment_restarts() -> None:
     # one's segment is gone, but the snapshot's problems say delivery's
     # problem is open.
     after = [e for e in first if drop.lsn < e.lsn < end]
-    assert after and all(isinstance(e, RetentionEntry) for e in after)
+    assert after
+    assert all(isinstance(e, RetentionEntry) for e in after)
     assert {e.forced.reason for e in after} == {"ttl"}
     # The restart's own writes: only deletions, the TTL's (its delivery
     # rolls the segment the facts filled, and retention runs at the roll).
@@ -575,7 +577,8 @@ def _fragmented(checks: Iterable[Projection] | None = None) -> tuple[MemoryMediu
 def test_a_write_too_big_for_a_record_spans_several_and_reads_whole() -> None:
     m, audit = _fragmented()
     closing = audit[-1]
-    assert isinstance(closing, TransitionEntry) and closing.drop is not None
+    assert isinstance(closing, TransitionEntry)
+    assert closing.drop is not None
     assert closing.drop.note == _LONG_NOTE
     # The header, the config's write, the trigger's write, its round's
     # (the notifier is down: DeliveryFailing), then the drop's write: the
@@ -671,8 +674,10 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record() -> None:
     [(_, _, payload)] = _audit_records(m)[before:]
     # The round and the fact it ends in, delivery working again: one write.
     [round_, restored] = decode_write(payload[1:])
-    assert isinstance(round_, DeliveredEntry) and len(round_.delivered.deliveries) == 100
-    assert isinstance(restored, DeliveryRestoredEntry) and restored.lsn > round_.lsn
+    assert isinstance(round_, DeliveredEntry)
+    assert len(round_.delivered.deliveries) == 100
+    assert isinstance(restored, DeliveryRestoredEntry)
+    assert restored.lsn > round_.lsn
 
 
 def test_a_retention_pass_is_one_audit_write() -> None:
@@ -1469,7 +1474,8 @@ def test_no_name_lives_in_the_code_only_for_the_tests() -> None:
     assert codec.isdisjoint(audit_log.__all__)
     assert not hasattr(fragments, "PAGE_RENDERERS")
     assert "PAGE_RENDERERS" not in fragments.__all__
-    assert not hasattr(series_cache, "Cataloged") and not hasattr(series_cache, "Rolled")
+    assert not hasattr(series_cache, "Cataloged")
+    assert not hasattr(series_cache, "Rolled")
 
 
 # --- the series lifecycle: one entry per edge (docs/adr/0049) -------------------------

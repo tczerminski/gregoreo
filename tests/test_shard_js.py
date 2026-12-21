@@ -174,7 +174,8 @@ def test_the_stale_rule_is_arrive_olders() -> None:
     assert not wrong, wrong[:5]
     # What the draw reached: both verdicts, each way of being stale, and the
     # hostile rows under each.
-    assert sum(expected) >= 50 and len(expected) - sum(expected) >= 50
+    assert sum(expected) >= 50
+    assert len(expected) - sum(expected) >= 50
     assert any(e and b is None for e, (b, *_) in zip(expected, cases, strict=True))
     assert any(
         e and c is not None and b is not None for e, (b, c, *_) in zip(expected, cases, strict=True)
@@ -412,7 +413,8 @@ def test_a_delta_marks_the_rows_it_changed_once() -> None:
     [answers] = run_page({"body": body_of(before), "reduced": False, "steps": steps})
     marked, _, after, pending = answers
     assert set(keyed(marked)) == changed, (set(keyed(marked)), changed)
-    assert after == [] and pending == 0
+    assert after == []
+    assert pending == 0
 
 
 def test_nothing_is_marked_on_load() -> None:
@@ -452,7 +454,8 @@ def test_every_keyed_row_moves_under_a_name_its_key_gives_it() -> None:
     for names in (loaded, swapped):
         assert names, "no keyed rows"
         for key, name in names.items():
-            assert IDENT.fullmatch(name) and name not in ("none", "auto"), (key, name)
+            assert IDENT.fullmatch(name), (key, name)
+            assert name not in ("none", "auto"), (key, name)
         assert len(set(names.values())) == len(names), names
     for key in loaded.keys() & swapped.keys():
         assert loaded[key] == swapped[key], (key, loaded[key], swapped[key])
@@ -465,7 +468,8 @@ def test_the_boards_rows_each_get_their_own_name(board: Board) -> None:  # noqa:
     names = transition_names(answer)
     assert len(names) >= 10
     for key, name in names.items():
-        assert IDENT.fullmatch(name) and name not in ("none", "auto"), (key, name)
+        assert IDENT.fullmatch(name), (key, name)
+        assert name not in ("none", "auto"), (key, name)
     assert len(set(names.values())) == len(names)
 
 
@@ -593,7 +597,8 @@ def _deltas() -> dict[str, str]:
     _, board_sections, _ = a_delta()
     view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
     shown = delta_fragments(view, rows)
-    assert 'hx-swap-oob="true"' in shown and board_sections, shown
+    assert 'hx-swap-oob="true"' in shown, shown
+    assert board_sections, shown
     configs = [config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 3)]
     prepend = delta_fragments(*folded(*configs[:-1]))
     trim = delta_fragments(*folded(*configs))

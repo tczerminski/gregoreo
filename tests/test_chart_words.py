@@ -145,7 +145,8 @@ def assert_each_dot_carries_its_word(svg: Node, words: list[str], said: object) 
             x = x_anchor * scale + x_offset
             assert abs(x - centre) <= NEAR, (said, text.text(), scale, x, centre)
             left, right = extent(text, scale)
-            assert left >= 0 and right <= width * scale, (said, text.text(), scale, left, right)
+            assert left >= 0, (said, text.text(), scale, left, right)
+            assert right <= width * scale, (said, text.text(), scale, left, right)
 
 
 def test_every_decision_on_an_alert_pages_chart_carries_its_word(board: Board) -> None:  # noqa: F811
@@ -433,7 +434,8 @@ def _threshold_said(svg: Node) -> None:
     titles = [
         "".join(c for c in g.tagged("title")[0].children if isinstance(c, str)) for g in lines
     ]
-    assert titles and all(said in title for title in titles), titles
+    assert titles, titles
+    assert all(said in title for title in titles), titles
     for label in labels:
         assert said in label.tagged("text")[0].text(), label.text()
 

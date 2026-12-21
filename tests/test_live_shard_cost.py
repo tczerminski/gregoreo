@@ -90,7 +90,8 @@ def test_a_request_reads_no_file_however_long_the_history(tmp_path: Path, episod
     with counted(data) as (live, audit, series):
         assert live.shard()["lsn"] > 0
         check = live.check("hot")
-        assert check is not None and check["episodes"]
+        assert check is not None
+        assert check["episodes"]
         assert live.alert("hot", KEY_A, opened) is not None
         assert live.timeline(None, 100)["lsn"] > 0
         chart = live.series("hot", KEY_A, opened)

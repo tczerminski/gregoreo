@@ -464,7 +464,8 @@ def test_compaction_refuses_a_same_size_replacement_it_reads_first() -> None:
         assert store.compaction_begin(swapped)
         assert store.compaction_write(swapped, built.records)
         assert not store.compaction_commit(swapped, built.physical_hash)
-        assert name in m.names() and compacted_name(swapped) not in m.names()
+        assert name in m.names()
+        assert compacted_name(swapped) not in m.names()
         assert not log_of(store).manifest()[2].compacted
     finally:
         store.close()
@@ -617,7 +618,8 @@ def test_verify_writes_nothing(tmp_path: Path) -> None:
         {"write", "truncate", "unlink", "fsync", "sync_directory", "lock", "mkdir"}
     )
     opens = [flags for name, flags in ops.calls if name == "open"]
-    assert opens and all(not flags & (os.O_CREAT | os.O_RDWR | os.O_WRONLY) for flags in opens)
+    assert opens
+    assert all(not flags & (os.O_CREAT | os.O_RDWR | os.O_WRONLY) for flags in opens)
 
 
 def test_verify_refuses_a_flipped_byte_on_disk_and_changes_nothing(tmp_path: Path) -> None:
@@ -748,7 +750,8 @@ def test_verify_on_disk_accepts_a_segment_ingest_deletes_after_it_was_opened(
             report = verify_log(medium, _config())
         gone = segment_name(done[0])
         assert not (tmp_path / gone).exists()  # read, then deleted under the pass
-        assert beside_ingest.passes == 1 and len(done) == 1
+        assert beside_ingest.passes == 1
+        assert len(done) == 1
         assert report.start <= done[0]
     finally:
         store.close()
@@ -1033,7 +1036,8 @@ def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact() -> None:
             _goes(store, clock)
 
     report = verify_log(_Shared(m, on_names=under), _config())
-    assert fired and report.start == start != tenant_log(store).segments()[0].start
+    assert fired
+    assert report.start == start != tenant_log(store).segments()[0].start
     store.close()
 
 
@@ -1179,7 +1183,8 @@ def test_a_full_read_start_refuses_a_file_gone_after_it_was_read() -> None:
 def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads: None) -> None:
     m, store, clock = _serving()
     start = store.compactable()
-    assert start is not None and store.compaction_begin(start)
+    assert start is not None
+    assert store.compaction_begin(start)
     col = compacted_name(start)
     assert col in m.names()  # beside its `.seg`, no fact
     under = _Once(
@@ -1187,7 +1192,8 @@ def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads: None) 
         lambda: store.compaction_abort(start),
     )
     report = verify_log(_Shared(m, on_open=under), _config())
-    assert under.fired == [col] and col not in m.names()
+    assert under.fired == [col]
+    assert col not in m.names()
     assert report.start == tenant_log(store).segments()[0].start
     store.close()
 
@@ -1222,7 +1228,8 @@ def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads
     assert {seg, compacted_name(start)} <= set(m.names())
     under = _Once(lambda name, medium: name == seg and medium.full, lambda: retire(start))
     report = verify_log(_Shared(m, on_open=under), _config())
-    assert under.fired == [seg] and seg not in m.names()
+    assert under.fired == [seg]
+    assert seg not in m.names()
     assert report.start == log.segments()[0].start
     store.close()
 

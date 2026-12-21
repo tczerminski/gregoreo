@@ -421,7 +421,8 @@ def test_a_held_entrys_index_is_its_place_in_its_write_read_back_from_the_file(
             event("a held entry after a lifecycle edge in its write")
     for entry, position in delivered:
         kept = writes[position.offset][position.index]
-        assert isinstance(kept, DeliveredEntry) and kept.lsn == entry.lsn
+        assert isinstance(kept, DeliveredEntry)
+        assert kept.lsn == entry.lsn
         assert set(entry.delivered.deliveries) <= set(kept.delivered.deliveries)
 
 
@@ -1030,7 +1031,8 @@ def test_a_removal_owed_behind_a_failure_is_a_blocked_decision(data: Path) -> No
     removal = _closed(found)["lsn"]
     assert [d["decision_lsn"] for d in found["deliveries"]] == [opened]
     blocked = found["blocked_by"]
-    assert blocked is not None and blocked["decisions"] == [removal]
+    assert blocked is not None
+    assert blocked["decisions"] == [removal]
 
 
 # Deliveries: at least once stays visible.
@@ -1211,7 +1213,8 @@ def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure() -> None:
     """A check that raised on no sample (a config's announcement): its fact row
     still has `failure`, null, one shape whatever the quarantine."""
     row = fact(quarantined(3, sampled=False), Position(0, 0))
-    assert row["kind"] == "check_quarantined" and row["failure"] is None
+    assert row["kind"] == "check_quarantined"
+    assert row["failure"] is None
     assert "cause" not in row
 
 
@@ -1279,7 +1282,8 @@ def test_the_timeline_pages_newest_first_with_a_cursor(data: Path) -> None:
     assert rest["facts"] == whole["facts"][1:]
     assert rest["next"] is None  # nothing older
     drop, delivered = whole["facts"][1], whole["facts"][0]
-    assert drop["kind"] == "operator_drop" and delivered["kind"] == "delivered"
+    assert drop["kind"] == "operator_drop"
+    assert delivered["kind"] == "delivered"
     assert {k: drop[k] for k in ("at", "clock", "note", "series")} == {
         "at": WALL,
         "clock": "wall",
@@ -1379,7 +1383,8 @@ def test_a_drop_closing_written_by_hand_reads_as_the_store_writes_it() -> None:
     )
     [episode] = view.episodes("cpu")
     found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
-    assert found is not None and found["closed"] is not None
+    assert found is not None
+    assert found["closed"] is not None
     assert _closed(found)["drop"] == {
         "reason": DropReason.OPERATOR.value,
         "note": "gone",
@@ -1500,6 +1505,7 @@ def test_a_second_delivery_failing_inside_an_outage_leaves_it_the_first_s() -> N
     second = DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", WEB, 10, DOWN, 92))
     view = fold(config(7, "cpu@v1"), firing(8), first, resolved(10), second)
     [problem] = view.problems()
-    assert view.outage() == first and problem.id == first.lsn
+    assert view.outage() == first
+    assert problem.id == first.lsn
     [episode] = view.episodes("cpu")
     assert blocked_by(view, episode) == {"derived": True, "fact": 9, "decisions": [8, 10]}

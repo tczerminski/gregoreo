@@ -507,7 +507,8 @@ def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board: Board) -
         on_path = [n for n in texts if nav in (n, *n.ancestors())]
         others = [n for n in texts if nav not in (n, *n.ancestors())]
         card_texts = [n for n in others if cards in n.ancestors()]
-        assert card_texts and on_path, i
+        assert card_texts, i
+        assert on_path, i
         for screen in SCREENS:
             size = font_px(h1, screen)
             least = H1[0] if screen >= 1440 else PHONE_H1

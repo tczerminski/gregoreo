@@ -25,4 +25,5 @@ def test_a_short_collection_is_flushed_complete_and_reads_back(
     assert len({s.timestamps[-1] for s in corpus.series}) == 1  # the queue was flushed
     assert corpus.meta["duration_s"] == 20
     assert corpus.meta["duplicates"] == 0
-    assert corpus.meta["gaps"] == [] and corpus.meta["ragged_edges"] == []
+    assert corpus.meta["gaps"] == []
+    assert corpus.meta["ragged_edges"] == []

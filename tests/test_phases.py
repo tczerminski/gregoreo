@@ -156,7 +156,8 @@ def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact() -> Non
     [fact] = [r.event for r in memory_events(medium) if isinstance(r.event, CheckQuarantined)]
     assert (fact.identity, fact.failed_lsn) == (check.identity, failed)
     assert fact.error.type == "IllegalTransition"
-    assert "OK" in fact.error.message and "RESOLVING" in fact.error.message
+    assert "OK" in fact.error.message
+    assert "RESOLVING" in fact.error.message
 
 
 def test_a_window_holds_at_least_one_sample() -> None:

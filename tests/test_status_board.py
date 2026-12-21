@@ -428,9 +428,11 @@ def test_each_open_alert_row_says_sent_or_not_sent_as_its_evidence_does(board: B
     for row in rows:
         shown_text = row.text()
         if row.attrs["data-notified"] == "no":
-            assert "✗" in shown_text and "✓" not in shown_text, shown_text
+            assert "✗" in shown_text, shown_text
+            assert "✓" not in shown_text, shown_text
         else:
-            assert "✓" in shown_text and "✗" not in shown_text, shown_text
+            assert "✓" in shown_text, shown_text
+            assert "✗" not in shown_text, shown_text
 
 
 OWED = re.compile(r"\b(\d+) notifications? owed\b")
@@ -463,7 +465,8 @@ def test_every_summary_is_a_target_at_least_24_px_high(board: Board, tmp_path: P
                 if selector_matches(selector, summary)
                 for px in re.findall(r"(?<![-\w])min-height\s*:\s*(\d+)px", body)
             ]
-            assert heights and max(heights) >= TARGET, (summary.parent, heights)
+            assert heights, (summary.parent, heights)
+            assert max(heights) >= TARGET, (summary.parent, heights)
     assert found
 
 
@@ -502,7 +505,8 @@ def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board:
     banner = one(tree(board.status_html).having("data-problem", "delivery_failing"), "banners")
     assert int(attr(banner, "data-owed")) == pending
     said = OWED.search(banner.text())
-    assert said and int(said[1]) == pending, banner.text()
+    assert said, banner.text()
+    assert int(said[1]) == pending, banner.text()
 
 
 KNOWN_TOTALS = {
@@ -542,7 +546,8 @@ def test_the_owed_count_is_ingests_pending_count(tmp_path: Path, name: str) -> N
     banner = one(tree(html).having("data-problem", "delivery_failing"), "delivery banners")
     assert int(attr(banner, "data-owed")) == pending, (name, banner.text())
     said = OWED.search(banner.text())
-    assert said and int(said[1]) == pending, banner.text()
+    assert said, banner.text()
+    assert int(said[1]) == pending, banner.text()
 
 
 class _Calls(Receipts):
@@ -576,7 +581,8 @@ def _banner_owed(data: Path, config: ConfiguredChecks) -> int:
         html = _get(live, "/")
     banner = one(tree(html).having("data-problem", "delivery_failing"), "delivery banners")
     said = OWED.search(banner.text())
-    assert said and int(said[1]) == int(attr(banner, "data-owed")), banner.text()
+    assert said, banner.text()
+    assert int(said[1]) == int(attr(banner, "data-owed")), banner.text()
     return int(attr(banner, "data-owed"))
 
 
@@ -663,9 +669,11 @@ def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_s
     for name, page in pages.items():
         [row] = page.having("data-episode")
         if name == told:
-            assert row.attrs.get("data-notified") != "no" and "✗" not in row.text(), name
+            assert row.attrs.get("data-notified") != "no", name
+            assert "✗" not in row.text(), name
         else:
-            assert row.attrs.get("data-notified") == "no" and "✗" in row.text(), name
+            assert row.attrs.get("data-notified") == "no", name
+            assert "✗" in row.text(), name
 
 
 def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
@@ -696,15 +704,18 @@ def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(
             told[alert_href("warm", e["group_key"], e["opened"]["lsn"])] = (
                 evidence["blocked_by"] is None
             )
-    assert len(told) == 2 and sorted(told.values()) == [False, True], told
+    assert len(told) == 2, told
+    assert sorted(told.values()) == [False, True], told
     rows = page.having("data-episode")
     assert len(rows) == 2
     for row in rows:
         [href] = [a.attrs["href"] for a in row.tagged("a")]
         if told[href]:
-            assert row.attrs.get("data-notified") != "no" and "✗" not in row.text(), href
+            assert row.attrs.get("data-notified") != "no", href
+            assert "✗" not in row.text(), href
         else:
-            assert row.attrs.get("data-notified") == "no" and "✗" in row.text(), href
+            assert row.attrs.get("data-notified") == "no", href
+            assert "✗" in row.text(), href
 
 
 def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(board: Board) -> None:
@@ -716,10 +727,12 @@ def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(bo
         page = tree(board.checks[alert["check"]][1])
         [row] = page.having("data-episode", str(e["opened"]["lsn"]))
         if e["blocked_by"] is not None:
-            assert row.attrs.get("data-notified") == "no" and "✗" in row.text(), row.text()
+            assert row.attrs.get("data-notified") == "no", row.text()
+            assert "✗" in row.text(), row.text()
             owed_closed += e["closed"] is not None
         else:
-            assert row.attrs.get("data-notified") != "no" and "✗" not in row.text(), row.text()
+            assert row.attrs.get("data-notified") != "no", row.text()
+            assert "✗" not in row.text(), row.text()
     assert owed_closed >= 4  # host e's episodes, resolved with the pager down
 
 
@@ -881,7 +894,8 @@ def test_a_closed_episode_is_never_badged_ok_and_open_ones_come_first(board: Boa
 def test_a_run_of_resolved_episodes_of_one_series_is_collapsed_and_whole(board: Board) -> None:
     answer, html = board.checks["hot"]
     d = [e for e in answer["episodes"] if e["group"].get("host") == "d"]
-    assert len(d) == FLAPS and all(e["closed"] is not None for e in d)
+    assert len(d) == FLAPS
+    assert all(e["closed"] is not None for e in d)
     hrefs = {alert_href("hot", e["group_key"], e["opened"]["lsn"]) for e in d}
     runs_ = [
         details
@@ -900,7 +914,8 @@ def test_a_definition_is_collapsed(board: Board) -> None:
         assert pres, name
         for pre in pres:
             holders = [a for a in pre.ancestors() if a.tag == "details"]
-            assert holders and "open" not in holders[0].attrs, name
+            assert holders, name
+            assert "open" not in holders[0].attrs, name
 
 
 # The alert page: why did it happen, and who knows?
@@ -932,13 +947,15 @@ def test_the_card_says_why_status_and_who_knows_each_with_its_clock(board: Board
             assert f"{opened['inputs'][0]['value']} > " in why, why
         knows = cards["who-knows"]
         if blocked(e):
-            assert "not sent" in knows.text() and "✗" in knows.text(), knows.text()
+            assert "not sent" in knows.text(), knows.text()
+            assert "✗" in knows.text(), knows.text()
             assert knows.tagged("time"), "since when it waits"
         else:
             for delivery in e["deliveries"]:
                 assert delivery["recipient"] in knows.text()
             stamps = [t.attrs.get("data-clock") for t in knows.tagged("time")]
-            assert len(stamps) >= len(e["deliveries"]) and set(stamps) <= {"wall"}
+            assert len(stamps) >= len(e["deliveries"])
+            assert set(stamps) <= {"wall"}
 
 
 def drawn_window(svg: Node) -> tuple[int, int]:
@@ -1018,7 +1035,8 @@ def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board: Board) -
         for svg in charts(tree(alert["html"])):
             text = " ".join(t.text() for t in svg.tagged("text"))
             lines = [own_title(g) for g in svg.tagged("g") if "threshold" in g.classes()]
-            assert lines and all(threshold in title for title in lines), lines
+            assert lines, lines
+            assert all(threshold in title for title in lines), lines
             labels = [g for g in svg.tagged("g") if "threshold-label" in g.classes()]
             assert all(f"> {threshold}" in g.text() for g in labels), text
             assert "fired" in text, text
@@ -1233,7 +1251,8 @@ def assert_no_event_mark_clipped(strip: Node, said: str) -> None:
     for mark in event_marks(strip):
         for scale in SCALES:
             _, x, w, _ = mark_box(mark, scale)
-            assert x >= -0.05 and x + w <= width * scale + 0.05, (said, scale, x, w, width)
+            assert x >= -0.05, (said, scale, x, w, width)
+            assert x + w <= width * scale + 0.05, (said, scale, x, w, width)
 
 
 def a_decision_its_delivery_and_a_quarantine(board: Board) -> tuple[EvidenceAnswer, int, int]:
@@ -1244,7 +1263,8 @@ def a_decision_its_delivery_and_a_quarantine(board: Board) -> tuple[EvidenceAnsw
     [decision] = [r for r in e["facts"] if r["kind"] == "transition"]
     assert len(e["deliveries"]) == 1
     [quarantine] = board.alert("nanny", "b")["evidence"]["facts"][-1:]
-    assert quarantine["kind"] == "check_quarantined" and quarantine["failure"] is not None
+    assert quarantine["kind"] == "check_quarantined"
+    assert quarantine["failure"] is not None
     t1 = decision["at"]
     assert t1 is not None
     t2 = t1 + 30_000
@@ -1276,7 +1296,8 @@ def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board: Boar
     expected = {decision: x1 - w / 2, "mail": x1 + w / 2, "circle-pause": x2 - w / 2}
     assert at.keys() == expected.keys(), at
     for symbol, x in expected.items():
-        assert abs(at[symbol][0] - x) <= 0.05 and at[symbol][1] == w, (symbol, at[symbol], x)
+        assert abs(at[symbol][0] - x) <= 0.05, (symbol, at[symbol], x)
+        assert at[symbol][1] == w, (symbol, at[symbol], x)
 
 
 def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board: Board) -> None:
@@ -1384,7 +1405,8 @@ def test_the_alert_page_runs_only_the_chart_script_and_the_check_page_none(board
         srcs = {re.findall(r'src="([^"]*)"', tag)[0] for tag in found}
         zone = getattr(ASSETS, "zone", None)
         want = {chart, zone} | (stream if alert["evidence"]["closed"] is None else set())
-        assert srcs == want and len(found) == len(want), (alert["check"], found)
+        assert srcs == want, (alert["check"], found)
+        assert len(found) == len(want), (alert["check"], found)
     for _, html in board.checks.values():
         found = script.findall(html)
         assert found == [f'<script src="{getattr(ASSETS, "zone", None)}" defer>'], found
@@ -1524,7 +1546,8 @@ def test_each_marble_has_a_tooltip_and_each_decision_a_link(board: Board) -> Non
                 title = titles[0] if titles else None
                 assert title is not None, "no tooltip"
                 tip = "".join(c for c in title.children if isinstance(c, str))
-                assert ISO.search(tip) and "data" in tip, tip
+                assert ISO.search(tip), tip
+                assert "data" in tip, tip
                 if column.attrs["data-notify"] != ".":
                     assert f"LSN {column.attrs['data-lsn']}" in tip, tip
                     assert column.tagged("a") or column.inside(lambda n: n.tag == "a")
@@ -1534,7 +1557,8 @@ def test_each_marble_has_a_tooltip_and_each_decision_a_link(board: Board) -> Non
                 for b in tree(alert["html"]).having("data-replay")
                 if b.attrs.get("aria-controls") == ident
             ]
-            assert len(buttons) == 1 and buttons[0].tag == "button", ident
+            assert len(buttons) == 1, ident
+            assert buttons[0].tag == "button", ident
             assert "replay" in buttons[0].text()
 
 
@@ -1570,7 +1594,8 @@ def test_every_time_carries_its_clock(board: Board) -> None:
             # A moment says its zone (UTC, as served: tests/test_time_zones.py).
             assert re.fullmatch(r"\d\d:\d\d:\d\d UTC", value) or AGE.match(value), value
             title = attr(time, "title")
-            assert ISO.search(title) and clock in title, title
+            assert ISO.search(title), title
+            assert clock in title, title
         for run_ in runs(page):
             if ISO.search(run_):
                 raise AssertionError(f"an ISO time on screen: {run_!r}")
@@ -1613,7 +1638,8 @@ def test_every_icon_is_a_symbol_of_the_sprite_and_has_words_beside_it(board: Boa
         page = tree(html)
         for target in use_targets(page):
             found = prefix.match(target.replace("&amp;", "&"))
-            assert found and found[1] in symbols, target
+            assert found, target
+            assert found[1] in symbols, target
             used += 1
         for icon in icons(page):
             assert icon.attrs.get("aria-hidden") == "true", icon.attrs
@@ -1669,7 +1695,9 @@ def test_every_static_file_is_ours_copied_or_vendored_and_pinned_in_the_adr() ->
         assert v.url.startswith("https://")
         row = rows.get(v.name)
         assert row is not None, f"{v.name} is not in ADR 0045's table"
-        assert v.sha256 in row and v.license.split()[0] in row and v.version in row, row
+        assert v.sha256 in row, row
+        assert v.license.split()[0] in row, row
+        assert v.version in row, row
 
 
 def test_the_sprite_is_lucides_and_has_a_versioned_url() -> None:
@@ -1686,7 +1714,8 @@ def test_the_csp_still_allows_only_this_servers_scripts(tmp_path: Path) -> None:
     data.mkdir()
     with open_live_shard(data, None) as live:
         csp = dict(answered(live, "GET", "/").headers)["Content-Security-Policy"]
-    assert "script-src 'self';" in csp and "unsafe-" not in csp
+    assert "script-src 'self';" in csp
+    assert "unsafe-" not in csp
     for name in ("chart.js", "zone.js"):
         assert (DIRECTORY / name).is_file(), f"no static/{name}"
         code = "\n".join(
@@ -1915,7 +1944,9 @@ def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable() 
     assert len(collapsed) == 1
     summary = one(collapsed[0].tagged("summary"), "summaries")
     text = summary.text()
-    assert f"×{pairs}" in text and "failing" in text and "restored" in text, text
+    assert f"×{pairs}" in text, text
+    assert "failing" in text, text
+    assert "restored" in text, text
 
 
 # Links land on what they name.
@@ -2051,7 +2082,8 @@ def test_a_long_wait_is_cut_to_twelve_columns_its_counts_rising_to_the_edge(boar
     window = [t for t in times if first <= t <= last]
     assert int(elided.attrs["data-elided"]) == len(window) - len(columns) == 2
     counts = [int(c.attrs["data-count"]) for c in columns if c.attrs["data-count"] != "."]
-    assert counts == sorted(set(counts)) and counts[-1] == 9, counts
+    assert counts == sorted(set(counts)), counts
+    assert counts[-1] == 9, counts
     [edge] = [
         c for c in columns if c.attrs.get("data-lsn") == str(alert["evidence"]["opened"]["lsn"])
     ]
@@ -2071,7 +2103,8 @@ def test_a_nan_inside_the_elided_middle_is_counted_with_it(board: Board) -> None
     after = min(t for t in shown_t if t > nan_at)
     skipped = [t for t, _ in board.written["e"] if before < t < after]
     [elided] = diagram.having("data-elided")
-    assert int(elided.attrs["data-elided"]) == len(skipped) and nan_at in skipped
+    assert int(elided.attrs["data-elided"]) == len(skipped)
+    assert nan_at in skipped
 
 
 def test_a_duration_debounce_reads_in_ms_and_starts_where_its_wait_began(board: Board) -> None:
@@ -2203,7 +2236,8 @@ def test_a_wide_marble_diagram_is_drawn_at_the_page_type_size(board: Board) -> N
             bound = max(last_cx + SLOT / 2 + 8, room) + 0.5
             right = float(operator.attrs["x"]) + float(operator.attrs["width"])
             line_end = max(x2 for _, x2 in stream_lines(diagram))
-            assert right <= bound and line_end <= bound, (alert["check"], right, line_end, bound)
+            assert right <= bound, (alert["check"], right, line_end, bound)
+            assert line_end <= bound, (alert["check"], right, line_end, bound)
 
 
 def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board: Board) -> None:
@@ -2454,7 +2488,8 @@ def test_three_openings_in_eleven_minutes_are_not_flapping(board: Board) -> None
         html = check_page(answer | {"episodes": spread})
         assert html is not None
         row = one(tree(html).having("data-group", key), "rows of host d")
-        assert said in row.text() and ("×" in row.text()) == bool(said), (minutes, row.text())
+        assert said in row.text(), (minutes, row.text())
+        assert ("×" in row.text()) == bool(said), (minutes, row.text())
 
 
 def test_a_collapsed_run_says_how_long_each_lasted(board: Board) -> None:
@@ -2575,8 +2610,10 @@ def test_each_collapsed_run_has_its_own_name() -> None:
     """Two constants named MIN_RUN (3 episodes, 4 timeline rows) read as one."""
     from gregoreo.query.application import pages, timeline_html
 
-    assert pages.EPISODE_RUN == 3 and not hasattr(pages, "MIN_RUN")
-    assert timeline_html.TIMELINE_RUN == 4 and not hasattr(timeline_html, "MIN_RUN")
+    assert pages.EPISODE_RUN == 3
+    assert not hasattr(pages, "MIN_RUN")
+    assert timeline_html.TIMELINE_RUN == 4
+    assert not hasattr(timeline_html, "MIN_RUN")
 
 
 def test_the_icons_url_is_the_one_query_serves(board: Board) -> None:
@@ -2646,7 +2683,8 @@ def test_no_rows_rule_reaches_a_row_strip(board: Board) -> None:
     ]
     assert found
     classes = set().union(*(strip.classes() for strip in found))
-    assert "strip" in classes and "row" not in classes, classes
+    assert "strip" in classes, classes
+    assert "row" not in classes, classes
     for head, _ in css_blocks(CSS.read_text()):
         for selector in head[-1].split(","):
             last = re.split(r"\s+|>", selector.strip())[-1]
@@ -2678,7 +2716,8 @@ def test_a_diagrams_width_in_view_box_units_is_not_called_columns() -> None:
         for target in node.targets
         if isinstance(target, ast.Name)
     }
-    assert "stream_width" in assigned and "columns" not in assigned, assigned
+    assert "stream_width" in assigned, assigned
+    assert "columns" not in assigned, assigned
 
 
 # How long an alert was (or is) FIRING: data time, from the recorded facts
@@ -2805,7 +2844,8 @@ def test_an_open_alert_row_says_how_long_it_has_been_firing(board: Board) -> Non
         assert found is not None, alert["check"]
         node, ms = found
         assert ms == board.newest - opened["at"], (alert["check"], ms)
-        assert "data-running" in node.attrs and "so far" in node.text()
+        assert "data-running" in node.attrs
+        assert "so far" in node.text()
 
 
 def test_every_episode_row_of_a_check_page_says_how_long_it_fired(board: Board) -> None:
@@ -2864,7 +2904,8 @@ def test_a_firing_duration_is_one_line_of_its_own(board: Board) -> None:
             for time in node.tagged("time"):
                 times += 1
                 assert declared_values(time, "white-space") == {"nowrap"}, time.attrs
-    assert spans and times
+    assert spans
+    assert times
 
 
 def _resolved(node: Node, prop: str) -> str | None:
@@ -2994,7 +3035,8 @@ def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board
             and n.attrs.get("datetime") == opening
             and not n.inside(lambda c: c.attrs.get("data-card") == "who-knows")
         ]
-        assert len(said) == 1 and h1 in said[0].ancestors(), (what, len(said))
+        assert len(said) == 1, (what, len(said))
+        assert h1 in said[0].ancestors(), (what, len(said))
 
         closed = e["closed"]
         if closed is None:
@@ -3059,8 +3101,10 @@ def test_every_card_that_states_a_fact_ends_with_its_lsn_on_a_line_of_its_own(bo
             [link] = links
             assert link.text() == f"LSN {lsn}", (what, link.text())
             last = [c for c in card.children if isinstance(c, Node)][-1]
-            assert last.tag == "div" and EVIDENCE_LINE in last.classes(), (what, last.attrs)
-            assert last.tagged("a") == [link] and last.text() == f"LSN {lsn}", (what, last.text())
+            assert last.tag == "div", (what, last.attrs)
+            assert EVIDENCE_LINE in last.classes(), (what, last.attrs)
+            assert last.tagged("a") == [link], (what, last.text())
+            assert last.text() == f"LSN {lsn}", (what, last.text())
             if lsn in in_timeline:
                 lands_on_fact(board, here, link.attrs["href"], lsn)
             seen[name] += 1
@@ -3087,4 +3131,6 @@ def test_the_status_page_is_titled_status(board: Board) -> None:
     head = one(tree(board.status_html).tagged("head"), "head")
     title = one(head.tagged("title"), "titles in the head")
     words = re.findall(r"\w+", "".join(c for c in title.children if isinstance(c, str)))
-    assert "status" in words and "gregoreo" in words and "shard" not in words, words
+    assert "status" in words, words
+    assert "gregoreo" in words, words
+    assert "shard" not in words, words

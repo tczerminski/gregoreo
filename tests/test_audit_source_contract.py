@@ -140,8 +140,10 @@ def test_damage_is_a_problem_after_what_came_before_it(
         if source.problem is not None:
             break
     # Read twice, so the second look agrees: then it is a problem.
-    assert isinstance(source.problem, str) and source.problem
-    assert items and all(offset < damaged for (offset, _), _ in items)
+    assert isinstance(source.problem, str)
+    assert source.problem
+    assert items
+    assert all(offset < damaged for (offset, _), _ in items)
     transitions = [entry for _, entry in items if isinstance(entry, TransitionEntry)]
     assert [t.lsn for t in transitions] == [lsns[0]]
     # Sticky: nothing after the damage is handed out.

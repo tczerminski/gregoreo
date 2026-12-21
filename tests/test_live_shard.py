@@ -79,7 +79,9 @@ def fired(data: Path) -> list[int]:
         store.append(A, 2_000, 0.1)
         second = store.append(A, 3_000, 0.97)
         third = store.append(B, 3_000, 0.99)
-    assert first is not None and second is not None and third is not None
+    assert first is not None
+    assert second is not None
+    assert third is not None
     return [first, second, third]
 
 
@@ -297,7 +299,8 @@ def test_a_long_audit_is_folded_a_chunk_per_tick_and_ends_as_a_fresh_fold(tmp_pa
                 break
             assert answer["reader"]["caught_up"] is False
         assert answer["reader"]["caught_up"] is True
-        assert seen == sorted(seen) and len(set(seen)) > 3
+        assert seen == sorted(seen)
+        assert len(set(seen)) > 3
         assert {k: v for k, v in answer.items() if k != "reader"} == shard(fresh(data).view)
 
 
@@ -499,12 +502,14 @@ def test_a_transient_io_error_never_stops_query(tmp_path: Path, ticks: int, erro
         for _ in range(ticks):
             live.tick()
             reader = live.shard()["reader"]
-            assert reader["audit_problem"] is None and reader["series_problem"] is None
+            assert reader["audit_problem"] is None
+            assert reader["series_problem"] is None
             assert reader["audit_doubt"] == reader["series_doubt"] == str(error), reader
         audit_ops.fail = series_ops.fail = 0
         live.tick()
         reader = live.shard()["reader"]
-        assert reader["audit_doubt"] is None and reader["series_doubt"] is None, reader
+        assert reader["audit_doubt"] is None, reader
+        assert reader["series_doubt"] is None, reader
         expected = fresh(data, tenant(hot()))
         assert {k: v for k, v in live.shard().items() if k != "reader"} == shard(expected.view)
         chart = _chart(live, "hot", KEY_B, opened)

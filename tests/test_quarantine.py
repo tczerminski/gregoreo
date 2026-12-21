@@ -666,7 +666,8 @@ def test_an_environmental_error_stays_quarantined_at_the_same_lsn_after_restart(
     assert len(_of(medium, CheckQuarantined)) == 1  # the fact was there: none appended
     # It never applied L or anything after it, also warming up behind a
     # snapshot taken after L ("tenant"): taken out at L, not at the snapshot.
-    assert flaky.applied and max(flaky.applied) < poisoned
+    assert flaky.applied
+    assert max(flaky.applied) < poisoned
 
 
 def _crashed_before_the_fact(
@@ -944,7 +945,8 @@ def test_a_check_held_by_the_snapshot_is_restored_then_taken_out_at_its_fact() -
     store.close()
     medium = medium.crash()
     snapshot = TenantLog(copy_of(medium), 400).recover()[0]
-    assert Flaky().identity in snapshot.checks and snapshot.lsn <= between[0]  # S, the newest
+    assert Flaky().identity in snapshot.checks
+    assert snapshot.lsn <= between[0]
     check = Flaky()
     store = _open("tenant", medium, [check], segment_size=400)
     assert check.applied == between
@@ -966,13 +968,16 @@ def test_a_fact_for_an_unconfigured_identity_is_a_no_op() -> None:
     configs = len(_of(medium, ConfigApplied))
     medium = medium.crash()
     store = _memory_store([], medium=medium)
-    assert store.quarantined == () and store.problems() == ()
+    assert store.quarantined == ()
+    assert store.problems() == ()
     [*_, closing] = _of(medium, ConfigApplied)
     assert len(_of(medium, ConfigApplied)) == configs + 1
-    assert closing.lsn > fact.lsn and closing.event.identities == ()
+    assert closing.lsn > fact.lsn
+    assert closing.event.identities == ()
     # The same identity configured now: fresh, not quarantined by the old fact.
     store = _memory_store([Flaky()], medium=medium.crash())
-    assert store.quarantined == () and store.problems() == ()
+    assert store.quarantined == ()
+    assert store.problems() == ()
 
 
 class _Watching(TimeSeriesStore):
@@ -1027,7 +1032,8 @@ def test_a_fact_closed_by_a_config_does_not_quarantine_the_identity_when_it_retu
     medium = medium.crash()
     _memory_store([], medium=medium)  # a config without it closes the problem
     store = _memory_store([Flaky()], medium=medium.crash())
-    assert store.quarantined == () and store.problems() == ()
+    assert store.quarantined == ()
+    assert store.problems() == ()
 
 
 def test_a_check_raising_in_warm_up_on_recovery_gets_its_fact() -> None:
@@ -1067,7 +1073,8 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     [first] = _of(medium, CheckQuarantined)
     assert first.event.failed_lsn == failed
     owed = [n.lsn for n in store.pending if n.check == "flaky"]
-    assert owed and all(early <= lsn < failed for lsn in owed)
+    assert owed
+    assert all(early <= lsn < failed for lsn in owed)
 
     # Run 2, the environment bad again: replay quarantines the check at L',
     # before its fact's L. Recovery writes a fact for L', so the next start
@@ -1078,7 +1085,8 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     recovered = _state(store)
     store.close()
     _, second = _of(medium, CheckQuarantined)
-    assert second.event.failed_lsn == early and second.event.cause.lsn == early
+    assert second.event.failed_lsn == early
+    assert second.event.cause.lsn == early
     assert [q.lsn for q in store.quarantined] == [early]
     # One problem: opened by F1 (its id and since don't move), stopped by F2.
     [problem] = [p for p in store.problems() if p.kind == "check_quarantined"]
@@ -1121,7 +1129,8 @@ def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored() -
     medium = medium.crash()
     newest = max(n for n in medium.names() if n.startswith("wal/"))
     snapshot = TenantLog(copy_of(medium), _SEGMENT).recover()[0]
-    assert newest.endswith(f"{snapshot.lsn:020d}.seg") and Flaky().identity in snapshot.checks
+    assert newest.endswith(f"{snapshot.lsn:020d}.seg")
+    assert Flaky().identity in snapshot.checks
     store = _open("tenant", medium, [Flaky()])
     assert [q.lsn for q in store.quarantined] == [poisoned]
 

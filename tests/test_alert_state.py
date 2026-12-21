@@ -93,7 +93,8 @@ def test_pending_is_not_an_alert_state() -> None:
     # every module that re-exported it; the code tables live beside Alert.
     for module in (kinds, base, checks_package):
         assert not hasattr(module, "CheckState"), module.__name__
-    assert not hasattr(kinds, "STATE_CODE") and not hasattr(kinds, "CODE_STATE")
+    assert not hasattr(kinds, "STATE_CODE")
+    assert not hasattr(kinds, "CODE_STATE")
 
 
 def test_a_series_fires_exactly_in_firing_and_resolving() -> None:

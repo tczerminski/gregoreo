@@ -70,7 +70,9 @@ def test_comments_and_blank_lines_are_skipped_bad_lines_reported() -> None:
     body = "# HELP m help\n\nm 1 5\nm{a=1} 2 5\nm notanumber 5\n"
     samples, errors = TextParser().parse(body, now_ms=0)
     assert [s[2] for s in samples] == [1.0]
-    assert len(errors) == 2 and errors[0].startswith("line 4:") and errors[1].startswith("line 5:")
+    assert len(errors) == 2
+    assert errors[0].startswith("line 4:")
+    assert errors[1].startswith("line 5:")
 
 
 def test_a_label_set_is_parsed_once() -> None:
@@ -148,7 +150,8 @@ def test_rejected_samples_are_reported_and_the_rest_written(
     _post(url, 'temp{job="api"} 0.5 2000')
     status, body = _post(url, 'temp{job="api"} 0.95 1000\ntemp{job="db"} 0.5 1000\nbroken')
     assert status == 400
-    assert "sample 0" in body and "line 3" in body
+    assert "sample 0" in body
+    assert "line 3" in body
     assert store.latest({"job": "db"})  # the valid sample was written
 
 
@@ -175,7 +178,8 @@ def test_health_and_unknown_paths(server: tuple[str, TimeSeriesStore, _Recorder]
 def test_an_unparsable_line_is_reported_and_the_rest_kept(line: str) -> None:
     samples, errors = TextParser().parse(f"ok 1 5\n{line}\n", now_ms=0)
     assert [s[2] for s in samples] == [1.0]
-    assert len(errors) == 1 and errors[0].startswith("line 2:")
+    assert len(errors) == 1
+    assert errors[0].startswith("line 2:")
 
 
 def test_label_sets_past_the_cache_limit_are_parsed_each_time() -> None:
@@ -183,7 +187,8 @@ def test_label_sets_past_the_cache_limit_are_parsed_each_time() -> None:
     parser.parse('m{a="1"} 1 1', now_ms=0)
     first, _ = parser.parse('m{a="2"} 1 1', now_ms=0)
     second, _ = parser.parse('m{a="2"} 2 2', now_ms=0)
-    assert first[0][0] == second[0][0] and first[0][0] is not second[0][0]
+    assert first[0][0] == second[0][0]
+    assert first[0][0] is not second[0][0]
 
 
 def test_posting_to_another_path_is_not_found(
@@ -205,7 +210,8 @@ def test_serve_without_a_ready_callback_just_serves(monkeypatch: pytest.MonkeyPa
     )
     serve(open_memory_store(MemoryMedium()), port=0)
     [(host, port)] = served
-    assert host == "127.0.0.1" and port > 0
+    assert host == "127.0.0.1"
+    assert port > 0
 
 
 # --- Prometheus remote write 1.0 at /api/v1/write (docs/adr/0033) ---------------
@@ -513,7 +519,8 @@ def test_rejected_samples_are_400_and_the_rest_written(
     )
     status, text = _rw(url, body)
     assert status == 400
-    assert text.startswith("sample 0: ") and len(text.splitlines()) == 1
+    assert text.startswith("sample 0: ")
+    assert len(text.splitlines()) == 1
     assert _stored(store, {"__name__": "temp"}) == [
         ({"__name__": "temp", "job": "api"}, 2000, 0.5),
         ({"__name__": "temp", "job": "db"}, 1000, 0.5),
@@ -622,7 +629,8 @@ def test_empty_request_writes_nothing(
     url, _, recorder = server
     before = _wal_bytes(tmp_path)
     assert _rw(url, encode_write_request([])) == (204, "")
-    assert _wal_bytes(tmp_path) == before and recorder.decisions == []
+    assert _wal_bytes(tmp_path) == before
+    assert recorder.decisions == []
 
 
 def test_vmagent_protocol_probe_gets_version_1(
@@ -768,7 +776,8 @@ def test_zstd_matches_snappy_for_the_same_request(tmp_path: Path) -> None:
     snappy_body = bytes(cramjam.snappy.compress_raw(request))
     via_snappy = _stored_in(tmp_path, "snappy", "snappy", snappy_body)
     via_zstd = _stored_in(tmp_path, "zstd", "zstd", _zstd(request))
-    assert via_snappy and via_snappy == via_zstd
+    assert via_snappy
+    assert via_snappy == via_zstd
 
 
 def _zstd(raw: bytes, **options: Any) -> bytes:
@@ -856,7 +865,8 @@ def test_a_body_of_only_a_skippable_zstd_frame_is_an_empty_request(
     before = _wal_bytes(tmp_path)
     skippable = struct.pack("<II", 0x184D2A50, 3) + b"abc"
     assert _rw(url, skippable, encoding="zstd") == (204, "")
-    assert _wal_bytes(tmp_path) == before and recorder.decisions == []
+    assert _wal_bytes(tmp_path) == before
+    assert recorder.decisions == []
 
 
 def test_a_zstd_frame_with_a_window_over_the_limit_is_400(
@@ -871,7 +881,8 @@ def test_a_zstd_frame_with_a_window_over_the_limit_is_400(
     request = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
     status, text = _rw(url, compressor.compress(request) + compressor.flush(), encoding="zstd")
     assert status == 400
-    assert "zstd frame can't be decoded: " in text and "too much memory" in text
+    assert "zstd frame can't be decoded: " in text
+    assert "too much memory" in text
     assert _wal_bytes(tmp_path) == before
 
 
@@ -1017,7 +1028,8 @@ def test_a_text_line_with_a_name_twice_is_refused(
     url, _, _ = server
     before = _wal_bytes(tmp_path)
     status, body = _post(url, line)
-    assert status == 400 and f"duplicate label name {name!r}" in body
+    assert status == 400
+    assert f"duplicate label name {name!r}" in body
     assert _wal_bytes(tmp_path) == before  # nothing written
 
 
@@ -1062,14 +1074,16 @@ def test_a_head_takes_one_place_in_the_cache() -> None:
     first = [parser.parse(f"{head} 1 1", now_ms=0)[0][0][0] for head in heads]
     second = [parser.parse(f"{head} 2 2", now_ms=0)[0][0][0] for head in heads]
     assert first == [{"__name__": "m", "a": "1"}, {"__name__": "m", "a": "2"}]
-    assert second[0] is first[0] and second[1] is first[1]
+    assert second[0] is first[0]
+    assert second[1] is first[1]
 
 
 def test_a_refused_head_is_never_cached() -> None:
     parser = TextParser(max_cached=1)
     for _ in range(2):  # refused each time, not served from the cache the second
         samples, errors = parser.parse('m{a="1",a="2"} 1', now_ms=0)
-        assert samples == [] and len(errors) == 1
+        assert samples == []
+        assert len(errors) == 1
     # The one place is still free: the next good head takes it.
     first, _ = parser.parse('m{a="1"} 1 1', now_ms=0)
     second, _ = parser.parse('m{a="1"} 2 2', now_ms=0)

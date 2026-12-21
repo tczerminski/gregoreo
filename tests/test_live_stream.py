@@ -185,7 +185,8 @@ def test_an_id_from_the_future_or_unreadable_gets_a_reset(
         audit.append(restored(1))
         live.tick()
         event = _changed(live, position)
-    assert event.kind == "reset" and event.position == live.position
+    assert event.kind == "reset"
+    assert event.position == live.position
 
 
 def test_a_reset_of_an_empty_view_has_no_id(tmp_path: Path) -> None:
@@ -194,7 +195,8 @@ def test_a_reset_of_an_empty_view_has_no_id(tmp_path: Path) -> None:
     with live_of(data) as live:
         live.tick()
         event = _changed(live, UNKNOWN)
-    assert event.kind == "reset" and event.id == ""
+    assert event.kind == "reset"
+    assert event.id == ""
     assert json.loads(event.data)["lsn"] == -1
 
 
@@ -378,7 +380,8 @@ def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path
         with pytest.raises(BrokenPipeError):
             live.follow(None, send, keepalive=0.01)
         first = sent[0]
-        assert first is not None and first.kind == "reader"
+        assert first is not None
+        assert first.kind == "reader"
         assert sent[1:] == [None, None, None]
         assert parked == [0, 0, 0, 0]
         assert (live.parked, live.followers) == (0, 0)
@@ -396,7 +399,8 @@ def test_stop_ends_the_poller_and_every_follower(tmp_path: Path) -> None:
         live.stop()
         poller.join(5)
         follower.join(5)
-        assert not poller.is_alive() and not follower.is_alive()
+        assert not poller.is_alive()
+        assert not follower.is_alive()
         assert [e.kind for e in events] == ["reader"]
         after_stop: list[Event | None] = []
         live.follow(None, after_stop.append)  # after stop: returns at once
@@ -549,7 +553,8 @@ def test_a_fold_that_raises_resets_its_followers(tmp_path: Path) -> None:
         with pytest.raises(RuntimeError):
             live.tick()
         event = _changed(live, start)
-    assert event.kind == "reset" and json.loads(event.data)["lsn"] == 1
+    assert event.kind == "reset"
+    assert json.loads(event.data)["lsn"] == 1
 
 
 def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path: Path) -> None:

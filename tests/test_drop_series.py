@@ -206,7 +206,8 @@ def test_the_same_labels_after_a_drop_are_a_new_series() -> None:
         assert _hosts(s) == {"a": SeriesId(2)}
         assert list(hot.states()) == [SeriesId(2)]
         state = hot.state(SeriesId(2))
-        assert state is not None and state.phase is SeriesPhase.PENDING
+        assert state is not None
+        assert state.phase is SeriesPhase.PENDING
         s.append(host("a"), 4, 99.0)
     assert [(n.to_state, n.cause, n.series_id) for n in notifier.sent] == [
         (FIRING, Cause.SAMPLE, SeriesId(1)),
@@ -565,7 +566,8 @@ def test_delete_segment_refuses_a_segment_with_an_uncataloged_drop() -> None:
     while (oldest := log.segments()[0]).start <= drop:
         deleted.append(oldest.name)
         delete_oldest(log)
-    assert deleted and not spy.reads.keys() & set(deleted)
+    assert deleted
+    assert not spy.reads.keys() & set(deleted)
 
 
 def test_catalog_drop_entries_round_trip_and_refuse_what_we_never_write() -> None:
