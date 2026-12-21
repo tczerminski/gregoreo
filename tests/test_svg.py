@@ -71,6 +71,10 @@ def test_contrast_is_the_wcag_formula() -> None:
     # The lightest grey that meets AA on white, 4.54:1 in WCAG's own
     # examples: it pins the exponent, 2.4 (2.2, a gamma, gives 4.06).
     assert round(contrast("#767676", "#ffffff"), 2) == 4.54
+    # A channel of 10/255 lies on the formula's linear segment (at or under
+    # 0.03928), which the pairs above never reach: it pins the 12.92
+    # (12.0 gives 19.71).
+    assert round(contrast("#ffffff", "#0a0a0a"), 2) == 19.80
 
 
 def test_the_stylesheet_uses_the_palette() -> None:
