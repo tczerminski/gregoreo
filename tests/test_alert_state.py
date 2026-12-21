@@ -52,10 +52,8 @@ from gregoreo.facts.infrastructure.event_log import (
     _DELIVERED,
     _DELIVERY,
     RecordType,
-    _encode_str,
     decode_delivered,
     decode_record,
-    encode_labels,
 )
 from gregoreo.facts.infrastructure.tenant_log import base_of, segment_name
 from gregoreo.facts.infrastructure.wal import (
@@ -64,6 +62,7 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
+from gregoreo.facts.infrastructure.wire import _encode_str, encode_labels
 from tests.hypothesis_profiles import examples
 from tests.stores import holds, open_disk_store
 

@@ -58,10 +58,10 @@ import pytest
 
 from gregoreo.facts.domain import DeliveryFailing
 from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.query.application.alert_page import CHART_HEIGHT, CHART_WIDTH
 from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.fragments import delta_fragments
 from gregoreo.query.application.page_parts import time_html
-from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.audit_entries import DOWN, WEB, config, firing
 from tests.board_tools import Node, as_json, charts, plotted, series_lines, tree, view_box

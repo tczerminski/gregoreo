@@ -946,7 +946,7 @@ def test_an_event_icon_is_centred_on_its_fact_at_every_width(board: Board) -> No
     shown at, an icon's centre is on its fact's x (a decision and the
     quarantine), and of two at one time the later is an icon's width right
     of it, in px (the delivery): the nudge is the page's, not the plot's."""
-    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.alert_page import CHART_WIDTH
     from gregoreo.query.application.strips import episode_strip
     from gregoreo.query.application.svg import plot_x
     from tests.test_status_board import (
@@ -996,7 +996,7 @@ def test_no_hatch_is_stretched_with_the_plot(board: Board) -> None:  # noqa: F81
     aspect, and every pattern's tile is in user space
     (`patternUnits="userSpaceOnUse"`, never its box's): its lines keep
     their angle and spacing at every width."""
-    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.alert_page import CHART_WIDTH
     from gregoreo.query.application.strips import episode_strip
     from tests.test_strips import fixture_evidence
 
@@ -1204,8 +1204,8 @@ def _alert_pages(board: Board, tmp_path: Path) -> list[tuple[EvidenceAnswer, str
     """Each alert page of the board, and one whose version changed inside
     the episode (hot at 0.9 opens it, hot at 0.8 takes over), with its
     evidence."""
+    from gregoreo.query.application.alert_page import episode_page
     from gregoreo.query.application.chart import ChartAnswer
-    from gregoreo.query.application.pages import episode_page
     from tests.test_status_board import two_versions
 
     two = two_versions(tmp_path)

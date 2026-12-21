@@ -164,7 +164,7 @@ def _decoded(payload: bytes) -> list[Recorded]:
 
 
 def test_entry_bytes_by_hand() -> None:
-    from gregoreo.facts.infrastructure.event_log import EntryType
+    from gregoreo.facts.infrastructure.wire import EntryType
 
     assert (EntryType.SERIES_PHASE_CHANGED, EntryType.ALERT_CHANGED) == (3, 4)
     n = len(b"cpu_high")

@@ -10,9 +10,9 @@ LSNs), never read from the page under test.
 import re
 from pathlib import Path
 
+from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.evidence import evidence
 from gregoreo.query.application.page_parts import alert_href
-from gregoreo.query.application.pages import episode_page
 from tests.board_tools import Node, one, tree
 from tests.explain_store import WALL, A, B, Receipts, hot, tenant
 from tests.stores import open_disk_store

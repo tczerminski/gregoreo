@@ -128,7 +128,6 @@ from gregoreo.facts.infrastructure.event_log import (
     RecordType,
     SegmentHeader,
     _encode_delivery,
-    _encode_str,
     decode_record,
     decode_segment_header,
     encode_check_quarantined,
@@ -164,6 +163,7 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
+from gregoreo.facts.infrastructure.wire import _encode_str
 from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser, normalize_labels
 from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request as decode_request
 from gregoreo.ingest.adapters.remote_write.remote_write import ProtobufError, TimeSeries

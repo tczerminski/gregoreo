@@ -38,6 +38,7 @@ from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.ingest.application.delivery import NotifierUnavailable
 from gregoreo.query import open_explorer, open_live_shard
 from gregoreo.query.application import fragments
+from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.chart import ChartAnswer
 from gregoreo.query.application.evidence import Definitions, check, evidence, shard, timeline
 from gregoreo.query.application.fact_text import GLYPHS, Row, glyph, words
@@ -53,7 +54,7 @@ from gregoreo.query.application.fragments import (
 )
 from gregoreo.query.application.live_shard import LiveShard, Reader
 from gregoreo.query.application.page_parts import fact_row
-from gregoreo.query.application.pages import check_page, episode_page
+from gregoreo.query.application.pages import check_page
 from gregoreo.query.application.timeline_html import timeline_page, timeline_rows
 from gregoreo.query.domain.episodes import Position
 from gregoreo.query.domain.shard_view import ShardView

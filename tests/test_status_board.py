@@ -469,7 +469,7 @@ def test_every_summary_is_a_target_at_least_24_px_high(board: Board, tmp_path: P
 def _version_change_page(tmp_path: Path) -> str:
     """An alert page with two definitions (a version change): its definitions
     section is two `<summary>` rows."""
-    from gregoreo.query.application.pages import episode_page
+    from gregoreo.query.application.alert_page import episode_page
 
     found = two_versions(tmp_path)
     chart: ChartAnswer = {
@@ -1261,7 +1261,7 @@ def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board: Boar
     right by an icon's width (gregoreo/query/docs/gotchas.md). So the decision's icon at
     x(t1) − w/2, its delivery's at x(t1) + w/2, and the quarantine's at
     x(t2) − w/2, untouched."""
-    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.alert_page import CHART_WIDTH
     from gregoreo.query.application.strips import episode_strip
     from gregoreo.query.application.svg import plot_x
 
@@ -1281,7 +1281,7 @@ def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board: Boar
 def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board: Board) -> None:
     """A wall-clock fact's dashed tick is drawn at its icon's centre, x + w/2,
     at every scale the strip is shown at."""
-    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.alert_page import CHART_WIDTH
     from gregoreo.query.application.strips import episode_strip
 
     e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
@@ -1303,7 +1303,7 @@ def test_every_kind_of_event_has_an_icon_that_names_its_fact(board: Board) -> No
     a removal, a quarantine, a failing and a restored delivery, an HA
     leader change, a delivery) gets the facts list's symbol for it, and its
     icon's title names its fact."""
-    from gregoreo.query.application.pages import CHART_WIDTH
+    from gregoreo.query.application.alert_page import CHART_WIDTH
     from gregoreo.query.application.strips import episode_strip, events, placed
 
     e = board.alert("hot", "a", open_=True)["evidence"]
@@ -1337,7 +1337,7 @@ def test_no_event_mark_is_clipped(board: Board) -> None:
     strip's edge, where the SVG cuts it off. On the board's strips, and on
     the alert with most events drawn with every event at its right edge
     (a window that ends at its first event: each is clamped there)."""
-    from gregoreo.query.application.pages import CHART_WIDTH, PHONE_WIDTH
+    from gregoreo.query.application.alert_page import CHART_WIDTH, PHONE_WIDTH
     from gregoreo.query.application.strips import episode_strip, events, placed
 
     for alert in board.alerts:
@@ -2251,7 +2251,7 @@ def test_a_held_series_read_in_doubt_says_on_its_chart_that_it_may_end_short(boa
     """A page is a snapshot: a chart built while the series log could not be
     read stays on screen until a reload. Its points come with the cache's
     note, and each layout of the chart shows it."""
-    from gregoreo.query.application.pages import episode_page
+    from gregoreo.query.application.alert_page import episode_page
 
     alert = board.alert("hot", "a", open_=True)
     note = "the series log could not be read on the last poll (EIO); the chart may end short"
@@ -2271,7 +2271,7 @@ def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board: Board) 
     samples it is given can't reach the edge (a chart that holds the opening
     sample only), its edge column would say PEND where the audit says
     FIRING. Such a diagram is not drawn: the section is an empty state."""
-    from gregoreo.query.application.pages import episode_page
+    from gregoreo.query.application.alert_page import episode_page
 
     alert = board.alert("slow", "a", open_=False)
     e = alert["evidence"]
@@ -2477,7 +2477,7 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board: Board) ->
     """Two definitions known (an identity before this one, say) but no config
     change among the episode's facts: one version held the whole window,
     and the header names it. The lane was drawn whenever two were known."""
-    from gregoreo.query.application.pages import episode_page
+    from gregoreo.query.application.alert_page import episode_page
 
     alert = board.alert("slow", "a", open_=False)
     e = alert["evidence"]
@@ -2512,7 +2512,7 @@ def two_versions(tmp_path: Path) -> EvidenceAnswer:
 
 
 def test_a_version_change_inside_the_window_draws_the_lane(tmp_path: Path) -> None:
-    from gregoreo.query.application.pages import episode_page
+    from gregoreo.query.application.alert_page import episode_page
 
     found = two_versions(tmp_path)
     chart: ChartAnswer = {
@@ -2531,7 +2531,7 @@ def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path: Path) -> No
     """The window is [start, end): a change placed exactly at its end falls
     after it, and draws no lane; one unit later, the window holds it. The
     page's window ends at the chart's end, which the test places."""
-    from gregoreo.query.application.pages import episode_page
+    from gregoreo.query.application.alert_page import episode_page
     from gregoreo.query.application.strips import placed
 
     found = two_versions(tmp_path)
@@ -2564,7 +2564,7 @@ def test_episode_page_takes_its_neighbours_and_newest_by_keyword_only() -> None:
     are named at every call, so a caller can't pass one for the other."""
     import inspect
 
-    from gregoreo.query.application.pages import episode_page
+    from gregoreo.query.application.alert_page import episode_page
 
     parameters = list(inspect.signature(episode_page).parameters.values())
     assert [p.name for p in parameters[:3]] == ["evidence", "chart", "assets"]

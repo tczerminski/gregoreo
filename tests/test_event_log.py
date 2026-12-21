@@ -40,7 +40,6 @@ from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.event_log import (
     HASH_SIZE,
-    EntryType,
     RecordType,
     decode_check_quarantined,
     decode_delivery_failing,
@@ -61,6 +60,7 @@ from gregoreo.facts.infrastructure.event_log import (
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wire import EntryType
 
 SAMPLE, DEFINITION = b"\x00", b"\x01"
 

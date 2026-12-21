@@ -45,8 +45,13 @@ import pytest
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.query.application.alert_page import (
+    CHART_HEIGHT,
+    CHART_WIDTH,
+    PHONE_HEIGHT,
+    PHONE_WIDTH,
+)
 from gregoreo.query.application.chart import Point
-from gregoreo.query.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.query.application.svg import chart_svg
 from tests.board_tools import Node, charts, tree, view_box
 from tests.hypothesis_profiles import examples
