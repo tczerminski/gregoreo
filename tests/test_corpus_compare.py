@@ -140,7 +140,7 @@ def test_requests_carry_every_sample_once_in_time_order() -> None:
     # b is absent from the scrape at 2000 (it went stale at 1000 and came
     # back), c starts late; two scrapes of three series and a cap of 2 split
     # a scrape over two requests.
-    a, b, c = labels("a"), labels("b"), labels("c")
+    a, b, c = labels("a", job="node"), labels("b"), labels("c")
     corpus = Corpus(
         {},
         (

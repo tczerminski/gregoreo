@@ -186,7 +186,8 @@ def test_well_formed_records_read_back_as_written() -> None:
         ),
         pytest.param(
             RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(2, 0))),
+            # With no group, as a closing has none: only the kind is wrong.
+            _delivered(_GOOD_DELIVERY.replace(_FIXED + _GROUP, _fixed(2, 0))),
             id="unknown delivery kind",
         ),
         pytest.param(
@@ -196,7 +197,7 @@ def test_well_formed_records_read_back_as_written() -> None:
         ),
         pytest.param(
             RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(1, 2))),
+            _delivered(_GOOD_DELIVERY.replace(_FIXED + _GROUP, _fixed(1, 2))),
             id="check removed with a state other than OK",
         ),
         pytest.param(
