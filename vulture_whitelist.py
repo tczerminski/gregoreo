@@ -43,6 +43,7 @@ crash  # MemoryMedium.crash: what a restart sees after a crash
 tear  # MemoryMedium.tear: a torn record, as a power cut mid-write leaves
 fail_after  # MemoryMedium.fail_after: the n-th next write crashes, clean or torn
 failure_pending  # MemoryMedium.failure_pending: whether an armed failure has not fired
+content  # MemoryMedium.content: a file's records, which damage tests read and change
 pump_once  # Writer.pump_once: one batch on the calling thread, to step a writer
 followers  # LiveShard.followers: streams connected; the stream tests wait on it, never sleep
 hot_bytes  # SeriesCache.hot_bytes: the hot tail's memory (ADR 0045); tests observe its bound

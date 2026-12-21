@@ -621,3 +621,21 @@ root [gotchas](../../../docs/gotchas.md).
   per series first (`_in_time_order` in `tests/test_compacted.py`).
 - **Where:** `compacted.read_block`, ADR [0040](../../../docs/adr/0040-compacted-segments.md)
   ("A block's times strictly increase").
+
+### `MemoryMedium.replace` changes a file under its open handles
+
+- **You might expect:** `replace` puts a new file in place of the old one,
+  as a `rename(2)` over it would, so a log already holding the file keeps
+  reading the records it had.
+- **What happens:** the file is rewritten in place. A handle opened before
+  `replace` reads the new records: a torn record put in the middle is
+  damage to it, a shortened file ends earlier. To give a live handle the
+  old records and a new file to everyone opening it afterwards, `delete`
+  the name first; `replace` then creates a new file.
+- **Why:** damage on disk (a flipped byte, a cut, a file copied over
+  another) is seen by a process that already holds the file, and the damage
+  tests that change a file under a live log rely on that. `replace` is not
+  a write of the process either, so it does not count against `fail_after`.
+- **Where:** `MemoryMedium.replace` in `gregoreo/facts/infrastructure/medium.py`,
+  ADR [0023](../../../docs/adr/0023-core-first-over-a-storage-medium.md),
+  [0024](../../../docs/adr/0024-tested-like-sqlite.md).
