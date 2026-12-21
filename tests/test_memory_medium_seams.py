@@ -157,3 +157,33 @@ def test_a_handle_open_before_replace_reads_a_shortened_file_to_its_new_end() ->
     m.replace(NAME, [first])
     assert list(held.recover()) == [first]
     assert held.end == first[0] + HEADER_SIZE + len(first[2])
+
+
+def test_replace_keeps_its_own_copy_of_the_entries() -> None:
+    # The file holds what was passed at the call: a list changed afterwards
+    # by its caller changes nothing, and entries given once (a generator)
+    # are there at every read.
+    m = _written()
+    entries = m.content(NAME)
+    m.replace(NAME, entries)
+    entries.clear()
+    assert len(m.content(NAME)) == 2
+    m.replace("other", (e for e in m.content(NAME)))
+    assert m.content("other") == m.content("other") == m.content(NAME)
+
+
+def test_a_torn_failure_through_a_deleted_file_s_handle_leaves_the_new_file_alone() -> None:
+    # A handle keeps the file it was opened on, as an fd keeps an unlinked
+    # file on disk: its torn write lands there, not in a file created
+    # under the same name since.
+    m = _written()
+    held = m.open(NAME)
+    list(held.recover())
+    m.delete(NAME)
+    created = m.open(NAME)
+    list(created.recover())
+    created.append(1, b"new")
+    m.fail_after(1, torn=True)
+    with pytest.raises(SimulatedCrash):
+        held.append(2, b"late")
+    assert m.crash().content(NAME) == [(0, 1, b"new")]
