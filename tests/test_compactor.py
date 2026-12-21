@@ -516,7 +516,7 @@ def test_compaction_backlog_counts_the_closed_segments_not_compacted_but_the_new
 
 
 def test_a_build_that_keeps_failing_with_no_delay_never_recurses(tmp_path: Path) -> None:
-    # Minor 3a: with no retry delay, a submit that always fails retried at
+    # With no retry delay, a submit that always fails retried at
     # once from inside its own failure would recurse until RecursionError,
     # which the writer would take for a log failure. Each retry is posted
     # instead: one try per writer item, the stack flat, batches between.
@@ -562,7 +562,7 @@ class _Interrupted(InlineExecutor):
 def test_a_build_that_comes_back_as_a_base_exception_is_a_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Minor 3b: whatever the build's future holds, the writer thread lives.
+    # Whatever the build's future holds, the writer thread lives.
     caplog.set_level(logging.WARNING, _COMPACTOR)
     fatal = []
     store = _disk(tmp_path)
@@ -583,7 +583,7 @@ def test_a_build_that_comes_back_as_a_base_exception_is_a_warning(
 
 
 def test_a_spawned_worker_ignores_sigint() -> None:
-    # Minor 3b: Ctrl-C reaches the whole foreground process group. ingest
+    # Ctrl-C reaches the whole foreground process group. ingest
     # stops on it (and kills its child); the child must not die of it first,
     # nor answer a build with KeyboardInterrupt.
     pool = spawn_pool()
@@ -599,7 +599,7 @@ def test_a_spawned_worker_ignores_sigint() -> None:
 def test_a_spawned_worker_that_dies_mid_build_is_retried(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Minor 6: a real worker that dies (os._exit) mid-build: BrokenProcessPool,
+    # A real worker that dies (os._exit) mid-build: BrokenProcessPool,
     # a WARNING, the `.seg` kept, the pool replaced, and the retry compacts.
     caplog.set_level(logging.WARNING, _COMPACTOR)
     monkeypatch.setenv(builds.DIES_ONCE, str(tmp_path / "died"))
