@@ -464,6 +464,19 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
 # --- writing ----------------------------------------------------------------
 
 
+def seg_entry(start: int, end: int, chain_hash: bytes, newest: int | None) -> ManifestEntry:
+    """A closed `.seg`'s manifest entry: its size is its range (tenant_log.base_of)."""
+    return ManifestEntry(
+        start,
+        end,
+        chain_hash,
+        compacted=False,
+        physical_hash=None,
+        newest_timestamp=newest,
+        size=end - start,
+    )
+
+
 def encode_manifest(entries: Sequence[ManifestEntry]) -> bytes:
     """The MANIFEST section; ValueError for entries `decode_manifest` would refuse.
 

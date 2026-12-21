@@ -843,15 +843,7 @@ class TenantLog:
             return False
         # A `.seg` holds exactly its records' bytes (base_of), so its size is
         # its range: what the medium will report for it.
-        closing = ManifestEntry(
-            old,
-            start,
-            self._hash.digest(),
-            compacted=False,
-            physical_hash=None,
-            newest_timestamp=self._newest[old],
-            size=start - old,
-        )
+        closing = snapshot_codec.seg_entry(old, start, self._hash.digest(), self._newest[old])
         head = replace(snapshot(start), manifest=(*self._manifest.values(), closing))
         self._start_segment(start, closing.chain_hash, head)
         self._manifest[old] = closing
@@ -2090,15 +2082,8 @@ class TenantLog:
                     # Its entry as the roll that closed it wrote it, from what
                     # was just read: a `.seg`'s range, chain hash, newest time
                     # and size (a `.seg` holds exactly its records' bytes).
-                    size = reader.end - start
-                    manifest[start] = ManifestEntry(
-                        start,
-                        reader.end,
-                        previous,
-                        compacted=False,
-                        physical_hash=None,
-                        newest_timestamp=self._newest[start],
-                        size=size,
+                    manifest[start] = snapshot_codec.seg_entry(
+                        start, reader.end, previous, self._newest[start]
                     )
         # The catalog is written after the WAL, so it can't hold a definition
         # or a drop the retained log doesn't. If it does, one of them was damaged.
