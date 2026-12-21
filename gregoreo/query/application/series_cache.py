@@ -175,7 +175,11 @@ class SeriesCache:
     @property
     def hot_bytes(self) -> int:
         """Bytes of the hot tail's samples, and of the oldest segment's head kept
-        for `beyond_retention`: outside the budget, bounded by two segments."""
+        for `beyond_retention`: outside the budget, bounded by two segments.
+
+        A test seam: nothing in gregoreo reads it; the cache's tests observe
+        the two-segment bound by it (ADR 0045's memory table names it). The
+        dead-code gate keeps it by name (vulture_whitelist.py)."""
         with self._lock:
             state = self._state
             held = sum(columns_bytes(c) for hot in state.hot.values() for c in hot.series.values())

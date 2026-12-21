@@ -577,6 +577,16 @@ some `ConfigApplied` listed an identity of it and the newest lists none
 retention. Not a removed *version*: a name with a newer version live is a
 live check. → `query/domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
+**Dead-code whitelist (`vulture_whitelist.py`).** The names the dead-code
+gate (vulture over `gregoreo/`, in the gates) reports with no caller in
+`gregoreo/` but keeps on purpose, one `name  # reason` line each: names the
+standard library reads by name, `TypedDict` keys, *test seams*, codec
+halves fuzzed on their own, write paths waiting for their entry point, and
+records. A name that lives only so a test can read it is not one of them:
+it is removed. An entry leaves with its use: a test fails when vulture no
+longer needs it. → [ADR 0069](adr/0069-dead-code-is-a-gate.md),
+[`tests/test_vulture_gate.py`](../tests/test_vulture_gate.py)
+
 **Debounce (`debounce`, `resolve_debounce`; `Samples`, `Duration`).** How
 long a `threshold` check's condition must hold before the series fires
 (`debounce`) or resolves (`resolve_debounce`). Meanwhile the series is
@@ -1902,6 +1912,16 @@ changes the check, and the *decision ledger* holds the two to each other;
 a refused sample's tentative decisions are taken back with `undo`, and a
 discarded batch leaves nothing behind. *Deciding* asks each check for them.
 → [`checks/batch.py`](../gregoreo/facts/domain/checks/batch.py)
+
+**Test seam.** A documented public hook nothing in `gregoreo/` calls, which
+a test needs to drive or observe behaviour deterministically:
+`MemoryMedium.crash`, `tear`, `fail_after` and `failure_pending` and
+`Writer.pump_once` (the crash model's), `LiveShard.followers`,
+`SeriesCache.hot_bytes`. Documented where it is defined, and kept by an
+entry in the *dead-code whitelist*. Not a value a test reads as its
+expectation, which the test holds itself. →
+[ADR 0069](adr/0069-dead-code-is-a-gate.md),
+[ADR 0024](adr/0024-tested-like-sqlite.md)
 
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`

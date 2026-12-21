@@ -220,7 +220,9 @@ How it is built:
 ## Consequences
 
 - `TimeSeriesStore.audit()` reads every entry in order, for tests now and
-  a CLI later.
+  a CLI later. (Amended 2026-12-20: no CLI reads it; `gregoreo explain`
+  reads the audit through `query`'s read side. It stays the store's public
+  read of its own audit, through which tests observe it.)
 - A write that decided something costs one more synced record, however
   many decisions it made (a few, only when they don't fit one record); a
   batch that decided nothing writes nothing to the audit.
