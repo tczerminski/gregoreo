@@ -7,7 +7,6 @@ import os
 import threading
 import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from os import PathLike
 from pathlib import Path
@@ -23,6 +22,7 @@ from gregoreo.query.application.explorer import Explorer
 from gregoreo.query.application.live_shard import LiveShard
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.infrastructure.series_follower import LogFollower
+from tests.background import in_background
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.stores import open_disk_store
 from tests.test_live_shard import KEY_A, fresh, live_of
@@ -146,14 +146,13 @@ def test_many_readers_during_a_chunked_first_fold_see_whole_states_only(tmp_path
                 # gives it up, and waits a switch interval to get it back).
                 time.sleep(0.001)
 
-        with ThreadPoolExecutor(4) as pool:
-            readers = [pool.submit(read) for _ in range(4)]
-            try:
-                while live.tick():
-                    pass
-            finally:
-                done.set()
-            for reader in readers:
-                reader.result(30)  # raises what the reader raised
+        readers = [in_background(read) for _ in range(4)]
+        try:
+            while live.tick():
+                pass
+        finally:
+            done.set()
+        for reader in readers:
+            reader.result(30)  # raises what the reader raised
         final = live.shard()
     assert {k: v for k, v in final.items() if k != "reader"} == shard(fresh(data).view)

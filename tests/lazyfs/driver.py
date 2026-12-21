@@ -83,7 +83,6 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, override
 
@@ -101,6 +100,7 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import serve  # noqa: E40
 from gregoreo.ingest.application.config import load_config  # noqa: E402
 from gregoreo.ingest.application.delivery import Refusing  # noqa: E402
 from gregoreo.ingest.infrastructure.compactor import disk_compactor  # noqa: E402
+from tests.background import in_background  # noqa: E402
 from tests.ingest_process import IngestProcess  # noqa: E402
 from tests.kill_rule import check, recovered, sent_batches, write_config  # noqa: E402
 
@@ -484,22 +484,21 @@ def run(seed: int, cuts: int) -> int:
                 process = IngestProcess(config, data, command=command)
                 startup = time.monotonic() - started
                 stop = threading.Event()
-                with ThreadPoolExecutor(1) as pool:
-                    sending = pool.submit(sent_batches, process, cut, len(out["sent"]), stop, out)
-                    try:
-                        time.sleep(rng.uniform(0.1, 0.8))
-                        if cut in COL_CUTS:
-                            deadline = time.monotonic() + COL_DEADLINE_S
-                            while not set(_cols(data)) - cols_before:
-                                assert time.monotonic() < deadline, "".join(process.lines)
-                                time.sleep(0.01)
-                        power_cut(process, lazyfs)
-                        cols = set(_cols(data))
-                        cuts_with_new_col += bool(cols - cols_before)
-                        cols_before = cols
-                    finally:
-                        stop.set()
-                    sending.result(DEADLINE_S)  # raises what the sender raised
+                sending = in_background(sent_batches, process, cut, len(out["sent"]), stop, out)
+                try:
+                    time.sleep(rng.uniform(0.1, 0.8))
+                    if cut in COL_CUTS:
+                        deadline = time.monotonic() + COL_DEADLINE_S
+                        while not set(_cols(data)) - cols_before:
+                            assert time.monotonic() < deadline, "".join(process.lines)
+                            time.sleep(0.01)
+                    power_cut(process, lazyfs)
+                    cols = set(_cols(data))
+                    cuts_with_new_col += bool(cols - cols_before)
+                    cols_before = cols
+                finally:
+                    stop.set()
+                sending.result(DEADLINE_S)  # raises what the sender raised
         finally:
             lazyfs.close()
 

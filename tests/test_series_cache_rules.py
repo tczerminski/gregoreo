@@ -10,7 +10,6 @@ import threading
 import time
 from array import array
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any, NoReturn, override
 
@@ -51,6 +50,7 @@ from gregoreo.query.application.series_feed import (
     Rolled,
 )
 from gregoreo.query.application.single_flight import Flights
+from tests.background import in_background
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}
@@ -392,15 +392,14 @@ def test_reads_between_polls_from_another_thread_see_whole_polls() -> None:
             times = [t for t, _ in points]
             assert times == sorted(set(times))
 
-    with ThreadPoolExecutor(1) as pool:
-        reading = pool.submit(reader)
-        try:
-            for i in range(2_000):
-                script.queued = [_sample(200 + i, 0, 10 + i)]
-                cache.poll()
-        finally:
-            stop.set()
-        reading.result(10)  # raises what the reader raised
+    reading = in_background(reader)
+    try:
+        for i in range(2_000):
+            script.queued = [_sample(200 + i, 0, 10 + i)]
+            cache.poll()
+    finally:
+        stop.set()
+    reading.result(10)  # raises what the reader raised
     assert len(_points(cache, "a", 0, 10**9)) == 2_003
 
 

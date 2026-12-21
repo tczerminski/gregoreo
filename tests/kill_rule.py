@@ -61,8 +61,8 @@ def sent_batches(
     Batch n holds one sample per host of the phase, all with value n and one
     timestamp (wall time, so retention judges them as it would real data;
     each batch's later than the last, as one series' samples must be).
-    Anything but a lost answer (an assertion, a bug here) is raised: run it in
-    an executor and ask its future for the result, since a bare thread's
+    Anything but a lost answer (an assertion, a bug here) is raised: run it
+    `in_background` and ask its future for the result, since a bare thread's
     exception would only be printed.
     """
     n = first
