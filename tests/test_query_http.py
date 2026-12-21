@@ -448,8 +448,12 @@ def test_shutdown_ends_the_streams(tmp_path: Path) -> None:
     client.close()
 
 
+@pytest.mark.parametrize("gone", [ConnectionResetError, TimeoutError])
 def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    gone: type[OSError],
 ) -> None:
     data = tmp_path / "data"
     data.mkdir()
@@ -461,8 +465,8 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
         # Its handler of errors, called as socketserver does: inside the except.
         with caplog.at_level("INFO", logger="gregoreo.query.adapters.http.query_http"):
             try:
-                raise ConnectionResetError("reset by peer")
-            except ConnectionResetError:
+                raise gone("the client went away")
+            except gone:
                 with socket.socket() as request:
                     server.handle_error(request, ("127.0.0.1", 1))
         assert "client ('127.0.0.1', 1) gone" in caplog.text

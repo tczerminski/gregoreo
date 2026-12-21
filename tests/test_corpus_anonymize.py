@@ -210,6 +210,15 @@ def test_a_wall_clock_shift_keeps_a_short_decimal_short() -> None:
     assert shifted_boot_time(bits_of(value), offset_ms) == bits_of(shifted)
 
 
+def test_a_wall_clock_shift_takes_its_offset_as_an_exact_decimal() -> None:
+    # The offset in seconds, rounded to binary before a decimal sum, is off by
+    # up to 2e-9: enough here, where .574 lies that near the middle of two
+    # doubles, to round to the next one, 1767225600.5740001.
+    value, offset_ms = 1797177592.564, -29_951_991_990
+    assert float(Decimal(repr(value)) + Decimal(offset_ms / 1000)) == 1767225600.5740001
+    assert repr(value_of(shifted_boot_time(bits_of(value), offset_ms))) == "1767225600.574"
+
+
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, 0.0, -0.0])
 def test_a_wall_clock_shift_leaves_nan_infinities_and_zero_alone(value: float) -> None:
     assert shifted_boot_time(bits_of(value), 123_456) == bits_of(value)
