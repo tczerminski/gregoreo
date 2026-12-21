@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 from bench.charts import BLOG, chart_latency, render
-from bench.presets import FULL, Preset
+from bench.presets import FULL, Job, Preset, plan
 from bench.run import COLUMNS, attach_eval_cost, row, run
 from bench.runner import run_poll, run_push
 from bench.summary import write_summary
@@ -671,6 +671,47 @@ def test_the_latency_charts_n_axis_and_end_labels(tmp_path: Path) -> None:
         last_x, last_y = line[-1]
         assert float(label.get("x", "nan")) > last_x
         assert float(label.get("y", "nan")) == pytest.approx(last_y, abs=5)
+
+
+def test_the_summary_says_whether_a_configuration_was_repeated(tmp_path: Path) -> None:
+    once = rows()
+    unknown = "No configuration was repeated, so run-to-run noise is unknown."
+    assert unknown in summary(tmp_path, once).splitlines()
+    twice = summary(tmp_path, once + once).splitlines()
+    assert unknown not in twice
+    noise = twice[twice.index("## Noise") : twice.index("## All configurations")]
+    assert any(line.startswith("| steady memory N=20 K=2 push | 2 |") for line in noise), noise
+
+
+def test_a_plan_skips_only_what_it_does_not_run_and_numbers_the_repeats() -> None:
+    preset = Preset(
+        name="tiny",
+        seed=7,
+        ks=(1, 10),
+        intervals=(15,),
+        memory_durations={1000: 60},
+        wal_durations={},
+        wal_ks=(),
+        batch_durations={},
+        batch_ks=(),
+        batch_max_n_bursts=0,
+        spike_max_n_memory=1000,
+        wal_spike_ks=(),
+        spike_max_k_large_n=1,
+        mixed_ks=(),
+        mixed_ns=(),
+        noise_repeats=3,
+        scenarios=("steady", "spike"),
+    )
+    jobs, skipped = plan(preset)
+    assert skipped == ["spike memory N=1000 K=10"]
+    assert jobs == [
+        Job("steady", "memory", 1000, 60, (1, 10)),
+        Job("spike", "memory", 1000, 60, (1,)),
+        # The first repeat is the grid's own run: these are the second and third.
+        Job("steady", "memory", 1000, 60, (10,), 1),
+        Job("steady", "memory", 1000, 60, (10,), 2),
+    ]
 
 
 def test_the_full_presets_cap_names_poll_delay_not_latency() -> None:

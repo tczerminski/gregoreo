@@ -7,15 +7,18 @@ from typing import Any, ClassVar, NoReturn, override
 import psutil
 import pytest
 
+from bench.__main__ import main
 from bench.rules import Rule, make_rules
 from bench.stack import (
     STACK_PRESETS,
     StackConfig,
+    StackPreset,
     match_detections,
     parse_time,
     promql_rule,
     rules_yaml,
     run_plan,
+    run_stack,
 )
 from bench.workload import Anomaly, Workload
 from gregoreo.facts.domain.checks import Check, Duration, Samples
@@ -63,6 +66,19 @@ def test_rules_yaml_has_one_rule_per_check() -> None:
     text = rules_yaml(make_rules(workload, 100), interval=15)
     assert text.count("- alert:") == 100
     assert "interval: 15s" in text
+
+
+def test_rules_yaml_writes_both_waits_of_a_rule() -> None:
+    check = Check(
+        "c1", {"job": "j01"}, threshold=0.9, debounce=Duration(3), resolve_debounce=Duration(5)
+    )
+    text = rules_yaml([Rule(check, {"job": "j01"})], interval=15, scrape_s=10)
+    assert text.splitlines()[4:] == [
+        "      - alert: c1",
+        "        expr: 'bench_value{job=\"j01\"} > 0.9'",
+        "        for: 30s",
+        "        keep_firing_for: 50s",
+    ]
 
 
 def test_parse_time_accepts_go_nanoseconds() -> None:
@@ -459,6 +475,51 @@ def test_the_plan_gives_the_log_sizes_to_gregoreo_only() -> None:
         expected = (65536, 60_000) if c.system == "gregoreo" else (None, None)
         assert (c.segment_size, c.ttl_ms) == expected
     assert all((c.segment_size, c.ttl_ms) == (None, None) for c in run_plan(STACK_PRESETS["quick"]))
+
+
+def test_a_stack_run_gives_every_config_what_it_was_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ran: list[StackConfig] = []
+
+    def ran_as(cfg: StackConfig, *_: object) -> dict[str, Any]:
+        ran.append(cfg)
+        return {}
+
+    def git(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, stdout="0000000\n")
+
+    monkeypatch.setattr("bench.stack.__file__", str(tmp_path / "stack.py"))  # results beside it
+    monkeypatch.setattr(subprocess, "run", git)  # the image has none
+    monkeypatch.setattr("bench.stack.run_vm", ran_as)
+    monkeypatch.setattr("bench.stack.run_gregoreo", ran_as)
+    tiny = StackPreset("tiny", (5,), {5: ()}, (), (), ticks=30)
+    run_stack(tiny, ha=True, segment_size=65536, ttl_ms=60_000)
+    assert ran == run_plan(tiny, ha=True, segment_size=65536, ttl_ms=60_000)
+    assert {(c.system, c.ha, c.segment_size, c.ttl_ms) for c in ran} == {
+        ("vm", True, None, None),
+        ("gregoreo", True, 65536, 60_000),
+    }
+
+
+def test_the_stack_command_passes_its_options_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked: list[tuple[object, ...]] = []
+    rendered: list[Path] = []
+
+    def run(preset: StackPreset, protocol: str, **options: object) -> Path:
+        asked.append((preset.name, protocol, options))
+        return tmp_path
+
+    monkeypatch.setattr("bench.stack.run_stack", run)
+    monkeypatch.setattr("bench.stack_report.render", rendered.append)
+    argv = ["bench", "stack", "--preset", "quick", "--ha", "--segment-size=65536", "--ttl-ms=60000"]
+    monkeypatch.setattr("sys.argv", argv)
+    main()
+    options = {"ha": True, "segment_size": 65536, "ttl_ms": 60_000}
+    assert asked == [("quick", "remote_write", options)]
+    assert rendered == [tmp_path]
 
 
 def test_config_names_say_how_the_stack_was_fed() -> None:
