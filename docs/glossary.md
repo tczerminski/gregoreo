@@ -1916,14 +1916,17 @@ discarded batch leaves nothing behind. *Deciding* asks each check for them.
 → [`checks/batch.py`](../gregoreo/facts/domain/checks/batch.py)
 
 **Test seam.** A documented public hook nothing in `gregoreo/` calls, which
-a test needs to drive or observe behaviour deterministically:
+a test needs to drive or observe behaviour deterministically, since tests
+use public names only:
 `MemoryMedium.crash`, `tear`, `fail_after`, `failure_pending`, `content`
 and `replace` (with `TORN`, a torn record) and `Writer.pump_once` (the
 crash model's), `LiveShard.followers`, `LiveShard.parked`,
 `SeriesCache.hot_bytes`, `TimeSeriesStore.held`. Documented where it is
 defined, and kept by an entry in the *dead-code whitelist* unless
 `gregoreo/` uses the same name elsewhere. Not a value a test reads as its
-expectation, which the test holds itself. →
+expectation, which the test holds itself. Not an injected option either
+(`coalescing_wait`, a clock): gregoreo runs with that option's default. →
+[ADR 0070](adr/0070-tests-use-public-api-only.md),
 [ADR 0069](adr/0069-dead-code-is-a-gate.md),
 [ADR 0024](adr/0024-tested-like-sqlite.md)
 
@@ -2082,7 +2085,7 @@ of what makes a phase change possible; `SeriesPhaseChanged` and
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
 **Wire primitives (`wire`).** The log's one string format (u16 length,
-UTF-8: `_encode_str`, `_decode_str`), its one labels format (`encode_labels`,
+UTF-8: `encode_str`, `decode_str`), its one labels format (`encode_labels`,
 `decode_labels`) and the codes of the entries in an EVENTS record
 (`EntryType`). A leaf module every codec imports, so the log's codec and the
 decision codec do not import each other; every codec imports them from

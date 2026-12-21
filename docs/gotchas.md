@@ -570,7 +570,7 @@ test here, and to the Rust port, which is tested against this version.
 - **What happens:** every snapshot grew (the manifest's count, a byte per
   series, 98 bytes per closed segment, 16 per held sample), and every TTL
   deletion now writes a fact. Tests that pinned byte offsets, LSNs or sizes
-  broke. Derive offsets from the log (`_rolled` in
+  broke. Derive offsets from the log (`rolled_log` in
   `tests/test_tenant_log.py` reads them back from the medium), compare
   stores with and without retention after removing their `RetentionForced`
   records, and measure size limits again.
@@ -585,17 +585,39 @@ test here, and to the Rust port, which is tested against this version.
 - **Where:** `tests/stores.py`, `tests/test_tenant_log.py`,
   `tests/test_snapshot_codec.py`.
 
-### Some windows can only be reached by calling the store's internals
+### Some windows open only inside a roll
 
 - **What happens:** the store rolls the registry before retention runs, so in
   its own flow no deletion lands between a series' new sample and the next
-  roll. Tests of that window call `TimeSeriesStore._forget` directly (the
-  real write-and-dispatch path). And a roll reads exactly one file: the
-  new segment's own `recover`, which learns where the empty file ends;
-  tests that count a roll's reads allow it.
+  roll. A test of what a deletion does there sets the disk limit from the
+  sizes a twin store without one reaches, so the roll's own retention pass
+  deletes exactly the segments it wants gone. And a roll reads exactly one
+  file: the new segment's own `recover`, which learns where the empty file
+  ends; tests that count a roll's reads allow it.
 - **Where:** `tests/test_eviction.py`
   (`test_old_newest_then_new_sample_then_delete_live_equals_restart`,
   `test_a_roll_reads_no_segment`).
+
+### Tests see internal state through the medium and through answers, never through a private name
+
+- **You might expect:** a test that asks which segments a log has read, puts
+  a store in a damaged state, or asks whether a compaction is open, looks at
+  the log's or the store's own fields.
+- **What happens instead:** private names are refused in tests (ADR 0070),
+  and each question has a public form:
+  - which files were read: `ReadSpy`, a medium that wraps another and counts
+    `read`, `recover` and `follow` per file. It counts at the first record
+    asked for, as the reads are generators, and a read of a handle opened
+    before `reads.clear()` counts too;
+  - a damaged state: `MemoryMedium.content` gives a file's records,
+    `replace` writes them back changed, and a start meets the damage as it
+    would on disk. Under a running store the open handles matter:
+    [gregoreo/facts/docs/gotchas.md](../gregoreo/facts/docs/gotchas.md),
+    "`MemoryMedium.replace` changes a file under its open handles";
+  - whether `start`'s compaction is open: `compaction_write(start, [])`, an
+    empty slice. It writes nothing, and answers True only for the open job.
+- **Where:** `tests/medium_tools.py`, `tests/test_compaction_store.py`, ADR
+  [0070](adr/0070-tests-use-public-api-only.md).
 
 ### The committed corpora are anonymized, so four series' bits differ from a raw capture
 

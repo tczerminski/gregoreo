@@ -1,0 +1,147 @@
+# 70. Tests drive and observe public API only
+
+- Status: Accepted
+- Date: 2026-12-21
+- Refines: [0024](0024-tested-like-sqlite.md) (how a test reaches the state
+  it is about) and [0047](0047-tests-by-a-separate-author.md) (tests written
+  from the requirements, not from the code)
+- Builds on: [0023](0023-core-first-over-a-storage-medium.md) (the storage
+  medium, where a test writes damage),
+  [0069](0069-dead-code-is-a-gate.md) (test seams and their whitelist)
+
+## Context
+
+The tests read and set gregoreo's private state wherever that was the
+shortest way. Before this decision was carried out, ruff's `SLF001` (0.17.6)
+reported 938 private member accesses: 926 in 58 files of `tests/` and 12 in
+4 files of `gregoreo/`. Of those in `tests/`, 247 were helpers of one test
+module reached from another. A further 208 private names were imported from
+another module or patched by a string, which `SLF001` does not see: 187 in
+`tests/`, 15 between gregoreo's own modules, 6 in `bench/`.
+
+Each such access ties a test to one implementation, and that has two costs.
+
+**A refactoring breaks tests of behaviour that did not change.** Four test
+doubles built a `CheckBatch` themselves from the check's fields, so the way
+a check makes its batch could not change without changing the tests. An
+implementer may not touch tests (ADR 0047), so such a refactoring stops
+there. And a failing test no longer means that behaviour changed.
+
+**A forged private state proves nothing about a state a disk can hold.** A
+test that adds an entry to a private set and sees a guard refuse shows that
+the guard reads the set. It does not show that any history or any damage
+leads there, so nobody can tell whether the guard is needed.
+
+## Options
+
+1. **Leave it to review.** No tool and no public names added. This is
+   how the 938 accesses came to be: a reviewer sees one more `store._x`
+   among many and has no line to hold.
+2. **A linter with exemptions**, per file or per line, for the hard cases.
+   Cheap to start. Each exemption is a place where the rule does not hold,
+   the next test copies the nearest example, and the list has to be judged
+   again at every change.
+3. **Everything a test needs is public, with no exemption (chosen).** The
+   whole suite is rewritten once, and some names become public only because
+   tests use them. In return the rule is one a machine can hold, and every
+   hook a test depends on has a name and a documented reason.
+
+## Decision
+
+Decided: a test drives and observes public API only. The same holds for
+`bench/`, and between gregoreo's own modules: a name another module uses is
+not private.
+
+### The gates
+
+- **Members:** ruff's `SLF` is in `select`, with no per-file ignore.
+- **Imports and patches by a string:** `private_uses` in
+  `tests/test_code_style.py` reads the syntax of `gregoreo/`, `bench/` and
+  `tests/` and refuses `from m import _x`, `import m._p`,
+  `monkeypatch.setattr(m, "_x", …)`, the forms of `unittest.mock.patch`, and
+  a private key of `vars(x)` or `x.__dict__`. `tests/test_private_names.py`
+  holds each form it refuses and each it lets pass.
+
+The other option for imports was ruff's `PLC2701`. It is a preview rule, and
+it skips an import inside one top-level package: it reported none of the 21
+names taken inside `gregoreo/` and `bench/`. It does not read strings either.
+(`getattr(x, "_y")` with a literal is refused by ruff's `B009`.)
+
+The gates have blind spots, which are a reviewer's to see:
+
+- a name put together at run time (`getattr(x, "_" + name)`), and a constant
+  holding a private name, which the check does not follow to its value;
+- a test class that overrides a private method of a class of gregoreo. The
+  override and its `super()._x()` belong to the subclass, so `SLF` accepts
+  them. The closure guard of
+  [0066](0066-names-in-the-code-are-the-glossarys-terms.md) counts the
+  methods overridden this way and pins the number (9), so a new one is seen.
+
+### What a test may use
+
+- **Public API**, first of all: what a store answers, what the log holds
+  when read back, what a notifier was sent.
+- **A test seam:** a documented public hook that only tests read or call,
+  such as `LiveShard.parked` and `LiveShard.followers`. It has an entry in
+  `vulture_whitelist.py`, unless `gregoreo/` uses the same name elsewhere
+  and vulture therefore does not report it.
+- **An injected option**, whose default is what gregoreo runs with:
+  `coalescing_wait`, a clock, a feed, a process pool.
+- **Damage through the medium:** `MemoryMedium.content` and `replace`, or a
+  file's bytes on disk. A start then meets the damage as it would after a
+  real fault.
+
+Replacing a public method on one instance through `vars(x)["name"]` is
+allowed. The name is public, and the patch dies with the instance. A private
+name is refused there as anywhere else.
+
+### Agreement is not correctness
+
+Tests of a restart compare the live store with one that recovered from the
+same log. Reading both through one public method, `TimeSeriesStore.snapshot`,
+removed the private reads and also weakened the tests: the roll writes its
+snapshot with that same method, so an error in it is on both sides and
+cancels out. A mutant that dropped the resolved alerts' markers from the
+snapshot had failed 40 tests or more; after the rewrite it passed the
+whole fast suite.
+
+So a comparison through one method shows that the two sides agree. For
+correctness, each field also needs an expected value that did not come
+through that method: the LSN the notifier was sent, the record read from the
+log, the config the test gave. With one mutant per way to get a field of the
+snapshot wrong, 75 of 84 were killed before such values were added, and all
+84 after.
+
+## Consequences
+
+- A refactoring that keeps behaviour keeps the tests. One that needs a test
+  changed has changed the public API, and the diff shows it.
+- **The guards that tests used to reach by forging private sets stayed.**
+  Whether they were needed was open while only a forged state reached them.
+  A definition or a drop record cut from the series catalog, and a catalog
+  file renamed to the log's end, reach both guards (a segment is not deleted
+  while the catalog lacks what it defines, and no second catalog generation
+  is written at one LSN) from a damaged medium, so no branch was removed.
+- **The cost accepted: names that are public because tests or benchmarks'
+  tests use them.** A reader of gregoreo meets them as API.
+  - Nothing in `gregoreo/` calls them: `MemoryMedium.content` and `replace`,
+    `medium.TORN`, `TimeSeriesStore.held`, `LiveShard.parked`. The seams
+    that were public before (`LiveShard.followers`, `MemoryMedium.crash` and
+    others) are in ADR 0069.
+  - gregoreo uses them, but only inside their own module:
+    `ingest.open_store_over`, `TimeSeriesStore.snapshot`, and
+    `compacted.encode_index`, `block_entry` and `framed_blocks`.
+  - `LiveShard`'s option `coalescing_wait`, which `query` leaves at its
+    default.
+  - In `bench/`: `stack.run_vm`, `run_gregoreo`, `tree_cpu`, `tree_rss`,
+    `free_port`, `wait_healthy` and `Meter`, and `corpus.MAX_EXPANDED`.
+- A test that needs a hook that does not exist asks for it, RED, and the
+  hook is documented where it is defined. That is slower than reading a
+  private field.
+
+What would change the decision: seams that outnumber the behaviour they
+show, or a class whose tests need several of them. Either one says that the
+class hides a part that should have its own public interface, and the first
+answer is to split it. If ruff's import rule leaves preview and covers
+imports inside one package, it replaces that half of `private_uses`; the
+strings stay with the check.
