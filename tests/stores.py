@@ -10,6 +10,7 @@ import weakref
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, TypeIs, override
 
+from gregoreo import ingest
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -26,7 +27,7 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.checks.base import DecidingProjection, MalformedState
+from gregoreo.facts.domain.checks.base import DecidingProjection
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure import compacted
@@ -41,7 +42,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     base_of,
     segment_name,
 )
-from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.store import Log, Quarantine, Segment
@@ -92,26 +93,13 @@ def open_test_store(
 ) -> TimeSeriesStore:
     """`open_memory_store`'s store, on any medium, with its log kept: `log_of`.
 
-    The composition root's builder (`gregoreo.ingest`) as a test builds it:
-    a TenantLog over `medium`, the store over it, and a snapshot section the
-    store refuses reported as WALCorrupted, as the root reports it. For the
-    tests that read the store's log; the others open through the root,
-    which keeps it covered. Options were a public `TimeSeriesStore.log` (one
-    line, but every holder of a store could then append to, roll or delete
-    from its log) or this.
+    Built by the composition root's own builder, over a log made here: for
+    the tests that read the store's log. Options were a public
+    `TimeSeriesStore.log` (one line, but every holder of a store could then
+    append to, roll or delete from its log) or this.
     """
     log = TenantLog(medium, segment_size)
-    try:
-        if clock is None:
-            store = TimeSeriesStore(log, projections, notifier, retention=retention, ha=ha)
-        else:
-            store = TimeSeriesStore(log, projections, notifier, clock, retention=retention, ha=ha)
-    except MalformedState as error:
-        log.close()
-        raise WALCorrupted(f"snapshot: {error}") from error
-    except BaseException:
-        log.close()
-        raise
+    store = ingest.open_store_over(log, projections, notifier, clock, retention=retention, ha=ha)
     return with_log(store, log, medium)
 
 
@@ -690,22 +678,14 @@ def open_full_read_store(
     The twin of `open_keeping_store`: the same settings, on `TenantLog(...,
     full_read=True)`, which reads every retained segment, checks the chain
     from the oldest, and replays the store from there (docs/adr/0042,
-    "Two modes, one recovery: `full_read`"). A snapshot section the store
-    refuses is WALCorrupted, as the root reports it (`gregoreo.ingest`), so
+    "Two modes, one recovery: `full_read`"). Built by the root's builder, so
     the two starts are compared by exception type too. `log_id`: for a new
     log, as for `open_keeping_store`.
     """
     log = TenantLog(medium, config.segment_size, new_log_id=lambda: log_id, full_read=True)
-    try:
-        store = TimeSeriesStore(
-            log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
-        )
-    except MalformedState as error:
-        log.close()
-        raise WALCorrupted(f"snapshot: {error}") from error
-    except BaseException:
-        log.close()
-        raise
+    store = ingest.open_store_over(
+        log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
+    )
     return with_log(store, log, medium)
 
 

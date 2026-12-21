@@ -318,11 +318,11 @@ def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Recor
 
     rec = _Recorder()
     _Proc.started = []
-    monkeypatch.setattr(stack, "_free_port", lambda: rec.port)
-    monkeypatch.setattr(stack, "_wait_healthy", lambda url: None)
+    monkeypatch.setattr(stack, "free_port", lambda: rec.port)
+    monkeypatch.setattr(stack, "wait_healthy", lambda url: None)
     monkeypatch.setattr(stack, "binary", lambda name: tmp_path / name)
     monkeypatch.setattr(subprocess, "Popen", _Proc)
-    monkeypatch.setattr(stack, "_Meter", _Meter)
+    monkeypatch.setattr(stack, "Meter", _Meter)
     monkeypatch.setattr(stack, "SCRAPE_S", 0.01)
     monkeypatch.setattr(stack, "WARMUP_S", 0)
     monkeypatch.setattr(stack, "LEAD_S", 0)

@@ -22,11 +22,11 @@ from typing import Any, Literal, override
 
 import pytest
 
+from gregoreo import ingest
 from gregoreo.facts.domain import Labels, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of, catalog_name
-from gregoreo.ingest import _open
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.writer import LogFailed, Writer
@@ -1033,12 +1033,11 @@ def _sweep_history(root: Path, ops: FileOps) -> None:
         os.makedirs(root, exist_ok=True)
         m = DiskMedium(root, base_of, ops=ops)
         try:
-            s = _open(
-                m,
+            s = ingest.open_store_over(
+                TenantLog(m, _SWEEP_SEGMENT_SIZE),
                 _sweep_checks(),
                 Receipts(),
                 Clock(1_000),
-                segment_size=_SWEEP_SEGMENT_SIZE,
                 retention=None,
                 ha=None,
             )
