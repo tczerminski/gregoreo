@@ -247,6 +247,8 @@ def test_a_segment_whose_samples_are_all_older_than_the_range_is_not_read() -> N
     scanned = [s.name for s in segments if not s.compacted][:-1]
     assert m.reads.keys() == {col.name, *scanned}
     assert [m.reads[name] for name in scanned] == [1] * len(scanned)
+    # Its end, its index, its header, each once, and the one block in the range.
+    assert m.reads[col.name] == 4
     store.close()
 
 

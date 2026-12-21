@@ -225,9 +225,13 @@ def test_write_and_commit_of_a_job_not_open_are_cancelled() -> None:
     files = medium_tools.files(m)
     # Never begun, or begun for another segment: the caller drops the job.
     assert store.compaction_write(start, built.records) is False
+    assert store.compaction_write(start, []) is False
     assert store.compaction_commit(start, built.physical_hash) is False
     assert medium_tools.files(m) == files
     assert store.compaction_begin(start)
+    # An empty slice is one of the open job's, so its answer says whether
+    # `start`'s job is open: other tests ask it that.
+    assert store.compaction_write(start, []) is True
     other = log_of(store).segments()[1].start
     assert store.compaction_write(other, built.records) is False
     assert store.compaction_commit(other, built.physical_hash) is False

@@ -1041,6 +1041,7 @@ def test_a_job_whose_segment_retention_deleted_does_not_delay_the_next(
         writer.submit(_batch(t))
         assert writer.pump_once()
         t += 1
+        assert t < 20, "no segment became compactable"
     first = _started(store)
     clock.now = 100  # cutoff 2: only the oldest segment (t=1) goes
     writer.submit(_batch(100))
