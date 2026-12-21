@@ -73,7 +73,7 @@ B = {**CPU, "host": "b"}
 # --- the read, on real stores --------------------------------------------------------
 
 
-def _ingest(
+def ingest(
     data: Path, clock: Clock, *, retention: bool = True, segment_size: int = SIZE
 ) -> TimeSeriesStore:
     return open_disk_store(
@@ -86,7 +86,7 @@ def _ingest(
     )
 
 
-def _fill(
+def fill(
     store: TimeSeriesStore, clock: Clock, times: Sequence[int], hosts: str = "ab"
 ) -> list[tuple[dict[str, Any], int, float]]:
     """A batch per time, a sample of each host at it, the clock at it; what was written."""
@@ -122,8 +122,8 @@ def data(tmp_path: Path) -> Path:
 
 def test_points_in_the_window_come_from_the_segs(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        written = _fill(store, clock, range(0, 400, 10))
+    with ingest(data, clock, retention=False) as store:
+        written = fill(store, clock, range(0, 400, 10))
         assert len(tenant_log(store).segments()) > 3
         assert not any(s.compacted for s in tenant_log(store).segments())
     answer = _read(data, A, 100, 300)
@@ -140,8 +140,8 @@ def test_points_in_the_window_come_from_the_segs(data: Path) -> None:
 
 def test_points_in_the_window_come_from_the_cols_after_compaction(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        written = _fill(store, clock, range(0, 400, 10))
+    with ingest(data, clock, retention=False) as store:
+        written = fill(store, clock, range(0, 400, 10))
         before = _read(data, B, 0, 1_000)
         compacted_: list[int] = []
         for _ in range(2):
@@ -158,8 +158,8 @@ def test_points_in_the_window_come_from_the_cols_after_compaction(data: Path) ->
 
 def test_a_window_before_retention_is_beyond_it(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock) as store:
-        written = _fill(store, clock, range(0, 3_000, 10))
+    with ingest(data, clock) as store:
+        written = fill(store, clock, range(0, 3_000, 10))
         oldest = tenant_log(store).segments()[0]
         assert oldest.start > 0  # retention deleted the first segments
     kept = [t for lab, t, _ in written if lab == A]
@@ -175,16 +175,16 @@ def test_a_window_before_retention_is_beyond_it(data: Path) -> None:
 
 def test_a_series_born_after_the_deletions_lost_nothing(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock) as store:
-        _fill(store, clock, range(0, 3_000, 10))
-        _fill(store, clock, range(3_000, 3_100, 10), hosts="c")
+    with ingest(data, clock) as store:
+        fill(store, clock, range(0, 3_000, 10))
+        fill(store, clock, range(3_000, 3_100, 10), hosts="c")
     assert _read(data, {**CPU, "host": "c"}, 0, 9_000)["beyond_retention"] is False
 
 
 def test_unknown_labels_have_no_points_and_a_note(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock) as store:
-        _fill(store, clock, range(0, 100, 10))
+    with ingest(data, clock) as store:
+        fill(store, clock, range(0, 100, 10))
     answer = _read(data, {**CPU, "host": "zz"}, 0, 1_000)
     assert answer["points"] == [] and answer["beyond_retention"] is False
     assert answer["note"] == 'no series {"__name__": "cpu", "host": "zz"} in the retained log'
@@ -192,7 +192,7 @@ def test_unknown_labels_have_no_points_and_a_note(data: Path) -> None:
 
 def test_a_nan_sample_is_the_string_nan(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock) as store:
+    with ingest(data, clock) as store:
         store.append(A, 10, 1.0)
         store.append(A, 20, math.nan)  # a Prometheus staleness marker
     assert _read(data, A, 0, 100)["points"] == [(10, 1.0), (20, "NaN")]
@@ -200,7 +200,7 @@ def test_a_nan_sample_is_the_string_nan(data: Path) -> None:
 
 def test_a_series_dropped_and_written_again_is_read_as_the_facts_name_it(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
+    with ingest(data, clock, retention=False) as store:
         first = store.append(A, 10, 1.0)
         store.append(A, 20, 2.0)
         store.drop_series({"host": "a"}, "moved racks")
@@ -217,10 +217,10 @@ def test_a_dropped_series_below_the_hot_tail_still_resolves(data: Path) -> None:
     # Its definition and its drop both older than the hot tail: the replay
     # leaves it out (_below), the catalog still holds it.
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
+    with ingest(data, clock, retention=False) as store:
         first = store.append(A, 10, 1.0)
         store.drop_series({"host": "a"}, "gone")
-        _fill(store, clock, range(100, 600, 10), hosts="b")
+        fill(store, clock, range(100, 600, 10), hosts="b")
         assert first is not None
         assert tenant_log(store).hot_tail_start() > first
     assert _read(data, A, 0, 100, as_of=first)["points"] == [(10, 1.0)]
@@ -230,8 +230,8 @@ def test_a_col_being_written_beside_its_seg_is_not_read(data: Path) -> None:
     # A compaction under way: its `.col` partial, no fact names it. The `.seg`
     # holds the segment, and is what the read reads.
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        written = _fill(store, clock, range(0, 400, 10))
+    with ingest(data, clock, retention=False) as store:
+        written = fill(store, clock, range(0, 400, 10))
         start = store.compactable()
         assert start is not None
         built = compacted.build(
@@ -251,8 +251,8 @@ def test_a_col_its_fact_names_damaged_beside_its_seg_is_a_note(data: Path) -> No
     # and refuses it, as a start would. The `.seg` is not read in its place:
     # with a fact, the `.col` is the segment, and damage to it is a finding.
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 400, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 400, 10))
         start = store.compactable()
         assert start is not None
         seg = (data / segment_name(start)).read_bytes()
@@ -314,8 +314,8 @@ def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
 
 def _busy(data: Path) -> tuple[TimeSeriesStore, Clock]:
     clock = Clock()
-    store = _ingest(data, clock)
-    _fill(store, clock, range(0, 900, 10))
+    store = ingest(data, clock)
+    fill(store, clock, range(0, 900, 10))
     return store, clock
 
 
@@ -501,7 +501,7 @@ class Spying(FileOps):
     mkdir = _note("mkdir")
 
 
-def _tree(root: Path) -> dict[str, tuple[bytes, int]]:
+def tree(root: Path) -> dict[str, tuple[bytes, int]]:
     return {
         str(path.relative_to(root)): (path.read_bytes(), path.stat().st_mtime_ns)
         for path in sorted(root.rglob("*"))
@@ -511,20 +511,20 @@ def _tree(root: Path) -> dict[str, tuple[bytes, int]]:
 
 def test_the_read_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock) as store:
-        _fill(store, clock, range(0, 3_000, 10))
+    with ingest(data, clock) as store:
+        fill(store, clock, range(0, 3_000, 10))
         assert compact_inline(store) is not None
         # A torn tail too, which a start would cut.
         with open(data / tenant_log(store).segments()[-1].name, "ab") as tail:
             tail.write(b"\x01\x02\x03")
         with pytest.raises(DirectoryLocked):  # the writer holds the directory
             DiskMedium(data, base_of)
-        before = _tree(data)
+        before = tree(data)
         ops = Spying()
         with DiskMedium(data, base_of, ops=ops, read_only=True) as medium:
             answer = series_window(LogSeries(medium), Labels.of(A), 0, 10**9)
         assert answer["note"] is None and answer["points"]
-        assert _tree(data) == before
+        assert tree(data) == before
         named = {name for name, _ in ops.calls}
         assert named.isdisjoint(
             {"write", "truncate", "unlink", "fsync", "sync_directory", "lock", "mkdir"}
@@ -565,8 +565,8 @@ def test_the_hot_tail_is_read_once_by_the_replay_not_again(
     data: Path, segment_reads: list[int]
 ) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        written = _fill(store, clock, range(0, 400, 10))
+    with ingest(data, clock, retention=False) as store:
+        written = fill(store, clock, range(0, 400, 10))
         hot_tail = [s.start for s in tenant_log(store).segments()[-2:]]
     answer = _read(data, A, 0, 1_000)
     assert answer["points"] == _expected(written, A, 0, 1_000)
@@ -579,8 +579,8 @@ def test_segments_the_series_is_past_the_window_in_are_not_read(
     # A segment's snapshot holds each series' newest time before it: at or
     # past the window's end, every sample of it there and after is too.
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        written = _fill(store, clock, range(0, 600, 10))
+    with ingest(data, clock, retention=False) as store:
+        written = fill(store, clock, range(0, 600, 10))
         segments = tenant_log(store).segments()
     # The first segment holding a sample at or past the end is the last read:
     # the next one's snapshot says the series is past it.
@@ -622,7 +622,7 @@ def test_a_segment_retention_deleted_is_not_read_while_its_file_waits(data: Path
 def _memory_log(times: range = range(0, 400, 10)) -> MemoryMedium:
     m, clock = MemoryMedium(), Clock()
     store = TimeSeriesStore(TenantLog(m, SIZE, new_log_id=lambda: bytes(16)), (), clock=clock)
-    _fill(store, clock, times)
+    fill(store, clock, times)
     store.close()
     return m
 
@@ -712,7 +712,7 @@ def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(
         data = Path(root) / "data"
         clock = Clock()
         written: list[tuple[dict[str, str], int, float]] = []
-        with _ingest(data, clock, retention=False, segment_size=200) as store:
+        with ingest(data, clock, retention=False, segment_size=200) as store:
             for batch in rows:
                 clock.now = batch[0][1]
                 store.append_batch(batch)
@@ -747,7 +747,7 @@ def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(
 # --- an episode's chart, end to end ----------------------------------------------------
 
 
-def _explained(data: Path, config: Config | None, name: str = "hot") -> EvidenceAnswer:
+def explained(data: Path, config: Config | None, name: str = "hot") -> EvidenceAnswer:
     with open_explorer(data, config) as explorer:
         explorer.refresh()
         [episode] = explorer.view.episodes(name)
@@ -762,7 +762,7 @@ def test_an_episodes_chart_is_its_series_around_its_decisions(data: Path) -> Non
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         for t, v in [(1_000, 0.5), (2_000, 0.95), (3_000, 0.97), (4_000, 0.1), (900_000, 0.2)]:
             store.append(TEMP_A, t, v)
-    found = _explained(data, tenant(hot()))
+    found = explained(data, tenant(hot()))
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
     assert answer == {
@@ -780,7 +780,7 @@ def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data: Path)
         store.append(TEMP_A, 1_000, 0.95)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
-    found = _explained(data, tenant(hot(), warm()), "warm")
+    found = explained(data, tenant(hot(), warm()), "warm")
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
@@ -798,7 +798,7 @@ def test_a_config_opened_episode_selects_its_series_by_subset(data: Path) -> Non
         store.append({**NODE, "host": "b"}, 1_000, 0.1)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
-    found = _explained(data, tenant(hot(), warm()), "warm")
+    found = explained(data, tenant(hot(), warm()), "warm")
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
@@ -812,7 +812,7 @@ def test_a_group_of_two_series_is_not_guessed(data: Path) -> None:
         store.append({**NODE, "instance": "y:9100"}, 1_000, 0.97)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
-    found = _explained(data, tenant(hot(), warm()), "warm")
+    found = explained(data, tenant(hot(), warm()), "warm")
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
     assert answer["series"] is None and answer["points"] == []
@@ -830,7 +830,7 @@ def test_a_drop_closing_names_the_series_without_a_config(data: Path) -> None:
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL) as store:
         store.append(NODE, 2_000, 0.96)
         store.drop_series({"instance": "x:9100"}, "decommissioned")
-    found = _explained(data, None, "warm")
+    found = explained(data, None, "warm")
     closed = found["closed"]
     assert closed is not None and closed["drop"] is not None
     assert closed["drop"]["series"] == NODE
@@ -867,7 +867,7 @@ def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(
     data: Path, earlier_life: bool
 ) -> None:
     expected = _joined_then_dropped(data, earlier_life=earlier_life)
-    found = _explained(data, None, "warm")
+    found = explained(data, None, "warm")
     assert found["opened"]["inputs"] == []
     closed = found["closed"]
     assert closed is not None and closed["drop"] is not None
@@ -884,7 +884,7 @@ def test_an_episode_whose_facts_name_no_series_has_a_note(data: Path) -> None:
         store.append(TEMP_A, 1_000, 0.95)
     with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
         pass
-    found = _explained(data, None, "warm")  # no config: no matcher recorded
+    found = explained(data, None, "warm")  # no config: no matcher recorded
     with open_series_log(data) as log:
         answer = episode_chart(log, found, newest_ms=None)
     assert answer == {

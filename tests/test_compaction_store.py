@@ -93,21 +93,21 @@ CPU = {"__name__": "cpu"}
 LOG = bytes(16)
 # Small segments: one batch of three series per segment, so every
 # append_batch below rolls (tests/test_compaction_crashes.py uses the same).
-_SEGMENT_SIZE = 64
+SEGMENT_SIZE = 64
 
 
-def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
+def batch_at(t: int) -> list[tuple[dict[str, str], int, float]]:
     return [({**CPU, "host": h}, t, t / 3 + i) for i, h in enumerate("abc")]
 
 
-def _store(
+def store_on(
     m: MemoryMedium,
     clock: Callable[[], int] | None = None,
     retention: Retention | None = None,
     projections: Iterable[Projection] = (),
     log: Callable[..., EventLog[Encoded]] = TenantLog,
 ) -> TimeSeriesStore:
-    tenant = log(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
+    tenant = log(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
     return with_log(
         TimeSeriesStore(tenant, projections, clock=clock or Clock(0), retention=retention),
         tenant,
@@ -121,9 +121,9 @@ def _forms(m: MemoryMedium) -> list[str]:
 
 def _rolled(m: MemoryMedium, batches: int, **kwargs: Any) -> TimeSeriesStore:
     """A store with `batches` batches written, each its own segment."""
-    store = _store(m, **kwargs)
+    store = store_on(m, **kwargs)
     for t in range(1, batches + 1):
-        store.append_batch(_batch(t))
+        store.append_batch(batch_at(t))
     return store
 
 
@@ -152,7 +152,7 @@ def test_compact_through_the_store_appends_and_audits_the_fact() -> None:
     store.close()
     # Replay dispatches it the same way, once.
     replayed = Recorder()
-    _store(m.crash(), projections=[replayed]).close()
+    store_on(m.crash(), projections=[replayed]).close()
     assert replayed.events.count(fact.event) == 1
 
 
@@ -160,7 +160,7 @@ def test_compactable_passes_through_the_log() -> None:
     m = MemoryMedium()
     store = _rolled(m, 1)  # each batch rolls: one closed segment, the hot tail
     assert store.compactable() is None
-    store.append_batch(_batch(2))
+    store.append_batch(batch_at(2))
     assert store.compactable() == store.compactable() == 0
     store.close()
 
@@ -180,7 +180,7 @@ def test_backlog_drains_oldest_first() -> None:
     assert compact_inline(store) == starts[1]
     store.close()
     m = m.crash()
-    store = _store(m)
+    store = store_on(m)
     assert compact_inline(store) == starts[2]
     assert compact_inline(store) == starts[3]
     # The two facts filled the active segment of these tiny segments, but a
@@ -322,7 +322,7 @@ def test_retention_cancels_compaction(how: str) -> None:
         # and partial `.col`, plus room for the RetentionForced record.
         dry, oldest, _ = _half_compacted(dry_m := MemoryMedium(), Clock(0), None)
         held = dry_m.size(segment_name(oldest)) + dry_m.size(compacted_name(oldest))
-        dry.append_batch(_batch(100))
+        dry.append_batch(batch_at(100))
         retention = Retention(ttl_ms=10**9, max_disk_bytes=log_of(dry).size() - held + 100)
         dry.close()
     store, start, built = _half_compacted(m, clock, retention)
@@ -332,7 +332,7 @@ def test_retention_cancels_compaction(how: str) -> None:
     # deletes exactly these.
     closed = [s.start for s in log_of(store).segments()[:-1]]
     clock.now = 100  # with the TTL of 10: every sample before is past it
-    store.append_batch(_batch(100))  # rolls; retention deletes segment `start`
+    store.append_batch(batch_at(100))  # rolls; retention deletes segment `start`
     assert start not in [s.start for s in log_of(store).segments()]
     assert store.compaction_write(start, built.records[3:]) is False
     assert store.compaction_commit(start, built.physical_hash) is False
@@ -346,7 +346,7 @@ def test_retention_cancels_compaction(how: str) -> None:
         assert closed[0] == start and len(closed) == 3
         assert [(f.start, f.reason) for f in forced] == [(s, "ttl") for s in closed]
     # A later job of another segment is not held back by the cancelled one.
-    store.append_batch(_batch(101))
+    store.append_batch(batch_at(101))
     later = store.compactable()
     assert later is not None and compact_inline(store) == later
     files = medium_tools.files(m)
@@ -358,7 +358,7 @@ def test_retention_cancels_compaction(how: str) -> None:
     # ConfigApplied), though it never rolls.
     m = m.crash()
     assert memory_events(_copy_medium(m)) == events
-    log = TenantLog(m, _SEGMENT_SIZE)
+    log = TenantLog(m, SEGMENT_SIZE)
     list(log.recover()[1])
     log.finish_recovery()
     log.close()
@@ -373,17 +373,17 @@ def test_retention_of_an_older_segment_leaves_the_open_job_alone() -> None:
     # delete would answer False here and leave the log's job open: an orphan
     # partial `.col`, and compactable() None until a restart.
     m, clock = MemoryMedium(), Clock(0)
-    store = _store(m, clock=clock, retention=Retention(ttl_ms=98))
+    store = store_on(m, clock=clock, retention=Retention(ttl_ms=98))
     for t in (1, 2, 3):  # three closed segments, one batch each
         clock.now = t
-        store.append_batch(_batch(t))
+        store.append_batch(batch_at(t))
     oldest, second, *_ = [s.start for s in log_of(store).segments()]
     assert compact_inline(store) == oldest
     built = compacted.build(LOG, second, read_segment(m, second))
     assert store.compaction_begin(second)
     assert store.compaction_write(second, built.records[:2])
     clock.now = 100  # cutoff 2: segment `oldest` (t=1) goes, `second` (t=2) stays
-    store.append_batch(_batch(100))
+    store.append_batch(batch_at(100))
     assert log_of(store).segments()[0].start == second
     assert compacted_name(oldest) not in m.names()
     assert store.compaction_write(second, built.records[2:])
@@ -403,11 +403,11 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
     # and nothing left for a second recovery to repair.
     complete = MemoryMedium()
     _scenario(complete, [])
-    full = {r.lsn: r.event for r in log_of(_store(complete.crash())).replay(0)}
+    full = {r.lsn: r.event for r in log_of(store_on(complete.crash())).replay(0)}
     returned: list[int] = []
 
     def check(m: MemoryMedium) -> None:
-        store = _store(m)
+        store = store_on(m)
         records = list(log_of(store).replay(0))
         audit = [e for e in store.audit() if isinstance(e, SegmentCompactedEntry)]
         segments = log_of(store).segments()
@@ -435,7 +435,7 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
         # The log's, not a store's: a store's start writes facts of its own
         # (it never rolls, but its delivery round is a record).
         files = medium_tools.files(m)
-        log = TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
+        log = TenantLog(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
         list(log.recover()[1])
         log.finish_recovery()
         log.close()
@@ -449,9 +449,9 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
 
 
 def _scenario(m: MemoryMedium, returned: list[int]) -> None:
-    store = _store(m)
+    store = store_on(m)
     for t in (1, 2, 3):
-        store.append_batch(_batch(t))
+        store.append_batch(batch_at(t))
         returned.append(t)
     assert compact_inline(store) is not None
     store.close()
@@ -469,9 +469,9 @@ def _limited(m: MemoryMedium) -> tuple[Any, ...]:
         # Each segment compacted as soon as it can be: the log then grows by
         # about a `.col` per batch, and never passes the limit before its time.
         retention = Retention(ttl_ms=10**12, max_disk_bytes=limit)
-        store = _store(m, clock=Clock(0), retention=retention)
+        store = store_on(m, clock=Clock(0), retention=retention)
         for t in range(1, 7):
-            store.append_batch(_batch(t))
+            store.append_batch(batch_at(t))
             compact_inline(store)
         return store
 
@@ -481,14 +481,14 @@ def _limited(m: MemoryMedium) -> tuple[Any, ...]:
     twin = MemoryMedium()
     dry = built(twin)
     oldest = log_of(dry).segments()[0].start
-    dry.append_batch(_batch(7))
+    dry.append_batch(batch_at(7))
     limit = log_of(dry).size() - twin.size(compacted_name(oldest)) + 200
     dry.close()
     store = built(m, limit)
     segments = log_of(store).segments()
     assert segments[0].start == oldest  # nothing deleted yet
     assert all(s.compacted for s in segments[:3])
-    return store, _batch(7), oldest
+    return store, batch_at(7), oldest
 
 
 def _forced_starts(store: TimeSeriesStore) -> list[int]:
@@ -568,16 +568,16 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     before = medium_tools.files(copy)
     assert before[copy_active] != medium_tools.files(m)[copy_active]
     with pytest.raises(WALCorrupted):
-        _store(copy, clock=Clock(0), retention=Retention(ttl_ms=10**12), log=full)
+        store_on(copy, clock=Clock(0), retention=Retention(ttl_ms=10**12), log=full)
     assert medium_tools.files(copy) == before  # refused before any repair
-    _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12)).close()
+    store_on(m, clock=Clock(0), retention=Retention(ttl_ms=10**12)).close()
     assert compacted_name(oldest) not in m.names()
 
 
 def _copy_medium(m: MemoryMedium) -> MemoryMedium:
-    from tests.test_quarantine import _copy
+    from tests.test_quarantine import copy_of
 
-    return _copy(m)
+    return copy_of(m)
 
 
 def test_a_store_closed_mid_compaction_restarts_with_the_seg() -> None:
@@ -592,7 +592,7 @@ def test_a_store_closed_mid_compaction_restarts_with_the_seg() -> None:
     assert store.compaction_write(start, built.records[:2])
     store.close()
     m = m.crash()
-    store = _store(m)
+    store = store_on(m)
     assert compacted_name(start) not in m.names()
     assert store.compactable() == start
     assert compact_inline(store) == start
@@ -617,8 +617,8 @@ def test_the_keeping_log_appends_the_same_fact_and_keeps_the_seg() -> None:
     for store in (subject, twin):
         store.close()
     # A restart keeps the `.seg` the fact names, and counts it as its `.col`.
-    subject = _store(subject_m.crash())
-    twin = _store(twin_m.crash(), log=KeepingLog)
+    subject = store_on(subject_m.crash())
+    twin = store_on(twin_m.crash(), log=KeepingLog)
     assert list(log_of(subject).replay(0)) == list(log_of(twin).replay(0))
     assert log_of(subject).size() == log_of(twin).size()
     assert subject.compactable() == twin.compactable() != 0
@@ -664,7 +664,7 @@ def test_the_keeping_log_refuses_as_tenant_log_does() -> None:
     # fact names, beside its `.seg`, is leftover work, deleted at recovery.
     m = m.crash()
     m.open(compacted_name(end))  # beside the next segment's `.seg`, empty
-    store = _store(m, log=KeepingLog)
+    store = store_on(m, log=KeepingLog)
     assert compacted_name(end) not in m.names()
     store.close()
 
@@ -672,9 +672,9 @@ def test_the_keeping_log_refuses_as_tenant_log_does() -> None:
 def test_open_memory_store_compacts() -> None:
     # The composition root's store has the methods too (no Config needed).
     m = MemoryMedium()
-    with open_test_store(m, segment_size=_SEGMENT_SIZE) as store:
+    with open_test_store(m, segment_size=SEGMENT_SIZE) as store:
         for t in range(1, 5):
-            store.append_batch(_batch(t))
+            store.append_batch(batch_at(t))
         assert compact_inline(store) == 0
 
 
@@ -705,17 +705,17 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
     m, clock = MemoryMedium(), Clock(0)
     # The log held here, not read back from the store, which holds it without
     # its encoding (its port, Log): this writes past the store.
-    tenant = TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
+    tenant = TenantLog(m, SEGMENT_SIZE, new_log_id=lambda: LOG)
     store = with_log(
         TimeSeriesStore(tenant, clock=clock, retention=Retention(ttl_ms=10)), tenant, m
     )
-    store.append_batch(_batch(1))
+    store.append_batch(batch_at(1))
     # Into the active segment, past the store's admission: the write path
     # does not record decisions yet, and the log holds them as it will. After
     # a batch: the series' ID, above the batch's, is then defined after theirs.
     list(tenant.append_encoded([TenantLog.encode(_decided_unit(t)) for t in (1, 2)]))
     for t in (2, 3):
-        store.append_batch(_batch(t))
+        store.append_batch(batch_at(t))
     before = list(log_of(store).replay(0))
     decided = [r for r in before if isinstance(r.event, SeriesPhaseChanged | AlertChanged)]
     assert len(decided) == 4
@@ -743,7 +743,7 @@ def test_a_segment_with_decisions_compacts_reads_as_before_and_is_deleted() -> N
             return skimmed[-1]
 
         patch.setattr(compacted, "skim", skim)
-        store.append_batch(_batch(100))
+        store.append_batch(batch_at(100))
     assert log_of(store).segments()[0].start > holding
     assert compacted_name(holding) not in m.names()
     lsns = {r.lsn for r in decided}
@@ -785,10 +785,10 @@ def _value(host: int, t: int) -> float:
 
 # The hot check's debounces in the fixed runs: two scrapes to fire, one to
 # resolve, in data time. The drawn runs draw them (DEBOUNCES).
-_HOT_DEBOUNCES: tuple[Debounce, Debounce] = (Duration(_SCRAPE * 2), Duration(_SCRAPE))
+HOT_DEBOUNCES: tuple[Debounce, Debounce] = (Duration(_SCRAPE * 2), Duration(_SCRAPE))
 
 
-def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES) -> Check:
+def _hot(debounces: tuple[Debounce, Debounce] = HOT_DEBOUNCES) -> Check:
     debounce, resolve_debounce = debounces
     return Check(
         "hot",
@@ -837,7 +837,7 @@ class TimeLapse:
         max_disk_bytes: int | None = None,
         seed: int = 0,
         reopen_every: int = 1,
-        debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES,
+        debounces: tuple[Debounce, Debounce] = HOT_DEBOUNCES,
     ) -> None:
         self.ttl = ttl
         # Every how many checkpoints `latest` is compared with a store reopened
@@ -1501,7 +1501,7 @@ LIMITS = st.one_of(
 # runs' data time or a count of 1 to 4 samples: every restart, compaction and
 # deletion then also meets count windows, carried across restarts in the
 # snapshot. A count of 1 is the same as no wait, so it is drawn as well.
-_DEBOUNCE = st.one_of(st.sampled_from(_HOT_DEBOUNCES), st.integers(1, 4).map(Samples))
+_DEBOUNCE = st.one_of(st.sampled_from(HOT_DEBOUNCES), st.integers(1, 4).map(Samples))
 DEBOUNCES = st.tuples(_DEBOUNCE, _DEBOUNCE)
 
 
@@ -1516,7 +1516,7 @@ def test_time_lapse_drawn(
     # TTL (each a RetentionForced the twin must write alike). Fifteen examples
     # of eight hours keep it to a few seconds; the fixed run above is the
     # long one, and the long variant below draws more.
-    _drawn(hours, limit, debounces=debounces)
+    drawn(hours, limit, debounces=debounces)
 
 
 @_LONG
@@ -1526,14 +1526,14 @@ def test_time_lapse_drawn_long(
     hours: list[Hour], limit: None | int, debounces: tuple[Samples | Duration, Samples | Duration]
 ) -> None:
     # The same scripts, some 200 of them, for the nightly run (its time: _LONG).
-    _drawn(hours, limit, debounces=debounces)
+    drawn(hours, limit, debounces=debounces)
 
 
-def _drawn(
+def drawn(
     hours: list[Hour],
     limit: int | None,
     lapse_type: type[TimeLapse] = TimeLapse,
-    debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES,
+    debounces: tuple[Debounce, Debounce] = HOT_DEBOUNCES,
 ) -> TimeLapse:
     """One drawn script on `lapse_type` (tests/test_compactor.py runs it through
     a Writer and a Compactor), with the hot check's `debounces`; the lapse, closed."""

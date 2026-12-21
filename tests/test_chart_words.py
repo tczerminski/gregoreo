@@ -92,7 +92,7 @@ def _size(text: Node) -> float:
     return float(size)
 
 
-def _window(start: int, end: int, points: list[Point]) -> ChartAnswer:
+def chart_window(start: int, end: int, points: list[Point]) -> ChartAnswer:
     """A chart of no series, as the pictures here need: its points only."""
     return {
         "series": None,
@@ -115,7 +115,7 @@ def _word(marker: Node) -> Node:
     return texts[0]
 
 
-def _extent(text: Node, scale: float) -> tuple[float, float]:
+def extent(text: Node, scale: float) -> tuple[float, float]:
     """A word's left and right edges, CSS px, on its picture shown `scale`
     times its own width."""
     anchor, offset = placement(text, "x")
@@ -144,7 +144,7 @@ def assert_each_dot_carries_its_word(svg: Node, words: list[str], said: object) 
             x_anchor, x_offset = placement(text, "x")
             x = x_anchor * scale + x_offset
             assert abs(x - centre) <= NEAR, (said, text.text(), scale, x, centre)
-            left, right = _extent(text, scale)
+            left, right = extent(text, scale)
             assert left >= 0 and right <= width * scale, (said, text.text(), scale, left, right)
 
 
@@ -180,7 +180,7 @@ def test_each_decisions_word_is_its_edges_name_in_the_past_tense() -> None:
     debounce's wait PENDING ENTERED and RESOLVING ENTERED. Never the state
     word FIRING, which a dot carried. On the phone a word that would
     overprint another may be left out; any word drawn is its dot's."""
-    window = _window(0, 1000, [(t, 0.5 + 0.5 * ((t // 10) % 2)) for t in range(0, 1000, 10)])
+    window = chart_window(0, 1000, [(t, 0.5 + 0.5 * ((t // 10) % 2)) for t in range(0, 1000, 10)])
     markers = [
         (100, 0.95, "pending", "LSN 1 · decision OK -> PENDING"),
         (300, 0.95, "firing", "LSN 2 · decision PENDING -> FIRING"),
@@ -236,7 +236,9 @@ def test_a_strips_segments_keep_the_state_words(board: Board) -> None:  # noqa: 
 
 
 def _edge_chart(width: int, height: int, markers: list[tuple[int, float, str, str]]) -> Node:
-    window = _window(0, 1000, [(t, 0.95 if 300 <= t < 990 else 0.5) for t in range(0, 1000, 10)])
+    window = chart_window(
+        0, 1000, [(t, 0.95 if 300 <= t < 990 else 0.5) for t in range(0, 1000, 10)]
+    )
     return tree(chart_svg(window, width, height, markers=markers, shade=(300, 990))).tagged("svg")[
         0
     ]
@@ -292,7 +294,7 @@ def text_boxes(svg: Node, scale: float) -> list[tuple[str, float, float, float, 
     for text in svg.tagged("text"):
         if not text.text().strip():
             continue  # the readout, empty until a pointer picks a point
-        left, right = _extent(text, scale)
+        left, right = extent(text, scale)
         size = _size(text)
         y = float(text.attrs.get("y", "0")) + float(text.attrs.get("dy", "0"))
         boxes.append((text.text(), left, right, y - ASCENT * size, y + DESCENT * size))
@@ -370,7 +372,7 @@ the phone."""
 
 
 def _probe_chart(width: int, height: int, markers: list[tuple[int, float, str, str]]) -> Node:
-    window = _window(T, T + 12001, PROBE_POINTS)
+    window = chart_window(T, T + 12001, PROBE_POINTS)
     html = chart_svg(
         window,
         width,
@@ -410,7 +412,7 @@ def _just_resolved(width: int, height: int, markers: list[tuple[int, float, str,
     last sample, under a threshold of THRESHOLD over the whole window."""
     points: list[Point] = [(t, 0.95) for t, *_ in PROBE_POINTS[:-1]]
     points.append((markers[-1][0], markers[-1][1]))
-    window = _window(T, T + 12001, points)
+    window = chart_window(T, T + 12001, points)
     html = chart_svg(
         window,
         width,
@@ -488,7 +490,7 @@ def test_a_threshold_label_that_would_overprint_the_last_samples_label_is_left_o
     value axis, still clears the last sample's label by 0.4 px."""
     last = 600
     points: list[Point] = [(t, 0.95 + 0.04 * ((t // 10) % 2)) for t in range(0, last + 1, 10)]
-    window = _window(0, 1000, points)
+    window = chart_window(0, 1000, points)
     html = chart_svg(
         window,
         PHONE_WIDTH,
@@ -523,7 +525,7 @@ def test_no_threshold_label_stands_on_the_last_samples_day_line() -> None:
     last = 600
     points: list[Point] = [(0, 0.0)]
     points += [(t, 0.95 + 0.04 * ((t // 10) % 2)) for t in range(10, last + 1, 10)]
-    window = _window(0, 1000, points)
+    window = chart_window(0, 1000, points)
     checked = 0
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         for step in range(1, 41):
@@ -592,7 +594,7 @@ def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_dra
             (979, 0.95, "firing", "LSN 1 · decision OK -> FIRING"),
         ],
     }
-    window = _window(0, 1000, [(t, 0.5 + 0.5 * ((t // 10) % 2)) for t in range(0, 1000, 10)])
+    window = chart_window(0, 1000, [(t, 0.5 + 0.5 * ((t // 10) % 2)) for t in range(0, 1000, 10)])
     for name, markers in episodes.items():
         svg = tree(chart_svg(window, CHART_WIDTH, CHART_HEIGHT, markers=markers)).tagged("svg")[0]
         assert_drawn_words_sit_at_their_dots(svg, name)
@@ -642,7 +644,7 @@ _EDGE_TIMES = st.sampled_from([0, 1, 935, 990, 995, 998, 999]) | st.integers(0, 
 
 
 @st.composite
-def _episodes(draw: st.DrawFn) -> tuple[list[Any], bool, int]:
+def episode_points(draw: st.DrawFn) -> tuple[list[Any], bool, int]:
     """An episode's decisions, whether it is open, and its series' last
     sample: FIRING, then any number of flaps (RESOLVING, FIRING again), then,
     closed, RESOLVING or not and RESOLVED; times biased to the edges."""
@@ -664,7 +666,7 @@ def _episodes(draw: st.DrawFn) -> tuple[list[Any], bool, int]:
 
 
 @settings(deadline=None, max_examples=examples(60))
-@given(_episodes())
+@given(episode_points())
 def test_no_text_of_a_generated_episodes_chart_overprints_another(
     episode: tuple[list[Any], bool, int],
 ) -> None:
@@ -676,7 +678,7 @@ def test_no_text_of_a_generated_episodes_chart_overprints_another(
     ]
     points += [(m[0], m[1]) for m in markers]
     points = sorted({t: (t, v) for t, v in points}.values())
-    window = _window(0, 1000, points)
+    window = chart_window(0, 1000, points)
     for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
         html = chart_svg(
             window,

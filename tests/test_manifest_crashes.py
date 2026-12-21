@@ -51,10 +51,10 @@ from tests import restart_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import compact_inline, copied, definitions, forge_snapshots, log_of, with_log
-from tests.test_compaction_crashes import _opened
-from tests.test_disk_crashes import _Unsynced
-from tests.test_manifest import _agrees
-from tests.test_quarantine import _copy
+from tests.test_compaction_crashes import opened_medium
+from tests.test_disk_crashes import Unsynced
+from tests.test_manifest import manifest_agrees
+from tests.test_quarantine import copy_of
 
 _SEGMENT_SIZE = 64
 _LOG_ID = bytes(range(16))
@@ -455,13 +455,13 @@ def _models(name: str) -> Models:
 
 def _restarted(open_medium: Callable[[], Medium], state: State, restart: str) -> Answers:
     """What a restart of the medium answers, its log checked against its files."""
-    with _opened(open_medium()) as m:
+    with opened_medium(open_medium()) as m:
         # A plain store, whatever the scenario ran: a store whose rolls
         # refuse their snapshot wrote nothing of them, and a restart
         # rolls as any store would.
         store = _open(state.scenario, m, state.clock, RESTARTS[restart], TimeSeriesStore)
         try:
-            _agrees(log_of(store), m)
+            manifest_agrees(log_of(store), m)
             answers = _answers(store, state)
             assert _resent(store, state.scenario.resends) == answers[3]
             return answers
@@ -550,9 +550,9 @@ def _disk_check(state: State, restart: str) -> Callable[[Path], None]:
 
             def twin() -> Callable[[], DiskMedium]:
                 copy = shutil.copytree(root, f"{scratch}/copy")
-                return lambda: DiskMedium(copy, base_of, ops=_Unsynced())
+                return lambda: DiskMedium(copy, base_of, ops=Unsynced())
 
-            _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), state, restart, twin)
+            _verify(lambda: DiskMedium(root, base_of, ops=Unsynced()), state, restart, twin)
 
     return check
 
@@ -645,12 +645,12 @@ def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() ->
     # state the files check tolerates.
     leftover = _leftovers()
     state = State(SCENARIOS["ttl_delete"], clock=Clock(1200))
-    log = _full_read(_copy(leftover))
+    log = _full_read(copy_of(leftover))
     facts = [r.event for r in log.recover()[1] if isinstance(r.event, RetentionForced)]
     log.close()
     assert len(facts) >= 2
     assert all(segment_name(f.start) in leftover.names() for f in facts)
-    with _opened(_copy(leftover)) as m:
+    with opened_medium(copy_of(leftover)) as m:
         clean = _open(state.scenario, m, state.clock)
         try:
             assert not any(segment_name(f.start) in m.names() for f in facts)
@@ -664,10 +664,10 @@ def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() ->
         _open(state.scenario, m, state.clock).close()
 
     def check(m: MemoryMedium) -> None:
-        with _opened(m) as medium:
+        with opened_medium(m) as medium:
             again = _open(state.scenario, medium, state.clock)
             try:
-                _agrees(log_of(again), medium)
+                manifest_agrees(log_of(again), medium)
                 assert _answers(again, state) == expected
             finally:
                 again.close()

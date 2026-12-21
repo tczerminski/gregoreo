@@ -26,7 +26,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from tests.faults import for_each_failure
 from tests.stores import disk_events, memory_events, open_disk_store
-from tests.test_drop_series import _store as _tenant_store
+from tests.test_drop_series import store_on as _tenant_store
 from tests.test_retention import Clock
 
 FIRING = Alert.State.FIRING

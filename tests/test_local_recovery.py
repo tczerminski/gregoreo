@@ -347,7 +347,7 @@ def test_refuses_a_manifest_from_a_fork_of_this_log() -> None:
     _refused(m, f"segment {base.active} does not follow the one before it")
 
 
-def _rewrite_head(m: MemoryMedium, start: int, payloads: Sequence[bytes]) -> None:
+def rewrite_head(m: MemoryMedium, start: int, payloads: Sequence[bytes]) -> None:
     """Segment `start`, which holds no event, written again with these snapshot
     payloads: each record valid, the LSNs its own (as a writer would have)."""
     reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
@@ -363,7 +363,7 @@ def _rewrite_head(m: MemoryMedium, start: int, payloads: Sequence[bytes]) -> Non
     file.append(RecordType.SNAPSHOT_END, b"")
 
 
-def _head_payloads(m: MemoryMedium, start: int) -> list[bytes]:
+def head_payloads(m: MemoryMedium, start: int) -> list[bytes]:
     reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
     assert reader.read_head() and reader.snapshot is not None
     return reader.snapshot
@@ -374,9 +374,9 @@ def test_refuses_a_truncated_manifest() -> None:
     # oldest file would be extra, and the manifest isn't the hot tail's.
     base = _base()
     m = copied(base.m)
-    head = snapshot_codec.decode(_head_payloads(m, base.active))
+    head = snapshot_codec.decode(head_payloads(m, base.active))
     cut = dataclasses.replace(head, manifest=head.manifest[1:])
-    _rewrite_head(m, base.active, snapshot_codec.encode(cut))
+    rewrite_head(m, base.active, snapshot_codec.encode(cut))
     _refused(m, f"the manifest in segment {base.active}'s snapshot disagrees")
 
 
@@ -384,8 +384,8 @@ def test_refuses_a_cut_snapshot() -> None:
     # The snapshot's bytes cut, every record still valid: the codec refuses them.
     base = _base()
     m = copied(base.m)
-    *payloads, last = _head_payloads(m, base.active)
-    _rewrite_head(m, base.active, [*payloads, last[:-8]])
+    *payloads, last = head_payloads(m, base.active)
+    rewrite_head(m, base.active, [*payloads, last[:-8]])
     _refused(m, "snapshot")
 
 
@@ -429,7 +429,7 @@ def test_refuses_a_hot_tail_whose_prev_hash_is_not_its_manifest_s() -> None:
 def test_refuses_a_hot_tail_whose_manifest_does_not_end_at_it() -> None:
     base = _base()
     m = copied(base.m)
-    head = snapshot_codec.decode(_head_payloads(m, base.hot))
+    head = snapshot_codec.decode(head_payloads(m, base.hot))
     last = head.manifest[-1]
     moved = dataclasses.replace(last, end=last.end - 1, size=last.size - 1)
     _in_place(

@@ -84,7 +84,7 @@ from tests.board_tools import (
     view_box,
 )
 from tests.explain_store import A, B, Receipts, hot, tenant, warm
-from tests.marble import Marble, _check_spec, run
+from tests.marble import Marble, check_spec, run
 from tests.page_tools import answered, apply_swaps, shown
 from tests.stores import open_disk_store
 from tests.test_fragments import folded, page_of
@@ -315,11 +315,11 @@ def _steps_match(steps: list[str], node: Node) -> bool:
     return any(_steps_match(before, at) for at in node.ancestors())
 
 
-def _selector_matches(selector: str, node: Node) -> bool:
+def selector_matches(selector: str, node: Node) -> bool:
     """Descendant (` `) and adjacent sibling (`+`) combinators. A selector with
     a pseudo-class or pseudo-element is not read (none of them colours a
     banner's text or sizes a box at rest; `::before` has its own reader,
-    tests/test_page_layout.py `_before`); one with `>` or `~` raises
+    tests/test_page_layout.py `before_width`); one with `>` or `~` raises
     `UnsupportedSelector`."""
     if ":" in selector:
         return False
@@ -336,7 +336,7 @@ def _cascaded(
     order), a `var(--x)` resolved from `:root`; None when no rule sets it."""
     best = None
     for order, (selector, body) in enumerate(rules):
-        if not _selector_matches(selector, node):
+        if not selector_matches(selector, node):
             continue
         rank = (
             len(re.findall(r"#[\w-]+", selector)),
@@ -459,7 +459,7 @@ def test_every_summary_is_a_target_at_least_24_px_high(board: Board, tmp_path: P
             heights = [
                 int(px)
                 for selector, body in rules
-                if _selector_matches(selector, summary)
+                if selector_matches(selector, summary)
                 for px in re.findall(r"(?<![-\w])min-height\s*:\s*(\d+)px", body)
             ]
             assert heights and max(heights) >= TARGET, (summary.parent, heights)
@@ -1439,7 +1439,7 @@ def engine(samples: Sequence[tuple[int, float]], spec_text: str) -> dict[int, di
     values = tuple("NaN" if math.isnan(v) else repr(v) for _, v in samples)
     times = tuple(str(t // 1000) for t, _ in samples)
     assert all(t % 1000 == 0 for t, _ in samples)
-    spec = _check_spec(spec_text, "store")
+    spec = check_spec(spec_text, "store")
     done = run(Marble(spec_text, {"t": times, "value": values}, spec))
     return {
         t: {row: done.rows[row][i] for row in ("value", "count", "phase", "notify")}
@@ -1461,7 +1461,7 @@ def test_the_marble_rows_are_what_the_check_does(board: Board) -> None:
         spec = WRITTEN_SPECS[alert["check"]]
         for diagram in diagrams:
             # The page says the definition it folded: the one the store ran.
-            assert _check_spec(attr(diagram, "data-check"), "page") == _check_spec(spec, "store")
+            assert check_spec(attr(diagram, "data-check"), "page") == check_spec(spec, "store")
             expected = engine(samples, spec)
             columns = marble_columns(diagram)
             assert 0 < len(columns) <= 12, len(columns)
@@ -2114,7 +2114,7 @@ def test_a_gap_past_max_gap_breaks_the_input_line(board: Board) -> None:
         e = alert["evidence"]
         for diagram in all_marble_diagrams(alert):
             columns = marble_columns(diagram)
-            spec = _check_spec(WRITTEN_SPECS[alert["check"]], "store")
+            spec = check_spec(WRITTEN_SPECS[alert["check"]], "store")
             ts = [int(c.attrs["data-t"]) for c in columns]
             gaps = [
                 i
@@ -2829,7 +2829,7 @@ def test_every_episode_row_of_a_check_page_says_how_long_it_fired(board: Board) 
     assert all(seen.values()), seen
 
 
-def _declared(node: Node, prop: str) -> set[str]:
+def declared_values(node: Node, prop: str) -> set[str]:
     """Every value the stylesheet's top-level rules that pick `node` give `prop`."""
     rules = [
         (selector.strip(), body)
@@ -2840,7 +2840,7 @@ def _declared(node: Node, prop: str) -> set[str]:
     return {
         value.strip()
         for selector, body in rules
-        if _selector_matches(selector, node)
+        if selector_matches(selector, node)
         for value in re.findall(rf"(?<![-\w]){prop}\s*:\s*([^;]+)", body)
     }
 
@@ -2861,11 +2861,11 @@ def test_a_firing_duration_is_one_line_of_its_own(board: Board) -> None:
             if node.attrs["data-span"] != "firing":
                 continue
             spans += 1
-            assert _declared(node, "display") == {"block"}, (node.parent, node.attrs)
-            assert _declared(node, "white-space") == {"nowrap"}, node.attrs
+            assert declared_values(node, "display") == {"block"}, (node.parent, node.attrs)
+            assert declared_values(node, "white-space") == {"nowrap"}, node.attrs
             for time in node.tagged("time"):
                 times += 1
-                assert _declared(time, "white-space") == {"nowrap"}, time.attrs
+                assert declared_values(time, "white-space") == {"nowrap"}, time.attrs
     assert spans and times
 
 
@@ -2878,7 +2878,7 @@ def _resolved(node: Node, prop: str) -> str | None:
     for at in (node, *node.ancestors()):
         if at.tag in ("#root", None):
             break
-        declared = _declared(at, prop)
+        declared = declared_values(at, prop)
         if declared:
             assert len(declared) == 1, (at.tag, at.attrs, prop, declared)
             return declared.pop()

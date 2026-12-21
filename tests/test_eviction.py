@@ -40,7 +40,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from tests import medium_tools, restart_tools
 from tests.stores import forge_snapshots, log_of, open_test_store, tenant_log, with_log
-from tests.test_manifest import _head
+from tests.test_manifest import read_head
 
 LOG = bytes(16)
 CPU = {"__name__": "cpu"}
@@ -555,7 +555,7 @@ def test_snapshot_carries_newest_samples() -> None:
             newest[series_id] = (Sample(ts, value), lsn)
         t += 1
     start = log_of(store).segments()[-1].start
-    snapshot = _head(m, start)[1]
+    snapshot = read_head(m, start)[1]
     assert snapshot.newest_samples == newest
     # The registry's at the roll: a roll keeps every series' newest.
     assert restart_tools.snapshot_now(store).newest_samples == newest

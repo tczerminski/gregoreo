@@ -57,7 +57,7 @@ from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.domain.episodes import ClosedBy
 from tests.board_tools import Node, badges, css_blocks, one, tree
 from tests.explain_store import WALL, A, B, NanBuggy, Receipts, hot, tenant, warm
-from tests.marble import _PHASES as MARBLE_PHASES
+from tests.marble import PHASE_WORDS as MARBLE_PHASES
 from tests.page_tools import answered
 from tests.stores import open_disk_store
 from tests.test_status_board import Board, board, under_quarantine  # noqa: F401  (the board's module fixture)

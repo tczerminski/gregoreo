@@ -58,10 +58,10 @@ from tests.hypothesis_profiles import examples
 from tests.test_chart_words import (
     THRESHOLD,
     WIDTHS,
-    _episodes,
-    _extent,
-    _window,
     assert_no_text_overprints_another,
+    chart_window,
+    episode_points,
+    extent,
 )
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
@@ -108,7 +108,7 @@ def assert_y_ticks_in_the_gutter(svg: Node, said: object) -> None:
         y = float(tick.attrs["y"])
         assert y - 0.8 * 11 >= -EPS and y + 0.2 * 11 <= height + EPS, (said, tick.text(), y)
         for scale in (*CONTRACT_SCALES, *WIDTHS[width]):
-            left, right = _extent(tick, scale)
+            left, right = extent(tick, scale)
             assert left >= -EPS, (said, scale, tick.text(), "past the picture's edge", left)
             assert right <= GUTTER * scale + EPS, (said, scale, tick.text(), "over the plot", right)
 
@@ -145,7 +145,7 @@ def assert_two_round_ticks(values: list[Decimal], said: object) -> None:
 
 def _chart(values: list[float], width: int, height: int, threshold: float | None = None) -> Node:
     points: list[Point] = [(i * 10, v) for i, v in enumerate(values)]
-    window = _window(0, max(len(values), 1) * 10, points)
+    window = chart_window(0, max(len(values), 1) * 10, points)
     thresholds = [] if threshold is None else [(0, window["end"], threshold, "threshold")]
     return tree(chart_svg(window, width, height, thresholds=thresholds)).tagged("svg")[0]
 
@@ -158,7 +158,7 @@ LAYOUTS = ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT))
 
 def test_the_fired_at_0_8984375_episodes_y_ticks_stay_in_the_gutter() -> None:
     markers = [(0, 0.8984375, "firing", "LSN 1 · decision to firing")]
-    window = _window(0, 1000, [(0, 0.8984375)])
+    window = chart_window(0, 1000, [(0, 0.8984375)])
     for width, height in LAYOUTS:
         html = chart_svg(
             window,
@@ -244,7 +244,7 @@ def test_every_ranges_y_ticks_stay_in_the_gutter_and_say_their_values(values: li
 
 
 @settings(deadline=None, max_examples=examples(60))
-@given(_episodes())
+@given(episode_points())
 @example(([(0, 0.8984375, "firing", "LSN 1 · decision to firing")], True, 0))
 def test_every_generated_episodes_y_ticks_stay_in_the_gutter(
     episode: tuple[list[Any], bool, int],
@@ -257,7 +257,7 @@ def test_every_generated_episodes_y_ticks_stay_in_the_gutter(
     ]
     points += [(m[0], m[1]) for m in markers]
     points = sorted({t: (t, v) for t, v in points}.values())
-    window = _window(0, 1000, points)
+    window = chart_window(0, 1000, points)
     for width, height in LAYOUTS:
         html = chart_svg(
             window,

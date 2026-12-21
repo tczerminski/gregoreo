@@ -30,10 +30,10 @@ from tests.test_status_board import (
     PHONE,
     PHONE_CONTENT,
     Board,
-    _declared,
-    _selector_matches,
     board,  # noqa: F401  (the module's fixture)
+    declared_values,
     main_of,
+    selector_matches,
 )
 
 VERY_WIDE = 2400
@@ -85,7 +85,7 @@ def subject(selector: str) -> str:
 
 
 @functools.cache
-def _filed() -> dict[str, tuple[tuple[int, int, str, str], ...]]:
+def filed_rules() -> dict[str, tuple[tuple[int, int, str, str], ...]]:
     """`_rules()`, each with its place in the stylesheet, filed by `subject`."""
     filed: dict[str, list[Any]] = {}
     for order, (floor, selector, body) in enumerate(_rules()):
@@ -93,13 +93,13 @@ def _filed() -> dict[str, tuple[tuple[int, int, str, str], ...]]:
     return {key: tuple(rules) for key, rules in filed.items()}
 
 
-def _rules_for(node: Node) -> list[tuple[int, int, str, str]]:
+def rules_for(node: Node) -> list[tuple[int, int, str, str]]:
     """The rules that may pick `node` (place, floor, selector, body), in the
     stylesheet's order: only those filed under its tag, a class of its, its
     id or `*`, not all of them, for speed; the selector still decides."""
     keys = ["*", node.tag, *(f".{c}" for c in node.classes())]
     keys += [f"#{node.attrs['id']}"] if "id" in node.attrs else []
-    filed = _filed()
+    filed = filed_rules()
     return sorted(rule for key in dict.fromkeys(keys) for rule in filed.get(key, ()))
 
 
@@ -110,12 +110,12 @@ def _values(body: str, prop: str) -> list[str]:
 def _picking(node: Node) -> list[tuple[int, str, str]]:
     return [
         (floor, selector, body)
-        for _, floor, selector, body in _rules_for(node)
-        if _selector_matches(selector, node)
+        for _, floor, selector, body in rules_for(node)
+        if selector_matches(selector, node)
     ]
 
 
-def _tokens(value: str) -> list[str]:
+def tokens(value: str) -> list[str]:
     """`value` split at its top-level spaces and commas (none inside brackets)."""
     out, depth, current = [], 0, ""
     for char in value.strip():
@@ -131,14 +131,14 @@ def _tokens(value: str) -> list[str]:
 
 def _inner(call: str) -> list[str]:
     """The arguments of `name(…)`."""
-    return _tokens(call[call.index("(") + 1 : call.rindex(")")])
+    return tokens(call[call.index("(") + 1 : call.rindex(")")])
 
 
-def _px(length: str, box: float) -> float:
+def to_px(length: str, box: float) -> float:
     """A length in CSS px, in a box `box` px wide (`%`, `min()`, `max()`,
     `em` at the page's font, `rem`, `ch`)."""
     if length.startswith(("min(", "max(")):
-        resolved = [_px(arg, box) for arg in _inner(length)]
+        resolved = [to_px(arg, box) for arg in _inner(length)]
         return min(resolved) if length.startswith("min(") else max(resolved)
     found = re.fullmatch(r"(\d+(?:\.\d+)?)(px|%|em|rem|ch)?", length)
     assert found is not None, f"a length this test does not read: {length}"
@@ -147,10 +147,10 @@ def _px(length: str, box: float) -> float:
     return number * scale[unit]
 
 
-def _intrinsic_min(value: str) -> str | None:
+def intrinsic_min(value: str) -> str | None:
     """`<min>` of `repeat(auto-fit | auto-fill, minmax(<min>, …))`, the whole
     template; None for any other template."""
-    tracks = _tokens(value)
+    tracks = tokens(value)
     if len(tracks) != 1 or not tracks[0].startswith("repeat("):
         return None
     count, *track = _inner(tracks[0])
@@ -164,7 +164,7 @@ def _intrinsic_min(value: str) -> str | None:
 def _fixed_tracks(value: str) -> int:
     """How many columns a template that is not intrinsic always has."""
     count = 0
-    for track in _tokens(value):
+    for track in tokens(value):
         if track.startswith("["):
             continue  # a line name
         if track.startswith("repeat("):
@@ -224,11 +224,11 @@ def _gutters(node: Node) -> list[tuple[int, str, list[str]]]:
     for floor, selector, body in _picking(node):
         for prop in ("padding", "margin"):
             for value in _values(body, prop):
-                parts = _tokens(value)
+                parts = tokens(value)
                 out.append((floor, selector, parts[1::2] if len(parts) > 1 else parts))
             for side in ("inline", "left", "right"):
                 for value in _values(body, f"{prop}-{side}"):
-                    out.append((floor, selector, _tokens(value)))
+                    out.append((floor, selector, tokens(value)))
     return out
 
 
@@ -353,15 +353,15 @@ def test_groups_and_cards_flow_into_as_many_columns_as_fit(board: Board) -> None
         what = (kind, node.attrs.get("class"), node.up().attrs.get("id"))
         assert any("grid" in _values(body, "display") for _, _, body in rules), what
         templates = [v for _, _, body in rules for v in _values(body, "grid-template-columns")]
-        intrinsic = [_intrinsic_min(v) for v in templates]
+        intrinsic = [intrinsic_min(v) for v in templates]
         assert any(m is not None for m in intrinsic), (what, templates)
         for value, least in zip(templates, intrinsic, strict=True):
             if least is None:
                 assert _fixed_tracks(value) == 1, (what, value)
                 continue
-            phone = _px(least, PHONE_CONTENT)
+            phone = to_px(least, PHONE_CONTENT)
             assert PHONE_CONTENT / 2 < phone <= PHONE_CONTENT, (what, value, phone)
-            assert 2 * _px(least, WIDE_CONTENT) < WIDE_CONTENT, (what, value)
+            assert 2 * to_px(least, WIDE_CONTENT) < WIDE_CONTENT, (what, value)
         assert not any(_values(body, "grid-auto-flow") for _, _, body in rules), what
 
 
@@ -380,10 +380,10 @@ def test_an_lsn_link_and_a_time_never_wrap_inside_themselves(board: Board) -> No
             if re.fullmatch(r"LSN \d+", a.text()):
                 links += 1
                 cards += a.inside(lambda n: n.attrs.get("data-card") == "who-knows")
-                assert _declared(a, "white-space") == {"nowrap"}, (a.attrs, a.text())
+                assert declared_values(a, "white-space") == {"nowrap"}, (a.attrs, a.text())
         for time in page.tagged("time"):
             times += 1
-            assert _declared(time, "white-space") == {"nowrap"}, time.attrs
+            assert declared_values(time, "white-space") == {"nowrap"}, time.attrs
     assert links and times and cards, (links, times, cards)
 
 
@@ -503,7 +503,9 @@ def test_a_wide_chart_and_its_strip_get_wider_not_taller(board: Board) -> None: 
             for shape in inner.walk():
                 if shape.attrs.get("stroke", "none") == "none":
                     continue
-                effect = {shape.attrs.get("vector-effect")} | _declared(shape, "vector-effect")
+                effect = {shape.attrs.get("vector-effect")} | declared_values(
+                    shape, "vector-effect"
+                )
                 assert "non-scaling-stroke" in effect, (what, shape.tag, shape.attrs)
 
 
@@ -557,7 +559,7 @@ TARGET = 24
 """WCAG 2.2's least target size, CSS px, each side."""
 
 
-def _crumbs(page: Node, what: str) -> list[Node]:
+def crumbs(page: Node, what: str) -> list[Node]:
     """The breadcrumb's items: `<nav aria-label="breadcrumb">` with one `<ol>`."""
     nav = one(page.having("aria-label", "breadcrumb"), f"breadcrumbs on {what}")
     assert nav.tag == "nav", (what, nav.tag)
@@ -611,7 +613,7 @@ def test_the_status_page_is_headed_status_alone(board: Board) -> None:  # noqa: 
     "status", the h1 and the current page. Lowercase, as everything else on
     the path is (check names, a group's labels, the wordmark): one case."""
     page = tree(board.status_html)
-    items = _crumbs(page, "the status page")
+    items = crumbs(page, "the status page")
     assert [li.text() for li in items] == [FIRST_CRUMB], [li.text() for li in items]
     h1 = _heading_crumb(page, items, "status page")
     assert h1.text() == FIRST_CRUMB, h1.text()
@@ -622,7 +624,7 @@ def test_a_check_page_is_headed_status_then_the_check(board: Board) -> None:  # 
     page, its h1 (its name first, its state's badge beside it)."""
     for name, (_, html) in board.checks.items():
         page = tree(html)
-        items = _crumbs(page, name)
+        items = crumbs(page, name)
         trail = _trail(items)
         assert [(text, href) for text, href, _ in trail][:1] == [(FIRST_CRUMB, "/")], trail
         assert len(trail) == 2 and trail[1][1] is None, trail
@@ -639,7 +641,7 @@ def _alert_path(alert: Board.Alert) -> tuple[list[Node], list[tuple[str, str | N
 
     e = alert["evidence"]
     page = tree(alert["html"])
-    items = _crumbs(page, alert["check"])
+    items = crumbs(page, alert["check"])
     trail = _trail(items)
     assert [(t, h) for t, h, _ in trail[:2]] == [
         (FIRST_CRUMB, "/"),
@@ -741,7 +743,7 @@ def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board: Boa
     (`inline-flex`, `inline-block`, `flex`, `block`, `inline-grid`) with a
     `min-height` and a `min-width` of 24 px or more. The colour is the one
     the cascade gives it, at every width."""
-    from tests.test_page_top import SCREENS, _cascaded, font_px
+    from tests.test_page_top import SCREENS, cascaded, font_px
 
     pages = [html for _, html in board.checks.values()] + [a["html"] for a in board.alerts]
     links = 0
@@ -751,14 +753,14 @@ def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board: Boa
         for link in nav.tagged("a"):
             links += 1
             for screen in SCREENS:
-                colour = _cascaded(link, "color", screen)
+                colour = cascaded(link, "color", screen)
                 assert colour in QUIET, (link.attrs, screen, colour)
                 assert font_px(link, screen) >= BODY_FONT, (link.attrs, screen)
-            displays = _declared(link, "display")
+            displays = declared_values(link, "display")
             boxes = {"inline-flex", "inline-block", "flex", "block", "inline-grid", "grid"}
             assert displays and displays <= boxes, (link.attrs, displays)
             for prop in ("min-height", "min-width"):
-                sizes = [_font_px(v) for v in _declared(link, prop)]
+                sizes = [_font_px(v) for v in declared_values(link, prop)]
                 assert sizes and min(s or 0 for s in sizes) >= TARGET, (link.attrs, prop, sizes)
     assert links
 
@@ -778,19 +780,19 @@ def _previous(node: Node) -> Node | None:
 def _picks(selector: str, node: Node) -> bool:
     """`selector` (descendant combinators and at most one `+`) picks `node`."""
     if "+" not in selector:
-        return _selector_matches(selector, node)
+        return selector_matches(selector, node)
     before, last = (part.strip() for part in selector.rsplit("+", 1))
     previous = _previous(node)
-    return _selector_matches(last, node) and previous is not None and _picks(before, previous)
+    return selector_matches(last, node) and previous is not None and _picks(before, previous)
 
 
-def _before(node: Node, screen: int) -> float:
+def before_width(node: Node, screen: int) -> float:
     """The width of `node`'s `::before` (the path's separator, drawn by the
     stylesheet), CSS px: its content at `node`'s font, its padding and its
     margins; 0 for none. Each property is the last rule's that sets it (a
     later `*::before` that sets only an animation leaves them be)."""
     from tests.test_layout_fit import ADVANCE
-    from tests.test_page_top import _length, _longhands, font_px
+    from tests.test_page_top import css_length, font_px, longhands
 
     sides = ("margin-left", "margin-right", "padding-left", "padding-right")
     said: dict[str, str] = {}
@@ -803,12 +805,12 @@ def _before(node: Node, screen: int) -> float:
         if content:
             said["content"] = content[1]
         for name, value in re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body):
-            said |= {k: v for k, v in _longhands(name, value).items() if k in sides}
+            said |= {k: v for k, v in longhands(name, value).items() if k in sides}
     if "content" not in said:
         return 0.0
     font = font_px(node, screen)
     width = len(said["content"]) * ADVANCE * font
-    return width + sum(_length(said[side], font, screen) for side in sides if side in said)
+    return width + sum(css_length(said[side], font, screen) for side in sides if side in said)
 
 
 def least_width(node: Node, screen: int, room: float) -> float:
@@ -821,41 +823,41 @@ def least_width(node: Node, screen: int, room: float) -> float:
     overflows (`overflow: hidden` or `clip`), no wider than its
     `max-width` (a `%` of `room`). A `max-width` that cuts nothing caps
     the box, not what it holds: what overflows it still widens the page."""
-    from tests.test_layout_fit import _hidden, _icon_width, _nowrap, _width
-    from tests.test_page_top import _cascaded, _length, _side, font_px
+    from tests.test_layout_fit import hidden, icon_width, nowrap, text_width
+    from tests.test_page_top import box_side, cascaded, css_length, font_px
 
-    if _hidden(node):
+    if hidden(node):
         return 0.0
     if node.tag == "svg":
-        return _icon_width(node, screen) if "i" in node.classes() else 0.0
-    whole = _nowrap(node, screen)
+        return icon_width(node, screen) if "i" in node.classes() else 0.0
+    whole = nowrap(node, screen)
 
     def text(words: str) -> float:
         parts = [words.strip()] if whole else words.split()
-        return max((_width(node, part, screen) for part in parts), default=0.0)
+        return max((text_width(node, part, screen) for part in parts), default=0.0)
 
     items = [
         text(c) if isinstance(c, str) else least_width(c, screen, room)
         for c in node.children
         if not isinstance(c, str) or c.strip()
     ]
-    display = _cascaded(node, "display", screen) or "inline"
+    display = cascaded(node, "display", screen) or "inline"
     font = font_px(node, screen)
     if display in ("flex", "inline-flex"):
-        if _cascaded(node, "flex-wrap", screen) == "wrap":
+        if cascaded(node, "flex-wrap", screen) == "wrap":
             inner = max(items, default=0.0)
         else:
-            gap = _length(_cascaded(node, "column-gap", screen) or "0", font, screen)
+            gap = css_length(cascaded(node, "column-gap", screen) or "0", font, screen)
             inner = sum(items) + gap * max(len(items) - 1, 0)
     else:
         inner = max(items, default=0.0) if not whole else sum(items)
-    edges = _before(node, screen) + _side(node, "padding-left", screen)
-    edges += _side(node, "padding-right", screen)
+    edges = before_width(node, screen) + box_side(node, "padding-left", screen)
+    edges += box_side(node, "padding-right", screen)
     width = inner + edges
-    cap = _cascaded(node, "max-width", screen)
-    cuts = _cascaded(node, "overflow", screen) in ("hidden", "clip")
+    cap = cascaded(node, "max-width", screen)
+    cuts = cascaded(node, "overflow", screen) in ("hidden", "clip")
     if cap not in (None, "none") and cuts:
-        width = min(width, _length(cap, font, screen, room))
+        width = min(width, css_length(cap, font, screen, room))
     return width
 
 
@@ -863,18 +865,18 @@ def test_the_path_wraps_between_crumbs_never_inside_one(board: Board) -> None:  
     """The path may take more than one line on a phone, but a crumb is never
     broken: the list wraps (`display: flex`, `flex-wrap: wrap`) and each
     crumb stays whole (`white-space: nowrap`, its own or inherited)."""
-    from tests.test_layout_fit import _nowrap
-    from tests.test_page_top import _cascaded
+    from tests.test_layout_fit import nowrap
+    from tests.test_page_top import cascaded
 
     for html in board.pages():
         page = tree(html)
-        items = _crumbs(page, "a page")
+        items = crumbs(page, "a page")
         ol = items[0].up()
         for screen in ROOM:
-            assert _cascaded(ol, "display", screen) == "flex", screen
-            assert _cascaded(ol, "flex-wrap", screen) == "wrap", screen
+            assert cascaded(ol, "display", screen) == "flex", screen
+            assert cascaded(ol, "flex-wrap", screen) == "wrap", screen
             for li in items:
-                assert _nowrap(li, screen), (screen, li.text())
+                assert nowrap(li, screen), (screen, li.text())
 
 
 def test_every_crumb_fits_the_screen_separator_gaps_and_badges_included(board: Board) -> None:  # noqa: F811
@@ -893,7 +895,7 @@ def test_every_crumb_fits_the_screen_separator_gaps_and_badges_included(board: B
     hostile labels' included): the path then never widens the page."""
     for html in board.pages():
         page = tree(html)
-        for li in _crumbs(page, "a page"):
+        for li in crumbs(page, "a page"):
             for screen, room in ROOM.items():
                 width = least_width(li, screen, room)
                 assert width <= room + 0.5, (screen, li.text()[:60], round(width, 1), room)
@@ -912,16 +914,16 @@ def test_the_paths_size_is_fluid_smaller_on_a_phone_and_22_px_from_1440(board: B
     Its size is fluid (`clamp()`, no step at a breakpoint): at least 16 px
     and under 22 on a phone (320 and 375 px), never smaller on a wider
     screen, and 22 px from 1440 px."""
-    from tests.test_page_top import _cascaded, font_px
+    from tests.test_page_top import cascaded, font_px
 
     for html in board.pages():
         page = tree(html)
-        items = _crumbs(page, "a page")
+        items = crumbs(page, "a page")
         ol = items[0].up()
         [h1] = page.tagged("h1")
         sizes = {screen: font_px(h1, screen) for screen in ROOM}
         for screen in ROOM:
-            said = _cascaded(ol, "font-size", screen) or ""
+            said = cascaded(ol, "font-size", screen) or ""
             assert said.startswith("clamp("), (screen, said)
             for li in items:
                 assert font_px(li, screen) == sizes[screen], (screen, li.text())
@@ -1071,7 +1073,7 @@ def _picks_targeted(selector: str, node: Node) -> bool:
         return False
     base = selector.removesuffix(":target")
     base = f"{base}*" if not base or base[-1].isspace() else base
-    return _selector_matches(base.strip(), node)
+    return selector_matches(base.strip(), node)
 
 
 def _target_rules(node: Node) -> list[tuple[list[str], str]]:
@@ -1132,13 +1134,13 @@ def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(
         outlines = [v for body in always for v in _values(body, "outline")]
         assert outlines, (what, "no outline")
         for value in outlines:
-            width, *rest = _tokens(value)
+            width, *rest = tokens(value)
             assert _length(width) >= OUTLINE, (what, value)
             assert {"solid", "dashed", "dotted", "double"} & set(rest), (what, value)
         animations = [v for body in always for v in _values(body, "animation")]
         assert animations, (what, "no highlight")
         for value in animations:
-            parts = _tokens(value)
+            parts = tokens(value)
             names = [p for p in parts if p in frames]
             assert len(names) == 1, (what, value, sorted(frames))
             assert re.search(r"background(?:-color)?\s*:", frames[names[0]]), frames[names[0]]
@@ -1153,16 +1155,16 @@ def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(
             for head, body in _css()
             if _reduced(head[:-1])
             and any(
-                _selector_matches(s.strip(), target) or _picks_targeted(s, target)
+                selector_matches(s.strip(), target) or _picks_targeted(s, target)
                 for s in head[-1].split(",")
             )
         ]
         assert any(re.search(r"animation\s*:\s*none", body) for body in stopped), what
         assert not any(_reduced(heads) for heads, body in rules if _values(body, "outline")), what
         margins = [v for body in always for v in _values(body, "scroll-margin-top")]
-        margins += [_tokens(v)[0] for body in always for v in _values(body, "scroll-margin")]
-        margins += list(_declared(target, "scroll-margin-top"))
-        margins += [_tokens(v)[0] for v in _declared(target, "scroll-margin")]
+        margins += [tokens(v)[0] for body in always for v in _values(body, "scroll-margin")]
+        margins += list(declared_values(target, "scroll-margin-top"))
+        margins += [tokens(v)[0] for v in declared_values(target, "scroll-margin")]
         assert margins and min(_length(m) for m in margins) >= CLEARANCE, (what, margins)
 
 

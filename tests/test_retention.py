@@ -60,7 +60,7 @@ from tests.stores import (
     open_test_store,
     with_log,
 )
-from tests.test_quarantine import _copy
+from tests.test_quarantine import copy_of
 
 CPU = {"__name__": "cpu"}
 LOG = bytes(16)
@@ -345,7 +345,7 @@ def test_the_ttl_deletes_first_and_the_disk_limit_only_what_is_still_over() -> N
     # The limit: what the log takes once the TTL took its two segments (their
     # facts and the new segment's snapshot included), measured on a twin
     # without one. Over it at the roll, before the TTL's deletes; at it after.
-    twin = _copy(m)
+    twin = copy_of(m)
     with _store(twin, clock, Retention(ttl_ms=100)) as s:
         s.append(CPU, 1102, 1.0)
         limit = log_of(s).size()
@@ -435,7 +435,7 @@ def test_old_samples_leave_ram_but_latest_still_answers() -> None:
 
 def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list[Any]:
     """What a store restarted on `m` at `now` answers to `latest({})`; `m` is left as is."""
-    with _store(_copy(m), Clock(now), retention) as restarted:
+    with _store(copy_of(m), Clock(now), retention) as restarted:
         return restarted.latest({})
 
 
@@ -514,7 +514,7 @@ def test_a_resend_from_a_segment_a_disk_limit_deleted_is_answered_as_after_a_res
         # The segment of b's sample at t=1 went, within the TTL: forced.
         assert _starts(s)[0] > 0 and _forced(s)
         resend = (_host("b"), 1, 1.0)
-        with _store(_copy(m), Clock(clock.now), limited) as restarted:
+        with _store(copy_of(m), Clock(clock.now), limited) as restarted:
             expected = _resent(restarted, resend)
         assert _resent(s, resend) == expected == (["OutOfOrderSample"], [], 0)
 
@@ -1440,7 +1440,7 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl() -> None:
                 lsns[0] is not None and log_of(s).hot_tail_start() > lsns[0]
             )  # the 99 is before the hot tail
         restored, fresh = Check("hot", CPU, 50.0), Check("new", CPU, 50.0)
-        with _store(_copy(m), clock, retention, [restored], restart_tools.down()):
+        with _store(copy_of(m), clock, retention, [restored], restart_tools.down()):
             pass
         with _store(m.crash(), clock, retention, [fresh], restart_tools.down()):
             pass

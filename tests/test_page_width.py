@@ -44,7 +44,7 @@ from typing import Any
 import pytest
 
 from tests.board_tools import Node, tree
-from tests.test_page_layout import ROOM, _before, _crumbs, least_width
+from tests.test_page_layout import ROOM, before_width, crumbs, least_width
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
 
 LABELS = (None, "UTC+14:00")
@@ -75,24 +75,24 @@ def zoned(page: Node, label: str | None) -> Node:
 def most_width(node: Node, screen: int) -> float:
     """`node` all on one line, CSS px: its texts and icons, a flex box's gaps,
     its `::before` and its side padding."""
-    from tests.test_layout_fit import _hidden, _icon_width, _width
-    from tests.test_page_top import _cascaded, _length, _side, font_px
+    from tests.test_layout_fit import hidden, icon_width, text_width
+    from tests.test_page_top import box_side, cascaded, css_length, font_px
 
-    if _hidden(node):
+    if hidden(node):
         return 0.0
     if node.tag == "svg":
-        return _icon_width(node, screen) if "i" in node.classes() else 0.0
+        return icon_width(node, screen) if "i" in node.classes() else 0.0
     items = [
-        _width(node, c.strip(), screen) if isinstance(c, str) else most_width(c, screen)
+        text_width(node, c.strip(), screen) if isinstance(c, str) else most_width(c, screen)
         for c in node.children
         if not isinstance(c, str) or c.strip()
     ]
     inner = sum(items)
-    if (_cascaded(node, "display", screen) or "inline") in ("flex", "inline-flex"):
-        gap = _length(_cascaded(node, "column-gap", screen) or "0", font_px(node, screen), screen)
+    if (cascaded(node, "display", screen) or "inline") in ("flex", "inline-flex"):
+        gap = css_length(cascaded(node, "column-gap", screen) or "0", font_px(node, screen), screen)
         inner += gap * max(len(items) - 1, 0)
-    edges = _before(node, screen) + _side(node, "padding-left", screen)
-    return inner + edges + _side(node, "padding-right", screen)
+    edges = before_width(node, screen) + box_side(node, "padding-left", screen)
+    return inner + edges + box_side(node, "padding-right", screen)
 
 
 SIZED_TO_FIT = ("inline-flex", "inline-block", "inline-grid")
@@ -103,29 +103,29 @@ def used_width(node: Node, screen: int, box: float) -> float:
     inline box sized to fit takes its most width where it fits, else the
     box's, never less than its least nor more than its `max-width`; any
     other inline is its text, all on the line."""
-    from tests.test_page_top import _cascaded, _length, font_px
+    from tests.test_page_top import cascaded, css_length, font_px
 
     least = least_width(node, screen, box)
     most = most_width(node, screen)
-    if (_cascaded(node, "display", screen) or "inline") not in SIZED_TO_FIT:
+    if (cascaded(node, "display", screen) or "inline") not in SIZED_TO_FIT:
         return max(least, most)
     used = min(max(least, box), most)
-    cap = _cascaded(node, "max-width", screen)
+    cap = cascaded(node, "max-width", screen)
     if cap not in (None, "none"):
-        used = min(used, _length(cap, font_px(node, screen), screen, box))
+        used = min(used, css_length(cap, font_px(node, screen), screen, box))
     return max(used, least)
 
 
 def crumb_line(li: Node, screen: int, room: float) -> float:
     """A crumb's line, CSS px: its separator, then its texts and boxes side by
     side, the crumb itself no wider than the path (`max-width: 100%`)."""
-    from tests.test_layout_fit import _width
+    from tests.test_layout_fit import text_width
 
     crumb = min(most_width(li, screen), room)
-    line = _before(li, screen)
+    line = before_width(li, screen)
     for child in li.children:
         if isinstance(child, str):
-            line += _width(li, child.strip(), screen) if child.strip() else 0.0
+            line += text_width(li, child.strip(), screen) if child.strip() else 0.0
         else:
             line += used_width(child, screen, crumb)
     return line
@@ -136,7 +136,7 @@ def test_no_crumbs_line_runs_past_the_screen_in_any_zone(board: Board) -> None: 
     for html in board.pages():
         for label in LABELS:
             page = zoned(tree(html), label)
-            for li in _crumbs(page, "a page"):
+            for li in crumbs(page, "a page"):
                 for screen, room in ROOM.items():
                     line = crumb_line(li, screen, room)
                     assert line <= room + EPS, (screen, label, li.text()[:60], round(line, 1))
@@ -155,7 +155,7 @@ def test_nothing_kept_on_one_line_with_a_time_outgrows_a_phone_in_any_zone(board
     more than a phone leaves, with the widest zone label in each time. No
     rule of shard.css sets `white-space` inside a media query, so what is
     kept on one line is found once."""
-    from tests.test_page_top import _cascaded
+    from tests.test_page_top import cascaded
 
     def moment(n: Node) -> bool:
         return n.tag == "time" and n.attrs.get("datetime", "").endswith("Z")
@@ -169,7 +169,7 @@ def test_nothing_kept_on_one_line_with_a_time_outgrows_a_phone_in_any_zone(board
                 for node in (time, *time.ancestors()):
                     holders[id(node)] = node
             for node in holders.values():
-                if _cascaded(node, "white-space", 375) != "nowrap":
+                if cascaded(node, "white-space", 375) != "nowrap":
                     continue
                 for screen, room in PHONES.items():
                     width = least_width(node, screen, room)
@@ -189,14 +189,14 @@ def test_the_widest_label_is_written_into_every_moment_and_the_axis(board: Board
     assert page.having("data-zone-at")
 
 
-def _fed(monkeypatch: pytest.MonkeyPatch, *rules: tuple[str, str]) -> None:
+def fed(monkeypatch: pytest.MonkeyPatch, *rules: tuple[str, str]) -> None:
     """The cascade reads `rules` (selector, declarations) instead of shard.css."""
     from tests import test_page_layout
 
     filed: dict[str, list[Any]] = {}
     for order, (selector, body) in enumerate(rules):
         filed.setdefault(test_page_layout.subject(selector), []).append((order, 0, selector, body))
-    monkeypatch.setattr(test_page_layout, "_filed", lambda: filed)
+    monkeypatch.setattr(test_page_layout, "filed_rules", lambda: filed)
 
 
 PATH = '<ol class="crumbs"><li><a href="/">status</a></li><li><h1>cpu</h1></li></ol>'
@@ -209,25 +209,25 @@ def test_a_rule_the_cascade_cannot_read_is_refused_not_skipped(
     """Skipped, a rule through `>` or `~` would leave the geometry blind to
     what the browser applies, and the tests would pass while the page runs
     past the screen."""
-    from tests.test_page_top import _cascaded
+    from tests.test_page_top import cascaded
     from tests.test_status_board import UnsupportedSelector
 
-    _fed(monkeypatch, (selector, "max-width: 5px"))
+    fed(monkeypatch, (selector, "max-width: 5px"))
     [h1] = tree(PATH).tagged("h1")
     with pytest.raises(UnsupportedSelector, match=re.escape(selector)):
-        _cascaded(h1, "max-width", 320)
+        cascaded(h1, "max-width", 320)
 
 
 def test_an_adjacent_sibling_rule_picks_only_what_follows_its_sibling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`+` is read: the h1 of a crumb after another crumb, not a lone one."""
-    from tests.test_page_top import _cascaded
+    from tests.test_page_top import cascaded
 
-    _fed(monkeypatch, (".crumbs li + li h1", "max-width: 5px"))
+    fed(monkeypatch, (".crumbs li + li h1", "max-width: 5px"))
     [h1] = tree(PATH).tagged("h1")
-    assert _cascaded(h1, "max-width", 320) == "5px"
+    assert cascaded(h1, "max-width", 320) == "5px"
     [lone] = tree('<ol class="crumbs"><li><h1>status</h1></li></ol>').tagged("h1")
-    assert _cascaded(lone, "max-width", 320) is None
+    assert cascaded(lone, "max-width", 320) is None
     [first] = tree('<ol class="crumbs"><li><h1>x</h1></li><li>y</li></ol>').tagged("h1")
-    assert _cascaded(first, "max-width", 320) is None
+    assert cascaded(first, "max-width", 320) is None

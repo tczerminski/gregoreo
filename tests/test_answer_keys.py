@@ -250,7 +250,7 @@ class Seen:
     wrong: list[str]
 
 
-def _walk(seen: Seen, name: str, value: Mapping[str, Any], *, episode: bool) -> None:
+def walk(seen: Seen, name: str, value: Mapping[str, Any], *, episode: bool) -> None:
     """Record `value` as part `name`, then each part it holds.
 
     `episode`: a row among an episode's facts (an evidence answer's), where
@@ -268,14 +268,14 @@ def _walk(seen: Seen, name: str, value: Mapping[str, Any], *, episode: bool) -> 
         items = [held] if shape == "one" else list(held.values()) if shape == "values" else held
         for item in items:
             if shape == "row":
-                _walk(
+                walk(
                     seen,
                     item["kind"],
                     item,
                     episode=name == "EvidenceAnswer",
                 )
             else:
-                _walk(seen, part, item, episode=False)
+                walk(seen, part, item, episode=False)
 
 
 def _get(live: LiveShard, path: str) -> dict[str, Any]:
@@ -323,16 +323,16 @@ def _answers(seen: Seen, live: LiveShard, evidences: list[EvidenceAnswer]) -> No
         if live.shard()["reader"]["caught_up"]:
             break
     answer = _get(live, "/api/shard")
-    _walk(seen, "ReadShardAnswer", answer, episode=False)
+    walk(seen, "ReadShardAnswer", answer, episode=False)
     for name in [n for names in answer["checks"].values() for n in names]:
         found = _get(live, f"/api/checks/{quote(name, safe='')}")
-        _walk(seen, "CheckAnswer", found, episode=False)
+        walk(seen, "CheckAnswer", found, episode=False)
         for episode in found["episodes"]:
             key, lsn = episode["group_key"], episode["opened"]["lsn"]
             alert = f"/api/alerts/{quote(name, safe='')}/{quote(key, safe='')}/{lsn}"
-            _walk(seen, "EvidenceAnswer", _get(live, alert), episode=False)
+            walk(seen, "EvidenceAnswer", _get(live, alert), episode=False)
             query = urlencode({"check": name, "group_key": key, "opening_lsn": lsn})
-            _walk(
+            walk(
                 seen,
                 "SeriesAnswer",
                 _get(live, f"/api/series?{query}"),
@@ -345,11 +345,11 @@ def _answers(seen: Seen, live: LiveShard, evidences: list[EvidenceAnswer]) -> No
     before: int | None = None
     while True:
         page = _get(live, "/api/timeline" + ("" if before is None else f"?before={before}"))
-        _walk(seen, "TimelineAnswer", page, episode=False)
+        walk(seen, "TimelineAnswer", page, episode=False)
         if (before := page["next"]) is None:
             break
     model, _, _ = live.snapshot(board_model)
-    _walk(seen, "BoardModel", model, episode=False)
+    walk(seen, "BoardModel", model, episode=False)
 
 
 # cpu's definitions before and after its config change (EVERY_KIND's LSN 16),
@@ -366,17 +366,17 @@ def _every_kind(seen: Seen) -> None:
     view = every_kind()
     for line in delta_text(view, [((i, 0), e) for i, e in enumerate(EVERY_KIND)]).split("\n"):
         row = json.loads(line)
-        _walk(seen, row["kind"], row, episode=False)
-    _walk(seen, "ShardAnswer", shard(view), episode=False)
-    _walk(seen, "TimelineAnswer", timeline(view, None, 1_000), episode=False)
+        walk(seen, row["kind"], row, episode=False)
+    walk(seen, "ShardAnswer", shard(view), episode=False)
+    walk(seen, "TimelineAnswer", timeline(view, None, 1_000), episode=False)
     for name in ("cpu", "mem"):
         found = check(view, name, _DEFINITIONS.get)
         assert found is not None
-        _walk(seen, "CheckAnswer", found, episode=False)
+        walk(seen, "CheckAnswer", found, episode=False)
         for e in view.episodes(name):
             answer = evidence(view, name, e.group_key, e.opening_lsn, _DEFINITIONS.get)
             assert answer is not None
-            _walk(seen, "EvidenceAnswer", answer, episode=False)
+            walk(seen, "EvidenceAnswer", answer, episode=False)
 
 
 @pytest.fixture(scope="module")
@@ -389,12 +389,12 @@ def seen(tmp_path_factory: pytest.TempPathFactory) -> Seen:
         _answers(found, live, evidences)
     with open_series_log(data) as log:
         for answer in evidences:
-            _walk(found, "ChartAnswer", episode_chart(log, answer, None), episode=False)
+            walk(found, "ChartAnswer", episode_chart(log, answer, None), episode=False)
     _every_kind(found)
     return found
 
 
-def _expected(name: str) -> Part:
+def expected(name: str) -> Part:
     return ROWS[name] if name in ROWS else PARTS[name]
 
 
@@ -406,7 +406,7 @@ def test_each_part_holds_its_required_keys_and_no_other(seen: Seen) -> None:
     wrong = [
         f"{name}: missing {sorted(part.required - keys)}, extra {sorted(keys - part.required - part.optional)}"
         for name, found in seen.keys.items()
-        for part in [_expected(name)]
+        for part in [expected(name)]
         for keys in set(found)
         if not part.required <= keys <= part.required | part.optional
     ]

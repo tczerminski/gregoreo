@@ -512,7 +512,7 @@ def unresolved(sources: dict[str, str]) -> list[str]:
     )
 
 
-def _package(directory: str = "gregoreo") -> dict[str, str]:
+def package(directory: str = "gregoreo") -> dict[str, str]:
     found = sorted((ROOT / directory).rglob("*.py"))
     return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in found}
 
@@ -521,12 +521,12 @@ def _package(directory: str = "gregoreo") -> dict[str, str]:
 
 
 def test_a_private_helper_used_by_one_function_is_a_closure() -> None:
-    one, _ = violations(_package(), _package("tests"))
+    one, _ = violations(package(), package("tests"))
     assert one == [], f"{len(one)} to fold into their only caller:\n" + "\n".join(one)
 
 
 def test_no_private_helper_is_left_unused() -> None:
-    _, unused = violations(_package(), _package("tests"))
+    _, unused = violations(package(), package("tests"))
     assert unused == [], f"{len(unused)} unused:\n" + "\n".join(unused)
 
 
@@ -534,20 +534,20 @@ def test_every_reference_to_a_private_function_name_resolves() -> None:
     # The guard counts only what mypy resolves: an attribute it cannot (its
     # receiver `Any` or untyped) would hide a caller. The type gate types
     # every receiver; none is left.
-    found = unresolved(_package())
+    found = unresolved(package())
     assert found == [], f"{len(found)} unresolved:\n" + "\n".join(found)
 
 
 def test_every_test_class_with_a_private_method_names_its_bases() -> None:
     # Name the base as the class it is: `class Logged(Handler)`, not a base
     # held in a variable, so the guard sees what a test overrides.
-    wrong = unresolved_bases(_package(), _package("tests"))
+    wrong = unresolved_bases(package(), package("tests"))
     assert wrong == [], "\n".join(wrong)
 
 
 def test_the_scan_reaches_every_process() -> None:
     # A package the scan skipped would pass by being unread.
-    paths = set(_package())
+    paths = set(package())
     assert {
         "gregoreo/__main__.py",
         "gregoreo/facts/domain/checks/check.py",

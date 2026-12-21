@@ -156,13 +156,13 @@ def test_a_judgement_is_a_new_state() -> None:
 def test_the_audit_follower_is_the_machine(tmp_path: Path) -> None:
     from gregoreo.facts.infrastructure.audit_follower import AuditFollower
     from gregoreo.facts.infrastructure.disk_medium import DiskMedium
-    from tests.test_audit_follower import EMFILE, _facts, _NoOpen, _writer
+    from tests.test_audit_follower import EMFILE, NoOpen, facts, writer
 
-    medium, audit = _writer(tmp_path)
-    ops = _NoOpen(EMFILE)
+    medium, audit = writer(tmp_path)
+    ops = NoOpen(EMFILE)
     follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
     assert follower.look == SecondLook(F)
-    audit.append(_facts(1))
+    audit.append(facts(1))
     ops.fail = 2
     for _ in range(2):
         follower.poll()
@@ -173,23 +173,23 @@ def test_the_audit_follower_is_the_machine(tmp_path: Path) -> None:
 
 
 def test_the_series_follower_is_the_machine(tmp_path: Path) -> None:
-    from tests.test_chart_reads import _fill, _ingest
+    from tests.test_chart_reads import fill, ingest
     from tests.test_retention import Clock
-    from tests.test_series_cache import _follower
-    from tests.test_series_cache_follower import EIO, _ends, _NoOpen
+    from tests.test_series_cache import follower_on
+    from tests.test_series_cache_follower import EIO, NoOpen, file_ends
 
     data = tmp_path / "data"
     clock = Clock()
-    with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
-        _fill(store, clock, range(0, 30, 10))
-        ops = _NoOpen()
-        medium, follower = _follower(data, ops)
+    with ingest(data, clock, retention=False, segment_size=1 << 20) as store:
+        fill(store, clock, range(0, 30, 10))
+        ops = NoOpen()
+        medium, follower = follower_on(data, ops)
         with medium:
             list(follower.poll())
             assert follower.look == SecondLook(F)
             # Fails from where the log ends now: the new record is past it.
-            ops.at = _ends(data, tenant_log(store).segments()[-1].name)
-            _fill(store, clock, [30], hosts="a")
+            ops.at = file_ends(data, tenant_log(store).segments()[-1].name)
+            fill(store, clock, [30], hosts="a")
             for _ in range(2):
                 list(follower.poll())
                 assert follower.look.look is D and follower.look.verdict == follower.doubt == EIO

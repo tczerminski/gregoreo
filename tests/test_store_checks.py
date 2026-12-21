@@ -26,8 +26,8 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from tests import restart_tools
 from tests.stores import disk_events, log_of, open_disk_store, open_test_store
-from tests.test_quarantine import _copy
-from tests.test_tenant_log import _compact
+from tests.test_quarantine import copy_of
+from tests.test_tenant_log import compact
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 PENDING = SeriesPhase.PENDING  # a series' phase: an alert is never pending
@@ -284,7 +284,7 @@ def _above(m: MemoryMedium, segments: int = 4) -> list[tuple[int, int]]:
 
 
 def _hot_tail(m: MemoryMedium) -> int:
-    log = TenantLog(_copy(m), _SEGMENT)
+    log = TenantLog(copy_of(m), _SEGMENT)
     try:
         list(log.recover()[1])
         return log.hot_tail_start()
@@ -424,14 +424,14 @@ def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh() -> None
 
 def _compact_old(m: MemoryMedium) -> list[int]:
     """Every compactable segment of the log on `m` compacted, through the log's
-    own steps and its fact (tests/test_tenant_log.py's `_compact`); their starts."""
+    own steps and its fact (tests/test_tenant_log.py's `compact`); their starts."""
     log = TenantLog(m, _SEGMENT)
     try:
         list(log.recover()[1])
         log.finish_recovery()
         done = []
         while (start := log.compactable()) is not None:
-            _compact(log, m, start)
+            compact(log, m, start)
             done.append(start)
         return done
     finally:
@@ -454,7 +454,7 @@ def test_warm_up_same_with_and_without_compaction() -> None:
         with open_memory_store(m, segment_size=_SEGMENT) as store:
             store.subscribe(subscribed)
         recovered = SeenCheck()
-        with open_memory_store(_copy(m), [recovered], segment_size=_SEGMENT):
+        with open_memory_store(copy_of(m), [recovered], segment_size=_SEGMENT):
             pass
         states += [subscribed.states(), recovered.states()]
         seen += [subscribed.seen, recovered.seen]
@@ -464,7 +464,7 @@ def test_warm_up_same_with_and_without_compaction() -> None:
 
 
 def _segments(m: MemoryMedium) -> list[SegmentInfo]:
-    log = TenantLog(_copy(m), _SEGMENT)
+    log = TenantLog(copy_of(m), _SEGMENT)
     try:
         list(log.recover()[1])
         return log.segments()
@@ -601,7 +601,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
         hot = starts[-2] if len(starts) > 1 else starts[-1]
         with (
             opened(m, notifier=live) as store,
-            opened(_copy(m), recovered, restarted) as twin,
+            opened(copy_of(m), recovered, restarted) as twin,
         ):
             # No checks configured, so this start wrote nothing and didn't
             # roll: subscribe warms up from the same hot tail.

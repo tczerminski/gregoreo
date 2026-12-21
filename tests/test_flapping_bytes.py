@@ -24,7 +24,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
 from tests.stores import memory_events
-from tests.test_drop_series import _store
+from tests.test_drop_series import store_on
 from tests.test_retention import Clock
 
 NAME = "flapping"  # 8 bytes of UTF-8: n
@@ -64,7 +64,7 @@ class _Flapping:
 
     def __init__(self, checks: list[Check]) -> None:
         self.medium = MemoryMedium()
-        self.store = _store(self.medium, Clock(1_000), checks)
+        self.store = store_on(self.medium, Clock(1_000), checks)
         self.t = 0
 
     def _sizes(self) -> tuple[int, int]:

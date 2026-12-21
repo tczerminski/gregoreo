@@ -20,14 +20,14 @@ from typing import Any
 
 import pytest
 
-from tests.test_ci_partition import _parse
+from tests.test_ci_partition import parse
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 
 def _workflow(name: str) -> Any:
-    return _parse((WORKFLOWS / name).read_text())
+    return parse((WORKFLOWS / name).read_text())
 
 
 # --- pip-audit --------------------------------------------------------------

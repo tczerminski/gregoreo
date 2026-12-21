@@ -55,8 +55,8 @@ from tests.stores import (
     whole_records,
     with_log,
 )
-from tests.test_quarantine import _copy
-from tests.test_tenant_log import _rolled
+from tests.test_quarantine import copy_of
+from tests.test_tenant_log import rolled_log
 
 CPU = {"__name__": "cpu"}
 LOG = bytes(16)
@@ -97,7 +97,7 @@ def _recovered(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
     return log
 
 
-def _head(m: Medium, start: int) -> tuple[SegmentHeader, Snapshot]:
+def read_head(m: Medium, start: int) -> tuple[SegmentHeader, Snapshot]:
     """A `.seg`'s header and snapshot, read by name from the medium."""
     reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
     assert reader.read_head()
@@ -140,12 +140,12 @@ def _chain(m: Medium, entry: ManifestEntry) -> bytes:
     return h.digest()
 
 
-def _agrees(log: Log, m: Medium) -> None:
+def manifest_agrees(log: Log, m: Medium) -> None:
     """`log.manifest()` is the head's advanced by the facts, the files, and the chain."""
     assert isinstance(log, TenantLog)
     manifest = log.manifest()
     active = log.segments()[-1].start
-    _, head = _head(m, active)
+    _, head = read_head(m, active)
     facts = [
         r.event
         for r in events_from(log, active)
@@ -171,26 +171,26 @@ def _agrees(log: Log, m: Medium) -> None:
 
 def test_a_roll_writes_the_closed_segments_into_the_snapshot() -> None:
     m = MemoryMedium()
-    rolled = _rolled(m)
-    _, head = _head(m, rolled.active)
+    rolled = rolled_log(m)
+    _, head = read_head(m, rolled.active)
     closed = (rolled.first, rolled.second, rolled.hot)
     assert [e.start for e in head.manifest] == list(closed)
     assert [e.end for e in head.manifest] == [rolled.second, rolled.hot, rolled.active]
-    following = [_head(m, s)[0].prev_hash for s in (rolled.second, rolled.hot, rolled.active)]
+    following = [read_head(m, s)[0].prev_hash for s in (rolled.second, rolled.hot, rolled.active)]
     assert [e.chain_hash for e in head.manifest] == following
     assert [e.size for e in head.manifest] == [m.size(segment_name(s)) for s in closed]
     assert not any(e.compacted for e in head.manifest)
     # Each closed segment's snapshot too: the manifest at its own start.
-    assert _head(m, rolled.hot)[1].manifest == head.manifest[:2]
-    assert _head(m, rolled.first)[1].manifest == ()
+    assert read_head(m, rolled.hot)[1].manifest == head.manifest[:2]
+    assert read_head(m, rolled.first)[1].manifest == ()
 
 
 def test_the_log_s_manifest_is_the_head_s_after_a_restart() -> None:
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     log = _recovered(m)
-    assert log.manifest() == _head(m, rolled.active)[1].manifest
-    _agrees(log, m)
+    assert log.manifest() == read_head(m, rolled.active)[1].manifest
+    manifest_agrees(log, m)
     log.close()
 
 
@@ -250,12 +250,12 @@ def test_ttl_deletion_is_a_fact_first() -> None:
         ]
         audited = [e.forced for e in s.audit() if isinstance(e, RetentionEntry)]
         assert audited == [f[1] for f in facts if f[0] == "fact"]
-        _agrees(log_of(s), m)
+        manifest_agrees(log_of(s), m)
 
 
 def test_delete_without_a_fact_is_refused() -> None:
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     log = _recovered(m)
     before = medium_tools.files(m)
     with pytest.raises(RuntimeError, match="manifest"):
@@ -266,7 +266,7 @@ def test_delete_without_a_fact_is_refused() -> None:
 
 def test_retention_forced_must_name_the_oldest() -> None:
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     log = _recovered(m)
     before = medium_tools.files(m)
     for start, end in (
@@ -292,7 +292,7 @@ def test_retention_forced_with_no_closed_segment_is_refused() -> None:
 
 def test_segment_compacted_carries_the_col_size() -> None:
     m = MemoryMedium()
-    _rolled(m)
+    rolled_log(m)
     with _store(m) as s:
         start = compact_inline(s)
         assert start is not None
@@ -301,16 +301,16 @@ def test_segment_compacted_carries_the_col_size() -> None:
         (entry,) = [e for e in log_of(s).manifest() if e.start == start]
         assert entry.compacted
         assert (entry.physical_hash, entry.size) == (fact.physical_hash, fact.size)
-        _agrees(log_of(s), m)
+        manifest_agrees(log_of(s), m)
 
 
 def test_segment_compacted_of_another_size_is_refused() -> None:
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     log = _recovered(m)
-    from tests.test_tenant_log import _seal
+    from tests.test_tenant_log import seal
 
-    digest, size = _seal(log, m, rolled.first)
+    digest, size = seal(log, m, rolled.first)
     before = medium_tools.files(m)
     with pytest.raises(ValueError, match="size"):
         log.append(SegmentCompacted(rolled.first, rolled.second, digest, size + 1))
@@ -322,11 +322,11 @@ def test_segment_compacted_of_a_segment_retention_took_is_refused() -> None:
     # The fact that deletes it first, then the compaction's commit: the
     # segment is no longer in the manifest, so nothing may compact it.
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     log = _recovered(m)
-    from tests.test_tenant_log import _seal
+    from tests.test_tenant_log import seal
 
-    digest, size = _seal(log, m, rolled.first)
+    digest, size = seal(log, m, rolled.first)
     log.append(RetentionForced(rolled.first, rolled.second, "ttl", 0))
     before = medium_tools.files(m)
     with pytest.raises(ValueError, match="manifest"):
@@ -347,7 +347,7 @@ def _refused(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
 
 def test_recovery_refuses_a_missing_segment() -> None:
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     m.delete(segment_name(rolled.second))
     # The full read: the chain's check, not the manifest's: the segment
     # before ends short of the next one on the medium. A missing `.col` in
@@ -388,7 +388,7 @@ def test_recovery_refuses_a_col_of_another_size_than_its_fact() -> None:
     # size half of the files check is left to catch it (a local start would
     # have that check alone).
     m = MemoryMedium()
-    _rolled(m)
+    rolled_log(m)
     with _store(m) as s:
         start = compact_inline(s)
         active = log_of(s).segments()[-1].start
@@ -409,14 +409,14 @@ def test_recovery_refuses_a_front_cut() -> None:
     # The oldest segment deleted with no fact: every segment left still
     # chains and every snapshot still decodes, so only the manifest knows.
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     m.delete(segment_name(rolled.first))
     _refused(m, f"segment {rolled.first}: the manifest lists {segment_name(rolled.first)} of")
 
 
 def test_recovery_refuses_a_front_cut_down_to_the_active_segment() -> None:
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     for start in (rolled.first, rolled.second, rolled.hot):
         m.delete(segment_name(start))
     _refused(m, f"segment {rolled.first}: the manifest lists {segment_name(rolled.first)} of")
@@ -430,7 +430,7 @@ def _ttl_log() -> tuple[MemoryMedium, MemoryMedium, int]:
         s.append(CPU, 1000, 1.0)
         s.append(CPU, 1001, 1.0)
         first = log_of(s).segments()[0].start
-        twin = _copy(m)
+        twin = copy_of(m)
         clock.now = 1200
         s.append(CPU, 1200, 1.0)  # deletes the first two
         s.append(CPU, 1201, 1.0)  # rolls past the facts' segment
@@ -454,8 +454,8 @@ def test_recovery_refuses_a_snapshot_manifest_that_disagrees() -> None:
     # has no successor, so no PREV_HASH tells; only the manifest's check,
     # against the one the log derives from the segment before, does.
     m = MemoryMedium()
-    rolled = _rolled(m)
-    _, head = _head(m, rolled.active)
+    rolled = rolled_log(m)
+    _, head = read_head(m, rolled.active)
     entry = head.manifest[0]
     flipped = bytes([entry.chain_hash[0] ^ 1]) + entry.chain_hash[1:]
     forged = dataclasses.replace(
@@ -482,7 +482,7 @@ def _append_raw(m: MemoryMedium, start: int, rtype: int, payload: bytes) -> None
 
 def test_recovery_refuses_a_retention_fact_that_names_not_the_oldest() -> None:
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     fact = RetentionForced(rolled.second, rolled.hot, "ttl", 0)
     _append_raw(m, rolled.active, RecordType.RETENTION_FORCED, encode_retention_forced(fact))
     _refused(m, f"RetentionForced.*{rolled.second}.*oldest")
@@ -490,7 +490,7 @@ def test_recovery_refuses_a_retention_fact_that_names_not_the_oldest() -> None:
 
 def test_recovery_refuses_a_compaction_fact_of_a_segment_not_in_the_manifest() -> None:
     m = MemoryMedium()
-    rolled = _rolled(m)
+    rolled = rolled_log(m)
     fact = SegmentCompacted(rolled.active, rolled.active + 10, bytes(32), 10)
     _append_raw(m, rolled.active, RecordType.SEGMENT_COMPACTED, encode_segment_compacted(fact))
     _refused(m, f"segment {rolled.active}.*manifest")
@@ -510,7 +510,7 @@ def test_recovery_completes_a_deletion_whose_file_remained() -> None:
     with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
         assert segment_name(oldest.start) not in m.names()
         assert oldest.start not in [e.start for e in log_of(s).manifest()]
-        _agrees(log_of(s), m)
+        manifest_agrees(log_of(s), m)
 
 
 # --- a roll whose snapshot can't be encoded ------------------------------------------
@@ -536,7 +536,7 @@ def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     crashed = m.crash()
     with _store(crashed) as again:
         assert [x[2].timestamp for x in again.latest({})] == [1]
-        _agrees(log_of(again), crashed)
+        manifest_agrees(log_of(again), crashed)
 
 
 # --- the manifest is derivable at every LSN -------------------------------------------
@@ -545,7 +545,7 @@ def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
 class Manifests(RuleBasedStateMachine):
     """Writes, rolls, compactions, TTL and forced deletions, and restarts; after each
     batch, and after each step, the log's manifest is the head's advanced by the
-    facts, the files, and the chain (_agrees).
+    facts, the files, and the chain (manifest_agrees).
 
     After each batch, not only each rule: a rule writes several, and each
     can roll and delete. A batch is the store's unit of change (one append,
@@ -566,7 +566,7 @@ class Manifests(RuleBasedStateMachine):
             self.store.append_batch(
                 [({**CPU, "host": h}, self.t, float(self.t)) for h in ("a", "b")]
             )
-            _agrees(log_of(self.store), self.m)
+            manifest_agrees(log_of(self.store), self.m)
 
     @rule(n=st.integers(1, 4))
     def write(self, n: int) -> None:
@@ -601,7 +601,7 @@ class Manifests(RuleBasedStateMachine):
 
     @invariant()
     def agrees(self) -> None:
-        _agrees(log_of(self.store), self.m)
+        manifest_agrees(log_of(self.store), self.m)
 
     @override
     def teardown(self) -> None:

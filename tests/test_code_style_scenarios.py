@@ -43,7 +43,7 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from tests.hypothesis_profiles import examples
-from tests.test_code_style import _package, violations
+from tests.test_code_style import package, violations
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -375,7 +375,7 @@ def test_the_guard_agrees_with_a_second_checker_on_the_package() -> None:
     # resolved targets. Where a name collides through a receiver other than
     # `self` or `cls`, only the guard tells them apart; once every helper is
     # folded, no such collision hides one, and the two agree exactly.
-    sources, hooks = _package(), _package("tests")
+    sources, hooks = package(), package("tests")
     _, one, unused = classify(sources, hooks)
     assert violations(sources, hooks) == (one, unused)
 
@@ -867,7 +867,7 @@ def test_the_exemptions_are_counted() -> None:
     # Where several exempting references hold, the first of "another
     # module", "loose", "module or class level" counts. No private method of
     # the package overrides another's, so "an override" counts none.
-    why, _, _ = classify(_package(), _package("tests"))
+    why, _, _ = classify(package(), package("tests"))
     assert why == {
         "decorated": 5,
         "overridden by a test class": 9,

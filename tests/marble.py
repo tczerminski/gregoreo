@@ -80,7 +80,7 @@ from gregoreo.ingest.application.config import parse_debounce, parse_duration
 # The order rows are drawn in: inputs, then what the check is expected to do.
 ROWS = ("check", "series", "t", "value", "count", "phase", "fact", "notify")
 _EXPECTED = ("count", "phase", "fact", "notify")
-_PHASES = {
+PHASE_WORDS = {
     SeriesPhase.OK: "OK",
     SeriesPhase.PENDING: "PEND",
     SeriesPhase.FIRING: "FIRE",
@@ -143,7 +143,7 @@ def _number(token: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def _check_spec(text: str, where: str) -> CheckSpec:
+def check_spec(text: str, where: str) -> CheckSpec:
     """`threshold 0.9, debounce 3, resolve_debounce 2, max_gap 30s` as a CheckSpec."""
     items = [item.strip() for item in text.split(",")]
     first, *settings = items
@@ -197,7 +197,7 @@ def _token_ok(row: str, token: str) -> str | None:
         case "count":
             return None if token == "." or (token.isascii() and token.isdigit()) else "a count"  # noqa: S105 (a diagram token, no secret)
         case "phase":
-            return None if token in _PHASES.values() else "a phase"
+            return None if token in PHASE_WORDS.values() else "a phase"
         case "fact":
             return None if token == _NOTHING or token in _FACTS.values() else "a fact"
         case "notify":
@@ -256,7 +256,7 @@ def parse(block: str, origin: str = "marble", first_line: int = 1) -> Marble:
     if "value" not in texts:
         raise MarbleError(f"{end}: no `value:` row")
 
-    spec = _check_spec(texts["check"], f"{origin}:{lines['check']}")
+    spec = check_spec(texts["check"], f"{origin}:{lines['check']}")
     rows: dict[str, tuple[str, ...]] = {}
     for name, text in texts.items():
         if name == "check":
@@ -336,7 +336,7 @@ def run(m: Marble) -> Marble:
             else None
         )
         counts.append(str(window.count) if window else ".")
-        phases.append(_PHASES[state.phase])
+        phases.append(PHASE_WORDS[state.phase])
         if "fact" in m.rows:
             changes = [d for d in check.decided() if isinstance(d, SeriesPhaseChanged)]
             assert len(changes) <= 1  # one series moves once per sample

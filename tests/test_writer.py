@@ -151,7 +151,9 @@ def _wait_for(semaphore: threading.Semaphore, n: int) -> None:
 
 
 @contextlib.contextmanager
-def _serving(store: object, **options: Any) -> Iterator[tuple[str, HTTPServer, threading.Thread]]:
+def serving_store(
+    store: object, **options: Any
+) -> Iterator[tuple[str, HTTPServer, threading.Thread]]:
     """`ingest` on a free port in a thread; shut down and joined on exit.
 
     `store` is a store or a double of what the writer reads of one (a
@@ -182,7 +184,7 @@ def _serving(store: object, **options: Any) -> Iterator[tuple[str, HTTPServer, t
         assert not thread.is_alive(), "serve did not return"
 
 
-def _post(url: str, body: str) -> tuple[int, str]:
+def post_body(url: str, body: str) -> tuple[int, str]:
     req = urllib.request.Request(url + PATH, data=body.encode(), method="POST")
     try:
         with urllib.request.urlopen(req, timeout=WAIT) as r:
@@ -529,10 +531,10 @@ def test_many_concurrent_clients_each_answered_once(
     def client(url: str, c: int) -> None:
         start.wait(WAIT)
         for r in range(requests):
-            status, _ = _post(url, f'load{{client="{c}"}} {r} {r + 1}\n')
+            status, _ = post_body(url, f'load{{client="{c}"}} {r} {r + 1}\n')
             answers.append((c, r, status, synced[-1]))
 
-    with _serving(open_disk_store(path)) as (url, _, _):
+    with serving_store(open_disk_store(path)) as (url, _, _):
         threads = [threading.Thread(target=client, args=(url, c)) for c in range(clients)]
         for t in threads:
             t.start()
@@ -563,12 +565,12 @@ def test_many_concurrent_clients_each_answered_once(
 def test_full_queue_is_503(submitted: threading.Semaphore) -> None:
     store = open_memory_store(MemoryMedium())
     gated = _Gated(store)
-    with _serving(gated, max_queue=1) as (url, _, _):
-        held, held_answer = _in_thread(_post, url, "m 1 1")
+    with serving_store(gated, max_queue=1) as (url, _, _):
+        held, held_answer = _in_thread(post_body, url, "m 1 1")
         assert gated.entered.wait(WAIT)  # the writer holds the first request
-        queued, queued_answer = _in_thread(_post, url, "m 2 2")
+        queued, queued_answer = _in_thread(post_body, url, "m 2 2")
         _wait_for(submitted, 2)  # the second fills the queue of one
-        status, body = _post(url, "m 3 3")
+        status, body = post_body(url, "m 3 3")
         assert status == 503 and "queue" in body
         gated.release.set()
         _join(held)
@@ -614,11 +616,15 @@ def test_serve_answers_503_while_before_submit_refuses() -> None:
         if refusing.is_set():
             raise Unavailable("held by a test")
 
-    with _serving(open_memory_store(MemoryMedium()), before_submit=before_submit) as (url, _, _):
-        status, body = _post(url, "m 1 1")
+    with serving_store(open_memory_store(MemoryMedium()), before_submit=before_submit) as (
+        url,
+        _,
+        _,
+    ):
+        status, body = post_body(url, "m 1 1")
         assert (status, body) == (503, "held by a test\n")
         refusing.clear()
-        assert _post(url, "m 1 1") == (204, "")
+        assert post_body(url, "m 1 1") == (204, "")
 
 
 def test_serve_answers_503_after_the_write_while_after_write_refuses(tmp_path: Path) -> None:
@@ -634,10 +640,10 @@ def test_serve_answers_503_after_the_write_while_after_write_refuses(tmp_path: P
             raise Unavailable("answer dropped by a test")
 
     path = tmp_path / "data"
-    with _serving(open_disk_store(path), after_write=after_write) as (url, _, _):
-        assert _post(url, "m 1 1") == (503, "answer dropped by a test\n")
+    with serving_store(open_disk_store(path), after_write=after_write) as (url, _, _):
+        assert post_body(url, "m 1 1") == (503, "answer dropped by a test\n")
         refusing.clear()
-        assert _post(url, "m 1 1") == (204, "")  # the resend
+        assert post_body(url, "m 1 1") == (204, "")  # the resend
     [written, resent] = results
     assert written.lsns[0] is not None and written.duplicates == ()
     assert resent.lsns == (None,) and resent.duplicates == (0,)
@@ -660,10 +666,10 @@ def test_log_failure_answers_503_to_all_waiting_and_exits(submitted: threading.S
     gated = _Gated(store, then=lambda: medium.fail_after(2))
     exited = threading.Event()
     bodies = [_load(r, 1000) for r in range(5)]
-    with _serving(gated, on_fatal=exited.set) as (url, _, serving):
-        first, first_answer = _in_thread(_post, url, bodies[0])
+    with serving_store(gated, on_fatal=exited.set) as (url, _, serving):
+        first, first_answer = _in_thread(post_body, url, bodies[0])
         assert gated.entered.wait(WAIT)
-        waiting = [_in_thread(_post, url, body) for body in bodies[1:]]
+        waiting = [_in_thread(post_body, url, body) for body in bodies[1:]]
         _wait_for(submitted, 5)
         gated.release.set()
         _join(first)
@@ -721,8 +727,8 @@ def test_a_vanished_client_does_not_stop_the_writer(submitted: threading.Semapho
     writer nor fails anyone else's request."""
     store = open_memory_store(MemoryMedium())
     gated = _Gated(store)
-    with _serving(gated) as (url, server, _):
-        held, held_answer = _in_thread(_post, url, "m 1 1")
+    with serving_store(gated) as (url, server, _):
+        held, held_answer = _in_thread(post_body, url, "m 1 1")
         assert gated.entered.wait(WAIT)
         body = b"gone 1 1\n"
         client = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT)
@@ -736,7 +742,7 @@ def test_a_vanished_client_does_not_stop_the_writer(submitted: threading.Semapho
         client.close()
         gated.release.set()
         _join(held)
-        assert _post(url, "after 1 1") == (204, "")
+        assert post_body(url, "after 1 1") == (204, "")
         assert store.latest({"__name__": "gone"})  # the vanished client's sample is written
         assert store.latest({"__name__": "after"})
     assert held_answer[0][0] == 204
@@ -781,11 +787,11 @@ def test_a_stalled_connection_does_not_hold_off_fail_stop() -> None:
     store = open_memory_store(medium)
     medium.fail_after(1)
     exited = threading.Event()
-    with _serving(store, timeout=0.2, on_fatal=exited.set) as (url, server, serving):
+    with serving_store(store, timeout=0.2, on_fatal=exited.set) as (url, server, serving):
         # Accepted first, so its handler runs before the failing request reaches the writer.
         stalled = _stalled(server)
         try:
-            assert _post(url, "m 1 1")[0] == 503
+            assert post_body(url, "m 1 1")[0] == 503
             assert exited.wait(WAIT), "on_fatal never came: a stalled handler held the exit"
             serving.join(WAIT)
             assert not serving.is_alive()
@@ -804,7 +810,7 @@ def test_closing_the_server_waits_for_handlers_only_until_the_deadline() -> None
     serving = threading.Thread(target=server.serve_forever, daemon=True)
     serving.start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
-    held, answer = _in_thread(_post, url, "m 1 1")
+    held, answer = _in_thread(post_body, url, "m 1 1")
     assert gated.entered.wait(WAIT)
     server.shutdown()
     closing, _ = _in_thread(server.server_close)
@@ -973,8 +979,8 @@ def test_no_store_call_off_the_writer_thread() -> None:
 
             return called
 
-    with _serving(Spy()) as (url, _, _):
-        answers = [_in_thread(_post, url, f'cpu{{host="h{i}"}} 99 {i + 1}') for i in range(8)]
+    with serving_store(Spy()) as (url, _, _):
+        answers = [_in_thread(post_body, url, f'cpu{{host="h{i}"}} 99 {i + 1}') for i in range(8)]
         for thread, _ in answers:
             _join(thread)
         # The handler reads the writer's published view, never the store.

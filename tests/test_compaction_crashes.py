@@ -52,15 +52,15 @@ from tests.faults import for_each_failure
 from tests.stores import forget
 from tests.test_disk_crashes import (
     ForgetsUnlinkSync,
-    _copy,
-    _is_segment,
-    _second_write_after_create,
-    _sync_after_unlink,
-    _Traced,
-    _tree,
-    _Unsynced,
+    Traced,
+    Unsynced,
+    copy_tree,
+    is_segment,
+    second_write_after_create,
+    sync_after_unlink,
+    tree_bytes,
 )
-from tests.test_tenant_log import _fact, _records
+from tests.test_tenant_log import compacted_fact, segment_records
 
 # One batch of three series per segment: segment 0, the one compacted,
 # holds three series, so its COL_BLOCK record packs three blocks, and its
@@ -105,7 +105,7 @@ def _begin(log: TenantLog, m: Medium, run: Run) -> None:
     # The records are read from the `.seg` by name, as the builder's child
     # process does, and built in this process: the protocol, not the
     # builder, is under test.
-    run.records = compacted.build(log.log_id, _COMPACTED, _records(m, _COMPACTED)).records
+    run.records = compacted.build(log.log_id, _COMPACTED, segment_records(m, _COMPACTED)).records
     assert len(run.records) == _COL_RECORDS
     log.begin_compaction(_COMPACTED)
 
@@ -124,7 +124,7 @@ def _seal(log: TenantLog, m: Medium, run: Run) -> None:
 
 
 def _commit(log: TenantLog, m: Medium, run: Run) -> None:
-    _fact(log, _COMPACTED, run.sealed)
+    compacted_fact(log, _COMPACTED, run.sealed)
 
 
 def _retire(log: TenantLog, m: Medium, run: Run) -> None:
@@ -267,13 +267,13 @@ def _verify(
     # A recovery that raises is a failed check too, not an error of the
     # test: a fact without its `.col`, say, is WALCorrupted.
     try:
-        with _opened(open_medium()) as m:
+        with opened_medium(open_medium()) as m:
             log = _recover(m)
             events = list(log.replay(0))
             names = m.names()
             log.close()
         found = files()
-        with _opened(open_medium()) as m:
+        with opened_medium(open_medium()) as m:
             again = _recover(m)
             assert list(again.replay(0)) == events, "a second recovery reads otherwise"
             again.close()
@@ -315,7 +315,7 @@ def _verify(
     return reached
 
 
-class _opened:
+class opened_medium:
     """A medium as a context: DiskMedium releases its directory; MemoryMedium has nothing to."""
 
     def __init__(self, m: Medium) -> None:
@@ -448,7 +448,9 @@ def _disk_check(state: State) -> Callable[[Path], None]:
 
 
 def _disk_verify(root: Path, state: State) -> int | None:
-    return _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), lambda: _tree(root), state)
+    return _verify(
+        lambda: DiskMedium(root, base_of, ops=Unsynced()), lambda: tree_bytes(root), state
+    )
 
 
 # The kinds of call every scenario makes, so a change that stops making one
@@ -481,7 +483,7 @@ def test_the_protocol_makes_its_durability_calls_in_order(tmp_path: Path) -> Non
     # the next; the fact's write and sync after the last; then the `.seg`'s
     # unlink and its sync. A change that drops or reorders one of these
     # still passes the count above if it adds another call; not this.
-    probe = _Traced(tmp_path / "probe")
+    probe = Traced(tmp_path / "probe")
     _on_disk(State(_plan("compact")))(probe)
     calls, on = probe.calls, probe.on
     (created,) = [n for n, c in enumerate(calls, 1) if c == "create" and _is_col(on.get(n, ""))]
@@ -490,7 +492,7 @@ def test_the_protocol_makes_its_durability_calls_in_order(tmp_path: Path) -> Non
     assert len(col_writes) == _COL_RECORDS
     assert all(calls[n] == "fsync" for n in col_writes)
     fact = next(n for n in range(col_writes[-1] + 1, len(calls)) if calls[n - 1] == "write")
-    assert _is_segment(on[fact]) and calls[fact] == "fsync"
+    assert is_segment(on[fact]) and calls[fact] == "fsync"
     (unlinked,) = [n for n, c in enumerate(calls, 1) if c == "unlink"]
     assert unlinked > fact and on[unlinked] == segment_name(_COMPACTED)
     assert calls[unlinked] == "sync_directory"
@@ -607,7 +609,7 @@ class DeletesColFirst:
         if name in self._gone:
             return
         col = compacted_name(base_of(name))
-        if _is_segment(name) and col in self.names():
+        if is_segment(name) and col in self.names():
             self._medium.delete(col)
             self._gone.add(col)
         self._medium.delete(name)
@@ -633,22 +635,22 @@ def test_the_delete_sweep_catches_a_committed_col_deleted_first() -> None:
 # also cuts a second compaction on top of a repaired log.
 
 
-def _first_write_after_col(probe: _Traced) -> int:
+def _first_write_after_col(probe: Traced) -> int:
     """The fact's write: the first write after the `.col`'s last one."""
     writes = [n for n, c in enumerate(probe.calls, 1) if c == "write"]
     last = max(n for n in writes if _is_col(probe.on.get(n, "")))
     return next(n for n in writes if n > last)
 
 
-_POINTS: dict[str, tuple[Callable[[_Traced], int], set[str]]] = {
+_POINTS: dict[str, tuple[Callable[[Traced], int], set[str]]] = {
     # A `.col` begun, its header written: unfinished, no fact; deleted.
-    "mid-col": (lambda p: _second_write_after_create(p, _is_col, ""), {"unlink"}),
+    "mid-col": (lambda p: second_write_after_create(p, _is_col, ""), {"unlink"}),
     # The `.col` complete and sealed, the fact not (clean) or torn (torn):
     # both forms, no fact; the `.col` is deleted, the torn tail cut.
     "sealed": (_first_write_after_col, {"unlink"}),
     # The retire's delete undone (clean; torn, its sync made it durable):
     # both forms with the fact; the `.seg` is deleted.
-    "retire": (lambda p: _sync_after_unlink(p, _is_segment), {"unlink"}),
+    "retire": (lambda p: sync_after_unlink(p, is_segment), {"unlink"}),
 }
 
 
@@ -669,7 +671,7 @@ def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[State, Path]:
     assert not ops.failure_pending
     assert state.done is not None, "every point is in the compaction"
     root = ops.crash(writeback=torn)
-    reached = _disk_verify(_copy(root, tmp_path / "checked"), state)
+    reached = _disk_verify(copy_tree(root, tmp_path / "checked"), state)
     assert reached is not None
     return State(plan, since=reached), root
 
@@ -686,8 +688,8 @@ def _restart(ops: CachingOps) -> None:
         store.close()
 
 
-def _protocol_probe(tmp_path: Path) -> _Traced:
-    probe = _Traced(tmp_path / "probe")
+def _protocol_probe(tmp_path: Path) -> Traced:
+    probe = Traced(tmp_path / "probe")
     _on_disk(State(_plan("compact")))(probe)
     return probe
 
@@ -699,7 +701,7 @@ def test_compaction_sweep_two_phase(tmp_path: Path, point: str, torn: bool) -> N
     state, root = _first_cut(tmp_path, where(_protocol_probe(tmp_path)), torn)
     # The restart, unfaulted, makes the repair this point needs; and where
     # the `.seg` stayed, a second compaction (a `.col` created).
-    sample = _Traced(tmp_path / "sample", seed=root)
+    sample = Traced(tmp_path / "sample", seed=root)
     _restart(sample)
     made = set(sample.calls)
     expected = set(repairs)
@@ -721,7 +723,7 @@ def _forgets_the_fact(ops: CachingOps) -> None:
     record (the fact, at the retire point), then deletes the `.col` as a
     recovery without the fact would. Each step durable, the log consistent."""
     with DiskMedium(ops.root, base_of, ops=ops) as m:
-        name = max(n for n in m.names() if _is_segment(n))
+        name = max(n for n in m.names() if is_segment(n))
         active = m.open(name, base_of(name))
         records = list(active.recover(cut=False))
         assert records[-1][1] == RecordType.SEGMENT_COMPACTED

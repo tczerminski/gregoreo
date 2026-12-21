@@ -85,8 +85,8 @@ from tests.stores import (
     quarantined_check,
     with_log,
 )
-from tests.test_drop_series import _store
-from tests.test_quarantine import _copy, _files
+from tests.test_drop_series import store_on
+from tests.test_quarantine import copy_of, files_of
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -112,12 +112,12 @@ def _open(
     **kwargs: Any,
 ) -> TimeSeriesStore:
     # A fixed clock and log id: two runs of the same inputs write the same bytes.
-    return _store(m, Clock(1_000), list(checks), notifier, **kwargs)
+    return store_on(m, Clock(1_000), list(checks), notifier, **kwargs)
 
 
 def _log(m: MemoryMedium) -> list[Recorded]:
     """Every event the log holds, read back as a restart would, `m` left alive."""
-    return memory_events(_copy(m))
+    return memory_events(copy_of(m))
 
 
 def _is_decision(entry: Recorded) -> TypeIs[Recorded[Decision]]:
@@ -355,10 +355,10 @@ def test_nothing_recorded_for_a_duplicate() -> None:
     m = MemoryMedium()
     with _open(m, [_per_host()]) as s:
         s.append(host("a"), 1, 99.0)
-        written = _files(m)
+        written = files_of(m)
         result = s.append_batch([(host("a"), 1, 99.0)])
         assert result.duplicates == (0,)
-        assert _files(m) == written
+        assert files_of(m) == written
 
 
 def test_nothing_recorded_for_a_non_leader_s_sample() -> None:
@@ -417,7 +417,7 @@ def test_a_refused_sample_leaves_no_trace() -> None:
     with _open(twin, [Check("hot", CPU, 50.0)]) as t:
         t.append_batch([batch[0], batch[2]])
     assert [(i, type(e)) for i, e in result.rejected] == [(1, ValueError)]
-    assert _files(m) == _files(twin)
+    assert files_of(m) == files_of(twin)
     hot, twin_hot = Check("hot", CPU, 50.0), Check("hot", CPU, 50.0)
     with _open(m.crash(), [hot]), _open(twin.crash(), [twin_hot]):
         assert hot.snapshot() == twin_hot.snapshot()
@@ -444,7 +444,7 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
     [(index, error)] = result.rejected
     assert index == 0 and isinstance(error, ValueError)
     assert result.lsns[1] is not None and result.lsns[2] is not None
-    assert _files(m) == _files(twin)
+    assert files_of(m) == files_of(twin)
 
 
 # --- a check that raises while deciding ----------------------------------------------
@@ -519,7 +519,7 @@ def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> 
     # The next start obeys the fact, compares what fragile did record, and
     # writes nothing more.
     restarted = [RaisesWhenDeciding("fragile", CPU, 50.0), _per_host("sound")]
-    after = _copy(m)
+    after = copy_of(m)
     with _open(after, restarted) as s:
         assert [(quarantined_check(q).name, q.lsn) for q in s.quarantined] == [("fragile", b1)]
     assert [e.event for e in _log(after) if isinstance(e.event, CheckQuarantined)] == [fact]
@@ -641,7 +641,7 @@ def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(
     [(_, _, decided)] = _decisions_by_sample(m)
     assert {d.check for d in decided} == {c.name for c in checks()}  # the raising one too
     _fold_agrees(m, checks())
-    after = _copy(m)
+    after = copy_of(m)
     with _open(after, checks()) as s:
         assert s.quarantined == ()
     assert not [e for e in _log(after) if holds(e, CheckQuarantined)]
@@ -718,7 +718,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     ]
     stream = _audit_stream(m)
     again = Seen()
-    after = _copy(m)
+    after = copy_of(m)
     with run(after, again) as s:
         assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == [
             (NanBuggy().identity, a2)
@@ -792,11 +792,11 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
     assert not [e for e in _log(m) if holds(e, Delivered) and e.lsn < fact.lsn]
     assert fact.event.failed_lsn == a and fact.event.error == _forgotten(1)
     assert fact.event.cause == QuarantineCause(Labels.of(host("a")), 1, 99.0, a)
-    found = _files(m)
-    after = _copy(m)
+    found = files_of(m)
+    after = copy_of(m)
     with _open(after, [Forgetful("forgetful", CPU, 50.0)]) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
-    assert _files(after) == found  # obeyed: nothing more written
+    assert files_of(after) == found  # obeyed: nothing more written
 
 
 def test_a_live_mismatch_mid_batch_quarantines_once_at_its_sample() -> None:
@@ -1139,7 +1139,7 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     whole = _audit_stream(m)
     # A restart leaves the audit as it is; one that lost the drop's audit
     # write derives the same closings again.
-    after = _copy(m)
+    after = copy_of(m)
     with _open(after, [check()], restart_tools.down()):
         pass
     assert _audit_stream(after) == whole
@@ -1199,7 +1199,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_whatever_the_config() -> No
     ]
 
 
-def _batches(seed: int, count: int) -> list[list[tuple[dict[str, Any], int, float]]]:
+def seeded_batches(seed: int, count: int) -> list[list[tuple[dict[str, Any], int, float]]]:
     rng = random.Random(seed)
     out, t = [], 0
     for _ in range(count):
@@ -1213,7 +1213,7 @@ def _batches(seed: int, count: int) -> list[list[tuple[dict[str, Any], int, floa
     return out
 
 
-def _checks() -> list[Check]:
+def fresh_checks() -> list[Check]:
     return [
         Check(
             "held",
@@ -1232,14 +1232,14 @@ def _checks() -> list[Check]:
 @pytest.mark.parametrize("seed", range(4))
 def test_live_equals_restart(seed: int) -> None:
     m = MemoryMedium()
-    live = _checks()
+    live = fresh_checks()
     with _open(m, live, restart_tools.down()) as s:
-        for batch in _batches(seed, 12):
+        for batch in seeded_batches(seed, 12):
             s.append_batch(batch)
         pending = s.pending
     assert any(_is_decision(e) for e in _log(m))
     stream = _audit_stream(m)
-    restarted = _checks()
+    restarted = fresh_checks()
     m = m.crash()
     with _open(m, restarted, restart_tools.down()) as s:
         assert s.pending == pending
@@ -1250,15 +1250,15 @@ def test_live_equals_restart(seed: int) -> None:
 @pytest.mark.parametrize("seed", range(4))
 def test_a_crash_before_the_audit_write_is_caught_up_to_the_same_bytes(seed: int) -> None:
     m = MemoryMedium()
-    with _open(m, _checks(), restart_tools.down()) as s:
-        for batch in _batches(seed, 6):
+    with _open(m, fresh_checks(), restart_tools.down()) as s:
+        for batch in seeded_batches(seed, 6):
             s.append_batch(batch)
         audited = len(_records(m, AUDIT))
-        s.append_batch(_batches(seed + 100, 1)[0] + [(host("z"), 10_000, 99.0)])
+        s.append_batch(seeded_batches(seed + 100, 1)[0] + [(host("z"), 10_000, 99.0)])
     stream = _audit_stream(m)
     m = m.crash()
     m.replace(AUDIT, m.content(AUDIT)[:audited])
-    with _open(m, _checks(), restart_tools.down()):
+    with _open(m, fresh_checks(), restart_tools.down()):
         pass
     assert _audit_stream(m) == stream
 
@@ -1483,7 +1483,7 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     assert forged.window == Window(6, 1)
     honest = replace(forged, window=Window(7, 1))
     error = ErrorValue("DecisionMismatch", f"recorded {forged} / recomputed {honest}")
-    full = snap.FullRead(_copy(m), 1 << 20, read_only=True)
+    full = snap.FullRead(copy_of(m), 1 << 20, read_only=True)
     with with_log(TimeSeriesStore(full, checks(), None, Clock(1_000), read_only=True), full) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     end = _log(m)[-1].lsn
@@ -1491,11 +1491,11 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     [fact] = [e for e in _log(m) if holds(e, CheckQuarantined)]
     assert fact.lsn > end and (fact.event.failed_lsn, fact.event.error) == (seven, error)
-    found = _files(m)
-    after = _copy(m)
+    found = files_of(m)
+    after = copy_of(m)
     with _open(after, checks()) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
-    assert _files(after) == found
+    assert files_of(after) == found
 
 
 # --- order independence (T4-4) and the differential --------------------------------------

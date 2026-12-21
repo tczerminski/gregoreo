@@ -571,7 +571,7 @@ class Down:
         raise RuntimeError("notifier is down")
 
 
-def _copy(medium: MemoryMedium) -> MemoryMedium:
+def copy_of(medium: MemoryMedium) -> MemoryMedium:
     """What a restart would see, leaving `medium` alive (MemoryMedium.crash kills it)."""
     after = MemoryMedium()
     for name in medium.names():
@@ -579,7 +579,7 @@ def _copy(medium: MemoryMedium) -> MemoryMedium:
     return after
 
 
-def _files(medium: MemoryMedium) -> dict[str, Any]:
+def files_of(medium: MemoryMedium) -> dict[str, Any]:
     return {name: medium.content(name) for name in medium.names()}
 
 
@@ -613,7 +613,7 @@ def _open(
 
 def _logged(medium: MemoryMedium) -> list[Any]:
     """Every retained event, as a restart would read it; `medium` stays alive."""
-    copy = _copy(medium)
+    copy = copy_of(medium)
     log = TenantLog(copy, _SEGMENT, full_read=True)
     try:
         return list(log.recover()[1])
@@ -760,10 +760,10 @@ def test_an_environmental_error_and_a_crash_before_f_quarantine_as_a_mismatch() 
     [problem] = store.problems()
     assert (problem.id, problem.kind, problem.error) == (fact.lsn, "check_quarantined", error)
     store.close()
-    before = _files(medium)
+    before = files_of(medium)
     medium = medium.crash()
     _memory_store([Flaky()], Down(), medium=medium).close()
-    assert _files(medium) == before
+    assert files_of(medium) == before
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -912,7 +912,7 @@ def test_a_quarantine_older_than_the_hot_tail_is_obeyed_and_not_derived_again() 
     problem = None
     media = []
     for bad in (False, True):
-        m = medium.crash() if bad else _copy(medium)
+        m = medium.crash() if bad else copy_of(medium)
         with _bad_environment() if bad else contextlib.nullcontext():
             store = _open("tenant", m, [Flaky()], segment_size=64)
         assert [q.lsn for q in store.quarantined] == [failed]
@@ -923,7 +923,7 @@ def test_a_quarantine_older_than_the_hot_tail_is_obeyed_and_not_derived_again() 
         problem = problem or now
         assert now == problem
         store.close()
-        media.append(_files(m))
+        media.append(files_of(m))
     assert media[0] == media[1]
 
 
@@ -943,7 +943,7 @@ def test_a_check_held_by_the_snapshot_is_restored_then_taken_out_at_its_fact() -
         failed = written(store, CPU, t + 3, 1.0)
     store.close()
     medium = medium.crash()
-    snapshot = TenantLog(_copy(medium), 400).recover()[0]
+    snapshot = TenantLog(copy_of(medium), 400).recover()[0]
     assert Flaky().identity in snapshot.checks and snapshot.lsn <= between[0]  # S, the newest
     check = Flaky()
     store = _open("tenant", medium, [check], segment_size=400)
@@ -1009,7 +1009,7 @@ def test_replay_opens_no_problem_for_an_unconfigured_identity(kind: str) -> None
     store.close()
     medium = medium.crash()
     if kind == "tenant":
-        snapshot = TenantLog(_copy(medium), _SEGMENT).recover()[0]
+        snapshot = TenantLog(copy_of(medium), _SEGMENT).recover()[0]
         assert [type(p.event) for p in snapshot.problems] == [CheckQuarantined]
     _Watching.seen = []
     log = TenantLog(medium, _SEGMENT)
@@ -1120,7 +1120,7 @@ def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored() -
     store.close()
     medium = medium.crash()
     newest = sorted(n for n in medium.names() if n.startswith("wal/"))[-1]
-    snapshot = TenantLog(_copy(medium), _SEGMENT).recover()[0]
+    snapshot = TenantLog(copy_of(medium), _SEGMENT).recover()[0]
     assert newest.endswith(f"{snapshot.lsn:020d}.seg") and Flaky().identity in snapshot.checks
     store = _open("tenant", medium, [Flaky()])
     assert [q.lsn for q in store.quarantined] == [poisoned]
@@ -1176,10 +1176,10 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past: in
     # A torn tail too: a repair recovery would make, if it got that far.
     [active] = [n for n in medium.names() if n.startswith("wal/")][-1:]
     medium.tear(active)
-    before = _files(medium)
+    before = files_of(medium)
     with pytest.raises(WALCorrupted, match="not below its own"):
         _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
-    assert _files(medium) == before
+    assert files_of(medium) == before
 
 
 @pytest.mark.parametrize("old", [2, 3, 4, 5])
@@ -1202,10 +1202,10 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
     assert payload[0] == 6
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     medium.replace(newest, entries, base_of(newest))
-    before = _files(medium)
+    before = files_of(medium)
     with pytest.raises(WALCorrupted, match=f"unknown snapshot version {old}"):
         _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
-    assert _files(medium) == before
+    assert files_of(medium) == before
 
 
 # --- crash sweeps (docs/adr/0024): every crash recovers to "no fact" or "fact" ------
@@ -1253,7 +1253,7 @@ def test_a_crash_around_a_quarantine_fact_recovers_to_one_fact_audited_once(
     assert [type(e) for e in every].count(CheckQuarantinedEntry) == 1
 
     def check(medium: MemoryMedium) -> None:
-        log = TenantLog(_copy(medium), _SEGMENT)
+        log = TenantLog(copy_of(medium), _SEGMENT)
         try:
             list(log.recover()[1])
             log.finish_recovery()
@@ -1425,13 +1425,13 @@ class LiveAndRecovered(RuleBasedStateMachine):
     def recovered_agrees(self) -> None:
         # A local start keeps the quarantines and problems as live does, the
         # ones older than the hot tail through the snapshot's problems.
-        local = self._open(_copy(self.medium), Down(), Seen(), full_read=False)
+        local = self._open(copy_of(self.medium), Down(), Seen(), full_read=False)
         try:
             assert _state(local) == _state(self.store)
         finally:
             local.close()
         seen = Seen()
-        recovered = self._open(_copy(self.medium), Down(), seen)
+        recovered = self._open(copy_of(self.medium), Down(), seen)
         try:
             assert _state(recovered) == _state(self.store)
             # The same entries, in the same order, live and replayed; the

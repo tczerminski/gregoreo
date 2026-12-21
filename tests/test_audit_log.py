@@ -96,7 +96,7 @@ from tests import audit_entries as ae
 from tests import restart_tools
 from tests.faults import for_each_failure
 from tests.stores import definitions, events_from, forget, log_of, whole_records
-from tests.test_drop_series import _store, host
+from tests.test_drop_series import host, store_on
 from tests.test_event_log import FAILING, QUARANTINED, RESTORED
 from tests.test_retention import Clock
 
@@ -151,7 +151,7 @@ def test_an_event_type_without_an_encoder_is_refused_not_skipped() -> None:
 
 
 def test_a_trigger_and_resolve_are_audited_with_their_samples() -> None:
-    with _store(MemoryMedium(), Clock(1_000), [_hot()]) as s:
+    with store_on(MemoryMedium(), Clock(1_000), [_hot()]) as s:
         fired = s.append(host("a"), 1, 99.0)
         resolved = s.append(host("a"), 2, 10.0)
         plain = s.append(host("a"), 3, 10.0)
@@ -171,7 +171,7 @@ def test_a_trigger_and_resolve_are_audited_with_their_samples() -> None:
 
 def test_a_drop_closing_is_audited_with_reason_and_note() -> None:
     clock = Clock(1_000)
-    with _store(MemoryMedium(), clock, [_hot()]) as s:
+    with store_on(MemoryMedium(), clock, [_hot()]) as s:
         s.append(host("a"), 1, 99.0)
         clock.now = 2_000
         s.drop_series({"host": "a"}, "decommissioned")
@@ -191,7 +191,7 @@ def test_a_drop_closing_is_audited_with_reason_and_note() -> None:
 
 def test_an_operator_drop_is_audited_with_every_series_labels() -> None:
     clock = Clock(1_000)
-    with _store(MemoryMedium(), clock) as s:
+    with store_on(MemoryMedium(), clock) as s:
         s.append(host("a"), 1, 1.0)
         s.append(host("b"), 1, 1.0)
         s.append({"__name__": "mem"}, 1, 1.0)
@@ -206,7 +206,7 @@ def test_an_operator_drop_is_audited_with_every_series_labels() -> None:
 def test_a_ttl_drop_is_audited_as_a_count_and_id_range() -> None:
     clock = Clock(1)
     m = MemoryMedium()
-    with _store(m, clock, segment_size=32, retention=Retention(ttl_ms=10)) as s:
+    with store_on(m, clock, segment_size=32, retention=Retention(ttl_ms=10)) as s:
         for name in ("a", "b", "c"):
             s.append(host(name), 1, 1.0)
         clock.now = 100
@@ -222,7 +222,7 @@ def test_a_ttl_drop_closing_names_its_series() -> None:
     # which no catalog may know any more once it has been compacted.
     clock = Clock(1)
     checks = [Check("hot", CPU, 50.0, independent_by=["host"])]
-    with _store(
+    with store_on(
         MemoryMedium(), clock, checks, segment_size=32, retention=Retention(ttl_ms=10)
     ) as s:
         for name in ("a", "b"):
@@ -238,7 +238,7 @@ def test_a_ttl_drop_closing_names_its_series() -> None:
 
 def test_config_check_removed_retention_forced_and_delivered_are_audited() -> None:
     m, clock, notifier = MemoryMedium(), Clock(1_000), restart_tools.Notifier()
-    with _store(m, clock, [_hot()], notifier, segment_size=32) as s:
+    with store_on(m, clock, [_hot()], notifier, segment_size=32) as s:
         s.append(host("a"), 1_000, 99.0)
         [first_config] = _of(s, ConfigEntry)
         delivered = _of(s, DeliveredEntry)
@@ -247,7 +247,7 @@ def test_config_check_removed_retention_forced_and_delivered_are_audited() -> No
         FIRING
     ]
     limit = Retention(ttl_ms=10**9, max_disk_bytes=1)
-    with _store(m.crash(), clock, [], notifier, segment_size=32, retention=limit) as s:
+    with store_on(m.crash(), clock, [], notifier, segment_size=32, retention=limit) as s:
         s.append(host("a"), 1_001, 1.0)  # rolls: over the limit, a segment is forced out
         removed = _of(s, CheckRemovedEntry)
         configs = _of(s, ConfigEntry)
@@ -264,9 +264,9 @@ def test_config_check_removed_retention_forced_and_delivered_are_audited() -> No
 
 def test_a_config_announcement_is_audited_without_a_sample() -> None:
     m, clock = MemoryMedium(), Clock(1_000)
-    with _store(m, clock) as s:
+    with store_on(m, clock) as s:
         s.append(host("a"), 1, 99.0)
-    with _store(m.crash(), clock, [_hot()]) as s:
+    with store_on(m.crash(), clock, [_hot()]) as s:
         [config] = _of(s, ConfigEntry)
         [announced] = _of(s, TransitionEntry)
     assert announced.lsn == config.lsn
@@ -280,7 +280,7 @@ def test_a_config_announcement_is_audited_without_a_sample() -> None:
 
 def test_a_store_without_decisions_writes_only_the_header() -> None:
     m = MemoryMedium()
-    with _store(m, Clock(1_000), segment_size=32) as s:
+    with store_on(m, Clock(1_000), segment_size=32) as s:
         for t in range(1, 5):
             s.append(host("a"), t, 1.0)
         assert list(s.audit()) == []
@@ -292,7 +292,7 @@ def test_the_audit_is_not_counted_against_the_disk_limit() -> None:
     # It is never deleted, so counting it would make a limit that retention
     # can only meet by deleting segments ever faster (docs/adr/0031).
     m = MemoryMedium()
-    with _store(m, Clock(1_000), [_hot()]) as s:
+    with store_on(m, Clock(1_000), [_hot()]) as s:
         for t in range(1, 5):
             s.append(host("a"), t, 99.0 if t % 2 else 1.0)
         size = log_of(s).size()
@@ -306,7 +306,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries() -> None:
     clock = Clock(1_000)
     m = MemoryMedium()
     retention = Retention(ttl_ms=100)
-    with _store(m, clock, [_hot()], segment_size=32, retention=retention) as s:
+    with store_on(m, clock, [_hot()], segment_size=32, retention=retention) as s:
         s.append(host("a"), 1_000, 99.0)
         s.drop_series({"host": "a"}, "decommissioned")
         for t in range(1_001, 1_010):
@@ -322,7 +322,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries() -> None:
         ]
         assert [d.labels for d in definitions(s)] == [Labels.of(host("b"))]
         audit = list(s.audit())
-    with _store(m.crash(), clock, [_hot()], segment_size=32, retention=retention) as s:
+    with store_on(m.crash(), clock, [_hot()], segment_size=32, retention=retention) as s:
         assert list(s.audit()) == audit
     a = Labels.of(host("a"))
     [fired, closed] = [e for e in audit if isinstance(e, TransitionEntry)]
@@ -349,13 +349,17 @@ def _scenario(m: MemoryMedium) -> None:
     clock = Clock(1_000)
     retention = Retention(ttl_ms=50)
     notifier = restart_tools.Notifier(fail_on=(2,))
-    with _store(m, clock, _CONFIGS["both"](), notifier, segment_size=200, retention=retention) as s:
+    with store_on(
+        m, clock, _CONFIGS["both"](), notifier, segment_size=200, retention=retention
+    ) as s:
         s.append_batch([(host("a"), 1_000, 99.0), (host("b"), 1_000, 99.0)])
         s.append_batch([(host("a"), 1_001, 99.0), (host("b"), 1_001, 10.0)])
         # A note that makes the drop's audit write span records, so the sweep
         # also tears an audit write mid-way (docs/adr/0031).
         s.drop_series({"host": "a"}, _LONG_NOTE)
-    with _store(m, clock, _CONFIGS["hot"](), notifier, segment_size=200, retention=retention) as s:
+    with store_on(
+        m, clock, _CONFIGS["hot"](), notifier, segment_size=200, retention=retention
+    ) as s:
         s.append_batch([(host("b"), 1_002, 99.0), (host("c"), 1_002, 10.0)])
         clock.now = 1_100  # b and c fall past the TTL: the next roll drops them
         for t in range(1_100, 1_110):
@@ -366,7 +370,7 @@ def _uncrashed() -> list[Any]:
     m = MemoryMedium()
     _scenario(m)
     m = m.crash()
-    with _store(m, Clock(1_000), _config_in_force(m)(), restart_tools.down()) as s:
+    with store_on(m, Clock(1_000), _config_in_force(m)(), restart_tools.down()) as s:
         return list(s.audit())
 
 
@@ -419,7 +423,7 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once() -> None:
         # (its notifier is down, something is owed); a DeliveryRestored if
         # the crash took back the run's Restored and nothing is pending.
         config, end = _config_in_force(m), _wal_end(m)
-        with _store(m, Clock(1_000), config(), restart_tools.down()) as s:
+        with store_on(m, Clock(1_000), config(), restart_tools.down()) as s:
             audit = list(s.audit())
             written = list(events_from(log_of(s), end))
         assert [e for e in audit if e.lsn < end] == [e for e in every if e.lsn < end]
@@ -448,7 +452,7 @@ def _owed_closing(m: MemoryMedium) -> None:
     would be audited after the drop, and the audit would not end at it."""
     clock, notifier = Clock(1), restart_tools.Notifier()
     notifier.down = True
-    with _store(m, clock, [_hot()], notifier, segment_size=64, retention=_SHORT) as s:
+    with store_on(m, clock, [_hot()], notifier, segment_size=64, retention=_SHORT) as s:
         s.append(host("a"), 1, 99.0)  # FIRING, owed: DeliveryFailing
         s.append(host("b"), 1, 10.0)
         s.drop_series({"host": "a"}, "decommissioned")  # its closing owed too
@@ -461,7 +465,7 @@ _SHORT = Retention(ttl_ms=5)
 
 
 def _restart_owed(m: MemoryMedium) -> list[Any]:
-    with _store(
+    with store_on(
         m, Clock(40), [_hot()], restart_tools.down(), segment_size=64, retention=_SHORT
     ) as s:
         return list(s.audit())
@@ -551,18 +555,18 @@ def test_every_segment_retention_deleted_is_in_the_audit_at_every_crash() -> Non
 
 def test_a_crash_creating_the_log_leaves_one_audit_header() -> None:
     def check(m: MemoryMedium) -> None:
-        with _store(m, Clock(0)) as s:
+        with store_on(m, Clock(0)) as s:
             assert list(s.audit()) == []
         [(_, rtype, _)] = _audit_records(m)
         assert rtype == RecordType.AUDIT_HEADER
 
-    assert for_each_failure(lambda m: _store(m, Clock(0)).close(), check) > 2
+    assert for_each_failure(lambda m: store_on(m, Clock(0)).close(), check) > 2
 
 
 def _fragmented(checks: Iterable[Projection] | None = None) -> tuple[MemoryMedium, list[Any]]:
     """A drop whose note makes its audit write span records (docs/adr/0031)."""
     m, clock = MemoryMedium(), Clock(1_000)
-    with _store(m, clock, [_hot()] if checks is None else checks, restart_tools.down()) as s:
+    with store_on(m, clock, [_hot()] if checks is None else checks, restart_tools.down()) as s:
         s.append(host("a"), 1, 99.0)
         s.drop_series({"host": "a"}, _LONG_NOTE)
         return m, list(s.audit())
@@ -587,7 +591,7 @@ def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again() -> None:
     entries = m.content(AUDIT)
     entries.remove(last)  # the crash came before the write's last record
     m.replace(AUDIT, entries)
-    with _store(m, Clock(1_000), [_hot()], restart_tools.down()) as s:
+    with store_on(m, Clock(1_000), [_hot()], restart_tools.down()) as s:
         assert list(s.audit()) == audit
     assert _audit_records(m)[-1] == last
 
@@ -601,10 +605,10 @@ def test_an_unfinished_write_whose_check_is_gone_is_cut_and_the_next_start_succe
     m, audit = _fragmented()
     m = m.crash()
     m.replace(AUDIT, m.content(AUDIT)[:-1])
-    with _store(m, Clock(1_000), [], restart_tools.down()) as s:
+    with store_on(m, Clock(1_000), [], restart_tools.down()) as s:
         first = list(s.audit())
     m = m.crash()
-    with _store(m, Clock(1_000), [], restart_tools.down()) as s:
+    with store_on(m, Clock(1_000), [], restart_tools.down()) as s:
         assert list(s.audit()) == first
     drop = next(e for e in audit if isinstance(e, OperatorDropEntry))
     assert drop in first
@@ -646,7 +650,7 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record() -> None:
     m = MemoryMedium()
     retention = Retention(ttl_ms=100)
     hosts = [host(f"h{i:02d}") for i in range(50)]
-    with _store(
+    with store_on(
         m, clock, [per_host], restart_tools.down(), segment_size=1 << 20, retention=retention
     ) as s:
         before = len(_audit_records(m))
@@ -661,7 +665,7 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record() -> None:
     m = m.crash()
     before = len(_audit_records(m))
     notifier = restart_tools.Notifier()
-    with _store(m, clock, [per_host], notifier, segment_size=1 << 20):
+    with store_on(m, clock, [per_host], notifier, segment_size=1 << 20):
         pass  # the start delivers the 100 owed decisions in one round
     assert len(notifier.sent) == 100
     [(_, _, payload)] = _audit_records(m)[before:]
@@ -675,7 +679,7 @@ def test_a_retention_pass_is_one_audit_write() -> None:
     clock = Clock(1)
     m = MemoryMedium()
     checks = [Check("hot", CPU, 50.0, independent_by=["host"])]
-    with _store(
+    with store_on(
         m, clock, checks, restart_tools.down(), segment_size=32, retention=Retention(ttl_ms=10)
     ) as s:
         for name in ("a", "b", "c"):
@@ -1289,7 +1293,7 @@ def test_leader_change_reads_on_its_own_in_the_audit() -> None:
     # start before it; the delivery round last. Nothing else is needed to
     # read "a leads eu from 1 ms". The sample's decisions are its series'
     # phase entry, then its alert's transition (docs/adr/0049).
-    store = _store(MemoryMedium(), Clock(1_000), [_hot()], ha=HAConfig())
+    store = store_on(MemoryMedium(), Clock(1_000), [_hot()], ha=HAConfig())
     with store as s:
         [lsn] = s.append_batch(
             [({**CPU, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 99.0)]

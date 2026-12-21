@@ -28,9 +28,9 @@ from gregoreo.query.application.chart import LogMoved, LogRefused
 from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.application.series_feed import Block
 from tests.stores import compact_inline, tenant_log
-from tests.test_chart_reads import CPU, A, B, _fill, _ingest
+from tests.test_chart_reads import CPU, A, B, fill, ingest
 from tests.test_retention import Clock
-from tests.test_series_cache import _cached, _follower, _same
+from tests.test_series_cache import cached, follower_on, same
 
 
 @pytest.fixture
@@ -54,23 +54,23 @@ def _damage(path: Path, at: int) -> None:
 
 def test_damage_needs_the_same_verdict_twice(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 50, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 50, 10))
         active = data / tenant_log(store).segments()[-1].name
         # The segment file the cache follows, named as the medium opens it.
-        cache_medium, follower = _follower(data)
+        cache_medium, follower = follower_on(data)
         with cache_medium:
             cache = SeriesCache(follower)
             cache.poll()
             size = active.stat().st_size
-            _fill(store, clock, range(50, 70, 10))  # two records more
+            fill(store, clock, range(50, 70, 10))  # two records more
             _damage(active, size + 20)  # the first of them, the second valid
             cache.poll()
             assert cache.problem is None  # once: a restart's rewrite, maybe
             cache.poll()
             problem = _problem(cache)
             assert problem is not None and "corrupted" in problem
-            answer = _cached(cache, A, 0, 100)
+            answer = cached(cache, A, 0, 100)
             assert answer["points"] == []
             assert answer["note"] == f"the log refused the read: {cache.problem}"
             problem = cache.problem
@@ -80,8 +80,8 @@ def test_damage_needs_the_same_verdict_twice(data: Path) -> None:
 
 def test_a_shrink_below_what_was_read_is_a_problem_at_once(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 100, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 100, 10))
         start = tenant_log(store).segments()[-1].start
     active = data / segment_name(start)
     with open_series_cache(data) as cache:
@@ -114,8 +114,8 @@ def _forge_segment(data: Path, start: int, log_id: bytes, says: int | None = Non
 def _closed_at_its_end(data: Path) -> tuple[int, bytes]:
     """A store with a few samples, closed: where its active segment ends, its log id."""
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 50, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 50, 10))
         log_id = tenant_log(store).log_id
         start = tenant_log(store).segments()[-1].start
     return start + (data / segment_name(start)).stat().st_size, log_id
@@ -127,7 +127,7 @@ def test_a_segment_of_another_log_is_a_problem_at_once(data: Path) -> None:
         _forge_segment(data, end, b"\x07" * 16)
         cache.poll()
         assert cache.problem == f"segment {end} belongs to another log"
-        assert _cached(cache, A, 0, 100)["note"] == f"the log refused the read: {cache.problem}"
+        assert cached(cache, A, 0, 100)["note"] == f"the log refused the read: {cache.problem}"
 
 
 def test_a_segment_that_says_another_start_is_damage(data: Path) -> None:
@@ -159,20 +159,20 @@ def test_the_active_segment_gone_with_newer_ones_is_folded_again(data: Path) -> 
     # A reader that slept past retention: the segment it followed is gone, and
     # newer ones hold the log. It folds them as a fresh start would.
     clock = Clock()
-    with _ingest(data, clock) as store:
-        _fill(store, clock, range(0, 100, 10))
+    with ingest(data, clock) as store:
+        fill(store, clock, range(0, 100, 10))
         with open_series_cache(data) as cache:
-            _fill(store, clock, range(100, 3_000, 10))
+            fill(store, clock, range(100, 3_000, 10))
             assert tenant_log(store).segments()[0].start > 0
             cache.poll()
             assert cache.problem is None
-            _same(cache, data, [(A, 0, 3_000), (B, 2_500, 2_900)])
+            same(cache, data, [(A, 0, 3_000), (B, 2_500, 2_900)])
 
 
 def test_the_active_segment_gone_alone_is_a_problem(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 50, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 50, 10))
         start = tenant_log(store).segments()[-1].start
     with open_series_cache(data) as cache:
         (data / segment_name(start)).unlink()
@@ -184,25 +184,25 @@ def test_a_log_not_created_yet_is_a_note_until_it_is(data: Path) -> None:
     data.mkdir()
     clock = Clock()
     with open_series_cache(data) as cache:
-        assert _cached(cache, A, 0, 100)["note"] == (
+        assert cached(cache, A, 0, 100)["note"] == (
             "the log refused the read: the log is not created yet"
         )
-        with _ingest(data, clock, retention=False) as store:
-            _fill(store, clock, range(0, 100, 10))
+        with ingest(data, clock, retention=False) as store:
+            fill(store, clock, range(0, 100, 10))
         cache.poll()
-        _same(cache, data, [(A, 0, 100)])
+        same(cache, data, [(A, 0, 100)])
 
 
 def test_a_catalog_compaction_is_followed(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock) as store, open_series_cache(data) as cache:
+    with ingest(data, clock) as store, open_series_cache(data) as cache:
         first = store.append(A, 0, 1.0)
         store.drop_series({"host": "a"}, "gone")
         generations = {n for n in os.listdir(data) if n.endswith(".catalog")}
-        _fill(store, clock, range(10, 4_000, 10), hosts="b")
+        fill(store, clock, range(10, 4_000, 10), hosts="b")
         assert {n for n in os.listdir(data) if n.endswith(".catalog")} != generations
         cache.poll()
-        _same(cache, data, [(A, 0, 100, first), (B, 0, 4_000)])
+        same(cache, data, [(A, 0, 100, first), (B, 0, 4_000)])
 
 
 def test_definitions_leave_with_their_segment_as_the_catalog_forgets_them(data: Path) -> None:
@@ -210,13 +210,13 @@ def test_definitions_leave_with_their_segment_as_the_catalog_forgets_them(data: 
     # tail is named by the catalog alone once that segment rolls out of it,
     # and not at all once the catalog's compaction forgets it.
     clock = Clock()
-    with _ingest(data, clock) as store, open_series_cache(data) as cache:
+    with ingest(data, clock) as store, open_series_cache(data) as cache:
         first = store.append(A, 0, 1.0)
         store.drop_series({"host": "a"}, "gone")
         for begin in range(10, 4_000, 50):
-            _fill(store, clock, range(begin, begin + 50, 10), hosts="b")
+            fill(store, clock, range(begin, begin + 50, 10), hosts="b")
             cache.poll()
-            _same(cache, data, [(A, 0, 100, first)])
+            same(cache, data, [(A, 0, 100, first)])
         assert cache.problem is None
 
 
@@ -225,22 +225,22 @@ def test_definitions_leave_with_their_segment_as_the_catalog_forgets_them(data: 
 
 def test_a_cold_segment_gone_before_the_poll_saw_why_is_read_again_after_it(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 900, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 900, 10))
         with open_series_cache(data, cache_bytes=0) as cache:
             start = compact_inline(store)  # the .seg retired; not polled yet
-            answer = _cached(cache, A, 0, 100)
+            answer = cached(cache, A, 0, 100)
             assert answer["points"] == []
             assert "changed under the read" in (answer["note"] or "")
             cache.poll()
-            _same(cache, data, [(A, 0, 100)])
+            same(cache, data, [(A, 0, 100)])
             assert start == 0
 
 
 def _compacted_store(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 900, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 900, 10))
         while compact_inline(store) is not None:
             pass
 
@@ -250,7 +250,7 @@ def test_a_col_must_be_this_logs_and_this_segments(tmp_path: Path) -> None:
     _compacted_store(ours)
     _compacted_store(theirs)  # the same history: the same LSNs, another log id
     cols = sorted(n.name for n in (ours / "wal").iterdir() if n.name.endswith(".col"))
-    medium, follower = _follower(ours)
+    medium, follower = follower_on(ours)
     with medium:
         SeriesCache(follower).poll()
         first, second = (int(n[:-4]) for n in cols[:2])
@@ -270,9 +270,9 @@ def test_a_col_must_be_this_logs_and_this_segments(tmp_path: Path) -> None:
 
 def test_a_cold_seg_without_its_head_is_refused(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 900, 10))
-    medium, follower = _follower(data)
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 900, 10))
+    medium, follower = follower_on(data)
     with medium:
         SeriesCache(follower).poll()
         raw = (data / segment_name(0)).read_bytes()
@@ -283,11 +283,11 @@ def test_a_cold_seg_without_its_head_is_refused(data: Path) -> None:
 
 def test_a_damaged_cold_segment_is_a_note(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 900, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 900, 10))
     _damage(data / segment_name(0), (data / segment_name(0)).stat().st_size - 3)
     with open_series_cache(data) as cache:
-        answer = _cached(cache, A, 0, 100)
+        answer = cached(cache, A, 0, 100)
         assert answer["points"] == []
         assert (answer["note"] or "").startswith("the log refused the read: ")
 
@@ -334,8 +334,8 @@ def test_a_fold_reads_no_compacted_segment_as_hot(data: Path) -> None:
     # The hot tail is never compacted; were H a `.col` (the active segment
     # removed by hand), the fold reads A alone, and H as a cold segment.
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 900, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 900, 10))
         while compact_inline(store) is not None:
             pass
         starts = [s.start for s in tenant_log(store).segments()]
@@ -352,9 +352,9 @@ def test_the_names_read_are_only_the_logs(data: Path, monkeypatch: pytest.Monkey
     # than the log writes. None is read: the cache follows the log as if
     # they were not there.
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 100, 10))
-    medium, follower = _follower(data)
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 100, 10))
+    medium, follower = follower_on(data)
     listed = medium.names
     monkeypatch.setattr(
         medium,
@@ -364,7 +364,7 @@ def test_the_names_read_are_only_the_logs(data: Path, monkeypatch: pytest.Monkey
     with medium:
         cache = SeriesCache(follower)
         cache.poll()
-        _same(cache, data, [(A, 0, 100)])
+        same(cache, data, [(A, 0, 100)])
         assert cache.problem is None
 
 
@@ -372,19 +372,19 @@ def test_a_catalog_generation_being_written_is_not_read(data: Path) -> None:
     # A generation without its end yet beside the current one: the current one
     # holds the catalog (a catalog compaction under way).
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 100, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 100, 10))
     current = (data / catalog_name(0)).read_bytes()
     (data / catalog_name(10**12)).write_bytes(current[: len(current) // 2])
     with open_series_cache(data) as cache:
-        _same(cache, data, [(A, 0, 100)])
+        same(cache, data, [(A, 0, 100)])
         assert cache.problem is None
 
 
 def _plain_store(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False) as store:
-        _fill(store, clock, range(0, 900, 10))
+    with ingest(data, clock, retention=False) as store:
+        fill(store, clock, range(0, 900, 10))
 
 
 def test_a_cold_seg_of_another_log_is_a_note_never_an_exception(tmp_path: Path) -> None:
@@ -393,7 +393,7 @@ def test_a_cold_seg_of_another_log_is_a_note_never_an_exception(tmp_path: Path) 
     _plain_store(theirs)  # the same history: the same LSNs, another log id
     with open_series_cache(ours) as cache:
         (ours / segment_name(0)).write_bytes((theirs / segment_name(0)).read_bytes())
-        answer = _cached(cache, A, 0, 100)
+        answer = cached(cache, A, 0, 100)
         assert answer["points"] == []
         assert answer["note"] == ("the log refused the read: segment 0 belongs to another log")
         assert cache.problem is None  # a cold read's refusal is the read's, not the follower's
@@ -403,7 +403,7 @@ def test_the_oldest_head_of_another_log_is_refused(tmp_path: Path) -> None:
     ours, theirs = tmp_path / "ours", tmp_path / "theirs"
     _plain_store(ours)
     _plain_store(theirs)
-    medium, follower = _follower(ours)
+    medium, follower = follower_on(ours)
     with medium:
         SeriesCache(follower).poll()
         (ours / segment_name(0)).write_bytes((theirs / segment_name(0)).read_bytes())
@@ -415,7 +415,7 @@ def test_the_oldest_head_of_another_log_is_refused(tmp_path: Path) -> None:
 
 def test_a_blocks_value_range_is_the_indexs(data: Path) -> None:
     _compacted_store(data)
-    medium, follower = _follower(data)
+    medium, follower = follower_on(data)
     with medium:
         SeriesCache(follower).poll()
         blocks = [b for found in follower.blocks(0).values() for b in found]
@@ -468,15 +468,15 @@ def _doubting(
     data: Path, clock: Clock, store: TimeSeriesStore
 ) -> tuple[DiskMedium, _FailingFrom, SeriesCache]:
     """A cache that folded A and B at 0, 10 and 20, its reads failable."""
-    _fill(store, clock, range(0, 30, 10))
+    fill(store, clock, range(0, 30, 10))
     ops = _FailingFrom()
-    medium, follower = _follower(data, ops)
+    medium, follower = follower_on(data, ops)
     cache = SeriesCache(follower)
     cache.poll()
     return medium, ops, cache
 
 
-def _ends(data: Path, *names: str) -> dict[str, int]:
+def file_ends(data: Path, *names: str) -> dict[str, int]:
     """Each file's size now, by its name: what fails from there on."""
     return {Path(name).name: (data / name).stat().st_size for name in names}
 
@@ -486,23 +486,23 @@ def test_the_same_failure_at_a_new_place_is_doubted_again(data: Path) -> None:
     # a poll that moved on and then failed with the same text met a new
     # failure. Believed only when the next poll meets it where it stopped.
     clock = Clock()
-    with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
+    with ingest(data, clock, retention=False, segment_size=1 << 20) as store:
         medium, ops, cache = _doubting(data, clock, store)
         with medium:
             active = tenant_log(store).segments()[-1].name
-            first = _ends(data, active)
-            _fill(store, clock, [30], hosts="a")
-            second = _ends(data, active)
-            _fill(store, clock, [40], hosts="a")
+            first = file_ends(data, active)
+            fill(store, clock, [30], hosts="a")
+            second = file_ends(data, active)
+            fill(store, clock, [40], hosts="a")
             assert tenant_log(store).segments()[-1].name == active  # no roll
             ops.at = first
             cache.poll()
             assert cache.problem is None
-            assert _cached(cache, A, 0, 100)["points"] == [(0, 0.0), (10, 1.0), (20, 2.0)]
+            assert cached(cache, A, 0, 100)["points"] == [(0, 0.0), (10, 1.0), (20, 2.0)]
             ops.at = second  # the same error, one record further on
             cache.poll()
             assert cache.problem is None
-            assert _cached(cache, A, 0, 100)["points"][-1] == (30, 3.0)
+            assert cached(cache, A, 0, 100)["points"][-1] == (30, 3.0)
             cache.poll()  # the same error at the same place: an I/O error is
             assert cache.problem is None  # never believed (second_look.py)
             assert cache.doubt == EIO
@@ -514,28 +514,28 @@ def _doubt_past_c(
     """A cache whose last poll failed at the catalog's and the active segment's
     ends of before C was written: C is defined past the failure."""
     medium, ops, cache = _doubting(data, clock, store)
-    ops.at = _ends(data, catalog_name(0), tenant_log(store).segments()[-1].name)
-    _fill(store, clock, [30], hosts="abc")
+    ops.at = file_ends(data, catalog_name(0), tenant_log(store).segments()[-1].name)
+    fill(store, clock, [30], hosts="abc")
     cache.poll()
     return medium, ops, cache
 
 
 def test_during_a_doubt_a_held_series_answers_and_an_unheld_one_says_why_not(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
+    with ingest(data, clock, retention=False, segment_size=1 << 20) as store:
         medium, ops, cache = _doubt_past_c(data, clock, store)
         with medium:
             assert cache.problem is None
-            held = _cached(cache, A, 0, 100)
+            held = cached(cache, A, 0, 100)
             assert held["points"] == [(0, 0.0), (10, 1.0), (20, 2.0)]
             assert held["note"] == HELD_NOTE
-            unheld = _cached(cache, C, 0, 100)
+            unheld = cached(cache, C, 0, 100)
             assert unheld["points"] == []
             assert unheld["note"] == DOUBT_NOTE
             assert "refused" not in unheld["note"] and "unreadable" not in unheld["note"]
 
 
-class _NoOpen(_FailingFrom):
+class NoOpen(_FailingFrom):
     """Also: opening any of the log's files fails with `error` while `error` is set."""
 
     error: OSError | None = None
@@ -556,16 +556,16 @@ def test_an_io_doubt_is_never_believed_and_reads_on_once_it_goes(
     (held series answer with the note, an unheld one says it is read again),
     never a problem; then the cache reads what it missed."""
     clock = Clock()
-    with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
-        _fill(store, clock, range(0, 30, 10))
-        ops = _NoOpen()
-        medium, follower = _follower(data, ops)
+    with ingest(data, clock, retention=False, segment_size=1 << 20) as store:
+        fill(store, clock, range(0, 30, 10))
+        ops = NoOpen()
+        medium, follower = follower_on(data, ops)
         with medium:
             cache = SeriesCache(follower)
             cache.poll()
             # Fails from where the files end now: the new records are past it.
-            ends = _ends(data, catalog_name(0), tenant_log(store).segments()[-1].name)
-            _fill(store, clock, [30], hosts="abc")
+            ends = file_ends(data, catalog_name(0), tenant_log(store).segments()[-1].name)
+            fill(store, clock, [30], hosts="abc")
             if kind == "pread EIO":
                 ops.at = ends
                 said = EIO
@@ -575,22 +575,22 @@ def test_an_io_doubt_is_never_believed_and_reads_on_once_it_goes(
             for _ in range(polls):
                 cache.poll()
                 assert cache.problem is None and cache.doubt == said
-                assert _cached(cache, C, 0, 100)["points"] == []
+                assert cached(cache, C, 0, 100)["points"] == []
             ops.at, ops.error = {}, None
             cache.poll()
             assert cache.problem is None and cache.doubt is None
-            answer = _cached(cache, C, 0, 100)
+            answer = cached(cache, C, 0, 100)
             assert (answer["points"], answer["note"]) == ([(30, 5.0)], None)
-            assert _cached(cache, A, 0, 100)["note"] is None
+            assert cached(cache, A, 0, 100)["note"] is None
 
 
 def test_a_clean_poll_after_a_doubt_reads_what_it_missed(data: Path) -> None:
     clock = Clock()
-    with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
+    with ingest(data, clock, retention=False, segment_size=1 << 20) as store:
         medium, ops, cache = _doubt_past_c(data, clock, store)
         with medium:
             ops.at = {}
             cache.poll()
             assert cache.problem is None
-            answer = _cached(cache, C, 0, 100)
+            answer = cached(cache, C, 0, 100)
             assert (answer["points"], answer["note"]) == ([(30, 5.0)], None)

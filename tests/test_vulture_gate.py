@@ -52,7 +52,7 @@ import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
-from tests.test_ci_partition import _parse
+from tests.test_ci_partition import parse
 
 ROOT = Path(__file__).resolve().parent.parent
 WHITELIST = ROOT / "vulture_whitelist.py"
@@ -287,7 +287,7 @@ def test_compose_gates_run_the_gate_command() -> None:
 
 
 def test_the_ci_lint_job_runs_the_gate_command() -> None:
-    ci = _parse((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    ci = parse((ROOT / ".github" / "workflows" / "ci.yml").read_text())
     runs = [
         (name, step)
         for name, job in ci["jobs"].items()

@@ -178,20 +178,20 @@ from tests.hypothesis_profiles import examples
 from tests.rw_reference import encode_write_request
 from tests.stores import holds, open_disk_store
 from tests.test_compacted import (
-    _DECIDED_STEPS,
+    DECIDED_STEPS,
     LOG,
-    _assemble,
-    _closed_segment,
-    _decided_in,
-    _defined,
-    _expanded_answer,
-    _items,
-    _on_medium,
-    _reseal,
-    _sample,
-    _seal,
-    _sections,
-    _stream_records,
+    assemble,
+    closed_segment,
+    decided_in,
+    defined,
+    expanded_answer,
+    on_medium,
+    reseal,
+    sample_events,
+    seal,
+    sections,
+    stream_items,
+    stream_records,
 )
 from tests.test_query_http import serving
 
@@ -496,9 +496,9 @@ def test_a_damaged_closed_segment_builds_or_is_corruption(
     # a shorter segment, built losslessly) or is WALCorrupted; never another
     # exception, and never a `.col` of records that weren't there.
     batches = data.draw(st.integers(1, 4), label="batches")
-    segment = _closed_segment(
-        [[_defined(i) for i in range(2)]]
-        + [[_sample(i, t, t / 3) for i in range(2)] for t in range(2, batches + 1)]
+    segment = closed_segment(
+        [[defined(i) for i in range(2)]]
+        + [[sample_events(i, t, t / 3) for i in range(2)] for t in range(2, batches + 1)]
     )
     image = b"".join(encode_record(*record) for record in segment)
     raw = bytearray(image)
@@ -513,7 +513,7 @@ def test_a_damaged_closed_segment_builds_or_is_corruption(
         built = build_from_path(str(path), LOG, 0)
     except WALCorrupted:
         return
-    rebuilt = list(expand(_on_medium(built.records)))
+    rebuilt = list(expand(on_medium(built.records)))
     assert rebuilt == segment[: len(rebuilt)] and len(rebuilt) < len(segment)
 
 
@@ -2542,9 +2542,12 @@ _COL_STREAMS = (RecordType.COL_RECORDS, RecordType.COL_FRAME, RecordType.COL_IND
 @functools.cache
 def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
     segments: list[list[Any]] = [
-        [[_defined(0), _defined(1), _sample(0, 2, float("nan"))], ConfigApplied("", ("a@1",), 1)],
-        [[_sample(0, t, t / 10) for t in range(1, 12)]],
-        [[[HALeaderChanged("c", None, "r1", 3), *_sample(5, 3, -0.0)]]],
+        [
+            [defined(0), defined(1), sample_events(0, 2, float("nan"))],
+            ConfigApplied("", ("a@1",), 1),
+        ],
+        [[sample_events(0, t, t / 10) for t in range(1, 12)]],
+        [[[HALeaderChanged("c", None, "r1", 3), *sample_events(5, 3, -0.0)]]],
         [RetentionForced(0, 9, "x", 4)],
     ]
     # Big enough for real layouts of several records: 3500 series of one
@@ -2553,12 +2556,17 @@ def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
     # record of the wrong size can be reached from real files.
     rng = random.Random(11)
     segments.append(
-        [[[*_defined(i)[:1], *_sample(i, rng.getrandbits(40), rng.random())] for i in range(3500)]]
+        [
+            [
+                [*defined(i)[:1], *sample_events(i, rng.getrandbits(40), rng.random())]
+                for i in range(3500)
+            ]
+        ]
     )
     out = []
     for steps in segments:
-        records = _closed_segment(steps)
-        out.append(tuple(_on_medium(build(bytes(range(16)), 0, records).records)))
+        records = closed_segment(steps)
+        out.append(tuple(on_medium(build(bytes(range(16)), 0, records).records)))
     return tuple(out)
 
 
@@ -2584,12 +2592,12 @@ def _col_exact_or_refused(col: Sequence[tuple[int, int, bytes]]) -> None:
         pass
     else:
         header = decode_segment_header(out[0][1], out[0][2])
-        again = _on_medium(build(header.log_id, header.start, out).records)
+        again = on_medium(build(header.log_id, header.start, out).records)
         assert list(expand(again)) == out
         for stream in _COL_STREAMS:
             assert _stream_of(again, stream) == _stream_of(col, stream)
         assert skimmed is not None
-        assert skimmed.events == _expanded_answer(out)
+        assert skimmed.events == expanded_answer(out)
     try:
         index = read_index(col)
     except WALCorrupted:
@@ -2641,7 +2649,7 @@ def _damaged_col(
             # frame cut every COL_RECORD_TARGET bytes, so a record of one
             # that spans several (the big real `.col`'s INDEX spans two) is
             # a piece of a frame, which zstd alone can't open. Damaged under
-            # zstd, then cut again as the builder cuts (tests/test_compacted.py's `_stream_records`)
+            # zstd, then cut again as the builder cuts (tests/test_compacted.py's `stream_records`)
             # and spliced in place of the stream's records (offsets from the
             # first on, as appended; later records keep theirs, as the
             # other cases leave them, for the reseal below to settle).
@@ -2651,7 +2659,7 @@ def _damaged_col(
             frame = b"".join(col[i][2] for i in mine)
             streams = _damaged(zstd.decompress(frame), data.draw)
             spliced, position = [], col[mine[0]][0]
-            for t, p in _stream_records(rtype, streams):
+            for t, p in stream_records(rtype, streams):
                 spliced.append((position, t, p))
                 position += HEADER_SIZE + len(p)
             col[mine[0] : mine[-1] + 1] = spliced
@@ -2671,9 +2679,9 @@ def _damaged_col(
     # (else any resized record before the index is refused there, first).
     match data.draw(st.sampled_from(["as is", "hash", "hash and index", "hash and index"])):
         case "hash" if is_complete(col) and len(col[-1][2]) >= 32:
-            col = _reseal(col)
+            col = reseal(col)
         case "hash and index":
-            col = _seal([(t, p) for _, t, p in col if t != RecordType.COL_END])
+            col = seal([(t, p) for _, t, p in col if t != RecordType.COL_END])
         case _:
             pass  # as is
     return col
@@ -2690,7 +2698,7 @@ def _decided_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
     """The `.col` of a segment whose records hold decisions: several on one
     sample, and on its last sample (tests/test_compacted.py). Built when a
     test runs, not when this module is collected."""
-    return (tuple(_on_medium(build(LOG, 0, _closed_segment(_DECIDED_STEPS)).records)),)
+    return (tuple(on_medium(build(LOG, 0, closed_segment(DECIDED_STEPS)).records)),)
 
 
 @settings(deadline=None)
@@ -2704,9 +2712,9 @@ def test_a_damaged_col_with_decisions_expands_exactly_or_is_corruption(data: st.
 def test_any_col_records_expand_exactly_or_are_corruption(
     records: list[tuple[int, bytes]], sealed: bool
 ) -> None:
-    col = _on_medium(records)
+    col = on_medium(records)
     if sealed and is_complete(col) and len(col[-1][2]) >= 32:
-        col = _reseal(col)
+        col = reseal(col)
     _col_exact_or_refused(col)
 
 
@@ -2739,12 +2747,12 @@ _ITEM_ALWAYS_REFUSED = frozenset(_ITEM_DAMAGE) - {
 @settings(deadline=None, max_examples=examples(200))
 @given(st.data())
 def test_a_col_whose_records_hold_a_damaged_decision_is_refused(data: st.DataObject) -> None:
-    records = _closed_segment(_DECIDED_STEPS)
-    head, blocks, streams = _sections(list(_decided_cols()[0]))
-    listed = _items(streams)
+    records = closed_segment(DECIDED_STEPS)
+    head, blocks, streams = sections(list(_decided_cols()[0]))
+    listed = stream_items(streams)
     decisions = [i for i, (item, entry) in enumerate(listed) if entry and item[0] in (3, 4)]
     items = [item for item, _ in listed]
-    decided = _decided_in(records)
+    decided = decided_in(records)
     assert len(decisions) == len(decided)
     k = data.draw(st.integers(0, len(decisions) - 1), label="decision")
     at, (entry, _) = decisions[k], decided[k]
@@ -2788,7 +2796,7 @@ def test_a_col_whose_records_hold_a_damaged_decision_is_refused(data: st.DataObj
         return
     items[at] = bytes(item)
     streams[RecordType.COL_RECORDS] = b"".join(varint(len(i)) + i for i in items)
-    damaged = _assemble(head, blocks, streams)
+    damaged = assemble(head, blocks, streams)
     with pytest.raises(WALCorrupted):
         list(expand(damaged))
     try:
@@ -2912,15 +2920,15 @@ def _cut_one_byte_past_its_first_block() -> list[tuple[int, bytes]]:
     out here). Its first block is whole and its entry right; expand refuses
     the record, so a selective read must too."""
     segment = [
-        [_defined(0), _defined(1), _sample(0, 2, float("nan"))],
+        [defined(0), defined(1), sample_events(0, 2, float("nan"))],
         ConfigApplied("", ("a@1",), 1),
     ]
-    parts = build(bytes(range(16)), 0, _closed_segment(segment)).records[:-1]
+    parts = build(bytes(range(16)), 0, closed_segment(segment)).records[:-1]
     at = next(i for i, (rtype, _) in enumerate(parts) if rtype == RecordType.COL_BLOCK)
     payload = parts[at][1]
     first = compacted.framed_blocks(payload)[0][1]
     parts[at] = (RecordType.COL_BLOCK, payload[: first + 1])
-    return [(rtype, payload) for _, rtype, payload in _seal(parts)]
+    return [(rtype, payload) for _, rtype, payload in seal(parts)]
 
 
 @settings(deadline=None)
@@ -2931,7 +2939,7 @@ def _cut_one_byte_past_its_first_block() -> list[tuple[int, bytes]]:
 def test_any_col_records_read_selectively_exactly_or_are_corruption(
     records: list[tuple[int, bytes]], ids: Collection[int], read_range: tuple[int, int]
 ) -> None:
-    _selected_exactly_or_refused(_on_medium(records), ids, *read_range)
+    _selected_exactly_or_refused(on_medium(records), ids, *read_range)
 
 
 @settings(deadline=None)

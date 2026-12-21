@@ -18,7 +18,7 @@ from urllib.parse import quote, urlencode
 import pytest
 
 from tests.ingest_process import IngestProcess, series
-from tests.test_answer_keys import Seen, _expected, _walk
+from tests.test_answer_keys import Seen, expected, walk
 from tests.test_end_to_end import CHECK, DEADLINE, SERIES, killed, listening, start, terminate
 from tests.test_query_http import get
 
@@ -63,18 +63,18 @@ def test_every_answer_read_from_the_query_process_holds_its_documented_keys(
         episodes = _episodes(url, 2)
         seen = Seen({}, [])
         shard = _json(url, "/api/shard")
-        _walk(seen, "ReadShardAnswer", shard, episode=False)
-        _walk(seen, "CheckAnswer", _json(url, "/api/checks/hot"), episode=False)
+        walk(seen, "ReadShardAnswer", shard, episode=False)
+        walk(seen, "CheckAnswer", _json(url, "/api/checks/hot"), episode=False)
         for episode in episodes:
             key, lsn = episode["group_key"], episode["opened"]["lsn"]
             alert = f"/api/alerts/hot/{quote(key, safe='')}/{lsn}"
-            _walk(seen, "EvidenceAnswer", _json(url, alert), episode=False)
+            walk(seen, "EvidenceAnswer", _json(url, alert), episode=False)
             chart = urlencode({"check": "hot", "group_key": key, "opening_lsn": lsn})
-            _walk(seen, "SeriesAnswer", _json(url, f"/api/series?{chart}"), episode=False)
+            walk(seen, "SeriesAnswer", _json(url, f"/api/series?{chart}"), episode=False)
         before: int | None = None
         while True:
             page = _json(url, "/api/timeline" + ("" if before is None else f"?before={before}"))
-            _walk(seen, "TimelineAnswer", page, episode=False)
+            walk(seen, "TimelineAnswer", page, episode=False)
             if (before := page["next"]) is None:
                 break
         assert terminate(query)[0] == 0
@@ -87,7 +87,7 @@ def test_every_answer_read_from_the_query_process_holds_its_documented_keys(
     wrong = [
         f"{name}: missing {sorted(part.required - keys)}, extra {sorted(keys - part.required - part.optional)}"
         for name, found in seen.keys.items()
-        for part in [_expected(name)]
+        for part in [expected(name)]
         for keys in set(found)
         if not part.required <= keys <= part.required | part.optional
     ]

@@ -81,7 +81,7 @@ from tests.stores import (
     tenant_log,
     whole_records,
 )
-from tests.test_quarantine import _copy
+from tests.test_quarantine import copy_of
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
 # only retention compacts the catalog and these tests run none.
@@ -1319,7 +1319,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         check) or on running alone (wrong for one that comes back to a
         section); the incarnations are what both need.
         """
-        log = TenantLog(_copy(self.media[0]), SIZE)
+        log = TenantLog(copy_of(self.media[0]), SIZE)
         try:
             snapshot, events = log.recover()
             removed: set[str] = set()

@@ -49,8 +49,8 @@ from tests.stores import (
     whole_records,
     with_log,
 )
-from tests.test_compacted import _seal, _stream_records
-from tests.test_quarantine import _copy
+from tests.test_compacted import seal, stream_records
+from tests.test_quarantine import copy_of
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -409,7 +409,7 @@ def _reindexed(
     physical hash can't tell from the builder's, and a range read never checks it)."""
     parts = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_INDEX]
     stream = compacted.encode_index(entries)
-    return _seal([*parts, *_stream_records(RecordType.COL_INDEX, stream)])
+    return seal([*parts, *stream_records(RecordType.COL_INDEX, stream)])
 
 
 @pytest.mark.parametrize("lie", ["duplicate", "reordered", "overlapping"])
@@ -503,7 +503,7 @@ def test_the_store_answers_what_a_restart_answers_past_the_ttl() -> None:
     ids = [sid for sid, _, _ in store.latest({})]
     assert len(list(log_of(store).read_series(ids, 0, 10**6))) == 50
     # What a restart at this moment answers.
-    reopened = _store(_copy(m), clock=Clock(1150), retention=retention)
+    reopened = _store(copy_of(m), clock=Clock(1150), retention=retention)
     assert _plain(reopened.read_series({}, 0, 10**6)) == _plain(rows)
     reopened.close()
     clock.now = 10**6
