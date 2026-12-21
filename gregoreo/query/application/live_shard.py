@@ -618,10 +618,8 @@ class LiveShard:
 
                 with self._changed:
                     self._parked += 1
-                    try:
-                        moved = self._changed.wait_for(_moved, keepalive)
-                    finally:
-                        self._parked -= 1
+                    moved = self._changed.wait_for(_moved, keepalive)
+                    self._parked -= 1
                 if not moved:
                     send(None)
                 else:
