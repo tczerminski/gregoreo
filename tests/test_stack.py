@@ -480,10 +480,16 @@ def test_the_plan_gives_the_log_sizes_to_gregoreo_only() -> None:
 def test_a_stack_run_gives_every_config_what_it_was_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    ran: list[StackConfig] = []
+    # One fake per runner, so which runner got which config is seen too.
+    as_vm: list[StackConfig] = []
+    as_gregoreo: list[StackConfig] = []
 
-    def ran_as(cfg: StackConfig, *_: object) -> dict[str, Any]:
-        ran.append(cfg)
+    def run_vm(cfg: StackConfig, *_: object) -> dict[str, Any]:
+        as_vm.append(cfg)
+        return {}
+
+    def run_gregoreo(cfg: StackConfig, *_: object) -> dict[str, Any]:
+        as_gregoreo.append(cfg)
         return {}
 
     def git(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
@@ -491,15 +497,17 @@ def test_a_stack_run_gives_every_config_what_it_was_asked(
 
     monkeypatch.setattr("bench.stack.__file__", str(tmp_path / "stack.py"))  # results beside it
     monkeypatch.setattr(subprocess, "run", git)  # the image has none
-    monkeypatch.setattr("bench.stack.run_vm", ran_as)
-    monkeypatch.setattr("bench.stack.run_gregoreo", ran_as)
+    monkeypatch.setattr("bench.stack.run_vm", run_vm)
+    monkeypatch.setattr("bench.stack.run_gregoreo", run_gregoreo)
     tiny = StackPreset("tiny", (5,), {5: ()}, (), (), ticks=30)
-    run_stack(tiny, ha=True, segment_size=65536, ttl_ms=60_000)
-    assert ran == run_plan(tiny, ha=True, segment_size=65536, ttl_ms=60_000)
-    assert {(c.system, c.ha, c.segment_size, c.ttl_ms) for c in ran} == {
-        ("vm", True, None, None),
-        ("gregoreo", True, 65536, 60_000),
-    }
+    # Not the default protocol, so a run that drops it is seen.
+    run_stack(tiny, "text", ha=True, segment_size=65536, ttl_ms=60_000)
+    assert [(c.system, c.protocol, c.ha, c.segment_size, c.ttl_ms) for c in as_vm] == [
+        ("vm", "text", True, None, None)
+    ]
+    assert [(c.system, c.protocol, c.ha, c.segment_size, c.ttl_ms) for c in as_gregoreo] == [
+        ("gregoreo", "text", True, 65536, 60_000)
+    ]
 
 
 def test_the_stack_command_passes_its_options_on(
@@ -514,11 +522,14 @@ def test_the_stack_command_passes_its_options_on(
 
     monkeypatch.setattr("bench.stack.run_stack", run)
     monkeypatch.setattr("bench.stack_report.render", rendered.append)
-    argv = ["bench", "stack", "--preset", "quick", "--ha", "--segment-size=65536", "--ttl-ms=60000"]
+    argv = [
+        *("bench", "stack", "--preset", "quick", "--protocol", "text", "--ha"),
+        *("--segment-size=65536", "--ttl-ms=60000"),
+    ]
     monkeypatch.setattr("sys.argv", argv)
     main()
     options = {"ha": True, "segment_size": 65536, "ttl_ms": 60_000}
-    assert asked == [("quick", "remote_write", options)]
+    assert asked == [("quick", "text", options)]
     assert rendered == [tmp_path]
 
 
