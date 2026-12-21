@@ -170,6 +170,10 @@ class HABatch:
     must already see the earlier decisions of its batch: a leader elected by
     its first sample, a `last_seen` moved by its second. They are kept here,
     on the side, as RecordBatch keeps definitions (ingest/domain/registry.py).
+
+    A batch is not held across `HALeaders.restore`: it overlays tentative
+    decisions on the table it was made over, which a restore rebinds. The
+    store restores only at start, before any batch.
     """
 
     def __init__(self, leaders: HALeaders, table: Mapping[str, tuple[str, int]]) -> None:

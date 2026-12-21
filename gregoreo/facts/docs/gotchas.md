@@ -170,6 +170,21 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
+### A batch is not held across a restore
+
+- **You might expect:** a `CheckBatch` or `HABatch` made before a `restore`
+  to decide from what was restored.
+- **What happens:** it decides from the tables it was made over, which
+  `Check.restore` and `HALeaders.restore` rebind. Nothing in the store
+  reaches this: it restores only while it starts, and a batch lives inside
+  one `append_batch`.
+- **Why:** a batch is an overlay of tentative decisions on the state it was
+  made over, and handing it the tables (not a copy) is what keeps a batch
+  from costing every tracked series. Refilling the tables in place would
+  make `restore` pay for a case no caller has.
+- **Where:** `gregoreo/facts/domain/checks/batch.py`,
+  `gregoreo/facts/domain/ha.py`.
+
 ### A check that raises only while deciding is quarantined at that sample
 
 - **You might expect:** a check is quarantined only when its `apply` raises.

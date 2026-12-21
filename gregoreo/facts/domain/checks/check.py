@@ -510,7 +510,7 @@ class Check:
     def batch(self) -> CheckBatch:
         """Decides a batch's samples before they are durable, without
         changing this check (see CheckBatch)."""
-        return CheckBatch(self)
+        return CheckBatch(self, self._groups, self._states, self._firing, self._decide)
 
     def drain(self) -> list[AlertTransition]:
         decided, self._outbox = self._outbox, []
