@@ -517,7 +517,7 @@ def unresolved(sources: dict[str, str]) -> list[str]:
 
 def private_uses(sources: Mapping[str, str]) -> list[str]:
     """Each private name of another module that `sources`, path to text, take:
-    imported, or patched by a string. A test that takes one holds an
+    imported, or reached by a string. A test that takes one holds an
     implementation, not an API; a name one module of gregoreo takes from
     another is not private. The fix: a public name, or the public behaviour
     behind it.
@@ -528,14 +528,26 @@ def private_uses(sources: Mapping[str, str]) -> list[str]:
     - an import of one or through one, wherever it stands and whatever it is
       called there: `from m import _x as x`, `from . import _x`,
       `from m._p import y`, `import m._p`;
-    - a patch of one, by a dotted path or as an attribute's name: `setattr`
-      and `delattr`, the builtins or pytest's `monkeypatch`; `patch`,
-      `patch.object`, `patch.multiple` and `patch.dict` of `unittest.mock`;
-      a key of `vars(x)` or `x.__dict__`.
+    - one given as a string, by a dotted path or as an attribute's name:
+      `getattr`, `hasattr`, `setattr` and `delattr`, the builtins or pytest's
+      `monkeypatch`; `patch`, `patch.object`, `patch.multiple` and
+      `patch.dict` of `unittest.mock`; `object.__setattr__`, but for a frozen
+      class setting its own field, whose first argument is `self`; a key
+      written on `vars(x)` or `x.__dict__`.
 
-    Allowed: `object.__setattr__(self, "_x", x)`, how a frozen class sets its
-    own field. Not seen: a name put together at run time; of an f-string the
-    written parts are read. An attribute, `x._y`, is ruff's SLF001. Options
+    Refused as well, though no module's private name is taken: the scan does
+    not know whose a name is. An underscore module of the standard library or
+    of a dependency (`_typeshed`, `_thread`), a public function named so
+    (`setattr(os, "_exit", f)`), an object's own field (`setattr(self,
+    f"_{name}", v)`). None is in the tree; a list of exceptions waits for one.
+
+    Not seen: a name put together at run time (of an f-string the written
+    parts are read); the attributes' dict through a method or a variable
+    (`vars(m).get("_x")`, `.pop`, `.update`, `m.__dict__.update(...)`,
+    `d = vars(m)`); a patcher under another name (`patch as p`); an import by
+    a string (`importlib.import_module("m._p")`, `pytest.importorskip`).
+    Following them takes the values of variables, or a list of methods with
+    no end. An attribute, `x._y`, is ruff's SLF001. Options
     for the imports were ruff's PLC2701 (preview only, and blind to an import
     inside one top-level package, so to every one between gregoreo's modules)
     or this scan, which reads the strings too.
@@ -563,7 +575,7 @@ def private_uses(sources: Mapping[str, str]) -> list[str]:
         return [function.id] if isinstance(function, ast.Name) else []
 
     def taken(node: ast.AST) -> list[str]:
-        """The names a node imports from another module or patches by string."""
+        """The names a node imports from another module or gives as strings."""
         match node:
             case ast.Import():
                 return [alias.name for alias in node.names]
@@ -573,20 +585,37 @@ def private_uses(sources: Mapping[str, str]) -> list[str]:
                 return [text(node.slice)]
             case ast.Subscript(value=ast.Attribute(attr="__dict__")):
                 return [text(node.slice)]
+            case ast.Call(
+                func=ast.Attribute(attr="__setattr__"),
+                args=[ast.Name(id="self"), *_],
+            ):
+                return []
             case ast.Call():
                 keywords = {k.arg: text(k.value) for k in node.keywords if k.arg is not None}
+                # The keywords that name the target; any other is a value, as
+                # the `name` that `patch` gives its Mock.
+                fields: list[str] = []
                 match called(node.func):
                     case ["patch", "multiple"]:
                         fields = list(keywords)
-                    case [*_, "setattr" | "delattr" | "patch"] | ["patch", "object" | "dict"]:
-                        fields = []
+                        named = ["target"]
+                    case ["patch", "object"]:
+                        named = ["target", "attribute"]
+                    case ["patch", "dict"]:
+                        named = ["in_dict"]
+                    case [*_, "patch"]:
+                        named = ["target"]
+                    case [*_, "setattr" | "delattr"]:
+                        named = ["target", "name"]
+                    case [*_, "getattr" | "hasattr"] | ["object", "__setattr__"]:
+                        named = []
                     case _:
                         return []
                 # The target is one dotted path, or its owner and then its
                 # name; what follows it is the new value, any string.
                 target = [text(argument) for argument in node.args[:2]]
                 target = target[:1] if target and target[0] else target
-                target += [keywords.get(k, "") for k in ("target", "in_dict", "name", "attribute")]
+                target += [keywords.get(k, "") for k in named]
                 return target + fields
             case _:
                 return []

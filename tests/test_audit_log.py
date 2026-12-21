@@ -1431,13 +1431,13 @@ def test_a_segment_compacted_is_audited_whole_and_read_back() -> None:
 
 def test_no_name_lives_in_the_code_only_for_the_tests() -> None:
     """Tests import what production code uses, from where it lives: an alias
-    kept only for the tests (`_Scanner`, `PAGE_RENDERERS`, a re-export of the
-    feed's changes from the cache) is code no caller runs and a second name
-    for one thing."""
+    kept only for the tests (`PAGE_RENDERERS`, a re-export of the feed's
+    changes from the cache) is code no caller runs and a second name for one
+    thing. A private alias needs no line here: a test that takes one is
+    refused (tests/test_code_style.py, `private_uses`)."""
     from gregoreo.facts.infrastructure import audit_log
     from gregoreo.query.application import fragments, series_cache
 
-    assert not hasattr(audit_log, "_Scanner")
     # The codec lives in audit_codec; audit_log keeps none of it for callers.
     codec = {
         "AUDIT_FORMAT_VERSION",
