@@ -5,6 +5,8 @@ so these are how a test reads a file's records and puts damaged ones back,
 beside `crash`, `tear` and `fail_after` (ADR 0023, ADR 0024).
 """
 
+from collections.abc import Iterator
+
 import pytest
 
 from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium, SimulatedCrash, Torn
@@ -170,6 +172,21 @@ def test_replace_keeps_its_own_copy_of_the_entries() -> None:
     assert len(m.content(NAME)) == 2
     m.replace("other", (e for e in m.content(NAME)))
     assert m.content("other") == m.content("other") == m.content(NAME)
+
+
+def test_replace_with_entries_that_fail_half_way_changes_nothing() -> None:
+    m = _written()
+    before = m.content(NAME)
+
+    def failing() -> Iterator[tuple[int, int, bytes] | Torn]:
+        yield before[0]
+        raise OSError("half-way")
+
+    for name in (NAME, "missing"):
+        with pytest.raises(OSError, match="half-way"):
+            m.replace(name, failing())
+    assert m.names() == [NAME]
+    assert m.content(NAME) == before
 
 
 def test_a_torn_failure_through_a_deleted_file_s_handle_leaves_the_new_file_alone() -> None:
