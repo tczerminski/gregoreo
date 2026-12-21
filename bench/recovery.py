@@ -23,9 +23,9 @@ spread ([min, max]), the raw runs, and `gregoreo`, the file the child
 imported the package from.
 
 Only what master has too (`open_tenant_store`, `DiskMedium` with its `ops`,
-`Config`, `base_of`), so the same file, copied into a checkout of master
-and run there with that checkout as the working directory, measures the
-start before local recovery. Run from here, `python -m` puts this
+`Config`, `Notifier`, `base_of`), so the same file, copied into a checkout
+of master and run there with that checkout as the working directory,
+measures the start before local recovery. Run from here, `python -m` puts this
 checkout first on `sys.path`, whatever PYTHONPATH says: `gregoreo` in the
 line is how to tell which code was measured.
 
@@ -61,6 +61,7 @@ from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.ingest import open_tenant_store
 from gregoreo.ingest.application.config import Config, Retention
+from gregoreo.ingest.application.delivery import Notifier
 
 EPOCH = 1_800_000_000_000  # an ordinary wall time in ms, as the time-lapses use
 SCRAPE = 15_000
@@ -108,9 +109,10 @@ class CountingOps(FileOps):
         return data
 
 
-class _Nobody:
+class _Nobody(Notifier):
     """The notifier: no checks run, so nothing is ever delivered."""
 
+    @override
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         raise RuntimeError("the recovery bench runs no checks")
 

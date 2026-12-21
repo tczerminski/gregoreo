@@ -97,9 +97,7 @@ def _noise(rows: list[dict[str, Any]]) -> list[str]:
     return out
 
 
-def _caveats(
-    rows: list[dict[str, Any]], meta: Mapping[str, Any], validation: Mapping[str, Any] | None
-) -> list[str]:
+def _caveats(rows: list[dict[str, Any]], validation: Mapping[str, Any] | None) -> list[str]:
     main = _main(rows)
     out = []
 
@@ -263,7 +261,7 @@ def write_summary(
     for name, title in charts:
         lines += [f"### {title}", "", f"![{title}](charts/{name}.svg)", ""]
     lines += ["## Caveats: read before quoting a number", ""]
-    lines += _caveats(rows, meta, validation)
+    lines += _caveats(rows, validation)
     lines += ["", "## Caps", ""]
     lines += [f"- {cap}" for cap in preset["caps"]]
     if meta["skipped"]:

@@ -1,4 +1,5 @@
 from collections.abc import Callable, Collection, Generator, Iterator, Sequence
+from typing import override
 
 from gregoreo.facts.domain import (
     CheckQuarantined,
@@ -15,10 +16,10 @@ from gregoreo.facts.domain import (
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.ingest.application.store import Segment
+from gregoreo.ingest.application.store import EventLog, Segment
 
 
-class MemoryEventLog:
+class MemoryEventLog(EventLog[int]):
     """The store's EventLog without durability: no encoding, no I/O, no history.
 
     LSNs are sequence numbers, one per event. Nothing is kept, so there is
@@ -28,13 +29,16 @@ class MemoryEventLog:
     def __init__(self) -> None:
         self._lsn = -1
 
+    @override
     def encode(self, events: Sequence[DomainEvent]) -> int:
         return len(events)  # all the memory log needs to hand out LSNs
 
+    @override
     def append_encoded(self, batch: Sequence[int]) -> Iterator[tuple[int, list[int]]]:
         for index, count in enumerate(batch):
             yield index, [self._next() for _ in range(count)]
 
+    @override
     def append[
         E: (
             Delivered,
@@ -50,6 +54,7 @@ class MemoryEventLog:
     ](self, event: E) -> list[Recorded[E]]:
         return [Recorded(self._next(), event)]
 
+    @override
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         return False  # nothing is kept, so nothing to cut and no snapshot to take
 
@@ -57,15 +62,19 @@ class MemoryEventLog:
         self._lsn += 1
         return self._lsn
 
+    @override
     def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
         return None, iter(())
 
+    @override
     def first_snapshot(self) -> None:
         return None  # nothing kept, so nothing to seed HA leaders from
 
+    @override
     def replay_starts(self) -> list[int]:
         return []  # no segments: the registry is never rolled
 
+    @override
     def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
         # A warm-up reads the log (subscribe, from the hot tail: 0 here)
         # before anything is written: then there is no history to keep, and
@@ -75,70 +84,90 @@ class MemoryEventLog:
             raise NotImplementedError("the memory log keeps no history")
         yield from ()
 
+    @override
     def read_series(
         self, series_ids: Collection[int], start_ts: int, end_ts: int
     ) -> Iterator[tuple[int, int, float]]:
         return iter(())  # no samples are kept
 
+    @override
     def hot_tail_start(self) -> int:
         return 0  # no segments: all of it is the hot tail (and none is kept)
 
+    @override
     def finish_recovery(self) -> None:
         pass  # nothing kept, so nothing to repair
 
+    @override
     def next_series_id(self) -> int:
         return 0  # keeps nothing, so no series it doesn't replay
 
     # No audit (docs/adr/0031): nothing is kept, and the audit's cost is
     # I/O, which this log leaves out on purpose.
+    @override
     def audit(self, entries: Sequence[Audited]) -> None:
         pass
 
+    @override
     def audited_to(self) -> None:
         return None
 
+    @override
     def read_audit(self) -> Iterator[AuditEntry]:
         return iter(())
 
+    @override
     def close(self) -> None:
         pass
 
     # Retention and compaction are asked only of a log that rolled, and this
     # one never rolls (roll is False): it has no segments, so no manifest and
     # no bytes, and nothing to delete or compact.
+    @override
     def segments(self) -> Sequence[Segment]:
         return ()
 
+    @override
     def manifest(self) -> tuple[ManifestEntry, ...]:
         return ()
 
+    @override
     def size(self) -> int:
         return 0
 
+    @override
     def compact_catalog(self, next_series_id: int) -> bool:
         return False
 
+    @override
     def compactable(self) -> int | None:
         return None
 
     @property
+    @override
     def log_id(self) -> bytes:
         raise NotImplementedError("the memory log has no segments to build a .col of")
 
+    @override
     def delete_segment(self, start: int) -> None:
         raise NotImplementedError("the memory log has no segments")
 
+    @override
     def begin_compaction(self, start: int) -> None:
         raise NotImplementedError("the memory log has no segments")
 
+    @override
     def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
         raise NotImplementedError("the memory log has no segments")
 
+    @override
     def seal_compaction(self) -> tuple[bytes, int]:
         raise NotImplementedError("the memory log has no segments")
 
+    @override
     def retire_segment(self, start: int) -> None:
         raise NotImplementedError("the memory log has no segments")
 
+    @override
     def abort_compaction(self) -> None:
         pass  # no compaction is ever open

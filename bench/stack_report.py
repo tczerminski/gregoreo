@@ -279,7 +279,7 @@ def _input_path(meta: Row) -> str:
 
 
 def write_report(
-    results: Path, rows: list[Row], totals: list[Row], meta: Row, rendered: list[tuple[str, str]]
+    results: Path, totals: list[Row], meta: Row, rendered: list[tuple[str, str]]
 ) -> None:
     lines = [
         "# gregoreo vs VictoriaMetrics + vmalert: the whole stack",
@@ -370,5 +370,5 @@ def render(results: Path) -> None:
         if title:
             print(f"  {name}: {title}")
             rendered.append((name, title))
-    write_report(results, rows, totals, meta, rendered)
+    write_report(results, totals, meta, rendered)
     print(f"charts in {out}, report in {results / 'STACK.md'}")
