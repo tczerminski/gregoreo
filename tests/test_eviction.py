@@ -93,7 +93,7 @@ def test_roll_keeps_the_hot_tail_and_each_newest() -> None:
     # From 200 on: series 1 holds its samples of the third segment.
     assert _times(registry, 1) == [5, 6]
     assert _times(registry, 2) == [2]
-    assert registry.held() == 2 + 1
+    assert len(registry.held_samples({})) == 2 + 1
     # The newest times, what the out-of-order guard checks, are untouched.
     assert registry.last_timestamps() == {SeriesId(1): 6, SeriesId(2): 2}
     assert registry.newest_samples() == {
@@ -133,7 +133,7 @@ def test_deletion_fact_trims_by_lsn() -> None:
     # segment): everything before the active segment goes.
     registry.apply(RetentionForced(200, 300, "max_disk_bytes", 0), 353)
     assert _times(registry, 3) == [4]
-    assert registry.held() == 1
+    assert len(registry.held_samples({})) == 1
     # The newest times stay, for the out-of-order guard.
     assert registry.last_timestamps() == {SeriesId(1): 1, SeriesId(2): 2, SeriesId(3): 4}
 
@@ -184,7 +184,7 @@ def test_restore_newest_seeds_each_series_and_refuses_an_undefined_one() -> None
     assert _times(registry, 2) == []
     # Its seed lies before the hot tail: a deletion of its segment drops it.
     registry.apply(RetentionForced(0, 100, "ttl", 0), 101)
-    assert registry.held() == 0
+    assert len(registry.held_samples({})) == 0
 
 
 def test_restore_newest_after_a_sample_or_a_roll_is_refused() -> None:
@@ -202,7 +202,7 @@ def test_restore_newest_after_a_sample_or_a_roll_is_refused() -> None:
     rolled.roll(100)
     with pytest.raises(RuntimeError, match="before any sample"):
         rolled.restore_newest({SeriesId(1): (Sample(5, 1.0), 3)}, 200)
-    assert rolled.held() == 0
+    assert len(rolled.held_samples({})) == 0
 
 
 # --- live equals replay, over any interleaving ----------------------------------------
@@ -303,7 +303,7 @@ def test_restore_newest_then_replay_equals_live(
         assert live_series.samples == replayed.samples
     assert live.latest({}) == replay.latest({})
     assert live.newest_samples() == replay.newest_samples()
-    assert live.held() == replay.held()
+    assert len(live.held_samples({})) == len(replay.held_samples({}))
     for step in steps:
         if step[0] == "event" and isinstance(step[2], SampleAppended):
             labels, sample = _labels(step[2].series_id), step[2].sample
