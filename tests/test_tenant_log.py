@@ -1252,7 +1252,7 @@ def test_delete_of_a_col_with_a_damaged_index_deletes_nothing() -> None:
     entries = list(compacted.read_index(col).blocks)
     forged = [*entries, entries[-1]]  # a block named twice
     body = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_INDEX]
-    body += _stream_records(RecordType.COL_INDEX, compacted._encode_index(forged))
+    body += _stream_records(RecordType.COL_INDEX, compacted.encode_index(forged))
     index_offset = sum(HEADER_SIZE + len(p) for t, p in body if t != RecordType.COL_INDEX)
     hasher = hashlib.sha256()
     for record in _with_offsets(body):

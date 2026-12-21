@@ -431,7 +431,7 @@ def test_streams_fill_their_records() -> None:
         assert all(size == COL_RECORD_TARGET for size in sizes[:-1]) and sizes[-1] > 0
     index = [p for _, t, p in col if t == RecordType.COL_INDEX]
     assert len(index) > 1
-    assert zstd.decompress(b"".join(index)) == compacted._encode_index(read_index(col).blocks)
+    assert zstd.decompress(b"".join(index)) == compacted.encode_index(read_index(col).blocks)
     # An empty stream has no record at all: a segment without samples has no index.
     col = _compacted(_closed_segment([ConfigApplied("", ("a@1",), 3)]))
     assert _of(col, RecordType.COL_INDEX) == []
@@ -613,7 +613,7 @@ def _sections(
         p[within : within + length]
         for t, p in parts
         if t == RecordType.COL_BLOCK
-        for within, length in compacted._framed_blocks(p)
+        for within, length in compacted.framed_blocks(p)
     ]
     return head, blocks, {t: _stream(parts, t) for t in _STREAMS}
 
@@ -940,8 +940,8 @@ def _with_block_times(times: list[int]) -> list[tuple[int, int, bytes]]:
     values = [t / 10 for t in times]
     framed = _framed(0, encode_block(times, values))
     offset = sum(HEADER_SIZE + len(p) for _, p in head)
-    entry = compacted._entry(0, (offset, 0, len(framed)), times, values)
-    streams[RecordType.COL_INDEX] = compacted._encode_index([entry])
+    entry = compacted.block_entry(0, (offset, 0, len(framed)), times, values)
+    streams[RecordType.COL_INDEX] = compacted.encode_index([entry])
     return _assemble(head, [framed], streams)
 
 
@@ -981,12 +981,12 @@ def test_expand_refuses_a_series_whose_blocks_overlap_in_time() -> None:
     framed = [_framed(0, encode_block(ts, [t / 10 for t in ts])) for ts in parts]
     offset = sum(HEADER_SIZE + len(p) for _, p in head)
     entries = [
-        compacted._entry(0, (offset, 0, len(framed[0])), parts[0], [t / 10 for t in parts[0]]),
-        compacted._entry(
+        compacted.block_entry(0, (offset, 0, len(framed[0])), parts[0], [t / 10 for t in parts[0]]),
+        compacted.block_entry(
             0, (offset, len(framed[0]), len(framed[1])), parts[1], [t / 10 for t in parts[1]]
         ),
     ]
-    streams[RecordType.COL_INDEX] = compacted._encode_index(entries)
+    streams[RecordType.COL_INDEX] = compacted.encode_index(entries)
     with pytest.raises(WALCorrupted, match="index is out of order"):
         list(expand(_assemble(head, framed, streams)))
 
@@ -994,7 +994,7 @@ def test_expand_refuses_a_series_whose_blocks_overlap_in_time() -> None:
 # --- a range read holds a block's record to its framing ---------------------
 #
 # expand reads a COL_BLOCK record as blocks that fill it, head to head
-# (compacted._framed_blocks), and the index as exactly those blocks. A range
+# (compacted.framed_blocks), and the index as exactly those blocks. A range
 # read decodes only the blocks it picks, but holds the record it reads them
 # from to the same framing, and an entry to one of its blocks: what it
 # returns is correct data. It can still succeed on a file a full read
@@ -1042,8 +1042,8 @@ def test_a_range_read_refuses_an_index_entry_inside_a_block() -> None:
     values = [t / 10 for t in times]
     inner = _framed(0, encode_block(times, values))
     offset = sum(HEADER_SIZE + len(p) for _, p in head)
-    entry = compacted._entry(0, (offset, 12, len(inner)), times, values)
-    streams[RecordType.COL_INDEX] = compacted._encode_index([entry])
+    entry = compacted.block_entry(0, (offset, 12, len(inner)), times, values)
+    streams[RecordType.COL_INDEX] = compacted.encode_index([entry])
     nested = _assemble(head, [_framed(0, inner)], streams)
     with pytest.raises(WALCorrupted, match="zstd frame in a column block"):
         list(expand(nested))
@@ -1155,7 +1155,7 @@ def test_skim_refuses_an_index_out_of_order() -> None:
     col = _compacted(_closed_segment([[_defined(0), _defined(1)]]))
     head, blocks, streams = _sections(col)
     entries = list(read_index(col).blocks)
-    streams[RecordType.COL_INDEX] = compacted._encode_index(entries[::-1])
+    streams[RecordType.COL_INDEX] = compacted.encode_index(entries[::-1])
     with pytest.raises(WALCorrupted, match="index is out of order"):
         compacted.skim(_assemble(head, blocks, streams))
 

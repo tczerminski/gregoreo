@@ -6,10 +6,9 @@ by hand.
 
 import json
 import threading
-from collections.abc import Callable
 from pathlib import Path
 from threading import Thread
-from typing import Any, override
+from typing import Any
 
 import pytest
 
@@ -284,38 +283,35 @@ def test_a_follower_without_an_id_starts_from_now(tmp_path: Path) -> None:
     assert lsns_of(events[1].data.split("\n")) == [2]
 
 
-class Parked(threading.Condition):
-    """The followers' condition, telling when one of them is parked in its wait.
+class Gate:
+    """A coalescing wait that lasts until `release`, whatever its window: the
+    test, not a clock, says when it ends. `windows`: the ones it was given."""
 
-    Set inside `wait_for`, under the lock the wait then releases: a tick, which
-    needs that lock to notify, runs only once the follower waits. Without it a
-    follower registered but not yet waiting would see the first writes in its
-    own check before parking, and send them at once (a catch-up is not
-    coalesced): two events, decided by the scheduler."""
+    def __init__(self) -> None:
+        self.windows: list[float] = []
+        self.entered = threading.Event()
+        self.release = threading.Event()
 
-    def __init__(self, lock: threading.Lock) -> None:
-        super().__init__(lock)
-        self.parked = threading.Event()
-
-    @override
-    def wait_for[T](self, predicate: Callable[[], T], timeout: float | None = None) -> T:
-        self.parked.set()
-        return super().wait_for(predicate, timeout)
+    def __call__(self, window: float) -> None:
+        self.windows.append(window)
+        self.entered.set()
+        assert self.release.wait(10), "the test never released the window"
 
 
 def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path: Path) -> None:
     """A burst of 50 writes, each folded by its own tick, all inside one
     coalescing window: one event, holding every entry once, in order. The
     window is held open by a gate until the 50th tick, and the burst starts
-    only once the follower is parked, so no clock and no scheduler decides."""
+    only once the follower is parked, so no clock and no scheduler decides:
+    one registered but not yet waiting would see the first writes in its own
+    check before parking, and send them at once (a catch-up is not coalesced)."""
     data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
+    gate = Gate()
+    options: LiveShard.Options = {"coalescing_wait": gate}
+    with audit_writer(data) as audit, live_of(data, **options) as live:
         live.tick()
-        gate = Gated()
-        live._halt = gate  # the follower's coalescing wait is on it
-        parked = live._changed = Parked(live._lock)
         events, thread = follow_in_thread(live, None, coalesce=60, keepalive=60)
-        assert parked.parked.wait(10)
+        wait_until(lambda: live.parked == 1)
         assert [e.kind for e in events] == ["reader"]
         for lsn in range(1, 51):
             audit.append(restored(lsn))
@@ -323,10 +319,35 @@ def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path: Path) -> N
         assert gate.entered.wait(10)  # the first change opened the window
         gate.release.set()  # the window ends after the 50th tick
         wait_until(lambda: len(events) == 2)
+        assert gate.windows == [60]
         live.stop()
         thread.join(5)
     _, event = events
     assert lsns_of(event.data.split("\n")) == list(range(1, 51))
+
+
+def test_parked_counts_the_followers_that_wait_for_a_change(tmp_path: Path) -> None:
+    """Not those in a coalescing window, nor those gone: what a test waits on
+    before a tick it wants every follower woken by."""
+    data = tmp_path / "data"
+    gate = Gate()
+    with audit_writer(data) as audit, live_of(data, coalescing_wait=gate) as live:
+        live.tick()
+        assert live.parked == 0
+        _, first = follow_in_thread(live, None, coalesce=60, keepalive=60)
+        wait_until(lambda: live.parked == 1)
+        _, second = follow_in_thread(live, None, coalesce=60, keepalive=60)
+        wait_until(lambda: live.parked == 2)
+        audit.append(restored(1))
+        live.tick()
+        wait_until(lambda: len(gate.windows) == 2)  # both left the wait
+        assert (live.parked, live.followers) == (0, 2)
+        gate.release.set()
+        wait_until(lambda: live.parked == 2)  # the change sent, each waits again
+        live.stop()
+        first.join(5)
+        second.join(5)
+        assert (live.parked, live.followers) == (0, 0)
 
 
 def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path: Path) -> None:
@@ -369,50 +390,18 @@ def test_stop_ends_the_poller_and_every_follower(tmp_path: Path) -> None:
         live.run(0.01)
 
 
-class Watched(threading.Event):
-    """An Event that says when a thread began to wait on it."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.entered = threading.Event()
-
-    @override
-    def wait(self, timeout: float | None = None) -> bool:
-        self.entered.set()
-        return super().wait(timeout)
-
-
-class Gated(Watched):
-    """A Watched whose wait lasts until `release`, whatever its timeout: the
-    test, not a clock, says when a coalescing window ends."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.release = threading.Event()
-
-    @override
-    def wait(self, timeout: float | None = None) -> bool:
-        self.entered.set()
-        self.release.wait()
-        return self.is_set()
-
-    @override
-    def set(self) -> None:
-        super().set()
-        self.release.set()
-
-
 def test_stop_cuts_a_coalescing_wait_short(tmp_path: Path) -> None:
+    """The wait a LiveShard makes by default, a minute here: a follower woken by
+    a change goes from being parked to that wait, with nothing in between."""
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         live.tick()
-        waiting = Watched()
-        live._halt = waiting  # the follower's coalescing wait is on it
         events, thread = follow_in_thread(live, None, coalesce=60, keepalive=60)
-        wait_until(lambda: live.followers == 1)
+        wait_until(lambda: live.parked == 1)
         audit.append(restored(1))
         live.tick()
-        assert waiting.entered.wait(10)  # the follower is in its coalescing wait now
+        wait_until(lambda: live.parked == 0)
+        assert [e.kind for e in events] == ["reader"]  # the change waits for the window
         live.stop()
         thread.join(5)
     assert not thread.is_alive()

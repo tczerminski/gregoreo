@@ -874,7 +874,7 @@ def test_the_exemptions_are_counted() -> None:
         "another module": 3,
         "loose": 2,
         "module or class level": 14,
-        "two callers": 133,
+        "two callers": 130,
     }, dict(why)
 
 

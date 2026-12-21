@@ -86,7 +86,7 @@ from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.facts.infrastructure import snapshot_codec
+from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_codec import (
     AuditKind,
     decode_audit_header,
@@ -110,8 +110,6 @@ from gregoreo.facts.infrastructure.column_codec import (
     varint,
 )
 from gregoreo.facts.infrastructure.compacted import (
-    _encode_index,
-    _framed_blocks,
     _index_records,
     build,
     build_from_path,
@@ -2599,12 +2597,12 @@ def _col_exact_or_refused(col: Sequence[tuple[int, int, bytes]]) -> None:
     else:
         frame = b"".join(p for _, _, p in _index_records(col))
         stored = zstd.decompress(frame) if frame else b""
-        assert _encode_index(index.blocks) == stored
+        assert compacted.encode_index(index.blocks) == stored
     for _, rtype, payload in col:
         if rtype != RecordType.COL_BLOCK:
             continue
         try:
-            places = _framed_blocks(payload)
+            places = compacted.framed_blocks(payload)
         except WALCorrupted:
             continue
         for within, length in places:
@@ -2838,7 +2836,7 @@ def _block_samples(col: Sequence[tuple[int, int, bytes]]) -> set[tuple[int, int,
         if rtype != RecordType.COL_BLOCK:
             continue
         with contextlib.suppress(WALCorrupted):
-            for within, length in _framed_blocks(payload):
+            for within, length in compacted.framed_blocks(payload):
                 with contextlib.suppress(WALCorrupted):
                     series_id, ts, values = read_block(payload, within, length)
                     held.update(
@@ -2920,7 +2918,7 @@ def _cut_one_byte_past_its_first_block() -> list[tuple[int, bytes]]:
     parts = build(bytes(range(16)), 0, _closed_segment(segment)).records[:-1]
     at = next(i for i, (rtype, _) in enumerate(parts) if rtype == RecordType.COL_BLOCK)
     payload = parts[at][1]
-    first = _framed_blocks(payload)[0][1]
+    first = compacted.framed_blocks(payload)[0][1]
     parts[at] = (RecordType.COL_BLOCK, payload[: first + 1])
     return [(rtype, payload) for _, rtype, payload in _seal(parts)]
 

@@ -408,7 +408,7 @@ def _reindexed(
     """`col` with its INDEX stream replaced by `entries`, resealed (a forgery the
     physical hash can't tell from the builder's, and a range read never checks it)."""
     parts = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_INDEX]
-    stream = compacted._encode_index(entries)
+    stream = compacted.encode_index(entries)
     return _seal([*parts, *_stream_records(RecordType.COL_INDEX, stream)])
 
 

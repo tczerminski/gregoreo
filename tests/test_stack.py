@@ -214,8 +214,8 @@ def test_the_meter_counts_a_process_and_its_children() -> None:
     # records are its platform's named tuples, which a test can't build
     # portably, and the sums read only these three methods of it.
     process: psutil.Process = tree  # type: ignore[assignment]
-    assert stack._tree_cpu(process) == 1.0 + 0.5 + 0.25 + 0.25 + 2.0 + 1.0
-    assert stack._tree_rss(process) == 140
+    assert stack.tree_cpu(process) == 1.0 + 0.5 + 0.25 + 0.25 + 2.0 + 1.0
+    assert stack.tree_rss(process) == 140
 
 
 # --- the input path: remote write into both stacks (ADR 0014, ADR 0033) ------
@@ -338,9 +338,9 @@ def _run_both(tmp_path: Path, workload: Workload, ticks: int, **cfg: Any) -> Non
         d.mkdir()
         config = StackConfig(system, workload.n, 0, **cfg)
         if system == "vm":
-            stack._run_vm(config, workload, [], d, ticks)
+            stack.run_vm(config, workload, [], d, ticks)
         else:
-            stack._run_gregoreo(config, workload, d, ticks)
+            stack.run_gregoreo(config, workload, d, ticks)
 
 
 def _decoded(request: tuple[str, Message, bytes]) -> http_ingest.Samples:
