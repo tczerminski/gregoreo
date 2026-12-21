@@ -38,9 +38,9 @@ from gregoreo.query.application.svg_parts import (
     PROBLEM,
     STATE_COLOURS,
     TEXT,
-    contrast,
 )
 from tests.board_tools import css_blocks
+from tests.test_status_board import contrast
 
 CSS = DIRECTORY / "shard.css"
 HEX = re.compile(r"#[0-9a-f]{6}")

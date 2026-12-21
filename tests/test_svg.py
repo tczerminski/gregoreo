@@ -26,7 +26,6 @@ from gregoreo.query.application.svg import (
     TEXT,
     YELLOW,
     chart_svg,
-    contrast,
     decimate,
     esc,
     finite_runs,
@@ -34,6 +33,7 @@ from gregoreo.query.application.svg import (
 )
 from tests.board_tools import css_blocks, tree
 from tests.page_tools import segments, structure
+from tests.test_status_board import contrast
 
 AA = 4.5
 
