@@ -285,7 +285,9 @@ def test_a_follower_without_an_id_starts_from_now(tmp_path: Path) -> None:
 
 class Gate:
     """A coalescing wait that lasts until `release`, whatever its window: the
-    test, not a clock, says when it ends. `windows`: the ones it was given."""
+    test, not a clock, says when it ends. `windows`: the ones it was given.
+    Its length is theirs, so it is false until the first: a wait given is
+    told from none by None, not by its truth."""
 
     def __init__(self) -> None:
         self.windows: list[float] = []
@@ -296,6 +298,9 @@ class Gate:
         self.windows.append(window)
         self.entered.set()
         assert self.release.wait(10), "the test never released the window"
+
+    def __len__(self) -> int:
+        return len(self.windows)
 
 
 def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path: Path) -> None:
@@ -340,7 +345,7 @@ def test_parked_counts_the_followers_that_wait_for_a_change(tmp_path: Path) -> N
         wait_until(lambda: live.parked == 2)
         audit.append(restored(1))
         live.tick()
-        wait_until(lambda: len(gate.windows) == 2)  # both left the wait
+        wait_until(lambda: len(gate) == 2)  # both left the wait
         assert (live.parked, live.followers) == (0, 2)
         gate.release.set()
         wait_until(lambda: live.parked == 2)  # the change sent, each waits again
