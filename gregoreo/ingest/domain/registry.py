@@ -236,6 +236,15 @@ class SeriesRegistry:
         """The samples held in memory, every series' summed: what eviction bounds."""
         return sum(len(series.samples) for series in self._by_id.values())
 
+    def held_samples(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
+        """Every held sample of the series whose labels include `matcher`, series in id
+        order, each in time order; a copy, so no caller reaches a `Series`."""
+        return [
+            (sid, self._by_id[sid].labels, sample)
+            for sid in self._matching(matcher)
+            for sample in self._by_id[sid].samples
+        ]
+
     def apply(self, event: DomainEvent, lsn: int) -> None:
         """Apply an event written at `lsn`: the only place state changes."""
         match event:

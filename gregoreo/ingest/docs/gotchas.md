@@ -45,6 +45,22 @@ recorded. A gotcha that spans packages stays in the root
   users"), [0029](../../../docs/adr/0029-retention-ttl-per-tenant.md) (amendment, local
   recovery).
 
+### `held` shows a sample past the TTL that `latest` leaves out
+
+- **You might expect:** `TimeSeriesStore.held` and `latest` agree on each
+  series' newest sample.
+- **What happens:** once a sample is older than the TTL, `latest` leaves it
+  out at once, and `held` still gives it until the next roll. A restart
+  evicts by the clock as it starts, so there `held` lacks it already: to
+  compare a live store with a restart, compare what is within the TTL.
+- **Why:** `latest` is bounded by the clock when it is read; memory is freed
+  at a roll. `held` says what memory holds, or it could not show that an
+  eviction happened. A resend of such a sample is refused as too old either
+  way, held or not.
+- **Where:** `TimeSeriesStore.held`, `SeriesRegistry.evict_before`, ADR
+  [0042](../../../docs/adr/0042-local-recovery.md) ("Memory is the hot tail"),
+  [0029](../../../docs/adr/0029-retention-ttl-per-tenant.md).
+
 ### One bad sample does not fail its batch
 
 - **You might expect:** a batch (a scrape, a remote-write request) is accepted or

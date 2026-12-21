@@ -991,7 +991,8 @@ segment whose build fails every time holds back every newer one until
 retention deletes it. Accepted and made visible: each WARNING names the
 stuck segment and the backlog. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Held samples (`SeriesRegistry.held()`).** The samples the registry holds
+**Held samples (`TimeSeriesStore.held(matcher)`, `SeriesRegistry.held_samples`,
+their count `SeriesRegistry.held()`).** The samples the registry holds
 in memory, all series summed: what eviction by position bounds, at most
 the hot tail's samples plus one per series.
 → [ADR 0042](adr/0042-local-recovery.md)
@@ -1812,7 +1813,8 @@ waits behind a whole segment's writes. → [ADR 0040](adr/0040-compacted-segment
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, pending notifications, the delivery position, each
 series' newest time and newest sample, the last config, HA leaders, open
-problems, and the manifest of closed segments (codec version 4). A restart
+problems, and the manifest of closed segments (codec version 4).
+`TimeSeriesStore.snapshot(lsn)` takes one, for a roll to write. A restart
 restores checks from the newest one and replays the hot tail; no other
 sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
 [ADR 0042](adr/0042-local-recovery.md)
@@ -1918,8 +1920,9 @@ a test needs to drive or observe behaviour deterministically:
 `MemoryMedium.crash`, `tear`, `fail_after`, `failure_pending`, `content`
 and `replace` (with `TORN`, a torn record) and `Writer.pump_once` (the
 crash model's), `LiveShard.followers`,
-`SeriesCache.hot_bytes`. Documented where it is defined, and kept by an
-entry in the *dead-code whitelist*. Not a value a test reads as its
+`SeriesCache.hot_bytes`, `TimeSeriesStore.held`. Documented where it is
+defined, and kept by an entry in the *dead-code whitelist* unless
+`gregoreo/` uses the same name elsewhere. Not a value a test reads as its
 expectation, which the test holds itself. →
 [ADR 0069](adr/0069-dead-code-is-a-gate.md),
 [ADR 0024](adr/0024-tested-like-sqlite.md)

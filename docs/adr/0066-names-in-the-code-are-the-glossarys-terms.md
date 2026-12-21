@@ -189,8 +189,8 @@ allow-list.
     its return for a posted item),
     `TimeSeriesStore.append_batch`'s `_bounds` and `encode_events`'
     `_encode_entry`;
-  - once per delivery round: `TimeSeriesStore.deliver`'s three (`_forget`,
-    `_retain`, `_snapshot`) and `_deliver_round`'s two (`_record_round`,
+  - once per delivery round: `TimeSeriesStore.deliver`'s two (`_forget`,
+    `_retain`) and `_deliver_round`'s two (`_record_round`,
     `_delivery_fact`);
   - once per compaction job started: `Compactor.maybe_start`'s eight (six
     steps, the `run` each `_step` wraps, and the build's done callback),
