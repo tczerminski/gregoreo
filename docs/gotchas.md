@@ -905,7 +905,10 @@ test here, and to the Rust port, which is tested against this version.
   returns hangs the run after the `TimeoutError` was raised (probed: raised at
   1 s, the process still alive at 15 s).
 - **Rule:** work a test waits for with a timeout runs on a daemon thread,
-  which neither waits for: `in_background` in `tests/background.py`.
+  which neither waits for: `in_background` in `tests/background.py`. The
+  cost accepted: a worker that timed out is not stopped. It runs on beside
+  the tests that follow until it returns, or until the process ends and cuts
+  it without its `finally`.
 - **Where:** `tests/background.py` and its callers.
 
 ### The dead-code gate never reports an unused variable with one leading underscore
