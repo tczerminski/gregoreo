@@ -320,22 +320,38 @@ def hiding_aliases(root: Path) -> list[str]:
     ]
 
 
-def test_no_import_alias_hides_a_name_in_gregoreo() -> None:
-    found = hiding_aliases(ROOT / "gregoreo")
+def test_no_import_alias_hides_a_name_in_gregoreo(tmp_path: Path) -> None:
+    tree = ROOT / "gregoreo"
+    found = hiding_aliases(tree)
     assert found == [], "\n".join(found)
+    # Not vacuous: the tree searched is gregoreo/, subpackages included. The
+    # same search over a copy of it, with one alias planted in a real
+    # subpackage's `__init__.py`, finds that alias and nothing else.
+    shutil.copytree(tree, tmp_path / "copy")
+    planted = tmp_path / "copy" / "facts" / "domain" / "__init__.py"
+    planted.write_text(planted.read_text() + "from m import zz_dead as zz_dead\n")
+    line = planted.read_text().count("\n")
+    assert hiding_aliases(tmp_path / "copy") == [
+        f"facts/domain/__init__.py:{line}: zz_dead as zz_dead"
+    ]
 
 
 def test_an_alias_that_hides_a_name_is_found(tmp_path: Path) -> None:
-    # In a subpackage, as `from` imports: a search of the top level only, or
-    # of `import` statements only, would miss both. A renaming alias in an
-    # ordinary module hides nothing (the gate reports its unused import).
+    # In a subpackage, as `from` imports, and one inside a function: a
+    # search of the top-level directory, of `import` statements, or of a
+    # module's top-level statements only would miss them. A renaming alias
+    # in an ordinary module hides nothing (the gate reports its unused
+    # import).
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "__init__.py").write_text(
         "from m import x as x\nfrom m import zz_dead as zz_other\n"
     )
-    (tmp_path / "sub" / "plain.py").write_text("from m import y as y\nimport os.path as osp\n")
+    (tmp_path / "sub" / "plain.py").write_text(
+        "from m import y as y\nimport os.path as osp\n\n\ndef f() -> None:\n    from m import z as z\n"
+    )
     assert hiding_aliases(tmp_path) == [
         "sub/__init__.py:1: x as x",
         "sub/__init__.py:2: zz_dead as zz_other",
         "sub/plain.py:1: y as y",
+        "sub/plain.py:6: z as z",
     ]
