@@ -1038,14 +1038,6 @@ whose own `apply` raised a class of that name would count as a
 mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
-**Injected option.** An argument of a constructor or an opener through
-which a test gives its own part, to place events without a real clock,
-thread or process: `LiveShard`'s `coalescing_wait`, a store's `clock`, the
-compactor's `executor_factory`, the series cache's `feed`. gregoreo runs
-with the default or, where there is none (`feed`), with what its
-composition root passes. Not a *test seam*, which nothing in `gregoreo/`
-calls. → [ADR 0070](adr/0070-tests-use-public-api-only.md)
-
 **Ingest port (planned).** `ingest`'s one inbound port: typed
 submissions (sample batches, check definitions, wall-clock ticks, TTL
 drops, later acknowledgements) that become facts in the WAL or a refusal
@@ -1068,6 +1060,14 @@ resent batch of several scrapes stays idempotent there is open (ADR 0032's
 amendment, "What `ingest` keeps in memory"). The hot tail itself stays on
 disk.
 → [ADR 0039](adr/0039-the-disk-medium.md)
+
+**Injected option.** An argument of a constructor or an opener through
+which a test gives its own part, to place events without a real clock,
+thread or process: `LiveShard`'s `coalescing_wait`, a store's `clock`, the
+compactor's `executor_factory`, the series cache's `feed`. gregoreo runs
+with the default or, where there is none (`feed`), with what its
+composition root passes. Not a *test seam*, which nothing in `gregoreo/`
+calls. → [ADR 0070](adr/0070-tests-use-public-api-only.md)
 
 **Journal (`Journal`).** `deliver`'s *notification sink* today: a local
 file with one compact JSON line per notification, each synced, carrying

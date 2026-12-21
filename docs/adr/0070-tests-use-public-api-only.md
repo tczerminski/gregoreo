@@ -75,12 +75,16 @@ For `getattr`, ruff's `B009` is not enough: it reports `getattr(x, "_y")`
 but not `getattr(x, "_y", None)`, the form for a field that may be missing.
 `private_uses` refuses both.
 
-The gates have blind spots, which are a reviewer's to see:
+The gates have blind spots, which are a reviewer's to see. These are
+examples, not the whole list:
 
 - a name put together at run time (`getattr(x, "_" + name)`), and a constant
   holding a private name, which the check does not follow to its value;
 - the attributes' dict used through a method or a variable:
   `vars(m).get("_x")`, `m.__dict__.update(…)`, `d = vars(m)`;
+- the other dunder calls: `m.__setattr__("_x", 1)`,
+  `m.__getattribute__("_x")`, `object.__delattr__(m, "_x")`; and
+  `operator.attrgetter("_x")`;
 - a patcher under another name: `from unittest.mock import patch as p`;
 - an import by a string: `importlib.import_module("m._p")`,
   `pytest.importorskip("m._p")`;

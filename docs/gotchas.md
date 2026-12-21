@@ -894,3 +894,18 @@ test here, and to the Rust port, which is tested against this version.
   model").
 - **Where:** ADR [0069](adr/0069-dead-code-is-a-gate.md),
   `vulture_whitelist.py`, `tests/test_vulture_gate.py`.
+
+### The dead-code gate never reports an unused variable that starts with an underscore
+
+- **You might expect:** an alias nothing uses, `_Scanner = AuditScanner`,
+  fails the gate as `Scanner = AuditScanner` does.
+- **What happens instead:** vulture takes a variable's leading underscore to
+  mean "unused on purpose" and says nothing (a function or a class named so
+  is reported). No other gate reads the line either: ruff's unused-variable rule looks inside functions only, and the
+  private-names check refuses who takes the name, not the name.
+- **Why it matters:** such an alias stood in `audit_log` for the tests alone,
+  a second name for one thing. `tests/test_audit_log.py`
+  (`test_no_name_lives_in_the_code_only_for_the_tests`) pins that it stays
+  gone; any other one is a review's to catch.
+- **Where:** ADR [0069](adr/0069-dead-code-is-a-gate.md),
+  ADR [0070](adr/0070-tests-use-public-api-only.md).
