@@ -126,6 +126,11 @@ select = [
     "UP",   # pyupgrade
     "SIM",  # flake8-simplify
     "S",    # flake8-bandit: bandit's checks
+    # `from m import x as x`: vulture counts both names as used, so a dead
+    # name imported that way would pass the dead-code gate with no entry
+    # (ADR 0069). It is also the re-export idiom of PEP 484, written in good
+    # faith, so the one form of that kind ruled out by a rule.
+    "PLC0414",  # useless-import-alias
 ]
 
 [tool.ruff.lint.per-file-ignores]
