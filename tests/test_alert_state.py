@@ -47,10 +47,7 @@ from gregoreo.facts.infrastructure.audit_codec import (
     encode_body,
 )
 from gregoreo.facts.infrastructure.audit_log import AUDIT
-from gregoreo.facts.infrastructure.decision_codec import _ALERT_HEAD
 from gregoreo.facts.infrastructure.event_log import (
-    _DELIVERED,
-    _DELIVERY,
     RecordType,
     decode_delivered,
     decode_record,
@@ -62,7 +59,7 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
-from gregoreo.facts.infrastructure.wire import _encode_str, encode_labels
+from gregoreo.facts.infrastructure.wire import encode_labels
 from tests.hypothesis_profiles import examples
 from tests.stores import holds, open_disk_store
 
@@ -203,17 +200,22 @@ def _refused(directory: Path, reason: str) -> None:
     assert _tree(directory) == before
 
 
+def _string(text: str) -> bytes:
+    """The log's string: LENGTH u16, then UTF-8."""
+    raw = text.encode()
+    return struct.pack("<H", len(raw)) + raw
+
+
 def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
     def locate(lsn: int, payload: bytes) -> int:
         # DELIVERED: UP_TO|COUNT, then per delivery CHECK, VERSION, then
-        # KIND|LSN|STATE|AT (event_log._DELIVERY), ...
+        # KIND|LSN|STATE|AT, ...
         [delivery] = decode_delivered(payload).deliveries
         assert delivery.state is Alert.State.FIRING
-        assert _DELIVERY.format == "<BqBq"
-        strings = len(_encode_str(delivery.check)) + len(_encode_str(delivery.version))
-        return _DELIVERED.size + strings + struct.calcsize("<Bq")
+        strings = len(_string(delivery.check)) + len(_string(delivery.version))
+        return struct.calcsize("<qI") + strings + struct.calcsize("<Bq")
 
     _set_state_byte(directory / segment_name(0), RecordType.DELIVERED, locate)
     # Recovery names the segment; the rest is the decoder's own wording.
@@ -224,7 +226,7 @@ def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path: Pat
     directory = _fired(tmp_path)
 
     def locate(lsn: int, payload: bytes) -> int | None:
-        # ALERT_CHANGED: TYPE, then BACK|SERIES_ID|FROM|TO (_ALERT_HEAD), ...
+        # ALERT_CHANGED: TYPE, then BACK|SERIES_ID|FROM|TO, ...
         # An entry's LSN is its TYPE byte's file offset.
         changes = [
             e for e in decode_record(lsn, RecordType.EVENTS, payload) if holds(e, AlertChanged)
@@ -233,9 +235,8 @@ def test_decision_codec_refuses_an_alert_change_stored_with_code_1(tmp_path: Pat
             return None
         [change] = changes
         assert change.event.to_state is Alert.State.FIRING
-        assert _ALERT_HEAD.format == "<HQBB"
         type_at = change.lsn - lsn - HEADER_SIZE
-        return type_at + 1 + _ALERT_HEAD.size - 1  # TO, the head's last byte
+        return type_at + 1 + struct.calcsize("<HQB")  # TO
 
     _set_state_byte(directory / segment_name(0), RecordType.EVENTS, locate)
     _refused(directory, rf"^segment 0: unknown code {PENDING_CODE} in a decision$")
@@ -251,7 +252,7 @@ def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path: Path)
         # ("<qB"); found by the row the codec writes.
         [(identity, group, at_lsn, state)] = snapshot_codec.decode([payload]).open_alerts.decided
         assert state is Alert.State.FIRING
-        row = _encode_str(identity) + encode_labels(group) + struct.pack("<qB", at_lsn, FIRING_CODE)
+        row = _string(identity) + encode_labels(group) + struct.pack("<qB", at_lsn, FIRING_CODE)
         assert payload.count(row) == 1
         return payload.index(row) + len(row) - 1
 
@@ -281,7 +282,7 @@ def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path: Path) -> 
         assert entry.to_state is Alert.State.FIRING
         body = encode_body(entry)
         assert payload.count(body) == 1
-        strings = len(_encode_str(entry.check)) + len(_encode_str(entry.version))
+        strings = len(_string(entry.check)) + len(_string(entry.version))
         return payload.index(body) + strings + len(encode_labels(entry.group)) + 1  # TO
 
     _set_state_byte(directory / AUDIT, RecordType.AUDIT, locate)

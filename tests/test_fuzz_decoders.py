@@ -110,7 +110,6 @@ from gregoreo.facts.infrastructure.column_codec import (
     varint,
 )
 from gregoreo.facts.infrastructure.compacted import (
-    _index_records,
     build,
     build_from_path,
     expand,
@@ -122,14 +121,13 @@ from gregoreo.facts.infrastructure.compacted import (
     skim,
 )
 from gregoreo.facts.infrastructure.event_log import (
-    _DELIVERED,
     RecordType,
     SegmentHeader,
-    _encode_delivery,
     decode_record,
     decode_segment_header,
     encode_check_quarantined,
     encode_config,
+    encode_delivered,
     encode_delivery_failing,
     encode_delivery_restored,
     encode_events,
@@ -161,7 +159,6 @@ from gregoreo.facts.infrastructure.wal import (
     encode_record,
     parse_records,
 )
-from gregoreo.facts.infrastructure.wire import _encode_str
 from gregoreo.ingest.adapters.remote_write.http_ingest import Refused, TextParser, normalize_labels
 from gregoreo.ingest.adapters.remote_write.http_ingest import decode_write_request as decode_request
 from gregoreo.ingest.adapters.remote_write.remote_write import ProtobufError, TimeSeries
@@ -202,10 +199,7 @@ _RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
 def _encode(events: Sequence[DomainEvent]) -> bytes:
     """Encode decoded events back into the payload they must have come from."""
     if len(events) == 1 and isinstance(events[0], Delivered):
-        d = events[0]
-        return _DELIVERED.pack(d.up_to, len(d.deliveries)) + b"".join(
-            _encode_delivery(x) for x in d.deliveries
-        )
+        return encode_delivered(events[0])
     if len(events) == 1 and isinstance(events[0], ConfigApplied):
         return encode_config(events[0])
     if len(events) == 1 and isinstance(events[0], RetentionForced):
@@ -568,17 +562,19 @@ def _delivered_payload(draw: st.DrawFn) -> bytes:
     closing with a group, a pending alert, an unknown kind or state), a
     count that disagrees, a byte flipped or the payload cut.
     """
+    head = struct.Struct("<qI")  # UP_TO|COUNT, then the deliveries
     entries = []
     for delivery in draw(st.lists(_DELIVERIES, max_size=3)):
-        raw = bytearray(_encode_delivery(delivery))
-        fixed = len(_encode_str(delivery.check)) + len(_encode_str(delivery.version))
+        raw = bytearray(encode_delivered(Delivered(0, (delivery,)))[head.size :])
+        # CHECK and VERSION, each LENGTH u16 and UTF-8.
+        fixed = 2 + len(delivery.check.encode()) + 2 + len(delivery.version.encode())
         if draw(st.integers(0, 9)) == 0:  # KIND|LSN|STATE|AT: kind at 0, state at 9
             raw[fixed + draw(st.sampled_from([0, 9]))] = draw(st.integers(0, 3))
         entries.append(bytes(raw))
     count = len(entries)
     if draw(st.integers(0, 9)) == 0:
         count = draw(st.integers(0, 4))
-    data = bytearray(_DELIVERED.pack(draw(st.integers(-1, 2**63 - 1)), count) + b"".join(entries))
+    data = bytearray(head.pack(draw(st.integers(-1, 2**63 - 1)), count) + b"".join(entries))
     match draw(st.integers(0, 9)):
         case 0 if data:
             data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
@@ -2603,7 +2599,10 @@ def _col_exact_or_refused(col: Sequence[tuple[int, int, bytes]]) -> None:
     except WALCorrupted:
         pass
     else:
-        frame = b"".join(p for _, _, p in _index_records(col))
+        # COL_END: INDEX_OFFSET|INDEX_COUNT|PHYSICAL_HASH; the index's records
+        # are the INDEX_COUNT before it.
+        _, count, _ = struct.unpack("<QI32s", col[-1][2])
+        frame = b"".join(p for _, _, p in col[len(col) - 1 - count : -1])
         stored = zstd.decompress(frame) if frame else b""
         assert compacted.encode_index(index.blocks) == stored
     for _, rtype, payload in col:
