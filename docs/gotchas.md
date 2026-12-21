@@ -895,15 +895,29 @@ test here, and to the Rust port, which is tested against this version.
 - **Where:** ADR [0069](adr/0069-dead-code-is-a-gate.md),
   `vulture_whitelist.py`, `tests/test_vulture_gate.py`.
 
-### The dead-code gate never reports an unused variable that starts with an underscore
+### A pool's threads hold the interpreter's exit, even after `shutdown(wait=False)`
+
+- **You might expect:** a test that gives up on its work with
+  `future.result(timeout)` fails, and the run goes on.
+- **What happens instead:** with a `ThreadPoolExecutor`, the `with` block
+  waits for its threads with no limit, and the interpreter's exit joins them
+  even after `shutdown(wait=False, cancel_futures=True)`. Work that never
+  returns hangs the run after the `TimeoutError` was raised (probed: raised at
+  1 s, the process still alive at 15 s).
+- **Rule:** work a test waits for with a timeout runs on a daemon thread,
+  which neither waits for: `in_background` in `tests/background.py`.
+- **Where:** `tests/background.py` and its callers.
+
+### The dead-code gate never reports an unused variable with one leading underscore
 
 - **You might expect:** an alias nothing uses, `_Scanner = AuditScanner`,
   fails the gate as `Scanner = AuditScanner` does.
-- **What happens instead:** vulture takes a variable's leading underscore to
-  mean "unused on purpose" and says nothing (a function or a class named so
-  is reported). No other gate reads the line either: ruff's unused-variable
-  rule looks inside functions only, and the private-names check refuses who
-  takes the name, not the name.
+- **What happens instead:** vulture takes a variable's one leading
+  underscore to mean "unused on purpose" and says nothing. Two underscores
+  (`__Scanner`), an attribute set on an instance (`self._x`), a function or
+  a class named so are reported. No other gate reads the line either: ruff's
+  unused-variable rule looks inside functions only, and `private_uses`
+  refuses who takes the name, not the name.
 - **Why it matters:** such an alias stood in `audit_log` for the tests alone,
   a second name for one thing. `tests/test_audit_log.py`
   (`test_no_name_lives_in_the_code_only_for_the_tests`) pins that it stays
