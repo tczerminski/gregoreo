@@ -228,10 +228,10 @@ def test_the_suite_checks_every_collected_given_test() -> None:
         (1.5, int, False),
         (Labels.of({"a": "b"}), Labels, True),
         ((("a", "b"),), Labels, False),
-        # None
-        (None, None, True),
-        (0, None, False),
+        # None: typing.get_type_hints and get_args hand over its class,
+        # NoneType, never None itself
         (None, type(None), True),
+        (0, type(None), False),
         # unions
         (None, int | None, True),
         (1, int | None, True),
