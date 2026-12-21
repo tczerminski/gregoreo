@@ -267,8 +267,8 @@ def write_summary(
     if meta["skipped"]:
         lines += ["", f"Skipped by the caps ({len(meta['skipped'])}): "
                   + ", ".join(f"`{s}`" for s in meta["skipped"]) + "."]  # fmt: skip
-    lines += ["", "## Noise", ""] + _noise(rows)
-    lines += ["", "## All configurations", ""] + _key_table(rows)
+    lines += ["", "## Noise", "", *_noise(rows)]
+    lines += ["", "## All configurations", "", *_key_table(rows)]
     lines += [
         "",
         "Columns are described in `bench/run.py`; every row is in results.csv, per-second "

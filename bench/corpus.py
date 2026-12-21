@@ -315,16 +315,16 @@ def write_corpus(path: Path, corpus: Corpus) -> None:
         _check_series(series, previous)
         previous = series
     lines = [_dumps({"corpus": CORPUS_VERSION, "meta": corpus.meta})]
-    for series in corpus.series:
-        lines.append(
-            _dumps(
-                {
-                    "labels": dict(series.labels),
-                    "t": list(series.timestamps),
-                    "v": [f"{bits:016x}" for bits in series.bits],
-                }
-            )
+    lines += [
+        _dumps(
+            {
+                "labels": dict(series.labels),
+                "t": list(series.timestamps),
+                "v": [f"{bits:016x}" for bits in series.bits],
+            }
         )
+        for series in corpus.series
+    ]
     path.write_bytes(zstd.compress(("\n".join(lines) + "\n").encode("ascii")))
 
 

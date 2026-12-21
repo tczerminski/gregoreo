@@ -148,13 +148,12 @@ def plan(preset: Preset) -> tuple[list[Job], list[str]]:
                         run_ks = tuple(k for k in ks if k <= preset.spike_max_k_large_n)
                     elif mode == "wal":
                         run_ks = tuple(k for k in ks if k in preset.wal_spike_ks)
-                for k in ks:
-                    if k not in run_ks:
-                        skipped.append(f"{scenario} {mode} N={n} K={k}")
+                skipped += [f"{scenario} {mode} N={n} K={k}" for k in ks if k not in run_ks]
                 if run_ks:
                     jobs.append(Job(scenario, mode, n, duration, run_ks))
     scenario, mode, n, k = preset.noise_config
     duration = (preset.memory_durations if mode == "memory" else preset.wal_durations)[n]
-    for repeat in range(1, preset.noise_repeats):
-        jobs.append(Job(scenario, mode, n, duration, (k,), repeat))
+    jobs += [
+        Job(scenario, mode, n, duration, (k,), repeat) for repeat in range(1, preset.noise_repeats)
+    ]
     return jobs, skipped

@@ -174,7 +174,8 @@ def main() -> None:
             parser.error(str(error))
         corpus = collect(args.out, args.interval, duration)
         gaps, edges = corpus.meta["gaps"], corpus.meta["ragged_edges"]
-        assert isinstance(gaps, list) and isinstance(edges, list)  # as collect writes them
+        assert isinstance(gaps, list)  # as collect writes them
+        assert isinstance(edges, list)
         print(
             f"{args.out}: {len(corpus.series)} series, {corpus.samples()} samples, "
             f"{corpus.meta['duplicates']} duplicates, {len(gaps)} gaps, "

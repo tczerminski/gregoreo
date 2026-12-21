@@ -131,15 +131,16 @@ def _relabel(labels: Labels, macs: dict[str, str]) -> Labels:
     name = dict(labels).get("__name__")
     out = []
     for key, value in labels:
+        written = value
         if key == "instance":
-            value = INSTANCE
+            written = INSTANCE
         elif name == "node_uname_info" and key == "nodename":
-            value = "node"
+            written = "node"
         elif (name, key) in _REDACTED_UNAME or (name == "node_dmi_info" and key not in _DMI_KEPT):
-            value = REDACTED
+            written = REDACTED
         elif name == "node_network_info" and key == "address":
-            value = macs.get(value, value)
-        out.append((key, value))
+            written = macs.get(value, value)
+        out.append((key, written))
     return tuple(out)
 
 

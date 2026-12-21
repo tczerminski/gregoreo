@@ -35,10 +35,8 @@ def publish(results: Path, dest: Path) -> list[Path]:
     if dest.exists():
         shutil.rmtree(dest)
     (dest / "charts").mkdir(parents=True)
-    copied = []
-    for name in REPORTS:
-        if (results / name).exists():
-            copied.append(Path(shutil.copy2(results / name, dest / name)))
-    for chart in charts:
-        copied.append(Path(shutil.copy2(chart, dest / "charts" / chart.name)))
-    return copied
+    reports = [results / name for name in REPORTS if (results / name).exists()]
+    return [
+        *(Path(shutil.copy2(report, dest / report.name)) for report in reports),
+        *(Path(shutil.copy2(chart, dest / "charts" / chart.name)) for chart in charts),
+    ]

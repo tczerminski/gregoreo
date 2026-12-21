@@ -225,9 +225,7 @@ def rules_yaml(rules: list[Rule], interval: int, scrape_s: int = SCRAPE_S) -> st
         r = promql_rule(rule, scrape_s)
         lines.append(f"      - alert: {r['alert']}")
         lines.append(f"        expr: '{r['expr']}'")
-        for key in ("for", "keep_firing_for"):
-            if key in r:
-                lines.append(f"        {key}: {r[key]}")
+        lines += [f"        {key}: {r[key]}" for key in ("for", "keep_firing_for") if key in r]
     return "\n".join(lines) + "\n"
 
 
@@ -238,7 +236,7 @@ _FRACTION = re.compile(r"(\.\d{6})\d+")
 
 def parse_time(value: str) -> float:
     """RFC 3339 with up to nanoseconds (Go's format) -> epoch seconds."""
-    return datetime.fromisoformat(_FRACTION.sub(r"\1", value).replace("Z", "+00:00")).timestamp()
+    return datetime.fromisoformat(_FRACTION.sub(r"\1", value)).timestamp()
 
 
 def match_detections(
@@ -286,7 +284,7 @@ class _Receiver(ThreadingHTTPServer):
 
 
 class _ReceiverHandler(BaseHTTPRequestHandler):
-    def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+    def do_POST(self) -> None:  # http.server's name
         got = time.time()
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.send_response(200)
@@ -686,8 +684,10 @@ def run_stack(
     out = Path(__file__).parent / "results" / f"stack-{stamp}"
     out.mkdir(parents=True)
     plan = run_plan(preset, protocol, ha=ha, segment_size=segment_size, ttl_ms=ttl_ms)
+    # Not checked: outside a checkout git fails and prints nothing, and the run
+    # goes on with an empty commit.
     commit = subprocess.run(
-        ["git", "describe", "--always", "--dirty"], capture_output=True, text=True
+        ["git", "describe", "--always", "--dirty"], capture_output=True, text=True, check=False
     ).stdout.strip()
     meta = {
         "preset": preset.name,

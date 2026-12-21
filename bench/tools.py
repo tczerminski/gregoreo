@@ -69,7 +69,7 @@ def binary(name: str) -> Path:
     if path.exists() and _sha256(path) == digest:
         return path
     TOOLS.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(f"{_BASE}/{archive}") as response:  # noqa: S310 (pinned URL)
+    with urllib.request.urlopen(f"{_BASE}/{archive}") as response:  # a pinned URL
         data = response.read()
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         member = tar.extractfile(name)
