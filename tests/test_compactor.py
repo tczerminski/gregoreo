@@ -3,8 +3,8 @@
 docs/adr/0040, "Who builds, who writes, who commits", with the work reaching
 the writer as posted items, never a timer. The store's steps (begin, write,
 commit) are tests/test_compaction_store.py's; here the Compactor drives them: a
-build in an executor (a spawn process in `ingest`; here mostly inline or a
-thread, for builds that don't pickle), then one posted writer item per step.
+build in an executor (a spawn process in `ingest`; here mostly a
+`BlockingExecutor` or a thread, for builds that don't pickle), then one posted writer item per step.
 
 What is pinned:
 - an idle tenant finishes a compaction with no further batch;
@@ -96,7 +96,7 @@ WAIT = 10  # seconds: only ever reached when a test is already failing
 _COMPACTOR = "gregoreo.ingest.infrastructure.compactor"
 
 
-class InlineExecutor(Executor):
+class BlockingExecutor(Executor):
     """Runs a build at once: `submit` returns when it is done.
 
     What makes a test deterministic: the callback the Compactor then gives the
@@ -153,9 +153,9 @@ def _wired(
     """A Writer whose `after_batch` starts the Compactor's jobs, as `ingest` wires them.
 
     `path_of`: a start to the path the build reads (`segment_path`). The
-    defaults here are the deterministic ones: an inline executor; a test
+    defaults here are the deterministic ones: a `BlockingExecutor`; a test
     that wants the spawn pool or threads passes `executor_factory`."""
-    options.setdefault("executor_factory", InlineExecutor)
+    options.setdefault("executor_factory", BlockingExecutor)
     writer_options = {"on_fatal": lambda: None, **(writer_options or {})}
     compactor: list[Compactor] = []
     writer = Writer(store, after_batch=lambda: compactor[0].maybe_start(), **writer_options)
@@ -415,7 +415,7 @@ def test_child_dies_then_retries(tmp_path: Path, caplog: pytest.LogCaptureFixtur
     # and the segment compacted on the retry (the delay set to 0 here).
     caplog.set_level(logging.WARNING, _COMPACTOR)
     calls: list[int] = []
-    pools: list[InlineExecutor] = []
+    pools: list[BlockingExecutor] = []
 
     def dies_once(path: str, log_id: bytes, start: int) -> Built:
         calls.append(start)
@@ -424,7 +424,7 @@ def test_child_dies_then_retries(tmp_path: Path, caplog: pytest.LogCaptureFixtur
         return build_from_path(path, log_id, start)
 
     def factory() -> Executor:
-        pools.append(InlineExecutor())
+        pools.append(BlockingExecutor())
         return pools[-1]
 
     store = _disk(tmp_path)
@@ -520,7 +520,7 @@ def test_a_build_that_keeps_failing_with_no_delay_never_recurses(tmp_path: Path)
     # instead: one try per writer item, the stack flat, batches between.
     fatal = []
 
-    class Refusing(InlineExecutor):
+    class Refusing(BlockingExecutor):
         @override
         def submit[**P, T](
             self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
@@ -547,7 +547,7 @@ def test_a_build_that_keeps_failing_with_no_delay_never_recurses(tmp_path: Path)
     compactor.close()
 
 
-class _Interrupted(InlineExecutor):
+class _Interrupted(BlockingExecutor):
     """A pool whose build comes back as a KeyboardInterrupt: what a Ctrl-C that
     reached the child returns through future.result()."""
 
@@ -629,10 +629,10 @@ def test_a_failed_build_keeps_its_pool(tmp_path: Path, caplog: pytest.LogCapture
     # A build that raises (a damaged `.seg`, a failed self-check) left its
     # pool sound: only a broken one is replaced.
     caplog.set_level(logging.WARNING, _COMPACTOR)
-    pools: list[InlineExecutor] = []
+    pools: list[BlockingExecutor] = []
 
     def factory() -> Executor:
-        pools.append(InlineExecutor())
+        pools.append(BlockingExecutor())
         return pools[-1]
 
     def damaged(_path: str, _log_id: bytes, _start: int) -> Built:
@@ -706,7 +706,7 @@ def test_a_pool_that_cannot_start_is_a_warning_not_a_failure(
         attempts.append(True)
         if len(attempts) == 1:
             raise OSError(11, "Resource temporarily unavailable")
-        return InlineExecutor()
+        return BlockingExecutor()
 
     store = _disk(tmp_path)
     writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=factory, retry_after_s=0)
@@ -724,17 +724,17 @@ def test_a_submit_that_fails_discards_the_pool(
 ) -> None:
     caplog.set_level(logging.WARNING, _COMPACTOR)
 
-    class Refusing(InlineExecutor):
+    class Refusing(BlockingExecutor):
         @override
         def submit[**P, T](
             self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
         ) -> Future[T]:
             raise RuntimeError("cannot schedule new futures after shutdown")
 
-    pools: list[InlineExecutor] = []
+    pools: list[BlockingExecutor] = []
 
     def factory() -> Executor:
-        pools.append(Refusing() if not pools else InlineExecutor())
+        pools.append(Refusing() if not pools else BlockingExecutor())
         return pools[-1]
 
     store = _disk(tmp_path)
@@ -799,7 +799,7 @@ def test_one_pool_serves_every_job(tmp_path: Path) -> None:
     pools: list[Executor] = []
 
     def factory() -> Executor:
-        pools.append(InlineExecutor())
+        pools.append(BlockingExecutor())
         return pools[-1]
 
     store = _disk(tmp_path)
@@ -929,7 +929,7 @@ def _memory_build(medium: MemoryMedium) -> Callable[[str, bytes, int], Built]:
     return build
 
 
-class _Held(InlineExecutor):
+class _Held(BlockingExecutor):
     """Builds at once, but holds the first build's answer until `answer()`: a test
     can then run batches between the build and its first step. Later builds
     answer at once."""
@@ -1094,10 +1094,10 @@ def test_close_mid_job_drops_its_queued_steps(tmp_path: Path) -> None:
     # serve closes the Compactor after the writer stopped; in pump mode a
     # step may still be queued: it finds its job gone and does nothing.
     store = _disk(tmp_path)
-    pools: list[InlineExecutor] = []
+    pools: list[BlockingExecutor] = []
 
     def factory() -> Executor:
-        pools.append(InlineExecutor())
+        pools.append(BlockingExecutor())
         return pools[-1]
 
     writer, compactor = _wired(store, _on_disk(tmp_path), executor_factory=factory)
@@ -1347,7 +1347,7 @@ class _ThroughWriter:
             build=_memory_build(medium),
             segment_path=segment_name,
             log_id=store.log_id,
-            executor_factory=InlineExecutor,
+            executor_factory=BlockingExecutor,
             # Not 0: a failed build would then be retried in the same drain
             # and hide behind its success. None is expected here.
             retry_after_s=3600,
