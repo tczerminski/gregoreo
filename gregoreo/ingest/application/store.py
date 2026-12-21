@@ -56,7 +56,6 @@ from gregoreo.ingest.application.deciding import (
     closings,
     compared,
     inert,
-    is_decision,
     is_observer,
     mismatched,
     wants,
@@ -2216,8 +2215,8 @@ class TimeSeriesStore:
                     | AlertChanged()
                 ) if is_observer(projection) or isinstance(projection, DecidingProjection):
                     continue  # as live: to plain projections only, never to a check
-                case SeriesPhaseChanged() | AlertChanged() if is_decision(entry) and inert(
-                    entry, self._quarantined
+                case SeriesPhaseChanged() | AlertChanged() if inert(
+                    entry.event, self._quarantined, cause=entry.cause
                 ):
                     continue  # as live: an inert decision goes to no projection
             try:
@@ -2322,24 +2321,18 @@ class TimeSeriesStore:
                                 decided[identity] = made
                     except Exception as error:  # noqa: BLE001 (quarantines the projection)
                         self._quarantine(projection, entry, error)
-                if not holds(
-                    entry, SampleAppended
-                ):  # pragma: no cover (the case matched its event)
-                    raise TypeError("not a sample")
-                self._ledger.applied(entry, decided)
+                self._ledger.applied(entry.lsn, entry.event, decided)
             case SeriesPhaseChanged() | AlertChanged():
-                if not is_decision(entry):  # pragma: no cover (the case matched its event)
-                    raise TypeError("not a decision")
                 # docs/adr/0049. A recorded decision not inert (deciding.inert):
                 # held to what apply just decided again, audited at its sample,
                 # and, as the problem facts below, to every projection that is
                 # neither an Observer nor a check. Not to a check: it decides
                 # its own, and one that read another's could decide by it.
-                if not inert(entry, self._quarantined):
-                    found = [self._ledger.recorded(entry)]
+                if not inert(entry.event, self._quarantined, cause=entry.cause):
+                    found = [self._ledger.recorded(entry.event)]
                     mismatched(found, self._checks_by_id.values(), self._quarantine)
                     labels = self._registry.labels_of(entry.event.series_id)
-                    self._made.append(self._ledger.fact(entry, labels))
+                    self._made.append(self._ledger.fact(entry.event, labels, cause=entry.cause))
                     _apply_to(_bystanders())
             case SeriesDefined(series_id, labels):
                 route = []
@@ -2380,9 +2373,9 @@ class TimeSeriesStore:
                 _apply_to(list(self._projections))
                 # Each dropped series' lifecycle ends here (docs/adr/0049):
                 # derived, as the drop's alert closings, never recorded.
-                if not holds(entry, SeriesDropped):  # pragma: no cover (the case matched its event)
-                    raise TypeError("not a drop")
-                self._made += closings(entry, self._checks_by_id.values(), self._applied, gone)
+                self._made += closings(
+                    entry.lsn, entry.event, self._checks_by_id.values(), self._applied, gone
+                )
             case HALeaderChanged() | HAConfigApplied():
                 # docs/adr/0034. Then, as a Delivered, to every projection
                 # that isn't an Observer: checks are unaware of HA (they see

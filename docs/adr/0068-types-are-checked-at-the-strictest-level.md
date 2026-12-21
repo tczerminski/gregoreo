@@ -161,3 +161,33 @@ branches of `sys.platform` for the platform it runs on, so the same code
 gives another count elsewhere: in the gates' Linux container (ADR 0052)
 the same configuration gave 712. The Linux count is the one the gates
 see. The per-code figures beside it are from the macOS run.
+
+## Amended 2026-12-21: the decision ledger takes an entry's parts
+
+The store's dispatch matched on `entry.event` and then handed the whole
+entry to the decision ledger (`DecisionLedger.applied`, `recorded`,
+`fact`), to `inert` and to `closings`, which took `Recorded[SampleAppended]`,
+`Recorded[Decision]` and `Recorded[SeriesDropped]`. A class pattern
+narrows `entry.event` but never the generic `Recorded` around it, so each
+of the three call sites needed a narrowing (`holds`, or `is_decision` for
+the two kinds of decision) and a `raise` no input reaches, pinned with a
+`no cover` pragma: this ADR's fourth preference.
+
+Decided, by its first (typed away, no check at run time): those functions
+take the parts, the LSN and the event, with a decision's cause as a
+keyword-only `cause`. `applied(lsn, sample, decided)`, `recorded(decision)`,
+`fact(decision, labels, *, cause)`, `inert(decision, quarantined, *,
+cause)`, `closings(lsn, drop, ...)`. The three pinned raises are gone, and
+`is_decision` with them; the census of narrowings above loses it. The
+ledger builds a `Recorded` again only where it makes a `Mismatch`, which
+the store's quarantine takes whole; a sample has no cause, so the entry
+rebuilt equals the one dispatched.
+
+The sentence above, "a class pattern does not narrow a generic `Recorded`
+(`holds` does, at a pinned pragma)", still holds where an entry is kept
+whole (`holds` stays for those), but no pragma is pinned for it any more.
+
+The cost: a call site now holds two integers, the entry's LSN and its
+cause, which the type checker cannot tell apart once the entry is
+unpacked. `cause` is keyword-only so that the one passed is visible, and
+`fact` refuses a cause other than the open sample's LSN.

@@ -636,8 +636,8 @@ notifier its *alert transitions*. → [`checks/decisions.py`](../gregoreo/facts/
 
 **Decision ledger (`DecisionLedger`, `Mismatch`).** Holds a sample's
 recorded *decisions* to the ones `apply` just decided again, live and on
-replay: `applied` opens a sample with what each identity that applied it
-decided, `recorded` takes each decision entry after it, and `ended` ends
+replay: `applied` opens a sample with its LSN and what each identity that
+applied it decided, `recorded` takes each decision entry after it, and `ended` ends
 the comparison at the first entry that is not one of them (`close` at the
 end of a batch or of the log), saying what was left unmatched. Compared
 in order, by `==`. A `Mismatch` is one difference: recorded but not
