@@ -303,7 +303,7 @@ def test_restore_newest_then_replay_equals_live(
         assert live_series.samples == replayed.samples
     assert live.latest({}) == replay.latest({})
     assert live.newest_samples() == replay.newest_samples()
-    assert len(live.held_samples({})) == len(replay.held_samples({}))
+    assert live.held_samples({}) == replay.held_samples({})
     for step in steps:
         if step[0] == "event" and isinstance(step[2], SampleAppended):
             labels, sample = _labels(step[2].series_id), step[2].sample

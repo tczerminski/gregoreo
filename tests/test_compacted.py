@@ -330,9 +330,10 @@ def test_extreme_timestamps() -> None:
 
 
 def test_values_all_nan_have_a_nan_range() -> None:
-    records = _closed_segment([[_sample(0, 1, _bits(0x7FF0000000000002)), _sample(0, 2, 2.0)]])
+    stale = _bits(0x7FF0000000000002)
+    records = _closed_segment([[_sample(0, 1, stale), _sample(0, 2, 2.0), _sample(0, 3, 0.5)]])
     [entry] = read_index(_compacted(records)).blocks
-    assert (entry.min_value, entry.max_value) == (2.0, 2.0)  # NaN is left out
+    assert (entry.min_value, entry.max_value) == (0.5, 2.0)  # NaN is left out
     records = _closed_segment([[_sample(0, 1, float("nan"))]])
     [entry] = read_index(_compacted(records)).blocks
     assert entry.min_value != entry.min_value and entry.max_value != entry.max_value

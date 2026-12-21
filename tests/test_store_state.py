@@ -15,7 +15,15 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import ConfigApplied, Delivered, Labels, Sample, SeriesId
+from gregoreo.facts.domain import (
+    CheckQuarantined,
+    ConfigApplied,
+    Delivered,
+    DeliveryFailing,
+    Labels,
+    Sample,
+    SeriesId,
+)
 from gregoreo.facts.domain.checks import Alert, Check, CheckRemoved, Duration
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.ha import HAConfig
@@ -40,6 +48,16 @@ def _checks() -> list[Check]:
         Check("hot", CPU, 0.9, independent_by=["host"]),
         Check("held", CPU, 0.9, debounce=Duration(100), independent_by=["host"]),
     ]
+
+
+class Raises(Check):
+    """A check with a bug: the sample 666.0 quarantines it."""
+
+    @override
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        if sample.value == 666.0:
+            raise ZeroDivisionError
+        return super().evaluate(current, sample)
 
 
 def _store(
@@ -142,6 +160,19 @@ def test_the_snapshot_s_delivered_is_the_last_decision_that_went_out(m: MemoryMe
     assert (lsn, state) == (fired, Alert.State.FIRING)
 
 
+def test_the_snapshot_s_problems_are_in_the_order_of_their_facts(m: MemoryMedium) -> None:
+    # The delivery fails first, the check breaks after: by kind they would be
+    # the other way round.
+    with open_test_store(m, [Raises("hot", CPU, 0.9)], restart_tools.down()) as store:
+        written(store, A, 1, 0.95)
+        written(store, A, 2, 666.0)
+        taken = store.snapshot(0)
+    kinds = (CheckQuarantined, DeliveryFailing)
+    facts = [r for r in memory_events(m) if isinstance(r.event, kinds)]
+    assert [type(r.event) for r in facts] == [DeliveryFailing, CheckQuarantined]
+    assert list(taken.problems) == facts
+
+
 def test_the_snapshot_s_config_is_the_last_one_applied(m: MemoryMedium) -> None:
     hot, held = _checks()
     with TimeSeriesStore(TenantLog(m), [hot], clock=lambda: 41, config_sha="abc"):
@@ -193,13 +224,6 @@ def test_a_delivery_older_than_the_snapshot_s_ok_does_not_reopen_the_alert(
     # Then only the FIRING goes out, so its Delivered comes after a snapshot
     # that knows the alert resolved. What is open shows in `/status`, as the
     # alerts a quarantined check leaves frozen.
-    class Raises(Check):
-        @override
-        def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-            if sample.value == 666.0:
-                raise ZeroDivisionError
-            return super().evaluate(current, sample)
-
     def check() -> Check:
         return Raises("hot", CPU, 0.9)
 
