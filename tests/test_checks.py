@@ -251,7 +251,7 @@ def test_threshold_gap_is_per_series() -> None:
     assert state.window.since == 100
 
 
-# Every edge of the threshold automaton, as (phase, since, count) -> sample -> (phase, since, count).
+# Every edge of the series phase machine, as (phase, since, count) -> sample -> (phase, since, count).
 # Defaults: debounce 30 ms, resolve_debounce 20 ms, max_gap 60; the previous sample was at 100.
 # `count` is the number of samples in the running window, this one included.
 P = SeriesPhase
@@ -308,7 +308,7 @@ EDGES = [
     [edge[:9] for edge in EDGES],
     ids=[f"{e[0].name}->{e[5].name}: {e[9]}" for e in EDGES],
 )
-def test_threshold_automaton_edge(
+def test_series_phase_machine_edge(
     from_phase: SeriesPhase,
     since: int | None,
     count: int,
