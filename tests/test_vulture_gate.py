@@ -7,12 +7,15 @@ vulture runs as the gates run it (compose.yaml, the CI lint job):
 A name vulture reports is removed, wired, or kept on purpose. Kept on purpose
 means an entry in the whitelist, under one of the groups ADR 0069 names (a
 name the standard library reads by name, such as `do_POST` or
-`daemon_threads`, or a test seam, among others). vulture offers three other
+`daemon_threads`, or a test seam, among others). vulture offers four other
 ways to keep a name, and each would keep a dead one with no reason: a noqa
 comment on the definition's line, a `[tool.vulture]` table in the
-pyproject.toml of its working directory, and the name listed in a module's
-`__all__`, which vulture counts as a use. The tests below refuse all three,
-so the entry is the only way.
+pyproject.toml of its working directory, the name listed in a module's
+`__all__`, and an import alias equal to the name (`from m import x as x`),
+each of which vulture counts as a use. The tests below refuse all four.
+They do not stop code written to look as if it used a name (a string or a
+`getattr` with the name in it, a `_`-prefixed variable holding it): that
+is a reviewer's to see, as ADR 0069's threat model says.
 
 The gate's command is held too: compose.yaml's `gates` service and the CI
 lint job run exactly `GATE`, so a flag added there (`--exclude`,
@@ -293,3 +296,20 @@ def test_the_ci_lint_job_runs_the_gate_command() -> None:
     ]
     assert runs == [("lint", {"name": "Vulture", "run": GATE})]
     assert "if" not in ci["jobs"]["lint"] and "continue-on-error" not in ci["jobs"]["lint"]
+
+
+def test_no_import_alias_repeats_its_name() -> None:
+    # vulture counts an aliased import's original name as used, so
+    # `from m import x as x` keeps a dead `x` in m with no entry. ruff's
+    # PLC0414 refuses the form only outside `__init__.py`, and a noqa or a
+    # per-file ignore silences it; this holds every module, whatever ruff's
+    # configuration.
+    found = [
+        f"{path.relative_to(ROOT)}:{node.lineno}: {alias.name} as {alias.asname}"
+        for path in sorted((ROOT / "gregoreo").rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for alias in node.names
+        if alias.asname == alias.name
+    ]
+    assert found == [], "\n".join(found)
