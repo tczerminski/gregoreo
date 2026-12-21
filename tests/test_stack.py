@@ -154,7 +154,7 @@ def test_gregoreo_node_serves_with_the_compactor_as_production_does(
         ],
     )
     stack_node.main()
-    made = served["compactor"](lambda work: None)
+    made = served["compactor"](lambda _work: None)
     try:
         assert isinstance(made, Compactor)
     finally:
@@ -293,7 +293,7 @@ class _Proc:
     def terminate(self) -> None:
         self._stopped = True
 
-    def wait(self, timeout: float | None = None) -> int:
+    def wait(self, **_: object) -> int:
         return 0
 
     def kill(self) -> None:  # pragma: no cover (wait never times out here)
@@ -319,7 +319,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Recor
     rec = _Recorder()
     _Proc.started = []
     monkeypatch.setattr(stack, "free_port", lambda: rec.port)
-    monkeypatch.setattr(stack, "wait_healthy", lambda url: None)
+    monkeypatch.setattr(stack, "wait_healthy", lambda _url: None)
     monkeypatch.setattr(stack, "binary", lambda name: tmp_path / name)
     monkeypatch.setattr(subprocess, "Popen", _Proc)
     monkeypatch.setattr(stack, "Meter", _Meter)
@@ -441,7 +441,8 @@ def test_text_protocol_carries_the_replica_label_too(recorder: _Recorder, tmp_pa
     assert all(b.count('gregoreo_cluster="bench"') == 5 for b in bodies)
 
 
-def test_small_segments_and_ttl_reach_gregoreo_only(recorder: _Recorder, tmp_path: Path) -> None:
+@pytest.mark.usefixtures("recorder")
+def test_small_segments_and_ttl_reach_gregoreo_only(tmp_path: Path) -> None:
     workload = Workload.generate("mixed", 5, 30, 7)
     _run_both(tmp_path, workload, ticks=1, segment_size=65536, ttl_ms=60_000)
 

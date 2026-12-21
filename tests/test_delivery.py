@@ -244,8 +244,9 @@ def test_projections_see_delivered_live_on_replay_and_on_warm_up(path: Path) -> 
 
 
 def test_delivered_records_what_to_whom_how_where_and_when(path: Path) -> None:
-    class TwoWays:
-        def notify(self, transition: Notification) -> list[Receipt]:
+    class TwoWays(Notifier):
+        @override
+        def notify(self, notification: Notification) -> list[Receipt]:
             return [
                 Receipt("alice", "slack", "#oncall", reference="msg-1"),
                 Receipt("bob", "pager", "+48 600 000 000"),
@@ -286,8 +287,9 @@ def test_delivered_records_what_to_whom_how_where_and_when(path: Path) -> None:
 
 
 def test_sent_to_nobody_still_moves_the_position(path: Path) -> None:
-    class Nobody:
-        def notify(self, transition: Notification) -> list[Receipt]:
+    class Nobody(Notifier):
+        @override
+        def notify(self, notification: Notification) -> list[Receipt]:
             return []
 
     with open_disk_store(path, [cpu_high()], Nobody()) as store:
@@ -332,11 +334,12 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing() -> None:
     # receipts), the second fails: the position can't pass their shared LSN
     # and nothing went out to anyone, so the round leaves no Delivered; its
     # failure is a fact (problems as facts), the only record it leaves.
-    class SilentThenDown:
+    class SilentThenDown(Notifier):
         def __init__(self) -> None:
             self.calls = 0
 
-        def notify(self, transition: Notification) -> list[Receipt]:
+        @override
+        def notify(self, notification: Notification) -> list[Receipt]:
             self.calls += 1
             if self.calls > 1:
                 raise RuntimeError("notifier is down")

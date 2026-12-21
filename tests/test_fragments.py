@@ -608,12 +608,12 @@ def folded(*entries: AuditEntry) -> tuple[ShardView, list[tuple[tuple[int, int],
     """A view and the rows of its last write, as the poller hands them over."""
     view = fold(*entries)
     last = entries[-1].lsn
-    rows = [(position, entry) for entry, position in _placed(view, entries) if entry.lsn == last]
+    rows = [(position, entry) for entry, position in _placed(entries) if entry.lsn == last]
     return view, rows
 
 
 def _placed(
-    view: ShardView, entries: Sequence[AuditEntry]
+    entries: Sequence[AuditEntry],
 ) -> list[
     tuple[
         TransitionEntry
@@ -784,9 +784,9 @@ def _drive(
 
 
 def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch: pytest.MonkeyPatch) -> None:
-    rendered: list[Row] = []
+    rendered: list[tuple[Row, str | None]] = []
     monkeypatch.setattr(
-        fragments, "fact_row", spy(fact_row, lambda row, ident=None: rendered.append(row))
+        fragments, "fact_row", spy(fact_row, lambda row, ident=None: rendered.append((row, ident)))
     )
     sizes = []
     for history in (PAGE_ROWS + 10, 2_000):  # both past a page: each delta trims one row

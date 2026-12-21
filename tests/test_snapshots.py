@@ -1439,7 +1439,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     def subscribe(self) -> None:
         # Added at runtime, in no ConfigApplied: at the next start it is
         # closed if its FIRING went out, or announced if configured then.
-        subject, reference = self.stores
+        subject, _ = self.stores
         if "sub" not in _taken_names(subject):
             # It starts now, from the subject's hot tail; the reference's
             # log says the whole log is its hot tail, so the check itself

@@ -46,7 +46,7 @@ def test_each_run_gets_a_fresh_medium() -> None:
         media.append(m)
         _three_appends(m)
 
-    for_each_failure(scenario, lambda m: None, torn=False)
+    for_each_failure(scenario, lambda _m: None, torn=False)
     assert len({id(m) for m in media}) == len(media) == 4
 
 
@@ -58,7 +58,7 @@ def test_failures_count_writes_across_files() -> None:
         a.append(1, b"a")
         b.append(1, b"b")
 
-    assert for_each_failure(scenario, lambda m: None, torn=False) == 2
+    assert for_each_failure(scenario, lambda _m: None, torn=False) == 2
 
 
 def test_a_failing_check_names_the_write() -> None:
@@ -77,12 +77,12 @@ def test_a_scenario_that_swallows_the_crash_is_refused() -> None:
             f.append(1, b"a")
 
     with pytest.raises(AssertionError, match="swallowed"):
-        for_each_failure(scenario, lambda m: None)
+        for_each_failure(scenario, lambda _m: None)
 
 
 def test_a_scenario_without_writes_is_checked_once() -> None:
     checked: list[MemoryMedium] = []
-    assert for_each_failure(lambda m: None, checked.append) == 0
+    assert for_each_failure(lambda _m: None, checked.append) == 0
     assert len(checked) == 1
     assert isinstance(checked[0], MemoryMedium)
 
@@ -100,7 +100,7 @@ def test_writes_after_the_crash_are_refused() -> None:
             f.append(1, b"cleanup")
 
     with pytest.raises(RuntimeError, match="medium crashed"):
-        for_each_failure(scenario, lambda m: None)
+        for_each_failure(scenario, lambda _m: None)
 
 
 def _two_deletes(m: MemoryMedium) -> None:

@@ -13,7 +13,7 @@ import time
 from gregoreo.facts.infrastructure.compacted import Built
 
 
-def sleeps(path: str, log_id: bytes, start: int) -> None:
+def sleeps(path: str, _log_id: bytes, _start: int) -> None:
     """A build that hangs: writes its pid to `path`, then sleeps for an hour.
 
     Stands for a child stuck on a slow disk or in a bug: only the

@@ -313,7 +313,7 @@ def test_base_mismatch_is_refused_and_changes_nothing(medium: Medium) -> None:
 class _MemoryHarness:
     base = 1000
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, _tmp_path: Path) -> None:
         self._medium = MemoryMedium()
 
     def open(self) -> RecordFile:

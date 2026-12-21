@@ -31,7 +31,9 @@ from bench.corpus_compare import (
     GregoreoRow,
     ReadBack,
     SegmentTotals,
+    VMContainer,
     VmRow,
+    VMRuntime,
     compare,
     gregoreo_row,
     load,
@@ -179,11 +181,12 @@ def test_segment_size_for_scales_with_target_and_series() -> None:
 def no_fsync(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skip the syncs: what is measured is bytes on disk, not durability, and a
     sync per append would only slow the replay."""
-    monkeypatch.setattr(wal_module, "sync", lambda fd: None)
-    monkeypatch.setattr(os, "fsync", lambda fd: None)  # a directory's sync
+    monkeypatch.setattr(wal_module, "sync", lambda _fd: None)
+    monkeypatch.setattr(os, "fsync", lambda _fd: None)  # a directory's sync
 
 
-def test_measure_gregoreo_holds_every_corpus_sample(tmp_path: Path, no_fsync: None) -> None:
+@pytest.mark.usefixtures("no_fsync")
+def test_measure_gregoreo_holds_every_corpus_sample(tmp_path: Path) -> None:
     corpus = synthetic(20, 600)
     row = measure_gregoreo(corpus, 64, tmp_path)
     assert isinstance(row, GregoreoRow)
@@ -202,8 +205,9 @@ def test_measure_gregoreo_holds_every_corpus_sample(tmp_path: Path, no_fsync: No
     assert row.full_col_b_per_sample == row.full_col_bytes / row.full_samples
 
 
+@pytest.mark.usefixtures("no_fsync")
 def test_measure_gregoreo_of_one_segment_has_no_full_segment(
-    tmp_path: Path, no_fsync: None
+    tmp_path: Path,
 ) -> None:
     corpus = synthetic(4, 40)
     row = measure_gregoreo(corpus, 4096, tmp_path)
@@ -265,8 +269,9 @@ def test_gregoreo_row_of_no_segment_is_empty() -> None:
     assert row.full_measured_samples_per_series is None
 
 
+@pytest.mark.usefixtures("no_fsync")
 def test_measure_gregoreo_fails_when_a_sample_is_missing(
-    tmp_path: Path, no_fsync: None, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = corpus_compare.requests
 
@@ -475,7 +480,7 @@ class StubVictoriaMetrics:
         self.server.server_close()
 
 
-class StubRuntime:
+class StubRuntime(VMRuntime, VMContainer):
     """The container runtime seam, started with a stub in place of VictoriaMetrics."""
 
     def __init__(self, stub: StubVictoriaMetrics) -> None:
@@ -486,18 +491,22 @@ class StubRuntime:
     def host(self) -> str:
         return "localhost"
 
+    @override
     def start(
         self, image: str, exposed: int, files: dict[str, bytes], command: str | None = None
     ) -> StubRuntime:
         self.started.append((image, exposed, command))
         return self
 
+    @override
     def url(self, exposed: int) -> str:
         return f"http://127.0.0.1:{self.stub.server.server_address[1]}"
 
+    @override
     def wait_ready(self, exposed: int, path: str, what: str) -> None:
         self.started.append((path, exposed, what))
 
+    @override
     def remove(self) -> None:
         self.removed = True
 
@@ -924,9 +933,7 @@ def stubbed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         seen["gregoreo"].append((target, work, now_ms))
         return GregoreoRow(target, 1000 * target, target * 0.9, 3, corpus.samples(), 2000, 5000)
 
-    def fake_vm(
-        corpus: Corpus, runtime: object = None, now_ms: int | None = None, **kwargs: Any
-    ) -> VmRow:
+    def fake_vm(corpus: Corpus, now_ms: int | None = None) -> VmRow:
         seen["vm"].append(now_ms)
         return VmRow(corpus.samples(), corpus.samples() - 2, 3000, 600)
 
@@ -968,8 +975,9 @@ def test_compare_without_a_work_directory_makes_a_temporary_one(
     assert not work.exists()  # removed again: the caller kept no handle on it
 
 
+@pytest.mark.usefixtures("stubbed")
 def test_compare_describes_the_corpus_and_both_sides(
-    tmp_path: Path, stubbed: dict[str, list[Any]]
+    tmp_path: Path,
 ) -> None:
     corpus = synthetic(3, 10)
     result = compare(written(tmp_path, corpus), (26, 64), work=tmp_path / "w")
@@ -991,8 +999,9 @@ def test_compare_describes_the_corpus_and_both_sides(
     json.dumps(result)  # the CLI writes it as JSON
 
 
+@pytest.mark.usefixtures("stubbed")
 def test_compare_counts_nans_apart_from_stale_markers(
-    tmp_path: Path, stubbed: dict[str, list[Any]]
+    tmp_path: Path,
 ) -> None:
     base = synthetic(1, 4)
     series = base.series[0]
@@ -1100,7 +1109,7 @@ def result_for_render(**corpus_changes: object) -> dict[str, Any]:
 def test_render_has_one_row_per_target_and_one_for_victoria_metrics() -> None:
     text = render(result_for_render()).split("## Read back")[0]  # not the examples' table
     table = [line for line in text.splitlines() if line.startswith("|")]
-    header, rule, *body = table
+    header, _, *body = table
     for column in (
         "target",
         "full segments: samples/series",
@@ -1155,8 +1164,9 @@ def test_render_of_a_corpus_with_no_vm_rows_difference_says_all_rows_stored() ->
     assert "all 4080000" in render(result)
 
 
+@pytest.mark.usefixtures("stubbed")
 def test_the_cli_writes_corpus_md_and_json_in_a_timestamped_directory(
-    tmp_path: Path, stubbed: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import bench.__main__ as cli
     import bench.corpus_compare as cc
@@ -1217,8 +1227,9 @@ def test_the_hour_floor_at_its_boundaries(
     assert [now for _, _, now in stubbed["gregoreo"]] == stubbed["vm"] == [now_ms]
 
 
+@pytest.mark.usefixtures("stubbed")
 def test_compare_records_where_the_window_really_ends_near_a_month_start(
-    tmp_path: Path, stubbed: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     at(monkeypatch, "2026-12-01T05:30:00+00:00")  # floor 05:00; a 16 h corpus would cross
     result = compare(written(tmp_path, synthetic(3, 4000)), (26,), work=tmp_path / "w")
@@ -1227,8 +1238,9 @@ def test_compare_records_where_the_window_really_ends_near_a_month_start(
     assert "lands at 2026-11-30T23:59:00+00:00" in render(result)
 
 
+@pytest.mark.usefixtures("stubbed")
 def test_compare_ends_a_minute_before_now_away_from_a_month_start(
-    tmp_path: Path, stubbed: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     at(monkeypatch, "2026-12-12T21:30:00+00:00")
     result = compare(written(tmp_path, synthetic(3, 10)), (26,), work=tmp_path / "w")
@@ -1399,9 +1411,9 @@ def test_the_cli_refuses_a_target_below_one_in_one_line(
     assert stubbed == {"gregoreo": [], "vm": []}
 
 
+@pytest.mark.usefixtures("stubbed")
 def test_the_cli_refuses_a_missing_file_in_one_line(
     tmp_path: Path,
-    stubbed: dict[str, list[Any]],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1412,9 +1424,9 @@ def test_the_cli_refuses_a_missing_file_in_one_line(
     assert "Traceback" not in err
 
 
+@pytest.mark.usefixtures("stubbed")
 def test_the_cli_refuses_a_garbage_file_in_one_line(
     tmp_path: Path,
-    stubbed: dict[str, list[Any]],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1431,7 +1443,7 @@ def test_the_cli_does_not_report_a_value_error_from_a_replay_as_a_usage_error(
 ) -> None:
     import bench.__main__ as cli
 
-    def broken(*args: object, **kwargs: object) -> NoReturn:
+    def broken(*_args: object, **_kwargs: object) -> NoReturn:
         raise ValueError("deep inside the replay")
 
     monkeypatch.setattr(corpus_compare, "measure_gregoreo", broken)

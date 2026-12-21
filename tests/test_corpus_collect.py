@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import override
 
 import cramjam
 import pytest
@@ -21,6 +22,8 @@ import pytest
 from bench.corpus import Corpus, CorpusError, CorpusSeries, bits_of, read_corpus, write_corpus
 from bench.corpus_collect import (
     Recording,
+    Runtime,
+    Started,
     parse_duration,
     series_key,
     serve_recorder,
@@ -348,7 +351,7 @@ def test_a_failed_write_leaves_the_file_that_was_there(tmp_path: Path) -> None:
     assert read_corpus(out) == newer
 
 
-class FakeContainer:
+class FakeContainer(Started):
     """A container as `collect` sees it; `statuses` is what it reports on each check."""
 
     def __init__(
@@ -364,31 +367,38 @@ class FakeContainer:
         self.log = log if log is not None else []
         self.name = name
 
+    @override
     def mapped_port(self, exposed: int) -> int:
         return exposed
 
+    @override
     def wait_ready(self, exposed: int, path: str, what: str) -> None:
         self.log.append(f"ready {what}")
 
+    @override
     def status(self) -> str:
         return self.statuses.pop(0) if self.statuses else "running"
 
+    @override
     def stop_gracefully(self, timeout_s: int) -> int:
         self.log.append(f"stop {self.name} {timeout_s}")
         return self.exit_code
 
+    @override
     def remove(self) -> None:
         self.log.append(f"remove {self.name}")
 
 
-class FakeRuntime:
+class FakeRuntime(Runtime):
     def __init__(self, exporter: FakeContainer, prometheus: FakeContainer) -> None:
         self.started = {"node-exporter": exporter, "prometheus": prometheus}
         self.log: list[str] = []
 
+    @override
     def host(self) -> str:
         return "host.test"
 
+    @override
     def start(self, image: str, exposed: int, files: dict[str, bytes]) -> FakeContainer:
         return self.started["node-exporter" if "node-exporter" in image else "prometheus"]
 
@@ -458,7 +468,7 @@ def test_collect_fails_naming_node_exporter_when_it_dies_mid_run(tmp_path: Path)
     exporter = FakeContainer(statuses=["running", "exited"], log=log, name="exporter")
     prometheus = FakeContainer(log=log, name="prometheus")
     clock = FakeClock()
-    out, corpus, error = run_collect(tmp_path, exporter, prometheus, clock)
+    _, _, error = run_collect(tmp_path, exporter, prometheus, clock)
     assert isinstance(error, RuntimeError)
     assert "node_exporter" in str(error)
     assert "exited" in str(error)
@@ -511,7 +521,7 @@ def test_a_refusal_partway_through_aborts_at_the_next_check(
         return holder[0]
 
     monkeypatch.setattr("bench.corpus_collect.Recording", capture)
-    out, corpus, error = run_collect(tmp_path, FakeContainer(), prometheus, clock, 1000.0)
+    _, _, error = run_collect(tmp_path, FakeContainer(), prometheus, clock, 1000.0)
     assert isinstance(error, CorpusError)
     assert "refused" in str(error)
     assert "conflict" in str(error)

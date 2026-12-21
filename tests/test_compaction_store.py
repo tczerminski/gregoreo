@@ -510,11 +510,11 @@ def test_a_forced_deletion_skims_the_deleted_col_once_and_expands_none(
     m = MemoryMedium()
     store, batch, oldest = _limited(m)
     assert log_of(store).segments()[1].compacted  # the next one is a `.col` too
-    expanded: list[int] = []
-    skimmed: list[int] = []
+    expanded: list[object] = []
+    skimmed: list[object] = []
     real_expand, real_skim = compacted.expand, compacted.skim
-    monkeypatch.setattr(compacted, "expand", spy(real_expand, lambda col: expanded.append(1)))
-    monkeypatch.setattr(compacted, "skim", spy(real_skim, lambda col: skimmed.append(1)))
+    monkeypatch.setattr(compacted, "expand", spy(real_expand, expanded.append))
+    monkeypatch.setattr(compacted, "skim", spy(real_skim, skimmed.append))
     store.append_batch(batch)
     assert (len(skimmed), len(expanded)) == (1, 0)
     # Exactly the oldest went (read after counting: a whole read expands all).

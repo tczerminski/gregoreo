@@ -32,7 +32,6 @@ from gregoreo.query.application.evidence import shard, timeline
 from gregoreo.query.application.fragments import delta_fragments, problem_count
 from gregoreo.query.application.page_parts import alert_href, check_href
 from gregoreo.query.application.timeline_html import timeline_page
-from gregoreo.query.domain.shard_view import ShardView
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -59,7 +58,7 @@ def patched(*entries: AuditEntry, last: int = 1) -> tuple[str, str, str]:
     fresh render after them: equal when the delta re-sent what changed."""
     before = fold(*entries[: len(entries) - last])
     view, rows = folded(*entries)
-    rows = rows_after(view, entries, len(entries) - last)
+    rows = rows_after(entries, len(entries) - last)
     delta = delta_fragments(view, rows, DEFINITIONS.get)
     page = apply_swaps(page_of(before, definition=DEFINITIONS.get), delta)
     return shown(page), shown(page_of(view, definition=DEFINITIONS.get)), delta
@@ -73,7 +72,7 @@ def _group(pattern: str, html: str) -> str:
 
 
 def rows_after(
-    view: ShardView, entries: Sequence[AuditEntry], kept: int
+    entries: Sequence[AuditEntry], kept: int
 ) -> list[
     tuple[
         tuple[int, int],
@@ -226,7 +225,8 @@ def leaders(first: int, last: int) -> list[HALeaderEntry]:
     return [leader(lsn) for lsn in range(first, last + 1)]
 
 
-def test_a_full_list_drops_its_oldest_row_for_each_new_one(three: None) -> None:
+@pytest.mark.usefixtures("three")
+def test_a_full_list_drops_its_oldest_row_for_each_new_one() -> None:
     entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 6))
     page, fresh, delta = patched(*entries, last=2)
     # 4, 3, 2 on the page; 6 and 5 come: 3 and 2 fall out.
@@ -237,13 +237,15 @@ def test_a_full_list_drops_its_oldest_row_for_each_new_one(three: None) -> None:
     assert 'hx-get="/fragments/timeline?before=4"' in page
 
 
-def test_a_list_not_yet_full_deletes_nothing(three: None) -> None:
+@pytest.mark.usefixtures("three")
+def test_a_list_not_yet_full_deletes_nothing() -> None:
     _, _, delta = patched(config(1, "cpu@v1"), *leaders(2, 3), last=1)
     assert 'hx-swap-oob="delete"' not in delta
     assert "timeline-older" not in delta
 
 
-def test_more_new_rows_than_a_page_send_the_timeline_whole(three: None) -> None:
+@pytest.mark.usefixtures("three")
+def test_more_new_rows_than_a_page_send_the_timeline_whole() -> None:
     entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 3), *leaders(4, 9))
     page, fresh, delta = patched(*entries, last=6)
     assert 'hx-swap-oob="true" id="timeline"' in delta
@@ -251,7 +253,8 @@ def test_more_new_rows_than_a_page_send_the_timeline_whole(three: None) -> None:
     assert page == fresh
 
 
-def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three: None) -> None:
+@pytest.mark.usefixtures("three")
+def test_older_pages_a_reader_loaded_go_when_rows_fall_out() -> None:
     """Loaded pages would no longer join the list once rows fall out between
     them: they go, and the button starts again below the list."""
     before = fold(config(1, "cpu@v1"), *leaders(2, 8))
@@ -260,7 +263,7 @@ def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three: None) -> None:
     assert re.search(r'<ol id="timeline-older" class="facts"><li id="f-5-0"', page)
     entries: tuple[AuditEntry, ...] = (config(1, "cpu@v1"), *leaders(2, 9))
     view, _ = folded(*entries)
-    delta = delta_fragments(view, rows_after(view, entries, len(entries) - 1))
+    delta = delta_fragments(view, rows_after(entries, len(entries) - 1))
     patched_page = apply_swaps(page, delta)
     assert shown(patched_page) == shown(page_of(view))
     assert '<ol id="timeline-older" class="facts"></ol>' in patched_page

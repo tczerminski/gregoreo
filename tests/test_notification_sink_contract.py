@@ -60,9 +60,10 @@ class _Real:
         return self.open()
 
     def fail_next(self, sink: NotificationSink) -> None:
+        assert isinstance(sink, Journal)
         real = os.fsync
 
-        def failing(fd: int) -> NoReturn:
+        def failing(_fd: int) -> NoReturn:
             # Once: the sync after the next line's write.
             self.monkeypatch.setattr(os, "fsync", real)
             raise OSError(errno.EIO, "Input/output error")
@@ -70,6 +71,7 @@ class _Real:
         self.monkeypatch.setattr(os, "fsync", failing)
 
     def fail_next_write(self, sink: NotificationSink) -> None:
+        assert isinstance(sink, Journal)
         self.writes.armed = True
 
 

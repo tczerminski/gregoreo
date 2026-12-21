@@ -108,13 +108,13 @@ def _write(t: int, hosts: tuple[str, ...] = _HOSTS) -> Step:
 def _clock(now: int) -> Step:
     """The wall clock moves; no write, so no crash can cut it."""
 
-    def move(store: TimeSeriesStore, clock: Clock) -> None:
+    def move(_store: TimeSeriesStore, clock: Clock) -> None:
         clock.now = now
 
     return move
 
 
-def _compact(store: TimeSeriesStore, clock: Clock) -> None:
+def _compact(store: TimeSeriesStore, _clock: Clock) -> None:
     assert compact_inline(store) is not None
 
 
@@ -341,7 +341,7 @@ class _Boundaries:
     def __init__(self, medium: Medium, boundary: Callable[[], None]) -> None:
         self.medium, self._boundary = medium, boundary
 
-    def appending(self, rtype: int, payload: bytes) -> None:
+    def appending(self, rtype: int, _payload: bytes) -> None:
         if rtype == RecordType.RETENTION_FORCED:
             self._boundary()
 

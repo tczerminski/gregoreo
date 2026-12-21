@@ -73,7 +73,7 @@ def test_the_vendored_files_are_the_pinned_releases() -> None:
     assert "'sse-swap'" in sse
 
 
-def test_the_logo_files_are_copies_of_the_projects_own(tmp_path: Path) -> None:
+def test_the_logo_files_are_copies_of_the_projects_own() -> None:
     """Copied from docs/assets, never redrawn: both the copy and its source hash
     to the one sha256 in static_files.COPIED."""
     root = DIRECTORY.parents[4]
@@ -390,7 +390,7 @@ def test_a_change_of_only_the_reader_state_is_pushed(tmp_path: Path) -> None:
         events, thread = follow_events(live, keepalive=60, coalesce=0.01)
         wait_until(lambda: len(events) == 1)  # the state on connect
 
-        def broken(max_writes: int | None = None) -> NoReturn:
+        def broken(_max_writes: int | None = None) -> NoReturn:
             raise RuntimeError("a bug in the fold")
 
         vars(explorer)["read"] = broken
@@ -691,7 +691,7 @@ def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_p
         _, again = asked
         page = arrive_older(page, again)
         assert_timeline_whole(page, live)
-        rows, older = timeline_lsns(page)
+        _, older = timeline_lsns(page)
         assert PAGE_ROWS + 1 in older
         assert PAGE_ROWS + 2 in older
 

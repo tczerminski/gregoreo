@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from email.message import Message
 from http.server import HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import docker
 import pytest
@@ -309,12 +309,13 @@ class Recorder:
         return (Receipt("it", "test", "recorder"),)
 
 
-class Down:
+class Down(Notifier):
     """A notifier that is down, for a fresh store opened to read the log back. It
     is never called: nothing is owed, so the start's delivery round sends
     nothing and the store writes nothing. With something owed, that round
     would fail and write a DeliveryFailing (docs/adr/0038)."""
 
+    @override
     def notify(self, notification: Notification) -> tuple[Receipt]:
         raise RuntimeError("down: a store opened to read back delivers nothing")
 
@@ -605,7 +606,7 @@ def gregoreo_server(tmp_path: Path, host_alias: str) -> Iterator[Callable[..., G
 
 
 @pytest.fixture
-def metrics_target(host_alias: str) -> Iterator[MetricsTarget]:
+def metrics_target() -> Iterator[MetricsTarget]:
     target = MetricsTarget()
     yield target
     target.close()
@@ -716,7 +717,7 @@ def _scrape_config(target: MetricsTarget, host: str) -> str:
 
 
 @pytest.fixture
-def senders(host_alias: str) -> Iterator[list[Sender]]:
+def senders() -> Iterator[list[Sender]]:
     made: list[Sender] = []
     yield made
     for sender in made:
@@ -852,7 +853,7 @@ def assert_counter_has_no_gap_and_no_repeat(
 def assert_acked_are_in_the_wal(
     gregoreo: Gregoreo,
     contents: WALContents,
-    keep: Callable[[dict[str, str], int], bool] = lambda labels, timestamp: True,
+    keep: Callable[[dict[str, str], int], bool] = lambda _labels, _timestamp: True,
 ) -> int:
     """Every sample gregoreo answered 204 is in the log: a 204 promises it is durable.
 

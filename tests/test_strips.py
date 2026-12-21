@@ -465,7 +465,7 @@ def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant() -> None
             }
         ],
     )
-    spans, lo, hi = history_spans(found)
+    spans, _, _ = history_spans(found)
     assert [(s.kind, s.start, s.end) for s in spans] == [("quarantined", 10, 11), ("dead", 11, 21)]
 
 

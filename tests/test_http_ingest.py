@@ -137,7 +137,7 @@ def _post(url: str, body: str) -> tuple[int, str]:
 def test_one_request_is_one_batch_and_checks_run_before_the_response(
     server: tuple[str, TimeSeriesStore, _Recorder],
 ) -> None:
-    url, store, recorder = server
+    url, _, recorder = server
     status, _ = _post(url, 'temp{job="api",host="a"} 0.5 1000\ntemp{job="api",host="b"} 0.95 1000')
     assert status == 204
     assert recorder.told() == [(Alert.State.FIRING, "b")]
@@ -146,7 +146,7 @@ def test_one_request_is_one_batch_and_checks_run_before_the_response(
 def test_rejected_samples_are_reported_and_the_rest_written(
     server: tuple[str, TimeSeriesStore, _Recorder],
 ) -> None:
-    url, store, recorder = server
+    url, store, _ = server
     _post(url, 'temp{job="api"} 0.5 2000')
     status, body = _post(url, 'temp{job="api"} 0.95 1000\ntemp{job="db"} 0.5 1000\nbroken')
     assert status == 400
@@ -571,7 +571,7 @@ def test_exemplars_and_metadata_are_ignored(server: tuple[str, TimeSeriesStore, 
 def test_a_resent_request_is_204(
     server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
 ) -> None:
-    url, store, recorder = server
+    url, _, recorder = server
     body = encode_write_request(
         [_series({"__name__": "temp", "job": "api"}, (1000, 0.5), (2000, 0.95), (3000, 0.97))]
     )
@@ -995,7 +995,6 @@ def test_zstd_content_that_is_not_protobuf_is_400(
 )
 def test_both_paths_give_one_series_for_an_empty_value(
     server: tuple[str, TimeSeriesStore, _Recorder],
-    tmp_path: Path,
     text: str,
     pairs: tuple[tuple[str, str], tuple[str, str], tuple[str, str]]
     | tuple[tuple[str, str], tuple[str, str]],

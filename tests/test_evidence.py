@@ -591,7 +591,7 @@ def test_a_config_row_outside_an_episode_has_no_change() -> None:
     """On a check's own facts a config is the shard's statement, not a step of
     one alert: no `change`."""
     view = fold(config(1, "cpu@v1"))
-    found = check(view, "cpu", lambda identity: None)
+    found = check(view, "cpu", lambda _identity: None)
     assert found is not None
     assert "change" not in found["facts"][0]
 
@@ -917,7 +917,7 @@ def test_the_earliest_failure_is_where_the_alert_froze() -> None:
         quarantined(11, failed_lsn=5),
     )
     [episode] = view.episodes("cpu")
-    found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
+    found = evidence(view, "cpu", episode.group_key, 2, lambda _identity: None)
     assert found is not None
     assert found["quarantined_since"] == {
         "derived": True,
@@ -1046,7 +1046,7 @@ def test_a_repeated_delivery_lists_where_it_was_repeated() -> None:
         delivered(4, delivery(2)),
     )
     [episode] = view.episodes("cpu")
-    found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
+    found = evidence(view, "cpu", episode.group_key, 2, lambda _identity: None)
     assert found is not None
     [row] = found["deliveries"]
     # writes(): offsets 100, 101, ... one per LSN; the repeat is LSN 4's write.
@@ -1063,7 +1063,7 @@ def test_a_repeated_delivery_lists_where_it_was_repeated() -> None:
 def test_an_unknown_episode_has_no_evidence() -> None:
     view = fold(config(1, "cpu@v1"), firing(2))
     key = group_key(WEB)
-    nothing: Definitions = lambda identity: None  # noqa: E731
+    nothing: Definitions = lambda _identity: None  # noqa: E731
     assert evidence(view, "cpu", key, 3, nothing) is None
     assert evidence(view, "cpu", "0" * 16, 2, nothing) is None
     assert evidence(view, "nope", key, 2, nothing) is None
@@ -1140,7 +1140,7 @@ def test_a_dead_check_keeps_its_definitions_by_identity_and_its_period_ends(data
 
 
 def test_an_unknown_check_has_no_answer() -> None:
-    assert check(ShardView(), "hot", lambda identity: None) is None
+    assert check(ShardView(), "hot", lambda _identity: None) is None
 
 
 def test_a_subscribed_checks_delivery_is_a_fact_of_the_check(data: Path) -> None:
@@ -1382,7 +1382,7 @@ def test_a_drop_closing_written_by_hand_reads_as_the_store_writes_it() -> None:
         resolved(3, cause=Cause.SERIES_DROPPED),
     )
     [episode] = view.episodes("cpu")
-    found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
+    found = evidence(view, "cpu", episode.group_key, 2, lambda _identity: None)
     assert found is not None
     assert found["closed"] is not None
     assert _closed(found)["drop"] == {
@@ -1489,7 +1489,7 @@ def test_blocked_by_reads_the_failing_fact_the_view_holds(
     view = fold(config(7, "cpu@v1"), firing(8), failing)
     [episode] = view.episodes("cpu")
 
-    def _no_lookup(before: int | None, limit: int) -> list[AuditEntry]:
+    def _no_lookup(_before: int | None, _limit: int) -> list[AuditEntry]:
         raise AssertionError("blocked_by looked the failing fact up on the timeline")
 
     monkeypatch.setattr(view, "timeline", _no_lookup)

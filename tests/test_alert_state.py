@@ -21,6 +21,7 @@ import struct
 import zlib
 from collections.abc import Callable
 from pathlib import Path
+from typing import override
 
 import pytest
 from hypothesis import given, settings
@@ -60,6 +61,7 @@ from gregoreo.facts.infrastructure.wal import (
     parse_records,
 )
 from gregoreo.facts.infrastructure.wire import encode_labels
+from gregoreo.ingest.application.delivery import Notifier
 from tests.hypothesis_profiles import examples
 from tests.stores import holds, open_disk_store
 
@@ -138,9 +140,10 @@ def test_whether_a_series_fires_is_its_phase_alone(state: SeriesState.Variant) -
 # --- a stored code 1 is refused, and the refusal changes nothing -------------
 
 
-class Receiving:
+class Receiving(Notifier):
     """A notifier that sends everything to one person, so a delivery is recorded."""
 
+    @override
     def notify(self, notification: Notification) -> tuple[Receipt]:
         return (ONCALL,)
 
@@ -212,7 +215,7 @@ def _string(text: str) -> bytes:
 def test_event_log_refuses_a_delivery_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
-    def locate(lsn: int, payload: bytes) -> int:
+    def locate(_lsn: int, payload: bytes) -> int:
         # DELIVERED: UP_TO|COUNT, then per delivery CHECK, VERSION, then
         # KIND|LSN|STATE|AT, ...
         [delivery] = decode_delivered(payload).deliveries
@@ -250,7 +253,7 @@ def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path: Path)
     [newest] = sorted(directory.glob("wal/*.seg"))[-1:]
     assert newest.name != segment_name(0), "the log did not roll"
 
-    def locate(lsn: int, payload: bytes) -> int:
+    def locate(_lsn: int, payload: bytes) -> int:
         # OPEN_ALERTS' decided rows: IDENTITY, GROUP, then LSN|STATE
         # ("<qB"); found by the row the codec writes.
         [(identity, group, at_lsn, state)] = snapshot_codec.decode([payload]).open_alerts.decided
@@ -274,7 +277,7 @@ def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path: Path)
 def test_audit_codec_refuses_a_transition_stored_with_code_1(tmp_path: Path) -> None:
     directory = _fired(tmp_path)
 
-    def locate(lsn: int, payload: bytes) -> int | None:
+    def locate(_lsn: int, payload: bytes) -> int | None:
         # TRANSITION: CHECK, VERSION, GROUP, then FROM|TO|CAUSE|TIMESTAMP
         # (audit_codec._TRANSITION), ...; found by the body the codec writes.
         _, chunk = decode_audit_record(payload)

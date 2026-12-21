@@ -60,6 +60,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.verify import verify_log
 from tests import medium_tools
 from tests.faults import for_each_failure
@@ -153,7 +154,7 @@ def test_a_segment_rolls_only_once_it_reaches_the_limit() -> None:
     log = _recovered(m, segment_size=1 << 20)
     store = TimeSeriesStore(log)
     store.append(CPU, 1, 1.0)
-    assert not log.roll(lambda lsn: pytest.fail("no snapshot without a roll"))
+    assert not log.roll(lambda _lsn: pytest.fail("no snapshot without a roll"))
     assert len(log.segments()) == 1
 
 
@@ -193,12 +194,13 @@ def test_the_store_rolls_once_per_batch_after_its_delivery_round() -> None:
             calls.append("roll")
             return super().roll(snapshot)
 
-    class Notifier:
+    class Nobody(Notifier):
+        @override
         def notify(self, notification: Notification) -> list[Receipt]:
             return []
 
     check = Check("hot", CPU, threshold=10)
-    store = TimeSeriesStore(Spy(MemoryMedium()), [check], Notifier())
+    store = TimeSeriesStore(Spy(MemoryMedium()), [check], Nobody())
     calls.clear()
     store.append(CPU, 1, 1.0)
     assert calls == ["events", "roll"]  # no transition, no delivery round
@@ -495,11 +497,12 @@ def test_open_memory_store_passes_the_clock_and_closes_on_failure() -> None:
     m = MemoryMedium()
     check = Check("hot", CPU, threshold=10)
 
-    class Notifier:
+    class Operator(Notifier):
+        @override
         def notify(self, notification: Notification) -> list[Receipt]:
             return [Receipt("ops", "", "")]
 
-    with open_memory_store(m, [check], Notifier(), clock=lambda: 42) as s:
+    with open_memory_store(m, [check], Operator(), clock=lambda: 42) as s:
         s.append(CPU, 1, 99.0)
     log = _recovered(m)
     (delivered,) = [r.event for r in log.replay(0) if isinstance(r.event, Delivered)]

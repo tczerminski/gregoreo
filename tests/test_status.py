@@ -515,13 +515,14 @@ def test_a_server_with_both_kinds_answers_503_every_field_pinned() -> None:
     assert failing < quarantined
 
 
-class Stuck:
+class Stuck(delivery.Notifier):
     """A notifier that blocks in notify() until released."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.release = threading.Event()
 
+    @override
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         self.entered.set()
         assert self.release.wait(WAIT), "never released"

@@ -323,7 +323,7 @@ def test_extreme_timestamps() -> None:
     records = closed_segment([[sample_events(0, t, 1.0) for t in extremes]])
     col = _compacted(records)
     assert list(expand(col)) == records
-    [(offset, _, block)] = _of(col, RecordType.COL_BLOCK)
+    [(offset, _, _)] = _of(col, RecordType.COL_BLOCK)
     [entry] = read_index(col).blocks
     assert _read(col, entry) == (0, extremes, [1.0] * 4)
     assert (entry.offset, entry.min_ts, entry.max_ts) == (offset, 0, _U64 - 1)
@@ -411,12 +411,12 @@ def test_reads_one_block_without_its_neighbours(monkeypatch: pytest.MonkeyPatch)
     col = _compacted(records)
     entries = read_index(col).blocks
     assert len({e.offset for e in entries}) == 1  # all 50 in one record
-    decoded: list[bytes] = []
+    decoded: list[tuple[bytes, int | None]] = []
     real = column_codec.decode_block
     monkeypatch.setattr(
         compacted,
         "decode_block",
-        spy(real, lambda payload, max_count=None: decoded.append(payload)),
+        spy(real, lambda payload, max_count=None: decoded.append((payload, max_count))),
     )
     assert _read(col, entries[17]) == (17, [1], [1.0])
     assert len(decoded) == 1
@@ -532,7 +532,7 @@ def test_expand_refuses(
 
 
 def test_build_refuses_what_its_own_reader_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(col: object) -> NoReturn:
+    def refuse(_col: object) -> NoReturn:
         raise WALCorrupted("no")
 
     monkeypatch.setattr(compacted, "expand", refuse)

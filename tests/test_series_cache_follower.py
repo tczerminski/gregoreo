@@ -323,7 +323,7 @@ def test_segments_without_a_catalog_are_refused_on_the_second_look(data: Path) -
 
 
 def test_a_newest_segment_compacted_is_refused(data: Path) -> None:
-    end, _ = _closed_at_its_end(data)
+    _, _ = _closed_at_its_end(data)
     start = max(int(n.name[:-4]) for n in (data / "wal").iterdir())
     (data / segment_name(start)).rename(data / compacted_name(start))
     with open_series_cache(data) as cache:
@@ -420,7 +420,7 @@ def test_a_blocks_value_range_is_the_indexs(data: Path) -> None:
     with medium:
         SeriesCache(follower).poll()
         blocks = [b for found in follower.blocks(0).values() for b in found]
-        ts, values = follower.block(0, blocks[0])
+        _, values = follower.block(0, blocks[0])
         assert (blocks[0].min_value, blocks[0].max_value) == (min(values), max(values))
 
 
@@ -524,7 +524,7 @@ def _doubt_past_c(
 def test_during_a_doubt_a_held_series_answers_and_an_unheld_one_says_why_not(data: Path) -> None:
     clock = Clock()
     with ingest(data, clock, retention=False, segment_size=1 << 20) as store:
-        medium, ops, cache = _doubt_past_c(data, clock, store)
+        medium, _, cache = _doubt_past_c(data, clock, store)
         with medium:
             assert cache.problem is None
             held = cached(cache, A, 0, 100)

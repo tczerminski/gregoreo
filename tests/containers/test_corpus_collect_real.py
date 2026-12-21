@@ -15,8 +15,9 @@ from bench.corpus_collect import collect
 pytestmark = pytest.mark.containers
 
 
+@pytest.mark.usefixtures("host_alias")
 def test_a_short_collection_is_flushed_complete_and_reads_back(
-    tmp_path: Path, host_alias: str
+    tmp_path: Path,
 ) -> None:
     out = tmp_path / "short.jsonl.zst"
     corpus = collect(out, interval_s=1, duration_s=20)

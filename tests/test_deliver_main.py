@@ -297,7 +297,7 @@ def test_a_journal_write_failure_exits_70(
 ) -> None:
     written(config, data)  # its syncs run before the failure is installed
 
-    def failing(fd: int) -> None:
+    def failing(_fd: int) -> None:
         raise OSError(errno.EIO, "Input/output error")
 
     monkeypatch.setattr(os, "fsync", failing)
@@ -316,7 +316,7 @@ def test_an_io_error_opening_the_data_exits_70(
     # Patched where `deliver` opens its medium, as `query`'s EIO test patches
     # its own opening (tests/test_query_main.py): EIO is the disk failing,
     # not the arguments, so 70, which a supervisor restarts.
-    def failing(*args: object, **options: object) -> NoReturn:
+    def failing(*_args: object, **_options: object) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error", str(data))
 
     monkeypatch.setattr("gregoreo.deliver.compose.DiskMedium", failing)

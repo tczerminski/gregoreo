@@ -584,7 +584,7 @@ def _disk_log(root: Path) -> SimpleNamespace:
     store = open_disk_store(
         root, [_hot()], None, clock, segment_size=SIZE, retention=Retention(ttl_ms=TTL)
     )
-    _history(store, clock, 1.0, lambda name: None)
+    _history(store, clock, 1.0, lambda _name: None)
     starts = [s.start for s in tenant_log(store).segments()]
     store.close()
     return SimpleNamespace(starts=starts, now=clock.now)
@@ -663,7 +663,7 @@ def beside_ingest(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     them all, before it checks the files against its manifest. The files are
     real: what ingest deletes, verify still holds open, as on any POSIX disk.
     `passes` counts the full reads begun."""
-    state = SimpleNamespace(act=lambda moment: None, passes=0)
+    state = SimpleNamespace(act=lambda _moment: None, passes=0)
 
     class Interleaved(TenantLog):
         def __init__(
@@ -763,7 +763,7 @@ def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(
     # The operator's `rm` of a middle segment, after verify read it: no fact
     # says it went, a local read of the directory as it is now refuses it,
     # and so does verify, at once.
-    store, clock = _ingest_beside(tmp_path)
+    store, _ = _ingest_beside(tmp_path)
     middle = segment_name(tenant_log(store).segments()[3].start)
     store.close()
 
@@ -820,7 +820,7 @@ def test_verify_on_disk_reads_a_col_committed_under_it(
     # the `.col` is read then, late, not taken on the fact's word. Damaged
     # (a flipped byte, the same size), it is refused, by this pass and by
     # the next, which lists it.
-    store, clock = _ingest_beside(tmp_path)
+    store, _ = _ingest_beside(tmp_path)
     done: list[int] = []
 
     def act(when: str) -> None:
@@ -868,8 +868,8 @@ class _Shared:
         on_names: Callable[[_Shared], None] | None = None,
     ) -> None:
         self._medium = medium
-        self._on_open = on_open or (lambda name, medium: None)
-        self._on_names = on_names or (lambda medium: None)
+        self._on_open = on_open or (lambda _name, _medium: None)
+        self._on_names = on_names or (lambda _medium: None)
         self.full: bool | None = None
         self.read: set[str] = set()
 
@@ -980,7 +980,8 @@ class _Once:
             self.then()
 
 
-def test_verify_retries_when_a_segment_goes_under_it(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_verify_retries_when_a_segment_goes_under_it() -> None:
     m, store, clock = _serving()
     victim = tenant_log(store).segments()[0].name
     under = _Once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
@@ -990,8 +991,9 @@ def test_verify_retries_when_a_segment_goes_under_it(full_reads: None) -> None:
     store.close()
 
 
-def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads: None) -> None:
-    m, store, clock = _serving()
+@pytest.mark.usefixtures("full_reads")
+def test_verify_refuses_a_segment_gone_under_it_without_a_fact() -> None:
+    m, store, _ = _serving()
     victim = tenant_log(store).segments()[0].name
     under = _Once(
         lambda name, medium: name == victim and medium.full,
@@ -1002,11 +1004,12 @@ def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads: None)
     store.close()
 
 
-def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it() -> None:
     # A segment in the middle, removed while verify reads, by no rule of
     # ours: the manifest read again still lists it, a local start refuses
     # the directory as it is now, and so does verify.
-    m, store, clock = _serving()
+    m, store, _ = _serving()
     middle = tenant_log(store).segments()[3].name
     under = _Once(lambda name, medium: name == middle and medium.full, lambda: m.delete(middle))
     before = {name: f for name, f in medium_tools.files(m).items() if name != middle}
@@ -1041,7 +1044,8 @@ def test_verify_keeps_a_pass_whose_read_segment_went_by_a_fact() -> None:
     store.close()
 
 
-def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_verify_gives_up_when_the_log_changes_under_every_pass() -> None:
     m, store, clock = _serving()
 
     def under(name: str, medium: _Shared) -> None:
@@ -1062,7 +1066,8 @@ def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads: None)
     store.close()
 
 
-def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_a_file_gone_while_the_manifest_is_read_again_is_a_change() -> None:
     # The full read meets the oldest segment gone; the manifest read again
     # meets the next one gone as well, as it opens it: a deletion in
     # progress, so the pass is retried, not refused.
@@ -1083,7 +1088,8 @@ def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads: No
     store.close()
 
 
-def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again() -> None:
     # The pass read the oldest segment, then it went with its fact; the
     # manifest read again meets the next one going as it opens it. No answer
     # yet from that read, so the pass is read again, and the second stands.
@@ -1107,7 +1113,8 @@ def test_a_deletion_in_progress_after_a_pass_that_lost_a_file_reads_again(full_r
     store.close()
 
 
-def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_damage_found_after_the_log_moved_once_is_raised_at_once() -> None:
     # The first pass meets the oldest segment gone with its fact (the log
     # moved: read again); the second finds a segment of another history,
     # of the same size (what a local read passes), on a log that stood still
@@ -1133,11 +1140,12 @@ def test_damage_found_after_the_log_moved_once_is_raised_at_once(full_reads: Non
     store.close()
 
 
-def test_verify_refuses_a_col_it_read_that_went_and_came_back(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_verify_refuses_a_col_it_read_that_went_and_came_back() -> None:
     # The pass read a `.col`; at its end the file is gone; by the manifest's
     # second read it is back. A retire explains a `.seg` that went, never a
     # `.col`: no writer of ours deletes a committed `.col` and writes it again.
-    m, store, clock = _serving()
+    m, store, _ = _serving()
     col = next(s for s in tenant_log(store).segments() if s.compacted).name
     away: dict[str, Any] = {}
 
@@ -1180,8 +1188,9 @@ def test_a_full_read_start_refuses_a_file_gone_after_it_was_read() -> None:
 # directory.
 
 
-def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads: None) -> None:
-    m, store, clock = _serving()
+@pytest.mark.usefixtures("full_reads")
+def test_verify_retries_when_an_aborted_compaction_s_col_goes() -> None:
+    m, store, _ = _serving()
     start = store.compactable()
     assert start is not None
     assert store.compaction_begin(start)
@@ -1198,10 +1207,11 @@ def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads: None) 
     store.close()
 
 
-def test_verify_retries_when_a_partial_newer_catalog_generation_goes(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_verify_retries_when_a_partial_newer_catalog_generation_goes() -> None:
     # A newer generation without its end (a crash while one was written),
     # deleted by the next start: no segment changes.
-    m, store, clock = _serving()
+    m, store, _ = _serving()
     partial = catalog_name(tenant_log(store).segments()[-1].start)
     file = m.open(partial)
     list(file.recover())
@@ -1213,14 +1223,15 @@ def test_verify_retries_when_a_partial_newer_catalog_generation_goes(full_reads:
     store.close()
 
 
-def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read() -> None:
     # The SegmentCompacted is durable (in the hot tail, so in the manifest
     # verify read first), the `.seg` still beside its `.col`: the retire
     # comes while verify reads, and changes no manifest.
-    m, store, clock = _serving()
+    m, store, _ = _serving()
     log = log_of(store)
     retire = log.retire_segment
-    vars(log)["retire_segment"] = lambda start: None
+    vars(log)["retire_segment"] = lambda _start: None
     start = compact_inline(store)
     assert start is not None
     del vars(log)["retire_segment"]  # the method again
@@ -1334,7 +1345,8 @@ def test_the_replay_s_end_is_known_only_once_it_was_read() -> None:
         log.close()
 
 
-def test_verify_gives_each_pass_checks_of_its_own(full_reads: None) -> None:
+@pytest.mark.usefixtures("full_reads")
+def test_verify_gives_each_pass_checks_of_its_own() -> None:
     # A retried pass replays into fresh checks: a check fed by a pass that
     # failed half way would carry its state into the next. One config, the
     # way the CLI passes it, across a retry and then a second verify.

@@ -430,7 +430,7 @@ def test_a_segment_retention_deletes_as_the_active_one_is_opened_is_read_again(d
 
 
 def test_an_rm_of_a_middle_segment_under_the_read_is_a_note(data: Path) -> None:
-    store, clock = _busy(data)
+    store, _ = _busy(data)
     middle = tenant_log(store).segments()[2].name
     store.close()
 
@@ -448,7 +448,7 @@ def test_an_rm_of_a_middle_segment_under_the_read_is_a_note(data: Path) -> None:
 
 
 def test_an_rm_of_the_active_segment_after_it_was_read_is_a_note(data: Path) -> None:
-    store, clock = _busy(data)
+    store, _ = _busy(data)
     active = tenant_log(store).segments()[-1].name
     store.close()
 
@@ -465,7 +465,7 @@ def test_an_rm_of_the_active_segment_after_it_was_read_is_a_note(data: Path) -> 
 
 
 def test_a_disk_error_is_a_note(data: Path) -> None:
-    store, clock = _busy(data)
+    store, _ = _busy(data)
     store.close()
 
     class Failing(FileOps):
@@ -552,7 +552,7 @@ def test_the_read_writes_nothing_and_takes_no_lock_beside_the_writer(data: Path)
 
 def test_the_layout_is_the_manifest_a_local_start_reads(data: Path) -> None:
     # The read verify compares before and after a pass, and the chart after one.
-    store, clock = _busy(data)
+    store, _ = _busy(data)
     entries = tuple((e.start, e.compacted) for e in tenant_log(store).manifest())
     active = tenant_log(store).segments()[-1].start
     store.close()

@@ -103,7 +103,7 @@ def test_vmagent_falls_back_to_remote_write(
     # gregoreo plays a receiver that reads only Prometheus' remote write, as it
     # did before it read zstd: 415 to zstd (a test override of its answer).
     # vmagent resends as snappy, stays on it, and loses nothing.
-    def refuse_zstd(headers: Message, path: str) -> tuple[int, bytes] | None:
+    def refuse_zstd(headers: Message, _path: str) -> tuple[int, bytes] | None:
         if headers.get("Content-Encoding") == "zstd":
             return 415, b"zstd is not read here\n"
         return None

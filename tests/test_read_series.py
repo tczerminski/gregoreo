@@ -349,7 +349,7 @@ def test_a_block_record_that_is_not_where_the_index_says_is_corruption(where: st
         "nothing there": [],
     }[where]
     with pytest.raises(WALCorrupted, match="block record"):
-        list(compacted.select([entry], lambda at: iter(records), {0}, 0, 100))
+        list(compacted.select([entry], lambda _at: iter(records), {0}, 0, 100))
 
 
 def _col_reader(col: list[tuple[int, int, bytes]]) -> compacted.ReadFrom:

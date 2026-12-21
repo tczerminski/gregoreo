@@ -85,7 +85,7 @@ def test_query_serves_until_a_signal_and_returns_0(
 
 
 def refused(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:
-    code = main(["query", *argv], on_signal=lambda number, handler: None)
+    code = main(["query", *argv], on_signal=lambda _number, _handler: None)
     return code, capsys.readouterr().err
 
 
@@ -134,7 +134,7 @@ def test_query_with_bad_cache_bytes_is_a_usage_error(
 def test_an_io_error_opening_the_data_exits_70(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def failing(*args: object, **options: object) -> NoReturn:
+    def failing(*_args: object, **_options: object) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error", str(tmp_path))
 
     monkeypatch.setattr("gregoreo.__main__.open_live_shard", failing)
@@ -150,14 +150,14 @@ def test_an_os_error_after_binding_is_not_a_usage_error(
         server_address = ("127.0.0.1", 1)
 
     def serve(
-        live: object, host: str, port: int, ready: Callable[[Bound], None], **options: object
+        _live: object, _host: str, _port: int, ready: Callable[[Bound], None], **_options: object
     ) -> NoReturn:
         ready(Bound())
         raise OSError(errno.EBADF, "Bad file descriptor")
 
     monkeypatch.setattr("gregoreo.__main__.serve_query", serve)
     with pytest.raises(OSError, match="Bad file descriptor"):
-        main(["query", "--data", str(tmp_path), "--port", "0"], on_signal=lambda n, h: None)
+        main(["query", "--data", str(tmp_path), "--port", "0"], on_signal=lambda _n, _h: None)
 
 
 # A real process.

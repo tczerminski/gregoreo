@@ -116,9 +116,7 @@ class Board:
         html: str
         check: str
 
-    def __init__(
-        self, data: Path, written: dict[str, list[tuple[int, float]]], live: LiveShard
-    ) -> None:
+    def __init__(self, written: dict[str, list[tuple[int, float]]], live: LiveShard) -> None:
         self.written = written
         self.status: StatusView | None = None
         """ingest's own status view as its store closed (`/status`'s numbers)."""
@@ -189,7 +187,7 @@ def board(tmp_path_factory: pytest.TempPathFactory) -> Board:
             if live.shard()["reader"]["caught_up"]:
                 break
         assert live.shard()["reader"]["caught_up"]
-        board = Board(data, written, live)
+        board = Board(written, live)
         [board.status] = status
         return board
 
@@ -1572,7 +1570,7 @@ def test_no_page_has_a_sentence_or_a_placeholder(board: Board) -> None:
         assert sentences(tree(html)) == [], sentences(tree(html))[:5]
 
 
-def test_the_empty_shard_says_so_without_sentences(tmp_path: Path) -> None:
+def test_the_empty_shard_says_so_without_sentences() -> None:
     from gregoreo.query.application.fragments import page_model, status_page
     from gregoreo.query.domain.shard_view import ShardView
 
@@ -2317,7 +2315,7 @@ def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board: Board) 
 # Motion: none on load, none for the reader, banners in and out.
 
 
-def test_the_page_itself_never_cross_fades(board: Board) -> None:
+def test_the_page_itself_never_cross_fades() -> None:
     """htmx's view transitions cross-fade the whole page (the root) unless told
     not to: on every delta, and on the first load. Only keyed rows move."""
     rules = css_blocks(CSS.read_text())

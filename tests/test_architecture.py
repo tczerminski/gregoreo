@@ -170,7 +170,7 @@ def violations(root: Path = ROOT) -> list[str]:
     return [
         *_files(root),
         *(line for name in modules for line in _imports(name, targets[name], sources[name])),
-        *_writers(root, sources),
+        *_writers(sources),
         *_glossary(root),
         *_col(modules, targets),
     ]
@@ -301,7 +301,7 @@ def _imports(name: str, targets: list[str], source: str) -> list[str]:
     return wrong
 
 
-def _writers(root: Path, sources: dict[str, str]) -> list[str]:
+def _writers(sources: dict[str, str]) -> list[str]:
     """Rule 9: outside ingest, `TenantLog` and `DiskMedium` are opened read-only."""
     allowed = {_name(Path(path)) for path in ALLOWED_WRITERS}
     wrong = []

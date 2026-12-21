@@ -272,7 +272,7 @@ def test_a_refused_request_says_why_and_changes_nothing(
     assert answer.content_type == "application/json; charset=utf-8"
     assert set(json.loads(answer.body)) == {"error"}
     if target.isascii() and " " not in target:  # http.client refuses to send the others
-        got, headers, body = get(url, target)
+        got, _, body = get(url, target)
         assert (got, json.loads(body)) == (status, json.loads(answer.body))
     assert (live.position, live.kept, tree(data)) == before
 
@@ -719,6 +719,6 @@ def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(
     assert re.search(r'<a\s[^>]*href="/"', page), page
     with pytest.raises(json.JSONDecodeError):
         json.loads(page)
-    got, headers, body = get(url, target)
+    got, _, body = get(url, target)
     assert (got, body) == (404, answer.body)
     assert (live.position, live.kept, tree(data)) == before

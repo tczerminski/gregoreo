@@ -371,9 +371,7 @@ def _stream() -> tuple[Node, list[Node], list[Node]]:
     return page, sections, prepended
 
 
-def _swapped(
-    steps_before: list[Any], page: Node, sections: list[Node], rows: list[Node]
-) -> list[Any]:
+def _swapped(steps_before: list[Any], sections: list[Node], rows: list[Node]) -> list[Any]:
     steps = list(steps_before)
     steps += [["oob", as_json(s)] for s in sections]
     steps += [["prepend", ["#timeline-rows", 0], as_json(r)] for r in reversed(rows)]
@@ -399,8 +397,8 @@ def test_times_the_stream_adds_show_the_zone_chosen_before_and_after_a_switch() 
     assert rows, "the delta prepends no row"
     expected = _after(page, sections, rows)
     tz = ZONES[0]
-    local = _swapped([], page, sections, rows)
-    switched = _swapped([["click", ['button[value="utc"]', 0]]], page, sections, rows)
+    local = _swapped([], sections, rows)
+    switched = _swapped([["click", ['button[value="utc"]', 0]]], sections, rows)
     [[*_, shown_local], [*_, shown_utc]] = run(
         tz, scenario(body_of(page), local), scenario(body_of(page), switched)
     )

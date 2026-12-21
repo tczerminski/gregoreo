@@ -26,6 +26,6 @@ NOT_LINUX = (
 )
 
 
-def pytest_configure(config: pytest.Config) -> None:
+def pytest_configure() -> None:
     if sys.platform != "linux":
         pytest.exit(NOT_LINUX, returncode=2)

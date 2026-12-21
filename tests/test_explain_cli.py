@@ -360,7 +360,7 @@ def test_a_bad_config_exits_2(
 def test_an_io_error_opening_the_data_exits_70(
     capsys: pytest.CaptureFixture[str], data: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail(*args: object, **kwargs: object) -> NoReturn:
+    def fail(*_args: object, **_kwargs: object) -> NoReturn:
         raise OSError(errno.EIO, "Input/output error")
 
     monkeypatch.setattr("gregoreo.__main__.open_explorer", fail)

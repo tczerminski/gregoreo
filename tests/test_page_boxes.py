@@ -279,7 +279,7 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             live.tick()
             if live.shard()["reader"]["caught_up"]:
                 break
-        board = Board(data, written, live)
+        board = Board(written, live)
         checks = [p for p in board.by_path if p.startswith("/checks/") and p.count("/") == 2]
         alerts: dict[str, str] = {}
         for p in board.by_path:

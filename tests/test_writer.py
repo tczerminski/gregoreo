@@ -442,18 +442,22 @@ def test_start_publishes_a_view_before_it_returns() -> None:
 def test_a_first_view_that_fails_fails_start() -> None:
     closed = threading.Event()
 
-    class Store:
+    class Store(Writer.Store):
+        @override
         def append_batch(
             self, samples: Iterable[tuple[Mapping[str, str], int, float]]
         ) -> BatchResult:
             raise AssertionError("no batch before the writer started")
 
+        @override
         def on_durable(self, callback: Callable[[int], None]) -> None:
             pass
 
+        @override
         def status_view(self) -> StatusView:
             raise RuntimeError("a bug in the view")
 
+        @override
         def close(self) -> None:
             closed.set()
 
@@ -811,7 +815,7 @@ def test_closing_the_server_waits_for_handlers_only_until_the_deadline() -> None
     on its own thread, the batch written) cannot hold the close past its deadline."""
     entered, release = threading.Event(), threading.Event()
 
-    def stuck(result: BatchResult) -> None:
+    def stuck(_result: BatchResult) -> None:
         entered.set()
         assert release.wait(2 * WAIT), "the test never released the handler"
 
@@ -944,20 +948,24 @@ def test_stop_twice_is_once() -> None:
     closed = []
     store = open_memory_store(MemoryMedium())
 
-    class Closing:
+    class Closing(Writer.Store):
         """A store only stopped: the writer never started, so it is only closed."""
 
+        @override
         def append_batch(
             self, samples: Iterable[tuple[Mapping[str, str], int, float]]
         ) -> BatchResult:
             raise AssertionError("a writer never started writes no batch")
 
+        @override
         def on_durable(self, callback: Callable[[int], None]) -> None:
             raise AssertionError("a writer never started registers nothing")
 
+        @override
         def status_view(self) -> StatusView:
             raise AssertionError("a writer never started reads no view")
 
+        @override
         def close(self) -> None:
             closed.append(True)
             store.close()

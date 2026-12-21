@@ -184,8 +184,9 @@ def test_check_failing_during_warm_up_is_quarantined(path: Path) -> None:
 
 
 def test_decisions_made_before_the_failure_are_still_owed_after_restart(path: Path) -> None:
-    class Down:
-        def notify(self, transition: Notification) -> tuple[()]:
+    class Down(Notifier):
+        @override
+        def notify(self, notification: Notification) -> tuple[()]:
             raise RuntimeError("notifier is down")
 
     with open_disk_store(path, projections=[BuggyCheck()], notifier=Down()) as store:
@@ -566,8 +567,9 @@ def _bad_environment() -> Iterator[None]:
         Flaky.bad = False
 
 
-class Down:
-    def notify(self, transition: Notification) -> tuple[()]:
+class Down(Notifier):
+    @override
+    def notify(self, notification: Notification) -> tuple[()]:
         raise RuntimeError("notifier is down")
 
 
@@ -671,7 +673,7 @@ def test_an_environmental_error_stays_quarantined_at_the_same_lsn_after_restart(
 
 
 def _crashed_before_the_fact(
-    scenario: Callable[[MemoryMedium], object], kind: str = "unrolled"
+    scenario: Callable[[MemoryMedium], object],
 ) -> MemoryMedium:
     """The medium of the first crash of `scenario` that left a failed sample (one
     of POISON, or of a bad environment) durable and no CheckQuarantined."""

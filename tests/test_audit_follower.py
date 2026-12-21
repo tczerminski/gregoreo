@@ -105,7 +105,7 @@ def test_follower_returns_each_whole_write_once(tmp_path: Path) -> None:
 
 
 def test_follower_waits_for_the_last_record_of_a_multi_record_write(tmp_path: Path) -> None:
-    medium, audit = writer(tmp_path)
+    medium, _ = writer(tmp_path)
     follower = _reader(tmp_path)
     big = facts(100, 7000)
     records = write_records([encode_entry(a) for a in big])

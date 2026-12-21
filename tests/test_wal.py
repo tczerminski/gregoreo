@@ -154,7 +154,7 @@ def _recording_syncs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         calls.append(("fdatasync", fd_path(fd)))
         real_fdatasync(fd)
 
-    def controlling(fd: int, command: int, *rest: object) -> int:
+    def controlling(_fd: int, command: int, *_rest: object) -> int:
         calls.append(("fcntl", command))
         return 0
 
@@ -325,7 +325,7 @@ def test_a_short_write_is_an_error_and_the_end_stays(path: Path) -> None:
     log.close()
 
 
-def _fail(fd: int) -> None:
+def _fail(_fd: int) -> None:
     raise OSError("fsync failed")
 
 

@@ -375,7 +375,7 @@ def test_a_start_interrupted_in_its_replay_closes_the_log_s_files(tmp_path: Path
     # Not an Exception, so no quarantine and no refusal: a Ctrl-C while a
     # start replays leaves no file open either.
     class Interrupted:
-        def apply(self, entry: Recorded) -> None:
+        def apply(self, _entry: Recorded) -> None:
             raise KeyboardInterrupt("while replaying")
 
     with (

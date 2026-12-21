@@ -245,7 +245,7 @@ def three_seconds_in(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
             if live.shard()["reader"]["caught_up"]:
                 break
         assert live.shard()["reader"]["caught_up"]
-        [alert] = Board(data, written, live).alerts
+        [alert] = Board(written, live).alerts
     return alert
 
 
@@ -312,7 +312,7 @@ def over_midnight(tmp_path_factory: pytest.TempPathFactory) -> Board.Alert:
             if live.shard()["reader"]["caught_up"]:
                 break
         assert live.shard()["reader"]["caught_up"]
-        [alert] = Board(data, written, live).alerts
+        [alert] = Board(written, live).alerts
     return alert
 
 

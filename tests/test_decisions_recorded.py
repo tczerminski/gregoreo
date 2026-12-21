@@ -67,6 +67,7 @@ from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.facts.domain.events import DomainEvent
 from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.projection import Observer
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.event_log import RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -864,9 +865,10 @@ class _Plain:
             self.seen.append(entry.lsn)
 
 
-class _Watching(_Plain):
+class _Watching(_Plain, Observer):
     """An Observer: it says which series it tracks."""
 
+    @override
     def observes(self, labels: Labels) -> bool:
         return True
 
@@ -1352,7 +1354,8 @@ class Seen:
             self.decisions.append(entry)
 
 
-class SeenByObserver(Seen):
+class SeenByObserver(Seen, Observer):
+    @override
     def observes(self, labels: Labels) -> bool:
         return True
 

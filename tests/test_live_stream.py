@@ -502,7 +502,7 @@ def test_a_delta_of_exactly_the_rows_kept_is_kept(tmp_path: Path) -> None:
 def _rows_rendered_for_an_old_resume(data: Path, writes: int) -> list[int]:
     rendered: list[int] = []
 
-    def render_delta(view: object, rows: list[object]) -> str:
+    def render_delta(_view: object, rows: list[object]) -> str:
         rendered.append(len(rows))
         return ""
 

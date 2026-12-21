@@ -709,7 +709,7 @@ def one_group(tmp_path_factory: pytest.TempPathFactory) -> list[Board.Alert]:
             if live.shard()["reader"]["caught_up"]:
                 break
         assert live.shard()["reader"]["caught_up"]
-        alerts = Board(data, written, live).alerts
+        alerts = Board(written, live).alerts
     assert len(alerts) == 2, [a["evidence"]["opened"] for a in alerts]
     return alerts
 

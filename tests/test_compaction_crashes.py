@@ -111,7 +111,7 @@ def _begin(log: TenantLog, m: Medium, run: Run) -> None:
 
 
 def _slice(i: int) -> Callable[[TenantLog, Medium, Run], None]:
-    def write(log: TenantLog, m: Medium, run: Run) -> None:
+    def write(log: TenantLog, _m: Medium, run: Run) -> None:
         n = len(run.records)
         log.write_compaction(run.records[n * i // _SLICES : n * (i + 1) // _SLICES])
 
@@ -119,29 +119,29 @@ def _slice(i: int) -> Callable[[TenantLog, Medium, Run], None]:
     return write
 
 
-def _seal(log: TenantLog, m: Medium, run: Run) -> None:
+def _seal(log: TenantLog, _m: Medium, run: Run) -> None:
     run.sealed = log.seal_compaction()
 
 
-def _commit(log: TenantLog, m: Medium, run: Run) -> None:
+def _commit(log: TenantLog, _m: Medium, run: Run) -> None:
     compacted_fact(log, _COMPACTED, run.sealed)
 
 
-def _retire(log: TenantLog, m: Medium, run: Run) -> None:
+def _retire(log: TenantLog, _m: Medium, _run: Run) -> None:
     log.retire_segment(_COMPACTED)
 
 
-def _retention_fact(log: TenantLog, m: Medium, run: Run) -> None:
+def _retention_fact(log: TenantLog, _m: Medium, _run: Run) -> None:
     # Retention's fact, before its delete (local recovery): a step of its
     # own, so a crash between the two reads as a checkpoint.
     forget(log, _COMPACTED)
 
 
-def _delete(log: TenantLog, m: Medium, run: Run) -> None:
+def _delete(log: TenantLog, _m: Medium, _run: Run) -> None:
     log.delete_segment(_COMPACTED)
 
 
-def _abort(log: TenantLog, m: Medium, run: Run) -> None:
+def _abort(log: TenantLog, _m: Medium, _run: Run) -> None:
     log.abort_compaction()
 
 

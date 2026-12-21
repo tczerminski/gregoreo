@@ -144,7 +144,7 @@ def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch: pytest.Mo
         if n.attrs.get("id", "").startswith("f-")
     ]
     view, _ = folded(*entries)
-    delta = delta_fragments(view, rows_after(view, entries, 4))
+    delta = delta_fragments(view, rows_after(entries, 4))
     deleted = re.findall(r'<li hx-swap-oob="delete" id="([^"]+)">', delta)
     assert deleted, deleted
     assert all(FACT_ID.fullmatch(i) for i in deleted), deleted

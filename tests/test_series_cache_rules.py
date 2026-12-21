@@ -41,7 +41,15 @@ from gregoreo.query.application.chart import (
     series_window,
 )
 from gregoreo.query.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
-from gregoreo.query.application.series_feed import Block, Cataloged, Change, Columns, Reset, Rolled
+from gregoreo.query.application.series_feed import (
+    Block,
+    Cataloged,
+    Change,
+    Columns,
+    LogFeed,
+    Reset,
+    Rolled,
+)
 from gregoreo.query.application.single_flight import Flights
 
 CPU = {"__name__": "cpu"}
@@ -70,7 +78,7 @@ def _entry(start: int, end: int, newest: int | None, compacted: bool = False) ->
     )
 
 
-class Script:
+class Script(LogFeed):
     """A LogFeed whose changes the test queues and whose files are dicts."""
 
     def __init__(self) -> None:
@@ -85,6 +93,7 @@ class Script:
         self.during: dict[str, Exception | Callable[[], object] | None] = {}
         self.wanted: list[Any] = []  # the series each `columns` call asked for
 
+    @override
     def poll(self) -> Iterator[Change]:
         queued, self.queued = self.queued, []
         yield from queued
@@ -97,6 +106,7 @@ class Script:
         if action is not None:
             action()
 
+    @override
     def columns(
         self, start: int, series_ids: Collection[int] | None = None
     ) -> Mapping[int, Columns]:
@@ -108,6 +118,7 @@ class Script:
             if series_ids is None or sid in series_ids
         }
 
+    @override
     def blocks(self, start: int) -> Mapping[int, tuple[Block, ...]]:
         self._call("blocks", start)
         found = {}
@@ -128,11 +139,13 @@ class Script:
             )
         return found
 
+    @override
     def block(self, start: int, block: Block) -> Columns:
         self._call("block", start)
         rows = self.cols[start][block.series_id][block.within]
         return array("Q", [t for t, _ in rows]), array("d", [v for _, v in rows])
 
+    @override
     def last_timestamps(self, start: int, compacted: bool) -> Mapping[int, int]:
         self._call("head", start)
         return self.heads[start]

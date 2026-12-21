@@ -635,7 +635,7 @@ def test_a_failed_build_keeps_its_pool(tmp_path: Path, caplog: pytest.LogCapture
         pools.append(InlineExecutor())
         return pools[-1]
 
-    def damaged(path: str, log_id: bytes, start: int) -> Built:
+    def damaged(_path: str, _log_id: bytes, _start: int) -> Built:
         raise WALCorrupted("WAL corrupted at LSN 3")
 
     store = _disk(tmp_path)
@@ -764,7 +764,7 @@ def test_timeout_kills_child(tmp_path: Path, caplog: pytest.LogCaptureFixture) -
 
     writer, compactor = _wired(
         store,
-        lambda start: str(tmp_path / "pid"),
+        lambda _start: str(tmp_path / "pid"),
         build=builds.sleeps,
         executor_factory=factory,
         timeout_s=0.5,
@@ -821,7 +821,7 @@ def test_a_late_timeout_after_the_build_answered_is_ignored(tmp_path: Path) -> N
 
     class Timer:
         def __init__(
-            self, interval: float, function: Callable[..., None], args: tuple[Any, ...]
+            self, _interval: float, function: Callable[..., None], args: tuple[Any, ...]
         ) -> None:
             timers.append((function, args))
 
@@ -923,7 +923,7 @@ def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
 def _memory_build(medium: MemoryMedium) -> Callable[[str, bytes, int], Built]:
     """A build that reads the segment from a memory medium (not picklable: inline)."""
 
-    def build(name: str, log_id: bytes, start: int) -> Built:
+    def build(_name: str, log_id: bytes, start: int) -> Built:
         return compacted.build(log_id, start, read_segment(medium, start))
 
     return build
@@ -1254,7 +1254,7 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(
             "port": 0,
             "ready": lambda server: box.setdefault("server", server),
             "on_fatal": fatal.set,
-            "compactor": lambda post: failing,
+            "compactor": lambda _post: failing,
         },
         daemon=True,
     )

@@ -26,7 +26,8 @@ from tests.test_corpus_compare import synthetic
 pytestmark = pytest.mark.containers
 
 
-def test_victoria_metrics_stores_the_corpus(host_alias: str) -> None:
+@pytest.mark.usefixtures("host_alias")
+def test_victoria_metrics_stores_the_corpus() -> None:
     corpus = synthetic(50, 300)
     row = measure_vm(corpus)
     assert row.samples_sent == 15_000
@@ -81,7 +82,8 @@ def test_no_corpus_fails_where_the_runtime_is_required(
         _no_corpus(tmp_path)
 
 
-def test_the_committed_corpora_replay_completely(host_alias: str, tmp_path: Path) -> None:
+@pytest.mark.usefixtures("host_alias")
+def test_the_committed_corpora_replay_completely(tmp_path: Path) -> None:
     """Every committed corpus goes through `compare` with the default targets; both sides hold every sample.
 
     gregoreo: `measure_gregoreo` already raises when a `.col` index counts
