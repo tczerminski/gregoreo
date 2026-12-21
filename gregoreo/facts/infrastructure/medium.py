@@ -126,7 +126,8 @@ class _File:
 
     def end(self) -> int | None:
         """Where the last record ends, as an LSN (the base with no record); None if it
-        is torn: no record can follow it. From the last entry alone, never a read."""
+        is torn: no record can follow it. From the last entry alone, never a read: a
+        record cut from the middle is not noticed, where a file's length would show it."""
         if not self.entries:
             return self.base
         last = self.entries[-1]
@@ -184,11 +185,15 @@ class MemoryRecordFile:
         lsn = self.end
         if len(payload) > MAX_PAYLOAD_SIZE:
             raise ValueError("WAL - payload too large")
-        # As WriteAheadLog, which compares the file's length: the record's LSN
-        # names the handle's end, and its bytes would land at the file's. Taken
-        # here, it would leave a file no disk can hold, and a damage test would
-        # pass for a reason the disk does not have. Before the append is
-        # counted: nothing is written, so an armed failure waits for a write.
+        # Like WriteAheadLog, refuses an append whose LSN (the handle's end) is not
+        # where the file ends, but compares differently: the disk compares the
+        # file's length, this model the end of the file's last record. A file
+        # `replace` left with a record cut from its middle keeps that end, so
+        # the model takes the append where the disk refuses it. Accepted:
+        # `replace` takes such a gap on purpose (damage a recovery test needs),
+        # and a length would misjudge a torn record of unchanged size. Before
+        # the append is counted: nothing is written, so an armed failure waits
+        # for a write.
         if self._file.end() != lsn:
             raise OSError("WAL - the file does not end at the log's end; recover it")
         self._count_append()

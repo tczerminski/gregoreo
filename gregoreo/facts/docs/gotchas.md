@@ -646,8 +646,10 @@ root [gotchas](../../../docs/gotchas.md).
   before `replace` keeps the end it knew until it recovers again. Until then
   `read` stops at the old end, so a record added past it is not seen, and
   `append` refuses (`OSError`, nothing written) if the file no longer ends
-  there, as a `WriteAheadLog` does on disk. Only the end is compared: after
-  damage that leaves it where it was, the append is taken. `follow` goes by
+  there. Only where the last record ends is compared, not the file's length
+  as a `WriteAheadLog` does on disk: after damage that leaves that end where
+  it was (a record cut from the middle, say), the model takes the append and
+  the disk would refuse it. `follow` goes by
   the file as it is now, before any `recover`: it gives a held handle the new
   records, and raises `WALCorrupted` on a torn record in the middle. To give
   a live handle the old records and a new file to everyone opening it
