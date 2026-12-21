@@ -440,7 +440,7 @@ def test_explain_writes_nothing_and_runs_beside_a_writer_holding_the_lock(
 
 def test_a_group_key_is_16_lowercase_hex_characters() -> None:
     assert parse_group(KEY_A) == (KEY_A, None)
-    for bad in ("", "x" * 16, KEY_A.upper(), KEY_A + "0", "０" * 16):
+    for bad in ("", "x" * 16, KEY_A.upper(), KEY_A + "0", "\uff10" * 16):
         with pytest.raises(ValueError, match="is neither a group key"):
             parse_group(bad)
 

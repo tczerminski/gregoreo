@@ -907,8 +907,18 @@ _HASH = bytes(range(32))
 _OTHER_HASH = bytes(range(32, 64))
 # A closed `.seg` and the `.col` after it, as a snapshot at 4096 holds them:
 # contiguous, oldest first, the last ending at or below the snapshot's LSN.
-_SEG = ManifestEntry(0, 1000, _HASH, False, None, None, 1000)
-_COL = ManifestEntry(1000, 4096, _OTHER_HASH, True, _HASH, 1_700_000_000_000, 77)
+_SEG = ManifestEntry(
+    0, 1000, _HASH, compacted=False, physical_hash=None, newest_timestamp=None, size=1000
+)
+_COL = ManifestEntry(
+    1000,
+    4096,
+    _OTHER_HASH,
+    compacted=True,
+    physical_hash=_HASH,
+    newest_timestamp=1_700_000_000_000,
+    size=77,
+)
 
 
 def _nan(bits: int) -> float:
@@ -1109,7 +1119,9 @@ def test_a_crafted_manifest_is_valid() -> None:
     # The control for the manifest cases below.
     assert snapshot_codec.decode_manifest(_VALID_MANIFEST) == (
         _SEG,
-        ManifestEntry(1000, 4096, _HASH, True, _HASH, 5, 77),
+        ManifestEntry(
+            1000, 4096, _HASH, compacted=True, physical_hash=_HASH, newest_timestamp=5, size=77
+        ),
     )
     snapshot = snapshot_codec.decode(_stream(_body(pos=_AT_4096, manifest=_VALID_MANIFEST)))
     assert snapshot.manifest == snapshot_codec.decode_manifest(_VALID_MANIFEST)

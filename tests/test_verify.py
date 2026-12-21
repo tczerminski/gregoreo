@@ -782,7 +782,7 @@ def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(
 
 @pytest.mark.parametrize("rolled", [False, True], ids=["busy", "just rolled"])
 def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(
-    tmp_path: Path, beside_ingest: SimpleNamespace, rolled: bool
+    tmp_path: Path, beside_ingest: SimpleNamespace, *, rolled: bool
 ) -> None:
     # The active segment, removed after the pass read it: no fact deletes an
     # active segment (retention deletes the oldest closed one), and the log

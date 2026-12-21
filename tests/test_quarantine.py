@@ -1360,7 +1360,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.store = self._open(self.medium, self.notifier, self.seen)
 
     def _open(
-        self, medium: MemoryMedium, notifier: Notifier, seen: Projection, full_read: bool = True
+        self, medium: MemoryMedium, notifier: Notifier, seen: Projection, *, full_read: bool = True
     ) -> TimeSeriesStore:
         # A plain projection last, after every check: it must see the log in
         # LSN order, a quarantine's fact after the rest of its record. The
@@ -1424,7 +1424,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
                     event("restart: a mismatch at a sample its series' drop follows")
 
     @rule(values=_VALUES, n=st.integers(1, 6), torn=st.booleans())
-    def crash_during_a_batch(self, values: list[float], n: int, torn: bool) -> None:
+    def crash_during_a_batch(self, values: list[float], n: int, *, torn: bool) -> None:
         self.medium.fail_after(n, torn=torn)
         with contextlib.suppress(SimulatedCrash):
             self.store.append_batch(self._batch(values))

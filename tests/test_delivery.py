@@ -37,7 +37,7 @@ ONCALL = Receipt("alice", "slack", "#oncall")
 class FlakyNotifier:
     """Records deliveries; fails while `down` is set, or on the given call numbers."""
 
-    def __init__(self, down: bool = False, fail_on_calls: tuple[int, ...] = ()) -> None:
+    def __init__(self, *, down: bool = False, fail_on_calls: tuple[int, ...] = ()) -> None:
         self.down = down
         self.fail_on_calls = set(fail_on_calls)
         self.calls = 0

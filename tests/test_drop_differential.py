@@ -113,6 +113,7 @@ OPS = st.lists(
 def test_a_drop_decides_the_table_s_edges_live_and_on_replay(
     debounce: Debounce | None,
     resolve_debounce: Debounce | None,
+    *,
     by_host: bool,
     ops: list[tuple[str, str, float, int] | tuple[str, set[str]]],
 ) -> None:

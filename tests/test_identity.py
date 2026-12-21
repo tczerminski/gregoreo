@@ -56,7 +56,7 @@ class RecordingNotifier:
     the Delivered records are how the store knows who was.
     """
 
-    def __init__(self, down: bool = False) -> None:
+    def __init__(self, *, down: bool = False) -> None:
         self.down = down
         self.sent: list[Notification] = []
 

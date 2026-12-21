@@ -58,7 +58,7 @@ def laid_out(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     first (`ids`), and its newest sample's time (`newest`)."""
     data = tmp_path_factory.mktemp("timeline-layout") / "data"
     written = []
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, LATE, 0.95)
         written.append(LATE)
         for i in range(DROPS):

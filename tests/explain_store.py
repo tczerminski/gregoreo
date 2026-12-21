@@ -55,7 +55,7 @@ class Nobody(Notifier):
 class Switch(Receipts):
     """Receipts while `up`, and NotifierUnavailable while not."""
 
-    def __init__(self, up: bool = False) -> None:
+    def __init__(self, *, up: bool = False) -> None:
         self.up = up
 
     @override

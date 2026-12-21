@@ -338,7 +338,7 @@ def test_a_count_with_more_digits_than_int_converts_names_the_file(tmp_path: Pat
 
 @pytest.mark.parametrize("bad", [False, 0.0])
 def test_false_and_zero_point_zero_are_wrong_types_not_zero(
-    tmp_path: Path, bad: bool | float
+    tmp_path: Path, *, bad: bool | float
 ) -> None:
     # Not "omit it": the fix for `false` or `0.0` is not to leave the key out.
     rejected(tmp_path, GOOD | {"debounce": bad}, match="whole number of samples")

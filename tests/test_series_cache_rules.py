@@ -72,7 +72,7 @@ def _defined(lsn: int, series: int, host: str) -> Recorded:
     return Recorded(lsn, SeriesDefined(SeriesId(series), Labels.of({**CPU, "host": host})))
 
 
-def _entry(start: int, end: int, newest: int | None, compacted: bool = False) -> ManifestEntry:
+def _entry(start: int, end: int, newest: int | None, *, compacted: bool = False) -> ManifestEntry:
     return ManifestEntry(
         start, end, bytes(32), compacted, bytes(32) if compacted else None, newest, end - start
     )
@@ -529,7 +529,9 @@ def test_a_seg_read_in_part_grows_by_the_series_asked_for() -> None:
     # Bigger on disk than the budget, so read a series at a time, each kept
     # while it fits: a series asked for again is not read again.
     script, cache = _scripted(cache_bytes=10_000)
-    big = ManifestEntry(0, 100, bytes(32), False, None, 2, 100)
+    big = ManifestEntry(
+        0, 100, bytes(32), compacted=False, physical_hash=None, newest_timestamp=2, size=100
+    )
     script.queued = [Rolled(100, (replace(big, size=10**6),)), _sample(110, 0, 3, 3.0)]
     cache.poll()
     assert _points(cache, "a") == [(1, 1.0), (2, 2.0), (3, 3.0)]
@@ -623,7 +625,9 @@ def test_a_series_loaded_meanwhile_is_not_loaded_again(monkeypatch: pytest.Monke
     # single-flight gate (Flights.once): the feed is not asked between the
     # look and the lead, so no hook of a scripted feed runs there.
     script, cache = _scripted(cache_bytes=10_000)
-    big = ManifestEntry(0, 100, bytes(32), False, None, 2, 100)
+    big = ManifestEntry(
+        0, 100, bytes(32), compacted=False, physical_hash=None, newest_timestamp=2, size=100
+    )
     script.queued = [Rolled(100, (replace(big, size=10**6),)), _sample(110, 0, 3, 3.0)]
     cache.poll()
     _points(cache, "a")  # the .seg read in part: series a only

@@ -306,7 +306,7 @@ def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_
     a removal ends the quarantine with it). This invariant holds it the
     day one can."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         for i in range(PAGE_ROWS + 10):
             host = {"__name__": "temp", "host": f"gone{i:03}"}
@@ -345,7 +345,7 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
     page or on the page it names. At the end the patched page is a fresh
     render."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
     options: LiveShard.Options = {"writes_per_poll": 1, "kept_deltas": 10_000, **page_renderers()}
     with open_live_shard(data, None, **options) as live:
@@ -353,7 +353,7 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
             pass
         position, page = live.position, live.snapshot(page_of)[0]
         kinds, moved = [], set()
-        with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
             for i in range(PAGE_ROWS + 15):
                 host = f"gone{i:03}"
                 store.append({"__name__": "temp", "host": host}, 2_000 + i, 0.1)
@@ -392,10 +392,10 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
     "who knows" card names. Every link of every open alert's cards, followed
     as a browser does, lands on an element of the page it names."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    _drop_many(data, Switch(False), PAGE_ROWS + 10)
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    _drop_many(data, Switch(up=False), PAGE_ROWS + 10)
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(B, 100_000, 0.95)
     with _walked(data) as live:
         status = tree(answered(live, "GET", "/").body.decode())
@@ -431,12 +431,12 @@ def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_liste
     row on that page (`#f-<lsn>-0`, the LSN read from the WAL), not to the
     timeline's own page."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failing = next(
             r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
         )
-    _drop_many(data, Switch(False), 5)
+    _drop_many(data, Switch(up=False), 5)
     with _walked(data) as live:
         [href] = _banner_links(live)
         assert href == f"#f-{failing}-0", href
@@ -469,13 +469,13 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
     <lsn + 1>`, which holds it however long the timeline grows), and no
     card links to a fact through the status page (`/#f-…`)."""
     data = tmp_path / "data"
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failing = next(
             r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
         )
-    _drop_many(data, Switch(False), 5)
-    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+    _drop_many(data, Switch(up=False), 5)
+    with open_disk_store(data, [hot()], Switch(up=False), lambda: WALL) as store:
         store.append(B, 100_000, 0.95)
     with _walked(data) as live:
         status = tree(answered(live, "GET", "/").body.decode())
@@ -488,7 +488,7 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
         )
         assert len(alerts) == 2, alerts
         rendered = {alert: _card_links(live, alert) for alert in alerts}
-    _drop_many(data, Switch(False), PAGE_ROWS + 10, start=5)
+    _drop_many(data, Switch(up=False), PAGE_ROWS + 10, start=5)
     with _walked(data) as live:
         dangling = [
             (alert, card, href)

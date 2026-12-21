@@ -1655,7 +1655,7 @@ def _ops(draw: st.DrawFn) -> tuple[int, bool, list[tuple[str, Any]]]:
     return draw(st.sampled_from([0, 1, 2, 2, 3, 4, 4])), draw(st.booleans()), ops
 
 
-def _fleet(definition: int, grouped: bool) -> list[Check]:
+def _fleet(definition: int, *, grouped: bool) -> list[Check]:
     group: dict[str, Any] = {"independent_by": ["host"]} if grouped else {}
     return [
         Check("moving", CPU, 50.0, **_DEFINITIONS[definition], **group),
@@ -1677,7 +1677,7 @@ def test_recorded_decisions_equal_a_fresh_fold(
     # whole run, so a warm-up is the whole log, as the fold is.
     definition, grouped, ops = run
     m = MemoryMedium()
-    s = _open(m, _fleet(definition, grouped))
+    s = _open(m, _fleet(definition, grouped=grouped))
     try:
         for kind, arg in ops:
             if kind == "batch":
@@ -1687,18 +1687,18 @@ def test_recorded_decisions_equal_a_fresh_fold(
             else:
                 s.close()
                 m = m.crash()
-                folds = _fold_states(m, definition, grouped)
+                folds = _fold_states(m, definition, grouped=grouped)
                 if arg != definition and any(p in (PENDING, RESOLVING) for p in folds):
                     event("version change with a window open")
                 definition = arg
-                s = _open(m, _fleet(definition, grouped))
+                s = _open(m, _fleet(definition, grouped=grouped))
         audit = list(s.audit())
     finally:
         s.close()
     events = _log(m)
     seen = set()
     for check in {
-        c.identity: c for d in range(len(_DEFINITIONS)) for c in _fleet(d, grouped)
+        c.identity: c for d in range(len(_DEFINITIONS)) for c in _fleet(d, grouped=grouped)
     }.values():
         fold = Check(
             check.name, CPU, 50.0,
@@ -1752,9 +1752,9 @@ def test_recorded_decisions_equal_a_fresh_fold(
         event(f"edge {edge.name}")
 
 
-def _fold_states(m: MemoryMedium, definition: int, grouped: bool) -> list[SeriesPhase]:
+def _fold_states(m: MemoryMedium, definition: int, *, grouped: bool) -> list[SeriesPhase]:
     """The phase of every series of "moving" at the log's end, by a fresh fold."""
-    [moving, _] = _fleet(definition, grouped)
+    [moving, _] = _fleet(definition, grouped=grouped)
     for entry in _log(m):
         moving.apply(entry)
     return [state.phase for state in moving.states().values()]

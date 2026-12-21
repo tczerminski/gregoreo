@@ -107,7 +107,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         poll_in_retention=st.booleans(),
         mid=st.integers(350, 2_000),
     )
-    def start(self, disk_limit: int | None, poll_in_retention: bool, mid: int) -> None:
+    def start(self, disk_limit: int | None, *, poll_in_retention: bool, mid: int) -> None:
         self.retention = Retention(ttl_ms=TTL, max_disk_bytes=disk_limit)
         self.poll_in_retention = poll_in_retention
         self.root = Path(tempfile.mkdtemp(prefix="series-cache-"))
@@ -191,7 +191,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.lsns.append(log_of(store).segments()[-1].end)
 
     @rule(all_of_them=st.booleans())
-    def compact(self, all_of_them: bool) -> None:
+    def compact(self, *, all_of_them: bool) -> None:
         store = self._open()
         while compact_inline(store) is not None and all_of_them:
             pass
@@ -212,7 +212,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
 
     @precondition(lambda self: self.store is not None)
     @rule(garbage=st.binary(min_size=1, max_size=20), catalog=st.booleans())
-    def crash_with_a_torn_tail(self, garbage: bytes, catalog: bool) -> None:
+    def crash_with_a_torn_tail(self, garbage: bytes, *, catalog: bool) -> None:
         # The writer stops mid-append: bytes of a record that never completed.
         # The next rule that writes restarts it, and its start cuts them.
         assert self.store is not None  # the precondition

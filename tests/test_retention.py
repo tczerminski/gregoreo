@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, ClassVar, override
 
 import pytest
-from hypothesis import assume, settings
+from hypothesis import reject, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import invariant, rule
 
@@ -453,7 +453,7 @@ def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list[A
 
 
 @pytest.mark.parametrize(("now", "kept"), [(1100, True), (1101, False)])
-def test_an_idle_tenants_latest_is_what_a_restart_answers(now: int, kept: bool) -> None:
+def test_an_idle_tenants_latest_is_what_a_restart_answers(now: int, *, kept: bool) -> None:
     # No write after the sample, so no roll and no eviction: the TTL passes
     # in silence. At the cutoff exactly (1100 - 100 = 1000) the sample is
     # kept, one ms later it is not, live and restarted alike: the restart's
@@ -646,7 +646,7 @@ def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause() 
 
 @pytest.mark.parametrize(("now", "dropped"), [(1100, False), (1101, True)])
 def test_a_series_is_dropped_only_when_its_newest_sample_is_before_the_cutoff(
-    now: int, dropped: bool
+    now: int, *, dropped: bool
 ) -> None:
     # The same comparison as the registry's eviction and the segments': a
     # sample exactly at now - ttl is within the TTL.
@@ -1179,7 +1179,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
             super().append([value])
             if len(restart_tools.snapshot_now(self.stores[0]).last_timestamps) == 1:
                 return
-        assume(False)  # no roll reached in time: not a case about drops
+        reject()  # no roll reached in time: not a case about drops
 
     @rule(
         values=st.lists(st.sampled_from([10.0, 99.0]), min_size=3, max_size=3),
@@ -1187,7 +1187,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         torn=st.booleans(),
     )
     @override
-    def crash_during_a_batch(self, values: list[float], n: int, torn: bool) -> None:
+    def crash_during_a_batch(self, values: list[float], n: int, *, torn: bool) -> None:
         # With every host, as append. Time stays where the lost batch took
         # it: a gap of a ms, as `idle` makes longer ones. It used to go back
         # to the newest durable sample, so the next batch took the lost
@@ -1196,7 +1196,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         # earlier one evicted (found by the `latest` comparison in restart,
         # ADR 0029). No real clock does that. The gap was avoided because a
         # warm-up once read the retained log; it reads the hot tail now.
-        super().crash_during_a_batch(values, n, torn)
+        super().crash_during_a_batch(values, n, torn=torn)
 
     @override
     @invariant()
@@ -1280,7 +1280,7 @@ def test_the_retention_machine_deletes_segments() -> None:
         machine.the_same()
     machine.restart(2)  # a new check warms up from what is left
     machine.the_same()
-    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
+    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, torn=False)
     machine.the_same()
     assert (
         len(medium_tools.segments(machine.media[0]))
@@ -1308,7 +1308,7 @@ def test_the_retention_machine_drops_series() -> None:
     machine.drop(1, "")
     machine.drop(2, "")
     now = machine.t
-    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
+    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, torn=False)
     assert machine.t >= now
     machine.the_same()
     machine.teardown()
@@ -1352,7 +1352,7 @@ def test_the_retention_machine_compacts_the_catalog() -> None:
     assert medium_tools.generations(machine.media[1]) == [snap.CATALOG]
     machine.restart(2)
     machine.the_same()
-    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
+    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, torn=False)
     machine.the_same()
     machine.teardown()
 
@@ -1501,7 +1501,7 @@ def test_the_retention_machine_deletes_an_older_col_under_an_open_job() -> None:
     assert segments()[0] == (job, False)
     machine.the_same()
     machine.compaction_write(None)
-    machine.compaction_commit(True)
+    machine.compaction_commit(honest=True)
     assert segments()[0] == (job, True)
     machine.the_same()
     machine.teardown()

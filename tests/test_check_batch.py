@@ -17,8 +17,8 @@ undone, as for a sample the log refuses, and the twin never sees it.
 """
 
 import math
-from collections.abc import Callable, Iterable
-from typing import Any, Literal
+from collections.abc import Iterable
+from typing import Any, Literal, Protocol
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
@@ -53,7 +53,7 @@ STEPS = [1, 5, GAP - 1, GAP, GAP + 1]
 FORMS = [None, Samples(1), Samples(2), Samples(3), Samples(4), Duration(10), Duration(25)]
 
 
-def _labels(n: int, observed: bool = True) -> Labels:
+def _labels(n: int, *, observed: bool = True) -> Labels:
     return Labels.of({"__name__": "cpu" if observed else "mem", "host": f"h{n}", "dc": "xy"[n % 2]})
 
 
@@ -177,19 +177,21 @@ def _undo(draw: st.DrawFn) -> bool:
     return undone
 
 
-def _play(
-    ops: Iterable[_Op], clock: dict[int, int], emit: Callable[[int, Sample | None, bool], None]
-) -> None:
+class _Emit(Protocol):
+    def __call__(self, n: int, sample: Sample | None, *, undo: bool) -> None: ...
+
+
+def _play(ops: Iterable[_Op], clock: dict[int, int], emit: _Emit) -> None:
     """Turns ops into events: a definition, or a sample at its series' next
     time, and whether its unit is undone."""
     for op in ops:
         if op[0] == "define":
             clock[op[1]] = 0
-            emit(op[1], None, False)
+            emit(op[1], None, undo=False)
         else:
             _, series, step, value, undo = op
             clock[series] += step
-            emit(series, Sample(clock[series], value), undo)
+            emit(series, Sample(clock[series], value), undo=undo)
 
 
 @settings(
@@ -204,11 +206,11 @@ def test_decide_equals_apply(history: _History) -> None:
     clock: dict[int, int] = {}
     for n in range(1, before + 1):
         clock[n] = 0
-        t.history(SeriesDefined(SeriesId(n), _labels(n, n not in unobserved)))
+        t.history(SeriesDefined(SeriesId(n), _labels(n, observed=n not in unobserved)))
 
-    def into_history(n: int, sample: Sample | None, _undo: bool) -> None:
+    def into_history(n: int, sample: Sample | None, **_: object) -> None:
         if sample is None:
-            t.history(SeriesDefined(SeriesId(n), _labels(n, n not in unobserved)))
+            t.history(SeriesDefined(SeriesId(n), _labels(n, observed=n not in unobserved)))
         else:
             t.history(SampleAppended(SeriesId(n), sample))
 
@@ -224,11 +226,11 @@ def test_decide_equals_apply(history: _History) -> None:
     # already applied that definition.
     defined_last = False
 
-    def into_batch(n: int, sample: Sample | None, undo: bool) -> None:
+    def into_batch(n: int, sample: Sample | None, *, undo: bool) -> None:
         nonlocal defined_last
         series_id = SeriesId(n)
         if sample is None:
-            labels = _labels(n, n not in unobserved)
+            labels = _labels(n, observed=n not in unobserved)
             batch.define(series_id, labels)
             applied.extend(t.twin_decides(SeriesDefined(series_id, labels)))
             mid_batch.add(n)

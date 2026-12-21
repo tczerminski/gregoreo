@@ -40,7 +40,7 @@ def test_an_event_id_is_the_position_and_parses_back() -> None:
         assert parse_event_id(text) is None, text
     assert parse_event_id("9" * 19 + "-0") == (int("9" * 19), 0)
     assert parse_event_id("9" * 20 + "-0") is None  # past any offset a file can have
-    assert parse_event_id("１-2") is None  # digits are ASCII digits
+    assert parse_event_id("\uff11-2") is None  # digits are ASCII digits
 
 
 def test_a_new_write_is_one_delta_named_by_its_last_entrys_position(tmp_path: Path) -> None:

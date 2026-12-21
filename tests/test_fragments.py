@@ -743,7 +743,7 @@ def test_a_page_patched_write_by_write_reads_as_a_fresh_render(
 
 
 def _drive(
-    tmp_path_factory: pytest.TempPathFactory, steps: Iterable[str], per_write: bool = False
+    tmp_path_factory: pytest.TempPathFactory, steps: Iterable[str], *, per_write: bool = False
 ) -> None:
     data = tmp_path_factory.mktemp("m") / "data"
     data.mkdir()

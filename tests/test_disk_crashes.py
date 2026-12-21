@@ -369,7 +369,7 @@ def test_a_forgotten_fsync_is_caught() -> None:
 
 
 @pytest.mark.parametrize("partly", [False, True], ids=["refused", "partly-done"])
-def test_enospc_fails_the_store_and_recovers(tmp_path: Path, partly: bool) -> None:
+def test_enospc_fails_the_store_and_recovers(tmp_path: Path, *, partly: bool) -> None:
     # The disk fills up during an append or a roll. ENOSPC
     # is not a power cut: the process lives on, and so does the page cache.
     # The store must raise (ingest's fail-stop, docs/adr/0039), and a new process
@@ -439,7 +439,7 @@ def _through_writer(journal: Journal, ops: CachingOps, fatal: list[bool]) -> Log
     ids=["enospc", "short-write", "fsync-eio", "fsync-eio-after-sync"],
 )
 def test_a_log_failure_fail_stops_the_writer_and_recovers(
-    tmp_path: Path, call: str, partly: bool
+    tmp_path: Path, call: str, *, partly: bool
 ) -> None:
     # Fail-stop is the Writer's, not the store's (writer.py): the store
     # raises and would take the next batch, e.g. after a refused write,
@@ -628,7 +628,7 @@ _POINTS: dict[str, tuple[Callable[[Traced], int], set[str]]] = {
 }
 
 
-def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[Journal, Path]:
+def _first_cut(tmp_path: Path, n: int, *, torn: bool) -> tuple[Journal, Path]:
     """Phase 1: the scenario cut at call n; its journal (the batch in flight
     resolved by what the cut left) and the directory."""
     journal = Journal()
@@ -679,12 +679,12 @@ def _restart(base: list[Op], journal: Journal) -> Callable[[CachingOps], None]:
 @pytest.mark.parametrize("point", list(_POINTS))
 @pytest.mark.parametrize("torn", [False, True], ids=["clean", "torn"])
 def test_a_power_cut_inside_the_restart_after_a_power_cut_recovers(
-    tmp_path: Path, point: str, torn: bool
+    tmp_path: Path, point: str, *, torn: bool
 ) -> None:
     probe = Traced(tmp_path / "probe")
     _scenario(Journal())(probe)
     where, repairs = _POINTS[point]
-    journal, root = _first_cut(tmp_path, where(probe), torn)
+    journal, root = _first_cut(tmp_path, where(probe), torn=torn)
     base = list(journal.acked)
     # The restart, unfaulted, makes the repairs this point needs, and rolls;
     # a torn write mid-append leaves a tail it cuts.

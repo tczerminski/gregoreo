@@ -1278,9 +1278,9 @@ class _Raising(Exception):
         raise RuntimeError("no")
 
 
-@given(_ANY_TEXT, st.booleans())
+@given(text=_ANY_TEXT, raising=st.booleans())
 def test_an_error_value_is_made_from_any_exception_and_can_be_written(
-    text: str, raising: bool
+    text: str, *, raising: bool
 ) -> None:
     # A quarantine is written whatever the check raised (docs/adr/0007).
     error = ErrorValue.of(_Raising() if raising else ValueError(text))
@@ -1607,9 +1607,25 @@ def _manifests(draw: st.DrawFn, below: int) -> tuple[ManifestEntry, ...]:
         if draw(st.booleans()):
             event("manifest .col")
             size = draw(st.integers(1, 2**64 - 1))
-            return ManifestEntry(start, end, draw(_HASHES), True, draw(_HASHES), newest, size)
+            return ManifestEntry(
+                start,
+                end,
+                draw(_HASHES),
+                compacted=True,
+                physical_hash=draw(_HASHES),
+                newest_timestamp=newest,
+                size=size,
+            )
         event("manifest .seg")
-        return ManifestEntry(start, end, draw(_HASHES), False, None, newest, end - start)
+        return ManifestEntry(
+            start,
+            end,
+            draw(_HASHES),
+            compacted=False,
+            physical_hash=None,
+            newest_timestamp=newest,
+            size=end - start,
+        )
 
     return tuple(entry(a, b) for a, b in itertools.pairwise(bounds))
 
@@ -1681,8 +1697,24 @@ def _value_bits(snapshot: Snapshot) -> tuple[Snapshot, dict[SeriesId, tuple[int,
 # whose value is a NaN with a payload (its bits must survive, NaN != NaN).
 _HELD_NAN = Sample(100, _float_of(0x7FF0000000000002))
 _BOTH_FORMS = (
-    ManifestEntry(0, 1000, bytes(range(32)), False, None, None, 1000),
-    ManifestEntry(1000, 4096, bytes(32), True, bytes(range(32)), 2**64 - 1, 77),
+    ManifestEntry(
+        0,
+        1000,
+        bytes(range(32)),
+        compacted=False,
+        physical_hash=None,
+        newest_timestamp=None,
+        size=1000,
+    ),
+    ManifestEntry(
+        1000,
+        4096,
+        bytes(32),
+        compacted=True,
+        physical_hash=bytes(range(32)),
+        newest_timestamp=2**64 - 1,
+        size=77,
+    ),
 )
 
 
@@ -2055,7 +2087,7 @@ def test_any_audit_record_decodes_exactly_or_is_corruption(payload: bytes) -> No
         more, chunk = decode_audit_record(payload)
     except WALCorrupted:
         return
-    assert encode_audit_record(more, chunk) == payload
+    assert encode_audit_record(more=more, chunk=chunk) == payload
 
 
 def _audit_write_decodes_exactly_or_refuses(stream: bytes) -> None:
@@ -2328,15 +2360,15 @@ def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
-@given(st.binary(max_size=256), st.booleans())
-def test_any_bytes_as_zstd_decode_or_are_refused(data: bytes, with_magic: bool) -> None:
+@given(data=st.binary(max_size=256), with_magic=st.booleans())
+def test_any_bytes_as_zstd_decode_or_are_refused(data: bytes, *, with_magic: bool) -> None:
     # Random bytes are nearly always refused at the header; the magic gets some past it.
     _decodes_or_is_refused_as_encoded((_ZSTD_MAGIC if with_magic else b"") + data, "zstd")
 
 
-@given(st.lists(_WRITE_SERIES, max_size=3), st.booleans(), st.data())
+@given(series=st.lists(_WRITE_SERIES, max_size=3), checksum=st.booleans(), data=st.data())
 def test_a_damaged_zstd_frame_decodes_or_is_refused(
-    series: list[TimeSeries], checksum: bool, data: st.DataObject
+    series: list[TimeSeries], *, checksum: bool, data: st.DataObject
 ) -> None:
     # Damage to a valid frame reaches the block decoder and the protobuf parsers under it.
     frame = bytearray(
@@ -2497,9 +2529,9 @@ def test_damaged_values_decode_exactly_or_are_corruption(
     _values_exact_or_refused(damaged, len(values) + data.draw(st.integers(-1, 1)))
 
 
-@given(st.binary(max_size=64), st.booleans())
+@given(data=st.binary(max_size=64), with_magic=st.booleans())
 def test_any_bytes_as_a_column_block_decode_exactly_or_are_corruption(
-    data: bytes, with_magic: bool
+    data: bytes, *, with_magic: bool
 ) -> None:
     _block_exact_or_refused((_ZSTD_MAGIC if with_magic else b"") + data)
 
@@ -2712,9 +2744,12 @@ def test_a_damaged_col_with_decisions_expands_exactly_or_is_corruption(data: st.
 
 
 @settings(deadline=None)
-@given(st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8), st.booleans())
+@given(
+    records=st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8),
+    sealed=st.booleans(),
+)
 def test_any_col_records_expand_exactly_or_are_corruption(
-    records: list[tuple[int, bytes]], sealed: bool
+    records: list[tuple[int, bytes]], *, sealed: bool
 ) -> None:
     col = on_medium(records)
     if sealed and is_complete(col) and len(col[-1][2]) >= 32:
@@ -2965,7 +3000,7 @@ _LABEL_NAMES = st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,6}", fullmatch=True)
 @given(
     st.one_of(
         st.text(),
-        st.text(alphabet="0123456789abcdefABCDEF \n_+-xX٠", min_size=14, max_size=18),
+        st.text(alphabet="0123456789abcdefABCDEF \n_+-xX\u0660", min_size=14, max_size=18),
         st.text(alphabet='{}=,"\\ \nahost_1', max_size=24),
     )
 )

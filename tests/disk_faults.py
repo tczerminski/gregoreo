@@ -239,9 +239,11 @@ class CachingOps(FileOps):
         creates = bool(flags & os.O_CREAT)
         name = "create" if creates else "open"
         with self._effect(name) as failing:
-            return self._open(path, flags, creates, failing)
+            return self._open(path, flags, creates=creates, failing=failing)
 
-    def _open(self, path: str | os.PathLike[str], flags: int, creates: bool, failing: bool) -> int:
+    def _open(
+        self, path: str | os.PathLike[str], flags: int, *, creates: bool, failing: bool
+    ) -> int:
         try:
             node = self._node(path)
         except FileNotFoundError:
@@ -391,7 +393,7 @@ class CachingOps(FileOps):
         self._crashed = True
         self._alive = False
         self.root.mkdir()
-        _materialize(self._tree, self.root, writeback)
+        _materialize(self._tree, self.root, writeback=writeback)
         return self.root
 
 
@@ -410,13 +412,13 @@ def _load(path: Path) -> _Dir:
     return directory
 
 
-def _materialize(directory: _Dir, path: Path, writeback: bool) -> None:
+def _materialize(directory: _Dir, path: Path, *, writeback: bool) -> None:
     # Only the synced entries, at every level: a subdirectory whose own entry
     # was never synced is gone with everything in it.
     for name, node in directory.durable.items():
         if isinstance(node, _Dir):
             (path / name).mkdir()
-            _materialize(node, path / name, writeback)
+            _materialize(node, path / name, writeback=writeback)
         else:
             (path / name).write_bytes(bytes(node.data) if writeback else node.durable)
 

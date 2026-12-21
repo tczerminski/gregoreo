@@ -143,7 +143,7 @@ class Lane:
             max_gap=self.max_gap,
         )
 
-    def expect(self, now: int, above: bool) -> tuple[str, tuple[int, int]] | None:
+    def expect(self, now: int, *, above: bool) -> tuple[str, tuple[int, int]] | None:
         """Moves the model by one real sample at `now`; returns the edge's name
         and the window its event carries, or None for no edge.
 
@@ -243,7 +243,7 @@ class PhaseMachine(RuleBasedStateMachine):
 
             m = lane.model
             was = m.phase
-            taken = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
+            taken = None if math.isnan(value) else lane.expect(self.now, above=value > THRESHOLD)
             expected = None if taken is None else taken[0]
             assert after == m.state()
             assert before is not None

@@ -319,7 +319,8 @@ def test_sse_frames_an_event_with_one_data_line_per_line() -> None:
     assert sse_frame(None) == b": keepalive\n\n"
     # Line separators other than CR and LF are data, as the SSE parser reads them.
     assert (
-        sse_frame(Event("delta", (1, 0), "a b")) == "event: delta\nid: 1-0\ndata: a b\n\n".encode()
+        sse_frame(Event("delta", (1, 0), "a\u2028b"))
+        == "event: delta\nid: 1-0\ndata: a\u2028b\n\n".encode()
     )
 
 

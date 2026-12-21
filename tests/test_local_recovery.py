@@ -888,7 +888,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
     @precondition(lambda self: self.job is None)
     @rule(inline=st.booleans(), slices=st.integers(1, 3))
-    def compact(self, inline: bool, slices: int) -> None:
+    def compact(self, *, inline: bool, slices: int) -> None:
         start = self.store.compactable()
         if start is None:
             return
@@ -905,7 +905,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
     @precondition(lambda self: self.job is not None)
     @rule(commit=st.booleans())
-    def finish(self, commit: bool) -> None:
+    def finish(self, *, commit: bool) -> None:
         assert self.job is not None  # the precondition
         start, records, written, physical = self.job
         self.job = None
@@ -921,7 +921,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         self.clock.now += ms
 
     @rule(on=st.booleans())
-    def forced(self, on: bool) -> None:
+    def forced(self, *, on: bool) -> None:
         self.limit = log_of(self.store).size() - 1 if on else None
         self._reopen()
 
@@ -1093,7 +1093,7 @@ def test_a_restart_after_facts_filled_the_segment_answers_as_live() -> None:
         machine.local_equals_full_read()
         machine.roll(0.0)
         machine.local_equals_full_read()
-        machine.forced(True)
+        machine.forced(on=True)
         machine.local_equals_full_read()
         before = log_of(machine.store).segments()[-1].start
         machine.roll(0.0)

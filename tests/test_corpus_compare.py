@@ -378,6 +378,7 @@ class StubVictoriaMetrics:
         drop: int = 0,
         sizes: list[int] | None = None,
         actives: list[int] | None = None,
+        *,
         merges: bool = True,
         fail_write: bool = False,
         fail_scrape_after: int | None = None,
@@ -902,7 +903,7 @@ def test_read_back_counts_a_timestamp_the_export_repeats() -> None:
 
 
 @pytest.mark.parametrize("raw", ["1.5", True, [1]])
-def test_read_back_refuses_a_value_that_is_not_a_number(raw: bool | list[int] | str) -> None:
+def test_read_back_refuses_a_value_that_is_not_a_number(*, raw: bool | list[int] | str) -> None:
     a = CorpusSeries(labels("a", job="node"), (1,), (bits_of(1.5),))
     with pytest.raises(ValueError, match="not a number"):
         read_back(

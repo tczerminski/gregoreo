@@ -603,6 +603,7 @@ def _differential(
     script: list[tuple[Any, ...]],
     ttl: int | None,
     reads: list[tuple[dict[str, str], tuple[int, int]]],
+    *,
     many_blocks: bool = False,
 ) -> None:
     clock = Clock(1)

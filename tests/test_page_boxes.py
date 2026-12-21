@@ -1507,7 +1507,7 @@ def hex_colour(computed: str) -> str:
 
 
 def stacking_found(
-    m: Mapping[str, Any], column: list[str] | None = None, headed: bool = False
+    m: Mapping[str, Any], column: list[str] | None = None, *, headed: bool = False
 ) -> list[Any]:
     """What breaks a page's stacking in one measure `m` of the harness: an
     empty list when it holds.

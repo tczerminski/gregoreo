@@ -252,7 +252,7 @@ def test_the_texts_give_poll_a_data_time_delay_not_a_latency(tmp_path: Path) -> 
 
 
 def validation(
-    push_worst_ms: float = 15.141, push_pass: bool = True, poll_pass: bool = True
+    push_worst_ms: float = 15.141, *, push_pass: bool = True, poll_pass: bool = True
 ) -> dict[str, Any]:
     """validate.json as `bench validate` writes it: a verdict per model, and
     the run's verdict, both models' together."""
@@ -312,6 +312,7 @@ def test_the_validation_caveat_quotes_no_poll_time(tmp_path: Path) -> None:
 def test_the_validation_caveat_says_which_model_exceeded_the_tolerance(
     tmp_path: Path,
     push_worst_ms: float,
+    *,
     push_pass: bool,
     poll_pass: bool,
     verdict: str,
@@ -320,7 +321,7 @@ def test_the_validation_caveat_says_which_model_exceeded_the_tolerance(
     """The verdict is both models' together; push's difference is quoted,
     poll's is not (a tick time reads as poll's cost), so the caveat says
     whether poll's stayed within the tolerance, without its number."""
-    report = validation(push_worst_ms, push_pass, poll_pass)
+    report = validation(push_worst_ms, push_pass=push_pass, poll_pass=poll_pass)
 
     caveat = validation_caveat(tmp_path, report)
 

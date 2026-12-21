@@ -445,12 +445,12 @@ def test_replaying_the_accepted_stream_gives_the_same_leaders(
 
 
 @given(
-    _TIMEOUTS,
-    _STREAM,
-    _CLUSTERS,
-    _REPLICAS,
-    st.integers(0, 200),
-    st.booleans(),
+    timeout=_TIMEOUTS,
+    stream=_STREAM,
+    cluster=_CLUSTERS,
+    replica=_REPLICAS,
+    t=st.integers(0, 200),
+    keep_cluster=st.booleans(),
 )
 def test_a_lone_label_is_always_rejected(
     timeout: int,
@@ -458,6 +458,7 @@ def test_a_lone_label_is_always_rejected(
     cluster: str,
     replica: str,
     t: int,
+    *,
     keep_cluster: bool,
 ) -> None:
     _, leaders = _run(timeout, stream, 1)
@@ -500,6 +501,7 @@ def test_decide_then_undo_is_never_deciding(
     # the change it returned. That must equal never having decided it, for
     # every later decision and for the leaders after the batch is applied.
     def run(
+        *,
         undo: bool,
     ) -> tuple[
         list[tuple[dict[str, str] | None, HALeaderChanged | None]], dict[str, tuple[str, int]]

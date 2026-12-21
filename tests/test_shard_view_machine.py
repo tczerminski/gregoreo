@@ -302,7 +302,7 @@ class ShardMachine(RuleBasedStateMachine):
         self._follow()
 
     @rule(up=st.booleans())
-    def notifier_up_or_down(self, up: bool) -> None:
+    def notifier_up_or_down(self, *, up: bool) -> None:
         self.notifier.up = up
         self.store.deliver()
         self._follow()
@@ -339,7 +339,7 @@ class ShardMachine(RuleBasedStateMachine):
         | st.integers(min_value=0, max_value=PREADS_PASSED),
         doubt_first=st.booleans(),
     )
-    def a_read_fails_after(self, host: str, passed: int, doubt_first: bool) -> None:
+    def a_read_fails_after(self, host: str, passed: int, *, doubt_first: bool) -> None:
         """New writes, then one tick whose audit read fails after `passed` preads
         that succeed: past one or more whole writes, or at the place it
         stopped before. Either way a doubt, however many polls fail in a row:

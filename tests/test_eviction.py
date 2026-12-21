@@ -620,7 +620,7 @@ def test_a_newest_sample_of_an_undefined_series_is_corruption() -> None:
 
 
 @pytest.mark.parametrize("full_read", [True, False])
-def test_replay_starts_are_the_replayed_segments_once_recovered(full_read: bool) -> None:
+def test_replay_starts_are_the_replayed_segments_once_recovered(*, full_read: bool) -> None:
     # Every retained segment with a full read; the hot tail, H and A, in a
     # local start (docs/adr/0042, "The local start, step by step").
     m = MemoryMedium()

@@ -633,7 +633,7 @@ def _catalog_lagging(m: MemoryMedium) -> None:
 @pytest.mark.parametrize("pending", ["torn tail", "catalog repair"])
 @pytest.mark.parametrize("events_after", [False, True])
 def test_a_snapshot_the_store_refuses_leaves_pending_repairs_unmade(
-    refused: str, pending: str, events_after: bool
+    refused: str, pending: str, *, events_after: bool
 ) -> None:
     # The store refuses a snapshot only while replaying (it restores the
     # snapshot once the registry is replayed up to it), after the log's own
@@ -1508,7 +1508,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     # this. (A commit of a `.col` cut short is the unit tests'.)
     @precondition(lambda self: self.job is not None)
     @rule(honest=st.sampled_from([True, True, False]))
-    def compaction_commit(self, honest: bool) -> None:
+    def compaction_commit(self, *, honest: bool) -> None:
         started = self.job
         assert started is not None  # the precondition
         if not started.whole:
@@ -1559,7 +1559,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         n=st.integers(1, 12),
         torn=st.booleans(),
     )
-    def crash_during_a_batch(self, values: list[float], n: int, torn: bool) -> None:
+    def crash_during_a_batch(self, values: list[float], n: int, *, torn: bool) -> None:
         batch = self._batch(values)
         for m, store in zip(self.media, self.stores, strict=True):
             m.fail_after(n, torn=torn)
@@ -1602,7 +1602,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     def compact(self) -> None:
         self.compaction_begin()
         if self.job is not None:
-            self.compaction_commit(True)
+            self.compaction_commit(honest=True)
 
     def _open_job(self) -> int | None:
         return None if self.job is None else self.job.start
@@ -1783,7 +1783,7 @@ def test_the_state_machine_compacts_on_one_path_only() -> None:
     assert not [n for n in medium_tools.segments(machine.media[1]) if n.endswith(".col")]
     machine.restart(2)  # a new identity: it warms up from the hot tail
     machine.the_same()
-    machine.crash_during_a_batch([99.0, 99.0], 3, True)
+    machine.crash_during_a_batch([99.0, 99.0], 3, torn=True)
     machine.the_same()
     machine.compact()
     machine.restart(1)

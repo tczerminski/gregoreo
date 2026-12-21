@@ -654,7 +654,7 @@ def test_snapshot_ha_config_disagrees_with_replay() -> None:
 
 
 @pytest.mark.parametrize("full_read", [True, False])
-def test_the_first_snapshot_is_the_first_replayed_segment_s(full_read: bool) -> None:
+def test_the_first_snapshot_is_the_first_replayed_segment_s(*, full_read: bool) -> None:
     # The oldest retained segment's with the full read; the newest closed
     # one's (the hot tail's first) in a local start.
     m = _rolled()
@@ -696,6 +696,7 @@ def test_the_bench_log_takes_an_ha_config() -> None:
 
 @pytest.mark.parametrize("full_read", [True, False])
 def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_seeding(
+    *,
     full_read: bool,
 ) -> None:
     # The leaders are seeded from it, so it is read before any event: the

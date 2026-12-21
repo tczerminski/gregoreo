@@ -1296,7 +1296,7 @@ def stream_items(streams: dict[int, bytes]) -> list[tuple[bytes, bool]]:
     stream, frame = streams[RecordType.COL_RECORDS], streams[RecordType.COL_FRAME]
     items, item_at, frame_at = [], 0, 0
 
-    def take(entry: bool) -> None:
+    def take(*, entry: bool) -> None:
         nonlocal item_at
         length, item_at = read_varint(stream, item_at)
         items.append((stream[item_at : item_at + length], entry))
@@ -1305,13 +1305,13 @@ def stream_items(streams: dict[int, bytes]) -> list[tuple[bytes, bool]]:
     while frame_at < len(frame):
         rtype, frame_at = frame[frame_at], frame_at + 1
         if rtype != RecordType.EVENTS:
-            take(False)
+            take(entry=False)
             continue
         count, frame_at = read_varint(frame, frame_at)
         for _ in range(count):
             code, frame_at = read_varint(frame, frame_at)
             if code == 0:
-                take(True)
+                take(entry=True)
     assert item_at == len(stream)
     return items
 

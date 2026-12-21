@@ -417,7 +417,7 @@ class KeepingLog(TenantLog):
         # A fact naming a `.seg` with no `.col`: what this log always leaves.
         if fact is not None and has_seg and col is None:
             return "seg"
-        return super()._resolve_compacted(start, has_seg, col, fact)
+        return super()._resolve_compacted(start, has_seg=has_seg, col=col, fact=fact)
 
     @override
     def _expected_file(self, entry: ManifestEntry) -> tuple[str, int]:

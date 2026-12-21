@@ -657,7 +657,7 @@ _POINTS: dict[str, tuple[Callable[[Traced], int], set[str]]] = {
 }
 
 
-def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[State, Path]:
+def _first_cut(tmp_path: Path, n: int, *, torn: bool) -> tuple[State, Path]:
     """Phase 1: the protocol cut at call n; the restart's state, and the directory.
 
     The restart redoes the protocol, so it may leave any checkpoint from
@@ -699,9 +699,9 @@ def _protocol_probe(tmp_path: Path) -> Traced:
 
 @pytest.mark.parametrize("point", list(_POINTS))
 @pytest.mark.parametrize("torn", [False, True], ids=["clean", "torn"])
-def test_compaction_sweep_two_phase(tmp_path: Path, point: str, torn: bool) -> None:
+def test_compaction_sweep_two_phase(tmp_path: Path, point: str, *, torn: bool) -> None:
     where, repairs = _POINTS[point]
-    state, root = _first_cut(tmp_path, where(_protocol_probe(tmp_path)), torn)
+    state, root = _first_cut(tmp_path, where(_protocol_probe(tmp_path)), torn=torn)
     # The restart, unfaulted, makes the repair this point needs; and where
     # the `.seg` stayed, a second compaction (a `.col` created).
     sample = Traced(tmp_path / "sample", seed=root)

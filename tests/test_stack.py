@@ -181,7 +181,7 @@ class _TreeProc:
     def memory_info(self) -> object:
         return type("Mem", (), {"rss": self.rss})()
 
-    def children(self, recursive: bool = False) -> list[_TreeProc]:
+    def children(self, *, recursive: bool = False) -> list[_TreeProc]:
         assert recursive
         return self._children
 

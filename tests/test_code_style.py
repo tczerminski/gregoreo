@@ -222,6 +222,7 @@ def _scan(
         node: ast.AST,
         prefix: str,
         inside: tuple[ast.AST, ...],
+        *,
         loose: bool,
         defining: bool,
         owner: str | None,
@@ -243,9 +244,16 @@ def _scan(
                 *([node.returns] if node.returns is not None else []),
             ]
             for child in outside:
-                visit(child, prefix, inside, True, False, None)
+                visit(child, prefix, inside, loose=True, defining=False, owner=None)
             for child in node.body:
-                visit(child, prefix + node.name + ".", (*inside, node), loose, False, None)
+                visit(
+                    child,
+                    prefix + node.name + ".",
+                    (*inside, node),
+                    loose=loose,
+                    defining=False,
+                    owner=None,
+                )
             return
         if isinstance(node, ast.ClassDef):
             # Named as mypy names it, so a base mypy resolves is this name:
@@ -271,15 +279,22 @@ def _scan(
                 if isinstance(child, functions):
                     found["methods"].setdefault(child.name, set()).add(_class_key(path, node))
             for child in (*node.decorator_list, *node.bases, *node.keywords):
-                visit(child, prefix, inside, loose, False, owner)
+                visit(child, prefix, inside, loose=loose, defining=False, owner=owner)
             for child in node.body:
-                visit(child, prefix + node.name + ".", inside, loose, True, qualified)
+                visit(
+                    child,
+                    prefix + node.name + ".",
+                    inside,
+                    loose=loose,
+                    defining=True,
+                    owner=qualified,
+                )
             return
         if isinstance(node, ast.AnnAssign):
-            visit(node.annotation, prefix, inside, True, False, owner)
+            visit(node.annotation, prefix, inside, loose=True, defining=False, owner=owner)
             for part in (node.target, node.value):
                 if part is not None:
-                    visit(part, prefix, inside, loose, False, owner)
+                    visit(part, prefix, inside, loose=loose, defining=False, owner=owner)
             return
         if isinstance(node, (ast.Name, ast.Attribute)):
             name = node.id if isinstance(node, ast.Name) else node.attr
@@ -293,10 +308,10 @@ def _scan(
             elif isinstance(node, ast.Attribute) and _is_candidate(name):
                 found["unresolved"].append((path, node))
         for child in ast.iter_child_nodes(node):
-            visit(child, prefix, inside, loose, False, owner)
+            visit(child, prefix, inside, loose=loose, defining=False, owner=owner)
 
     for child in tree.body:
-        visit(child, "", (), False, True, None)
+        visit(child, "", (), loose=False, defining=True, owner=None)
 
 
 def _simple(qualified: str) -> str:

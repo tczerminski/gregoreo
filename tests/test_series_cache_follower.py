@@ -323,7 +323,7 @@ def test_segments_without_a_catalog_are_refused_on_the_second_look(data: Path) -
 
 
 def test_a_newest_segment_compacted_is_refused(data: Path) -> None:
-    _, _ = _closed_at_its_end(data)
+    _closed_at_its_end(data)
     start = max(int(n.name[:-4]) for n in (data / "wal").iterdir())
     (data / segment_name(start)).rename(data / compacted_name(start))
     with open_series_cache(data) as cache:

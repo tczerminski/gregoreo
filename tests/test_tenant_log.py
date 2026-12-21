@@ -1060,7 +1060,7 @@ def test_a_fact_of_a_deleted_segment_is_history() -> None:
 
 
 @pytest.mark.parametrize("complete", [True, False])
-def test_another_logs_col_refused(complete: bool) -> None:
+def test_another_logs_col_refused(*, complete: bool) -> None:
     # A `.col` of another log beside our `.seg` is never deleted as ours,
     # whole or partial, as a catalog generation isn't: what isn't ours is
     # refused and left alone (docs/adr/0039, 0040).

@@ -899,27 +899,29 @@ def test_an_audit_leading_the_wal_is_refused() -> None:
 
 def test_an_unknown_audit_kind_is_refused() -> None:
     m = _audited_medium()
-    _append_audit(m, encode_audit_record(False, struct.pack("<QBI", 10**6, 0x7F, 1) + b"x"))
+    _append_audit(
+        m, encode_audit_record(more=False, chunk=struct.pack("<QBI", 10**6, 0x7F, 1) + b"x")
+    )
     restart_tools.refuses(m, "unknown audit kind", checks=[_hot()])
 
 
 def test_a_damaged_audit_body_is_refused() -> None:
     m = _audited_medium()
     entry = struct.pack("<QBI", 10**6, AuditKind.CHECK_REMOVED, 1) + b"\x05"
-    _append_audit(m, encode_audit_record(False, entry))
+    _append_audit(m, encode_audit_record(more=False, chunk=entry))
     restart_tools.refuses(m, "truncated", checks=[_hot()])
 
 
 def test_a_truncated_audit_record_is_refused() -> None:
     m = _audited_medium()
-    _append_audit(m, encode_audit_record(False, b"\x01\x02"))
+    _append_audit(m, encode_audit_record(more=False, chunk=b"\x01\x02"))
     restart_tools.refuses(m, "truncated audit entry", checks=[_hot()])
 
 
 def test_an_entry_longer_than_its_write_is_refused() -> None:
     m = _audited_medium()
     entry = struct.pack("<QBI", 10**6, AuditKind.CHECK_REMOVED, 5) + b"\x05"
-    _append_audit(m, encode_audit_record(False, entry))
+    _append_audit(m, encode_audit_record(more=False, chunk=entry))
     restart_tools.refuses(m, "truncated audit entry", checks=[_hot()])
 
 
@@ -1015,7 +1017,7 @@ def test_an_unfinished_audit_write_but_no_segments_is_refused() -> None:
     with restart_tools.open_store(m, [], restart_tools.down()):
         pass
     m = _without_segments(m.crash())
-    _append_audit(m, encode_audit_record(True, bytes(CHUNK)))
+    _append_audit(m, encode_audit_record(more=True, chunk=bytes(CHUNK)))
     restart_tools.refuses(m, "an audit log with entries but no segments", checks=[])
 
 
@@ -1289,7 +1291,7 @@ def test_ha_leader_entry_without_its_sample_is_refused() -> None:
     change = HALeaderChanged("eu", None, "a", 1)
     old = encode_ha_leader_changed(change)
     entry = struct.pack("<QBI", 10**6, AuditKind.HA_LEADER_CHANGED, len(old)) + old
-    _append_audit(m, encode_audit_record(False, entry))
+    _append_audit(m, encode_audit_record(more=False, chunk=entry))
     restart_tools.refuses(m, "truncated", checks=[_hot()])
 
 
