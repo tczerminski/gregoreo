@@ -126,6 +126,9 @@ IGNORES = [
     "tests/test_event_log.py: def __name__(cls) -> int:  # type: ignore[override]",
     "tests/test_event_log.py: def __name__(cls) -> _Sly:  # type: ignore[override]",
     "tests/test_event_log.py: return 42  # type: ignore[return-value]",
+    # A parameter with no annotation, which strict mode refuses: the drawn-type
+    # check must pass it rather than fail on a missing hint.
+    "tests/test_drawn_types.py: def draws(n, m: int) -> None:  # type: ignore[no-untyped-def]",
     # Stand-ins a type cannot describe.
     # A subclass of a class made at run time.
     "tests/containers/conftest.py: class Logged(Handler):  # type: ignore[misc]",
