@@ -21,6 +21,7 @@ windows the rules draw, inverted ones too.
 
 import shutil
 import tempfile
+from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 from typing import override
 
@@ -42,7 +43,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.query import open_series_log
 from gregoreo.query.application.chart import Selector, series_window
 from gregoreo.query.application.series_cache import SeriesCache
-from gregoreo.query.application.series_state import Cold
+from gregoreo.query.application.series_feed import Change, Columns, Reset
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.hypothesis_profiles import examples
 from tests.stores import after_each_roll, compact_inline, log_of, open_disk_store, tenant_log
@@ -64,12 +65,37 @@ SELECTORS = [Selector(_labels(h)) for h in HOSTS] + [
 ]
 
 
+class Feed(LogFollower):
+    """The follower, noting what a cache was told and what it asked for: how many
+    resets it gave, and the `.seg`s it was asked to read in part."""
+
+    def __init__(self, medium: DiskMedium) -> None:
+        super().__init__(medium)
+        self.resets = 0
+        self.in_part: set[int] = set()
+
+    @override
+    def poll(self) -> Iterator[Change]:
+        for change in super().poll():
+            self.resets += isinstance(change, Reset)
+            yield change
+
+    @override
+    def columns(
+        self, start: int, series_ids: Collection[int] | None = None
+    ) -> Mapping[int, Columns]:
+        if series_ids is not None:
+            self.in_part.add(start)
+        return super().columns(start, series_ids)
+
+
 class Cached:
     """A cache over its own read-only medium."""
 
     def __init__(self, data: Path, cache_bytes: int) -> None:
         self.medium = DiskMedium(data, base_of, read_only=True)
-        self.cache = SeriesCache(LogFollower(self.medium), cache_bytes=cache_bytes)
+        self.feed = Feed(self.medium)
+        self.cache = SeriesCache(self.feed, cache_bytes=cache_bytes)
 
     def close(self) -> None:
         self.medium.close()
@@ -210,11 +236,9 @@ class SeriesCacheMachine(RuleBasedStateMachine):
 
     @invariant()
     def the_cache_answers_as_a_fresh_read(self) -> None:
-        before = self.live.cache._state
+        resets = self.live.feed.resets
         self.live.cache.poll()
-        event(
-            f"live folded again: {before.active is not None and self.live.cache._state is not before}"
-        )
+        event(f"live folded again: {self.live.feed.resets > resets}")
         self.tiny.cache.poll()
         self.mid.cache.poll()
         assert self.live.cache.problem is None
@@ -244,9 +268,11 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             # next step (a compaction, a retention, a refold) meets the
             # segments it holds in part, the next read asking for others.
             series_window(self.mid.cache, SELECTORS[0], *self.windows[0])
-            held = self.mid.cache._state.cold.values()
-            part_read = any(isinstance(e, Cold.Seg) and not e.whole for e in held)
-            event(f"part-read .seg held: {part_read}")
+            # Held, as far as the outside tells: bytes held, and a retained .seg
+            # that was read in part.
+            retained = self.mid.cache.layout().entries
+            in_part = any(s in self.mid.feed.in_part and not col for s, col in retained)
+            event(f"part-read .seg held: {in_part and self.mid.cache.cold_bytes > 0}")
             layout = self.live.cache.layout()
             assert restarted.cache.layout() == layout
             # What the history reached, for --hypothesis-show-statistics.

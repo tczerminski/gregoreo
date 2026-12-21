@@ -41,7 +41,6 @@ from gregoreo.query.application.series_cache import (
     SeriesCache,
 )
 from gregoreo.query.application.series_feed import Columns
-from gregoreo.query.application.series_state import Cold
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import WALL, Receipts, hot, tenant
 from tests.explain_store import A as TEMP_A
@@ -463,22 +462,26 @@ def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data: Path) -> N
         _fill(store, clock, range(0, 900, 10))
         medium, follower = _follower(data)
         with medium:
+            decodes = _Decodes(follower)
             cache = SeriesCache(follower, cache_bytes=400)
             cache.poll()
-            _same(cache, data, [(A, 0, 100)])  # one segment's, kept in part
-            [entry] = cache._state.cold.values()
-            assert isinstance(entry, Cold.Seg) and not entry.whole
+            # A window that ends at one segment's newest sample, so no other is
+            # read: more would evict the part-read entry from the budget.
+            before, kept = tenant_log(store).segments()[1:3]
+            older, newer = before.newest_timestamp, kept.newest_timestamp
+            assert older is not None and newer is not None
+            window = (older + 1, newer)
+            assert _cached(cache, A, *window)["points"]
+            _same(cache, data, [(A, *window)])
+            [(start, wanted)] = decodes.calls  # for one series, and kept: read once
+            assert start == kept.start and len(wanted) == 1
+            assert cache.cold_bytes > 0
             while compact_inline(store) is not None:
                 pass
             cache.poll()
-            # A window in that segment only: a wider one would load other
-            # segments first, and the budget evict the part-read entry.
-            manifest = cache._state.manifest
-            before, kept = list(manifest)[1:3]
-            older, newer = manifest[before].newest_timestamp, manifest[kept].newest_timestamp
-            assert older is not None and newer is not None
-            window = (older + 1, newer + 1)
             _same(cache, data, [(B, *window), (A, *window), (B, 0, 10**6)])
+            assert (kept.start, True) in cache.layout().entries
+            assert kept.start not in [s for s, _ in decodes.calls[1:]]
 
 
 # --- the budget -----------------------------------------------------------------------------
