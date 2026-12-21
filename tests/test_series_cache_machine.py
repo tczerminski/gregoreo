@@ -153,7 +153,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             )
             if self.poll_in_retention:
                 # Inside the writer: its roll is written, its retention not yet.
-                after_each_roll(tenant_log(self.store), lambda: self.live.cache.poll())
+                after_each_roll(tenant_log(self.store), self.live.cache.poll)
         return self.store
 
     @rule(
