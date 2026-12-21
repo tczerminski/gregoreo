@@ -459,26 +459,29 @@ def _limited(m: MemoryMedium) -> tuple[Any, ...]:
     oldest (by a disk limit, within the TTL) at its next batch's roll; that
     batch, and the oldest segment's start."""
 
-    def built(m: MemoryMedium) -> TimeSeriesStore:
-        store = _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12))
+    def built(m: MemoryMedium, limit: int | None = None) -> TimeSeriesStore:
+        # Each segment compacted as soon as it can be: the log then grows by
+        # about a `.col` per batch, and never passes the limit before its time.
+        retention = Retention(ttl_ms=10**12, max_disk_bytes=limit)
+        store = _store(m, clock=Clock(0), retention=retention)
         for t in range(1, 7):
             store.append_batch(_batch(t))
-        for _ in range(3):
             compact_inline(store)
         return store
 
-    store = built(m)
     # The limit, measured on a twin built alike: what the log holds after
     # the next batch, less the oldest `.col`, plus room for the
-    # RetentionForced record. A twin, not a restart of a copy: a restart
-    # rolls a segment its facts filled, which the store itself does only at
-    # its next batch, so its sizes are not the store's.
-    oldest = log_of(store).segments()[0].start
-    dry = built(MemoryMedium())
+    # RetentionForced record. In force from the start, as a config is.
+    twin = MemoryMedium()
+    dry = built(twin)
+    oldest = log_of(dry).segments()[0].start
     dry.append_batch(_batch(7))
-    limit = log_of(dry).size() - m.size(compacted_name(oldest)) + 200
+    limit = log_of(dry).size() - twin.size(compacted_name(oldest)) + 200
     dry.close()
-    store._retention = Retention(ttl_ms=10**12, max_disk_bytes=limit)
+    store = built(m, limit)
+    segments = log_of(store).segments()
+    assert segments[0].start == oldest  # nothing deleted yet
+    assert all(s.compacted for s in segments[:3])
     return store, _batch(7), oldest
 
 
@@ -1086,7 +1089,9 @@ class TimeLapse:
         window is a contiguous run of it. A short read, so a `.col` is
         expanded only where the window is.
         """
-        live = {i: _key(dict(labels.pairs)) for i, labels in store._registry.labels().items()}
+        # The live series by `latest`: one it leaves out has no sample
+        # retention kept, so none in the window.
+        live = {i: _key(dict(labels.pairs)) for i, labels, _ in store.latest({})}
         segments = [
             s
             for s in log_of(store).segments()

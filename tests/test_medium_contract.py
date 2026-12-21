@@ -128,8 +128,8 @@ def test_invalid_record_followed_by_a_valid_one_is_corruption() -> None:
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
-    m.tear("x")
     f.append(1, b"a")
+    m.replace("x", [TORN, *m.content("x")])
     with pytest.raises(WALCorrupted):
         list(m.crash().open("x").recover())
 
@@ -181,15 +181,16 @@ def test_after_a_simulated_crash_the_medium_is_dead() -> None:
     assert list(m.crash().open("x").recover()) == []
 
 
-def test_a_torn_failure_on_a_torn_tail_leaves_one_torn_tail() -> None:
-    # Same rule as tear(): a torn tail torn again is still one torn tail, so
-    # recovery cuts it instead of calling it corruption.
+def test_a_torn_failure_after_a_cut_torn_tail_leaves_one_torn_tail() -> None:
+    # The next process cuts the torn tail before it appends, and its own
+    # append is torn in turn: one torn tail again, which recovery cuts.
     m = MemoryMedium()
     f = m.open("x")
     list(f.recover())
     f.append(1, b"a")
     m.tear("x")
     size = m.size("x")
+    list(f.recover())
     m.fail_after(1, torn=True)
     with pytest.raises(SimulatedCrash):
         f.append(1, b"b")

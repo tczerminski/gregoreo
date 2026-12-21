@@ -652,8 +652,8 @@ def test_redefined_series_after_local_start() -> None:
     store = _store(m, clock=b.clock)
     try:
         assert log_of(store).replay_starts()[0] == hot
-        new = store._registry.get(Labels.of(X))
-        assert new is not None and new.id == definitions[1].event.series_id != old
+        [(new, _, _)] = store.latest(X)
+        assert new == definitions[1].event.series_id != old
         assert _answers(store) == expected
         assert [s.value for _, labels, s in store.latest(X)] == [6.0]
     finally:

@@ -74,6 +74,7 @@ from tests.stores import (
     FullReplay,
     KeepingLog,
     delete_oldest,
+    forge_snapshots,
     log_of,
     quarantined_check,
     read_segment,
@@ -222,7 +223,7 @@ def test_new_segment_begins_with_a_complete_snapshot() -> None:
     ]
     with restart_tools.open_store(m, checks, notifier=restart_tools.down()) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
-        identities = sorted(c.identity for c in s._checks)
+        identities = sorted(c.identity for c in checks)
     # The config's record and the sample's batch filled the first segment
     # (a start rolls nothing: the config waits for the batch's roll).
     names = medium_tools.segments(m)
@@ -553,11 +554,20 @@ def test_a_log_with_segments_but_no_snapshot_is_refused() -> None:
         TimeSeriesStore(log, restart_tools.default_checks(), None, clock=lambda: 0)
 
 
+def _forge_times_of_an_undefined_series(s: TimeSeriesStore) -> None:
+    # No newest samples, as the codec requires of those times.
+    forge_snapshots(
+        tenant_log(s),
+        lambda taken: dataclasses.replace(
+            taken, last_timestamps={SeriesId(99): 1}, newest_samples={}
+        ),
+    )
+
+
 def test_a_snapshot_naming_an_undefined_series_is_refused() -> None:
     m = MemoryMedium()
     with restart_tools.open_store(m, []) as s:
-        vars(s._registry)["last_timestamps"] = lambda: {SeriesId(99): 1}
-        vars(s._registry)["newest_samples"] = dict  # none, as the codec requires of those times
+        _forge_times_of_an_undefined_series(s)
         s.append(CPU, 1, 1.0)
     m = m.crash()
     # Damage in the snapshot, like a check section that isn't its type's...
@@ -585,8 +595,7 @@ def _section_not_its_type_s() -> MemoryMedium:
 def _undefined_series() -> MemoryMedium:
     m = MemoryMedium()
     with restart_tools.open_store(m, []) as s:
-        vars(s._registry)["last_timestamps"] = lambda: {SeriesId(99): 1}
-        vars(s._registry)["newest_samples"] = dict  # none, as the codec requires of those times
+        _forge_times_of_an_undefined_series(s)
         s.append(CPU, 1, 1.0)
     return m.crash()
 

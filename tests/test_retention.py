@@ -51,7 +51,15 @@ from gregoreo.ingest.domain.registry import SeriesRegistry
 from tests import medium_tools, restart_tools
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import FullReplay, KeepingLog, holds, log_of, open_test_store, with_log
+from tests.stores import (
+    FullReplay,
+    KeepingLog,
+    definitions,
+    holds,
+    log_of,
+    open_test_store,
+    with_log,
+)
 from tests.test_quarantine import _copy
 
 CPU = {"__name__": "cpu"}
@@ -391,7 +399,7 @@ def test_too_old_and_future_samples_are_rejected() -> None:
         assert all(isinstance(e, ValueError) for _, e in result.rejected)
         # A rejected sample leaves no trace: no series defined for it.
         assert result.lsns[0] is None and result.lsns[3] is None
-        assert s._registry.get(Labels.of({**CPU, "host": "a"})) is None
+        assert [d.labels for d in definitions(s)] == [Labels.of(_host(h)) for h in "bc"]
         with pytest.raises(TooOld):
             s.append({**CPU, "host": "b"}, 1, 1.0)
 

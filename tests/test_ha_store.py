@@ -43,6 +43,7 @@ from gregoreo.ingest.application.store import EventLog
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
 from tests.stores import (
+    definitions,
     delete_oldest,
     log_of,
     open_disk_store,
@@ -107,7 +108,7 @@ def test_ha_pair_gives_one_series_and_one_stream() -> None:
         # Dropped, yet answered as accepted: not rejected, and nothing written.
         assert all(not r.rejected and not r.duplicates for r in results)
         assert [r.lsns[0] is None for r in results] == [r == "b" for _, r in scrapes]
-        assert list(s._registry.labels().values()) == [_stored("prod-eu", instance="web-1")]
+        assert [d.labels for d in definitions(s)] == [_stored("prod-eu", instance="web-1")]
         [fired] = notifier.sent
         assert (fired.to_state, fired.timestamp) == (Alert.State.FIRING, 30_000)
         assert _logged(s, HALeaderChanged) == [HALeaderChanged("prod-eu", None, "a", 0)]
@@ -263,7 +264,7 @@ def test_ha_off_lets_both_labels_through() -> None:
     with _open(MemoryMedium(), ha=None) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         s.append(_pair("eu", "b"), 1, 1.0)
-        assert len(s._registry.labels()) == 2  # two series: HA is what merges them
+        assert len(definitions(s)) == 2  # two series: HA is what merges them
         assert s._ha.table() == {}
         assert _logged(s, HAConfigApplied) == []  # off, as an empty log: nothing to record
 
@@ -576,7 +577,7 @@ def _change_then(
     tenant = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)  # held, as in _with_change
     with with_log(TimeSeriesStore(tenant, clock=lambda: 7, ha=HA), tenant) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
-        [series] = s._registry.labels()
+        [(series, _, _)] = s.latest({})
         first, *rest = after(series, SeriesId(series + 1))
         # One write per record: a write of several is one record (group commit).
         for events in [[change, *first], *rest]:

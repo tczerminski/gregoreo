@@ -17,7 +17,7 @@ from gregoreo.facts.infrastructure.tenant_log import TenantLog, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import TimeSeriesStore
 from tests.faults import for_each_failure
-from tests.stores import disk_events, log_bytes, open_disk_store
+from tests.stores import definitions, disk_events, log_bytes, open_disk_store
 
 
 class SamplesPerSeries:
@@ -118,7 +118,8 @@ def test_label_too_long_leaves_log_state_and_projections_untouched(path: Path) -
         size = log_bytes(path)
         with pytest.raises(ValueError):
             store.append(labels, timestamp=1, value=1.0)
-        assert store._registry.get(Labels.of(labels)) is None
+        assert definitions(store) == []
+        assert store.latest({}) == []
     assert view.counts == {}
     assert log_bytes(path) == size
 

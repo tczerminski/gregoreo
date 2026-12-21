@@ -67,13 +67,14 @@ def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path: Pa
         with open_tenant_store(medium, config, Refusing(), clock) as store:
             for t in range(1, 101):
                 clock.now = t
-                store.append(CPU, t, 0.5)
+                store.append(CPU, t, 0.95 if t == 100 else 0.5)
+            # The config's checks run: the last sample is over the threshold.
+            assert [n.check for n in store.pending] == ["cpu_high"]
             starts = _segments(medium)
             assert len(starts) > 1  # rolled: segment_size came from the config
             assert starts[0] > 0  # retention deleted the oldest: the TTL did too
             with pytest.raises(TooOld):  # the TTL refuses at the door as well
                 store.append({**CPU, "x": "y"}, 50, 0.5)
-            assert store._checks == list(config.checks)  # the config's checks run
         # The files are the log's segments: the root keeps its log to
         # itself, so they are compared with the log a restart reads.
         log = TenantLog(medium, read_only=True)
@@ -86,25 +87,6 @@ def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path: Pa
     events = [r.event for r in disk_events(tmp_path)]
     times = [e.sample.timestamp for e in events if isinstance(e, SampleAppended)]
     assert times and min(times) > 1
-
-
-def test_open_tenant_store_runs_the_config_s_checks_before_other_projections(
-    tmp_path: Path,
-) -> None:
-    seen: list[str] = []
-    check = Check("cpu_high", CPU, 0.9)
-
-    class Seen:
-        def apply(self, entry: Recorded) -> None:
-            seen.append(type(entry.event).__name__)
-
-    with (
-        DiskMedium(tmp_path, base_of) as medium,
-        open_tenant_store(medium, _config(check), Refusing(), projections=[Seen()]) as store,
-    ):
-        assert store._projections == [check, store._projections[1]]
-        assert isinstance(store._projections[1], Seen)
-    assert "ConfigApplied" in seen
 
 
 def test_the_store_does_not_close_the_medium(tmp_path: Path) -> None:
@@ -276,6 +258,33 @@ def test_a_root_forwards_the_projections(root: Root, clock: Clock | None) -> Non
     assert any(isinstance(e, SampleAppended) for e in seen.events)
 
 
+def test_a_root_runs_the_checks_first_then_the_projections_in_the_order_given(
+    root: Root, clock: Clock | None
+) -> None:
+    order: list[str] = []
+
+    class Noted(Check):
+        @override
+        def apply(self, entry: Recorded) -> None:
+            if isinstance(entry.event, SampleAppended):
+                order.append(self.name)
+            super().apply(entry)
+
+    class Named:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def apply(self, entry: Recorded) -> None:
+            if isinstance(entry.event, SampleAppended):
+                order.append(self.name)
+
+    config = _config(Noted("check a", CPU, 0.9), Noted("check b", CPU, 0.9), ttl_ms=KEEP_ALL)
+    projections = [Named("first"), Named("second")]
+    with root(MemoryMedium(), config, Refusing(), clock, projections=projections) as store:
+        store.append(CPU, 1, 0.5)
+    assert order == ["check a", "check b", "first", "second"]
+
+
 def test_a_root_forwards_the_checks_and_the_notifier(root: Root, clock: Clock | None) -> None:
     notifier = restart_tools.Notifier()
     config = _config(Check("cpu_high", CPU, 0.9), ttl_ms=KEEP_ALL)
@@ -293,14 +302,25 @@ def test_a_root_forwards_the_segment_size(root: Root, clock: Clock | None) -> No
     assert len(_segments(medium)) > 1
 
 
-def test_a_root_forwards_the_retention(root: Root, clock: Clock | None) -> None:
-    # The future margin, not the TTL: a sample this far ahead is refused
-    # whatever the wall clock says.
-    with (
-        root(MemoryMedium(), _config(), Refusing(), clock) as store,
-        pytest.raises(TooFarInFuture),
-    ):
-        store.append(CPU, 2**62, 0.5)
+@pytest.mark.parametrize(
+    ("retention", "refused"),
+    [
+        (Retention(ttl_ms=20), [TooOld, TooFarInFuture]),
+        (Retention(KEEP_ALL), [TooFarInFuture]),
+        (Retention(KEEP_ALL, future_margin_ms=2**62), []),
+    ],
+    ids=["short ttl", "long ttl", "wide margin"],
+)
+def test_a_root_forwards_the_retention(
+    root: Root, clock: Clock | None, retention: Retention, refused: list[type[Exception]]
+) -> None:
+    # Times that lie on the same side of each bound under any wall clock
+    # after 1970 as under `Clock(NOW)`: 1 is past a TTL of 20 ms and within
+    # KEEP_ALL, 2**61 is past the default future margin and within 2**62.
+    config = Config(retention, 64 << 20, ())
+    with root(MemoryMedium(), config, Refusing(), clock) as store:
+        result = store.append_batch([(CPU, 1, 0.5), (CPU, 2**61, 0.5)])
+    assert [type(error) for _, error in result.rejected] == refused
 
 
 def test_a_root_forwards_the_ha_policy(root: Root, clock: Clock | None) -> None:
@@ -322,12 +342,17 @@ def test_a_root_forwards_the_clock(root: Root) -> None:
 # --- a start that is refused closes the log's files -------------------------------
 
 
-def _refused_start_leaks_nothing(directory: Path, match: str) -> None:
+def _refused_start_leaks_nothing(
+    directory: Path,
+    match: str,
+    error: type[BaseException] = WALCorrupted,
+    projections: Iterable[Projection] = (),
+) -> None:
     config = _config(Check("cpu_high", CPU, 0.9), segment_size=512)
     with DiskMedium(directory, base_of) as medium:
         before = len(os.listdir("/dev/fd"))
-        with pytest.raises(WALCorrupted, match=match):
-            open_tenant_store(medium, config, Refusing(), Clock(NOW))
+        with pytest.raises(error, match=match):
+            open_tenant_store(medium, config, Refusing(), Clock(NOW), projections=projections)
         assert len(os.listdir("/dev/fd")) == before
 
 
@@ -343,6 +368,21 @@ def test_a_start_refused_by_the_log_closes_its_files(tmp_path: Path) -> None:
     damaged[len(damaged) // 2] ^= 0xFF  # valid records follow it: not a torn tail
     segment.write_bytes(damaged)
     _refused_start_leaks_nothing(tmp_path, "WAL corrupted")
+
+
+def test_a_start_interrupted_in_its_replay_closes_the_log_s_files(tmp_path: Path) -> None:
+    # Not an Exception, so no quarantine and no refusal: a Ctrl-C while a
+    # start replays leaves no file open either.
+    class Interrupted:
+        def apply(self, entry: Recorded) -> None:
+            raise KeyboardInterrupt("while replaying")
+
+    with (
+        DiskMedium(tmp_path, base_of) as medium,
+        open_tenant_store(medium, _config(), Refusing(), Clock(NOW)) as store,
+    ):
+        store.append(CPU, 1, 0.5)
+    _refused_start_leaks_nothing(tmp_path, "while replaying", KeyboardInterrupt, [Interrupted()])
 
 
 def test_a_start_refused_by_a_check_s_snapshot_closes_the_log_s_files(tmp_path: Path) -> None:

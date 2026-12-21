@@ -774,11 +774,13 @@ def test_a_restart_while_delivery_fails_keeps_the_problem_open(kind: str) -> Non
     [failing] = _of(medium, DeliveryFailing)
     store.close()
     medium = medium.crash()
-    store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], Down())
+    notifier = Toggle()
+    notifier.down = True
+    store = _open(kind, medium, [Check("cpu_high", CPU, 0.9)], notifier)
     [problem] = store.problems()
     assert (problem.id, problem.kind) == (failing.lsn, "delivery_failing")
     assert len(_of(medium, DeliveryFailing)) == 1  # still down: no second one
-    store._notifier = RecordingNotifier()
+    notifier.down = False
     store.deliver()
     assert store.problems() == ()
     assert len(_of(medium, DeliveryRestored)) == 1
@@ -1382,7 +1384,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
 
     @rule(host=st.integers(0, 1))
     def drop(self, host: int) -> None:
-        last = self.store._durable_lsn
+        last = self.store.status_view().durable_lsn
         self.store.drop_series({"host": f"h{host}"}, "gone")
         self.dropped_next.add(last)
 

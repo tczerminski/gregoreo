@@ -117,7 +117,7 @@ def _filled(m: MemoryMedium, **kwargs: Any) -> TimeSeriesStore:
 def test_reads_a_range_from_both_forms_alike() -> None:
     m = MemoryMedium()
     store = _filled(m)
-    ids = [sid for sid, _ in store._registry.select({})]
+    ids = [sid for sid, _, _ in store.latest({})]
     before = list(log_of(store).read_series(ids, 0, 1000))
     assert _compact_all(store) >= 2
     assert any(s.compacted for s in log_of(store).segments())
@@ -502,7 +502,7 @@ def test_the_store_answers_what_a_restart_answers_past_the_ttl() -> None:
     # Kept from 150 on: a sample at the cutoff stays, as `latest` keeps it.
     assert min(s.timestamp for _, _, s in rows) == 150
     assert _plain(rows) == _plain(r for r in everything if r[2].timestamp >= 150)
-    ids = [sid for sid, _ in store._registry.select({})]
+    ids = [sid for sid, _, _ in store.latest({})]
     assert len(list(log_of(store).read_series(ids, 0, 10**6))) == 50
     # What a restart at this moment answers.
     reopened = _store(_copy(m), clock=Clock(1150), retention=retention)

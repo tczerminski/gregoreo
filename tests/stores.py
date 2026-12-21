@@ -22,6 +22,7 @@ from gregoreo.facts.domain import (
     Recorded,
     RetentionForced,
     SegmentCompacted,
+    SeriesDefined,
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
@@ -264,6 +265,11 @@ def events_from(log: Log, lsn: int = 0) -> Generator[Recorded[DomainEvent]]:
     retained history (`replay(0)`): the catalog's definitions and drops of
     deleted segments, then every segment's events."""
     return (r for r in log.replay(0) if r.lsn >= lsn)
+
+
+def definitions(store: TimeSeriesStore) -> list[SeriesDefined]:
+    """The series the retained log defines, in order of definition, dropped ones included."""
+    return [r.event for r in log_of(store).replay(0) if isinstance(r.event, SeriesDefined)]
 
 
 def audit_writes(directory: str | os.PathLike[str]) -> dict[int, list[AuditEntry]]:

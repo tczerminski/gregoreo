@@ -95,7 +95,7 @@ from gregoreo.ingest.application.config import Retention
 from tests import audit_entries as ae
 from tests import restart_tools
 from tests.faults import for_each_failure
-from tests.stores import events_from, forget, log_of, whole_records
+from tests.stores import definitions, events_from, forget, log_of, whole_records
 from tests.test_drop_series import _store, host
 from tests.test_event_log import FAILING, QUARANTINED, RESTORED
 from tests.test_retention import Clock
@@ -320,7 +320,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries() -> None:
             for r in log_of(s).replay(0)
             if isinstance(r.event, SeriesDropped) and r.event.reason is DropReason.OPERATOR
         ]
-        assert Labels.of(host("a")) not in s._registry.labels().values()
+        assert [d.labels for d in definitions(s)] == [Labels.of(host("b"))]
         audit = list(s.audit())
     with _store(m.crash(), clock, [_hot()], segment_size=32, retention=retention) as s:
         assert list(s.audit()) == audit

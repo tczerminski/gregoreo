@@ -580,17 +580,20 @@ class Manifests(RuleBasedStateMachine):
 
     @rule()
     def force(self) -> None:
-        # A disk limit just below the log's size: the next roll deletes the
-        # oldest closed segments within their TTL (a fact each).
-        self.store._retention = Retention(ttl_ms=TTL, max_disk_bytes=log_of(self.store).size() - 1)
+        # A disk limit just below the log's size, from a restart on, as a
+        # changed config is: each roll deletes the oldest closed segments
+        # within their TTL (a fact each), until `restart` lifts the limit.
+        self._restart(log_of(self.store).size() - 1)
         self._write(2)
-        self.store._retention = Retention(ttl_ms=TTL)
 
     @rule()
     def restart(self) -> None:
+        self._restart(None)
+
+    def _restart(self, limit: int | None) -> None:
         self.store.close()
         self.m = self.m.crash()
-        self.store = _store(self.m, self.clock, Retention(ttl_ms=TTL))
+        self.store = _store(self.m, self.clock, Retention(ttl_ms=TTL, max_disk_bytes=limit))
 
     @invariant()
     def agrees(self) -> None:

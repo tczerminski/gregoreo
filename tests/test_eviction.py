@@ -554,9 +554,9 @@ def test_snapshot_carries_newest_samples() -> None:
         batch = [(CPU, t, 1.0)] + ([(MEM, t, 2.0)] if t < 3 else [])
         result = store.append_batch(batch)
         for (labels, ts, value), lsn in zip(batch, result.lsns, strict=True):
-            series = store._registry.get(Labels.of(labels))
-            assert series is not None and lsn is not None
-            newest[series.id] = (Sample(ts, value), lsn)
+            [(series_id, _, _)] = store.latest(labels)
+            assert lsn is not None
+            newest[series_id] = (Sample(ts, value), lsn)
         t += 1
     start = log_of(store).segments()[-1].start
     snapshot = _head(m, start)[1]
@@ -594,13 +594,12 @@ def _undefined_newest() -> MemoryMedium:
     with that snapshot."""
     m = MemoryMedium()
     store = _store(m, retention=Retention(ttl_ms=10**9, max_disk_bytes=1), clock=Clock(10))
-    newest, times = store._registry.newest_samples, store._registry.last_timestamps
     forge_snapshots(
         tenant_log(store),
         lambda taken: dataclasses.replace(
             taken,
-            newest_samples={**newest(), SeriesId(99): (Sample(1, 1.0), 0)},
-            last_timestamps={**times(), SeriesId(99): 1},
+            newest_samples={**taken.newest_samples, SeriesId(99): (Sample(1, 1.0), 0)},
+            last_timestamps={**taken.last_timestamps, SeriesId(99): 1},
         ),
     )
     for t in (1, 2):

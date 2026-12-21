@@ -33,8 +33,16 @@ from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
 from gregoreo.facts.infrastructure.wal import WriteAheadLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
+from gregoreo.ingest.application.config import Retention
 from tests import restart_tools
-from tests.stores import disk_events, fd_path, log_bytes, memory_events, open_disk_store
+from tests.stores import (
+    definitions,
+    disk_events,
+    fd_path,
+    log_bytes,
+    memory_events,
+    open_disk_store,
+)
 
 FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -210,7 +218,8 @@ def test_a_torn_batch_is_lost_whole(path: Path) -> None:
     with open_disk_store(path) as store:
         assert os.path.getsize(segment) == end
         assert _samples(store, CPU_A) == [Sample(1, 0.1)]
-        assert store._registry.get(Labels.of(CPU_B)) is None
+        assert [d.labels for d in definitions(store)] == [Labels.of(CPU_A)]
+        assert store.latest(CPU_B) == []
 
 
 def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path: Path) -> None:
@@ -429,9 +438,16 @@ def test_a_gap_timestamp_is_still_out_of_order() -> None:
 
 
 def test_an_evicted_timestamp_is_out_of_order() -> None:
-    _, store = _medium_store()
+    # A disk limit below any segment: the batch rolls, and the roll's
+    # retention deletes its segment, so memory holds neither sample.
+    store = open_memory_store(
+        MemoryMedium(),
+        clock=lambda: 10,
+        segment_size=32,
+        retention=Retention(ttl_ms=10**9, max_disk_bytes=1),
+    )
     store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2)])
-    store._registry.evict_before(3)  # retention dropped both from memory
+    assert store.latest({}) == []
     result = store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2)])
     assert [(i, type(e)) for i, e in result.rejected] == [
         (0, OutOfOrderSample),

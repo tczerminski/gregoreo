@@ -5,6 +5,7 @@ restart, and an alert it held open is closed by the drop, which says so.
 """
 
 import contextlib
+import dataclasses
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
@@ -47,7 +48,18 @@ from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
-from tests.stores import FullReplay, copied, delete_oldest, holds, log_of, open_test_store, with_log
+from tests.stores import (
+    FullReplay,
+    copied,
+    delete_oldest,
+    forge_snapshots,
+    holds,
+    log_of,
+    open_test_store,
+    tenant_log,
+    with_log,
+    written,
+)
 from tests.test_retention import Clock, Recorder, Uncompacted
 
 CPU = {"__name__": "cpu"}
@@ -652,19 +664,24 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
     m = MemoryMedium()
     hot = Check("hot", CPU, 50.0)
     with _store(m, Clock(), [hot], restart_tools.Notifier(), segment_size=1 << 20) as s:
-        s.append(host("a"), 1, 99.0)
-        s.append(host("b"), 1, 10.0)
-        held, last = hot.snapshot(), s._registry.last_timestamps()
-        newest = s._registry.newest_samples()
+        newest = {
+            SeriesId(1): (Sample(1, 99.0), written(s, host("a"), 1, 99.0)),
+            SeriesId(2): (Sample(1, 10.0), written(s, host("b"), 1, 10.0)),
+        }
+        held = hot.snapshot()
         s.drop_series({"host": "a"}, "")
+        log = tenant_log(s)
         if stale == "check":
             vars(hot)["snapshot"] = lambda: held
         else:
             # The newest samples alike, as the codec requires them to agree.
-            vars(s._registry)["last_timestamps"] = lambda: last
-            vars(s._registry)["newest_samples"] = lambda: newest
-        log = log_of(s)
-        assert isinstance(log, TenantLog)
+            times = {sid: sample.timestamp for sid, (sample, _) in newest.items()}
+            forge_snapshots(
+                log,
+                lambda taken: dataclasses.replace(
+                    taken, last_timestamps=times, newest_samples=newest
+                ),
+            )
         log._segment_size = 1  # the next round rolls
         s.append(host("b"), 2, 10.0)
     m = m.crash()
