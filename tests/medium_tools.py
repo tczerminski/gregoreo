@@ -6,13 +6,15 @@ compares `files` before and after, a restart forks a crashed medium, an
 equivalence machine compares two media through `logical`.
 """
 
+from collections import Counter
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from gregoreo.facts.domain import SeriesDefined
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.medium import MemoryMedium
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, MemoryRecordFile
 from gregoreo.facts.infrastructure.tenant_log import (
     CatalogDrop,
     SegmentReader,
@@ -106,3 +108,50 @@ def snapshot_of(m: MemoryMedium, name: str) -> Snapshot:
     reader = SegmentReader(m.open(name, segment_start(name)).recover())
     assert reader.read_head() and reader.snapshot is not None
     return snapshot_codec.decode(reader.snapshot)
+
+
+def append_record(m: Medium, name: str, rtype: int, payload: bytes) -> int:
+    """Write a record at the end of a file, past every rule of the log's own
+    `append`: what a damaged log may hold. Its LSN. For a file no open log
+    writes to any more: that log's handle would refuse its next append."""
+    file = m.open(name, base_of(name))
+    list(file.recover())
+    lsn = file.append(rtype, payload)
+    file.close()
+    return lsn
+
+
+class ReadSpy:
+    """A medium over `medium` that counts, per file, the reads made of it (`read`,
+    `recover` and `follow`) and the records they gave: which files a log read is
+    seen where the reads happen."""
+
+    def __init__(self, medium: MemoryMedium) -> None:
+        self._medium = medium
+        self.reads: Counter[str] = Counter()
+        self.records: Counter[str] = Counter()
+
+    def names(self) -> list[str]:
+        return self._medium.names()
+
+    def delete(self, name: str) -> None:
+        self._medium.delete(name)
+
+    def size(self, name: str) -> int:
+        return self._medium.size(name)
+
+    def open(self, name: str, base: int = 0) -> MemoryRecordFile:
+        file = self._medium.open(name, base)
+        for method in ("read", "recover", "follow"):
+            real = getattr(file, method)
+
+            def spied(
+                *args: Any, real: Callable[..., Any] = real, name: str = name, **kwargs: Any
+            ) -> Iterator[Any]:
+                self.reads[name] += 1
+                for record in real(*args, **kwargs):
+                    self.records[name] += 1
+                    yield record
+
+            setattr(file, method, spied)
+        return file

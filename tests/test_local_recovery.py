@@ -16,8 +16,7 @@ the equivalence machine below.
 import contextlib
 import dataclasses
 import functools
-from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
@@ -39,8 +38,6 @@ from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, e
 from gregoreo.facts.infrastructure.medium import (
     Medium,
     MemoryMedium,
-    MemoryRecordFile,
-    RecordFile,
     SimulatedCrash,
 )
 from gregoreo.facts.infrastructure.tenant_log import (
@@ -59,6 +56,7 @@ from tests import medium_tools, restart_tools
 from tests.stores import (
     compact_inline,
     copied,
+    disk_events,
     holds,
     log_of,
     open_disk_store,
@@ -219,49 +217,14 @@ def _config(**retention: Any) -> Config:
 # --- a start reads the hot tail only ----------------------------------------------------
 
 
-class _Spying:
-    """A medium over `medium` that records which files are read (`read` and
-    `recover`) and how many records each gave."""
-
-    def __init__(self, medium: MemoryMedium) -> None:
-        self._medium = medium
-        self.reads: set[str] = set()
-        self.records: Counter[str] = Counter()
-
-    def names(self) -> list[str]:
-        return self._medium.names()
-
-    def delete(self, name: str) -> None:
-        self._medium.delete(name)
-
-    def size(self, name: str) -> int:
-        return self._medium.size(name)
-
-    def open(self, name: str, base: int = 0) -> MemoryRecordFile:
-        file = self._medium.open(name, base)
-        for method in ("read", "recover"):
-            real = getattr(file, method)
-
-            def spied(
-                *args: Any, real: Callable[..., Any] = real, name: str = name, **kwargs: Any
-            ) -> Iterator[Any]:
-                self.reads.add(name)
-                for record in real(*args, **kwargs):
-                    self.records[name] += 1
-                    yield record
-
-            setattr(file, method, spied)
-        return file
-
-
 def test_a_start_reads_only_the_hot_tail() -> None:
     base = _base()
-    m = _Spying(copied(base.m))
+    m = medium_tools.ReadSpy(copied(base.m))
     catalogs = {n for n in m.names() if n.startswith("series.")}
     store = _store(m, clock=Clock(10**6), retention=Retention(ttl_ms=10**9))
     try:
         hot, active = segment_name(base.hot), segment_name(base.active)
-        assert m.reads == {*catalogs, AUDIT, hot, active}
+        assert m.reads.keys() == {*catalogs, AUDIT, hot, active}
         # Older segments were there to be read, in both forms.
         names = set(m.names())
         assert compacted_name(base.older[0]) in names and segment_name(base.older[-1]) in names
@@ -276,7 +239,7 @@ def _reads_at_start(closed: int) -> int:
         b.roll()
     b.write()
     b.write()
-    m = _Spying(copied(b.m))
+    m = medium_tools.ReadSpy(copied(b.m))
     b.store.close()
     _store(m).close()
     return sum(count for name, count in m.records.items() if name.startswith("wal/"))
@@ -612,11 +575,11 @@ def test_crash_inside_a_roll_starts_locally() -> None:
         RecordType.SEGMENT_HEADER, encode_segment_header(SegmentHeader(LOG, end, bytes(32)))
     )
     expected = _full_read_answers(m, clock=Clock(10**6))
-    spy = _Spying(m)
+    spy = medium_tools.ReadSpy(m)
     store = _store(spy, clock=Clock(10**6))
     try:
         assert log_of(store).replay_starts() == [base.hot, base.active]
-        assert spy.reads & {n for n in spy.names() if n.startswith("wal/")} == {
+        assert spy.reads.keys() & {n for n in spy.names() if n.startswith("wal/")} == {
             segment_name(s) for s in (base.hot, base.active)
         }
         assert segment_name(end) not in spy.names()  # set aside, then deleted
@@ -873,7 +836,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         retention = Retention(ttl_ms=TTL, max_disk_bytes=self.limit)
         return Config(retention, MACHINE_SIZE, tuple(checks))
 
-    def _open(self, m: MemoryMedium) -> TimeSeriesStore:
+    def _open(self, m: Medium) -> TimeSeriesStore:
         return open_test_tenant_store(m, self._config(), restart_tools.down(), self.clock)
 
     def _reopen(self) -> None:
@@ -927,7 +890,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
             compact_inline(self.store, start)
             return
         log = tenant_log(self.store)
-        built = compacted.build(log.log_id, start, read_segment(log._medium, start))
+        built = compacted.build(log.log_id, start, read_segment(self.m, start))
         assert self.store.compaction_begin(start)
         records = list(built.records)
         first = len(records) // (slices + 1)
@@ -1027,7 +990,8 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
                 if currently_in_test_context():
                     skipped = len(log_of(local).segments()) - len(log_of(local).replay_starts())
                     event(f"older segments a local start skipped: {min(skipped, 3)}")
-                    event(f"of them compacted: {min(len(tenant_log(local)._cols), 2)}")
+                    cols = sum(s.compacted for s in log_of(local).segments())
+                    event(f"of them compacted: {min(cols, 2)}")
                 assert self._answers(local) == self._answers(full)
                 assert self._log_view(local) == self._log_view(full)
                 assert restart_tools.held(local) == restart_tools.held(full)
@@ -1078,30 +1042,27 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
         )
 
     @override
-    def _open(self, m: MemoryMedium) -> TimeSeriesStore:
-        store = super()._open(m)
-        if m is self.m:
-            # The live store (each copy's starts get their own medium): its
-            # log may delete or compact an unread segment, never read one.
-            # An assertion, not an event: a machine that read them would
-            # otherwise lose its purpose without a word.
-            # Every read of a segment's file goes through `_file`, which
-            # recovers an unread one first.
-            log = tenant_log(store)
-            file_of = log._file
-
-            def first_read(start: int) -> RecordFile:
-                if start in log._unread:
-                    raise AssertionError(f"the live store read unread segment {start}")
-                return file_of(start)
-
-            vars(log)["_file"] = first_read
-        return store
+    def _open(self, m: Medium) -> TimeSeriesStore:
+        if m is not self.m:  # a copy's start: it may read what it is asked
+            return super()._open(m)
+        # The live store: its log may delete or compact a segment its start
+        # passed unread, never read one. Seen on the medium, by file name.
+        self.spy = medium_tools.ReadSpy(self.m)
+        store = super()._open(self.spy)
+        log = tenant_log(store)
+        replayed = log.replay_starts()
+        self.unread = {s.name for s in log.segments() if s.start not in replayed}
+        # The builder's reads are its child's, not the log's: past the spy.
+        return with_log(store, log, self.m)
 
     @invariant()
     def older_segments_stay_unread(self) -> None:
+        # An assertion, not an event: a machine that read them would
+        # otherwise lose its purpose without a word.
+        read = self.unread & self.spy.reads.keys()
+        assert not read, f"the live store read unread segments {sorted(read)}"
         if currently_in_test_context():
-            unread = len(tenant_log(self.store)._unread)
+            unread = len(self.unread & set(self.m.names()))
             event(f"live segments never read: {min(unread, 3)}")
 
 
@@ -1134,7 +1095,7 @@ def test_a_restart_after_facts_filled_the_segment_answers_as_live() -> None:
         log = tenant_log(machine.store)
         assert log.segments()[-1].start != before
         active = log.segments()[-1].start
-        assert log._files[active].end - active >= MACHINE_SIZE
+        assert log.segments()[-1].end - active >= MACHINE_SIZE
         machine.local_equals_full_read()
         # A restart now rolls nothing: the full segment waits for a batch.
         machine.restart()
@@ -1191,8 +1152,9 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(
     store.close()
     path = tmp_path / "wal" / f"{oldest:020d}.seg"
     path.write_bytes(_flip_middle(bytearray(path.read_bytes())))
-    store = opened()
-    assert oldest in tenant_log(store)._unread
+    with pytest.raises(WALCorrupted, match=f"segment {oldest}"):
+        disk_events(tmp_path)  # whoever reads it refuses it
+    store = opened()  # so this start passed it unread
     # The next roll's TTL pass names it; its delete "crashes" after the fact.
     real = DiskMedium.delete
 
@@ -1264,7 +1226,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
             t = clock.now = t + 1
             store.append(CPU, t, 0.5)
     monkeypatch.setattr(MemoryMedium, "delete", real)
-    spy = _Spying(m.crash())
+    spy = medium_tools.ReadSpy(m.crash())
     assert name in spy.names()
     store = _store(spy, clock=clock, retention=retention)
     try:
