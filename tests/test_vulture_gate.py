@@ -113,16 +113,20 @@ def entries(text: str) -> tuple[dict[str, int], list[str]]:
 def unneeded(text: str, scratch: Path) -> list[str]:
     """The entries of whitelist `text` that nothing needs.
 
-    For each entry, vulture runs over gregoreo/ with that one line taken out;
-    an entry whose name it then does not report is not needed.
+    For each entry, vulture runs with that one line taken out over the tree
+    the `__all__` test judges, gregoreo/ with every `__all__` blanked; an
+    entry whose name it then does not report is not needed. On gregoreo/ as
+    it is, a seam a module also lists in `__all__` would count as used there
+    and its entry as needed by nothing, while the `__all__` test needs it.
     """
+    copy(scratch, without_all)
     lines = text.splitlines(keepends=True)
     found, _ = entries(text)
     result = []
     for name, index in found.items():
         without = scratch / f"without_{name}.py"
         without.write_text("".join(lines[:index] + lines[index + 1 :]))
-        if name not in reported(vulture("gregoreo/", without)):
+        if name not in reported(vulture("gregoreo/", without.name, cwd=scratch)):
             result.append(name)
     return result
 
@@ -190,12 +194,17 @@ def test_a_dead_name_planted_in_gregoreo_is_reported(tmp_path: Path) -> None:
     assert reported(report) >= {"gregoreo_planted_dead_name"}
 
 
+def copy(scratch: Path, rewrite: Callable[[str], str]) -> None:
+    """gregoreo/'s modules copied into `scratch`, each rewritten."""
+    for source in (ROOT / "gregoreo").rglob("*.py"):
+        target = scratch / source.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rewrite(source.read_text()))
+
+
 def rewritten(scratch: Path, rewrite: Callable[[str], str]) -> str:
     """The gate's report over a copy of gregoreo/ with each module rewritten."""
-    for source in (ROOT / "gregoreo").rglob("*.py"):
-        copy = scratch / source.relative_to(ROOT)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        copy.write_text(rewrite(source.read_text()))
+    copy(scratch, rewrite)
     shutil.copy(WHITELIST, scratch / WHITELIST.name)
     return vulture("gregoreo/", WHITELIST.name, cwd=scratch)
 
