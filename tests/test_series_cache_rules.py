@@ -666,7 +666,9 @@ def test_two_pollers_at_once_apply_each_change_once() -> None:
     ]
 
 
-def test_a_waiter_raises_its_own_error_caused_by_the_leaders() -> None:
+def _raised_by_both(error: Exception) -> tuple[BaseException, BaseException]:
+    """What the leader and a waiter raise when the load both want fails with
+    `error`, the waiter surely waiting on the leader's flight by then."""
     looked = threading.Event()
 
     class Key:
@@ -686,37 +688,36 @@ def test_a_waiter_raises_its_own_error_caused_by_the_leaders() -> None:
     flights: Flights[Key, None] = Flights()  # the load never returns: it raises
     key = Key()
     started, release = threading.Event(), threading.Event()
-    raised: list[BaseException] = []
 
     def load() -> NoReturn:
         started.set()
         assert release.wait(5)
-        raise LogMoved("segment 0 is gone")
+        raise error
 
-    def lead() -> None:
+    def once(raised: list[BaseException]) -> None:
         try:
             flights.once(key, load)
-        except LogMoved as error:
-            raised.append(error)
+        except (type(error), LogRefused) as caught:
+            raised.append(caught)
 
-    leader = threading.Thread(target=lead)
+    leaders: list[BaseException] = []
+    leader = threading.Thread(target=once, args=(leaders,))
     leader.start()
     assert started.wait(5)
-    waiter: list[BaseException] = []
-
-    def wait() -> None:
-        try:
-            flights.once(key, load)
-        except LogMoved as error:
-            waiter.append(error)
-
-    other = threading.Thread(target=wait)
-    other.start()
+    waiters: list[BaseException] = []
+    waiter = threading.Thread(target=once, args=(waiters,))
+    waiter.start()
     assert looked.wait(5)
     release.set()
     leader.join(5)
-    other.join(5)
-    [leaders], [own] = raised, waiter
+    waiter.join(5)
+    [own], [waited] = leaders, waiters
+    return own, waited
+
+
+def test_a_waiter_raises_its_own_error_caused_by_the_leaders() -> None:
+    leaders, own = _raised_by_both(LogMoved("segment 0 is gone"))
+    assert type(leaders) is type(own) is LogMoved
     assert own is not leaders
     assert own.__cause__ is leaders
     assert own.args == leaders.args
@@ -752,38 +753,11 @@ class _Odd(Exception):
 
 
 def test_a_waiter_still_fails_when_the_leaders_error_cannot_be_copied() -> None:
-    flights: Flights[str, None] = Flights()  # the load never returns: it raises
-    started, release = threading.Event(), threading.Event()
-
-    def load() -> NoReturn:
-        started.set()
-        release.wait()
-        raise _Odd("segment 0", 7)
-
-    def lead() -> None:
-        with pytest.raises(_Odd):
-            flights.once("k", load)
-
-    leader = threading.Thread(target=lead)
-    leader.start()
-    started.wait()
-    waited: list[BaseException] = []
-
-    def wait() -> None:
-        try:
-            flights.once("k", load)
-        except LogRefused as error:
-            waited.append(error)
-
-    other = threading.Thread(target=wait)
-    other.start()
-    time.sleep(0.1)  # the waiter finds the leader's flight and waits on it
-    release.set()
-    leader.join()
-    other.join()
-    [error] = waited
-    assert str(error) == "segment 0 (7)"
-    assert isinstance(error.__cause__, _Odd)
+    leaders, own = _raised_by_both(_Odd("segment 0", 7))
+    assert type(leaders) is _Odd
+    assert type(own) is LogRefused
+    assert str(own) == "segment 0 (7)"
+    assert own.__cause__ is leaders
 
 
 def test_a_retention_of_the_active_segment_is_refused_and_changes_nothing() -> None:
