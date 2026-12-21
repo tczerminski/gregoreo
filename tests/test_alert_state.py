@@ -248,21 +248,16 @@ def test_snapshot_codec_refuses_an_open_alert_stored_with_code_1(tmp_path: Path)
 
     def locate(lsn: int, payload: bytes) -> int:
         # OPEN_ALERTS' decided rows: IDENTITY, GROUP, then LSN|STATE
-        # (snapshot_codec._DECIDED); found by the row the codec writes.
+        # ("<qB"); found by the row the codec writes.
         [(identity, group, at_lsn, state)] = snapshot_codec.decode([payload]).open_alerts.decided
         assert state is Alert.State.FIRING
-        assert snapshot_codec._DECIDED.format == "<qB"
-        row = (
-            _encode_str(identity)
-            + encode_labels(group)
-            + snapshot_codec._DECIDED.pack(at_lsn, FIRING_CODE)
-        )
+        row = _encode_str(identity) + encode_labels(group) + struct.pack("<qB", at_lsn, FIRING_CODE)
         assert payload.count(row) == 1
         return payload.index(row) + len(row) - 1
 
     def reseal(payload: bytes) -> bytes:
-        # VERSION|BODY_LENGTH|BODY_CRC32 (snapshot_codec._HEAD), then the body.
-        head = snapshot_codec._HEAD
+        # VERSION|BODY_LENGTH|BODY_CRC32, then the body.
+        head = struct.Struct("<BQI")
         version, length, _ = head.unpack_from(payload)
         body = payload[head.size :]
         return head.pack(version, length, zlib.crc32(body)) + body

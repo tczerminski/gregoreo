@@ -1053,15 +1053,17 @@ def test_the_cache_holds_the_normalized_labels() -> None:
     second, _ = parser.parse('m{b="",a="1"} 2 2', now_ms=0)
     assert first[0][0] == {"__name__": "m", "a": "1"}
     assert first[0][0] is second[0][0]
-    assert parser._labels == {'m{b="",a="1"}': {"__name__": "m", "a": "1"}}
 
 
 def test_a_refused_head_is_never_cached() -> None:
-    parser = TextParser()
+    parser = TextParser(max_cached=1)
     for _ in range(2):  # refused each time, not served from the cache the second
         samples, errors = parser.parse('m{a="1",a="2"} 1', now_ms=0)
         assert samples == [] and len(errors) == 1
-    assert parser._labels == {}
+    # The one place is still free: the next good head takes it.
+    first, _ = parser.parse('m{a="1"} 1 1', now_ms=0)
+    second, _ = parser.parse('m{a="1"} 2 2', now_ms=0)
+    assert first[0][0] is second[0][0]
 
 
 def _rule_before_adr_0037(pairs: Iterable[tuple[str, str]]) -> str | dict[str, str]:

@@ -268,10 +268,12 @@ def test_check_restored_from_its_snapshot_decides_like_the_original(
 
 
 def test_restore_replaces_series_and_leaves_the_outbox() -> None:
-    check = Check("hot", {"__name__": "cpu"}, 5.0)
+    # `drain` empties the outbox it answers, so a twin fed the same says what it held.
+    check, twin = (Check("hot", {"__name__": "cpu"}, 5.0) for _ in range(2))
     for e in _events(random.Random(1)):
         check.apply(e)
-    pending = list(check._outbox)
+        twin.apply(e)
+    pending = twin.drain()
     assert pending
 
     other = Check("hot", {"__name__": "cpu"}, 5.0)
@@ -279,7 +281,7 @@ def test_restore_replaces_series_and_leaves_the_outbox() -> None:
     snapshot = other.snapshot()
     check.restore(snapshot, AnyLabels())
     assert list(check.states()) == [9]  # the old series are gone
-    assert check._outbox == pending
+    assert check.drain() == pending
 
 
 def test_restore_refuses_a_series_without_labels_and_changes_nothing() -> None:

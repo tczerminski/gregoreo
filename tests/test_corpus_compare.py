@@ -825,23 +825,17 @@ def test_read_back_gives_one_example_per_metric_with_unshifted_metrics_first() -
     assert all(e["t"] == 1 for e in back.examples)  # each metric's first difference
 
 
-def test_read_back_examples_stop_at_the_cap_and_drop_the_shifted_ones_first(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(corpus_compare, "_EXAMPLES", 2)
-    pairs = [differing(n) for n in ("go_memstats_last_gc_time_seconds", "node_a", "node_b")]
+def test_read_back_examples_stop_at_twenty_metrics_and_drop_the_shifted_ones_first() -> None:
+    # Twenty: 16 metrics differed on a node_exporter corpus, and the cap must
+    # not hide the ones with the most differences behind the ones that sort
+    # first. The 21st metric here is the shifted one, though it sorts first.
+    others = [f"node_{i:02}" for i in range(20)]
+    pairs = [differing(n) for n in ("go_memstats_last_gc_time_seconds", *others)]
     back = read_back(corpus_of(*(s for s, _ in pairs)), lines(*(e for _, e in pairs)))
     assert [e["series"].split(",")[0] for e in back.examples] == [
-        '{__name__="node_a"',
-        '{__name__="node_b"',
+        f'{{__name__="{name}"' for name in others
     ]
-    assert back.values_differ == 6  # the cap limits the examples, not the counts
-
-
-def test_read_back_examples_cover_every_metric_of_a_node_exporter_corpus() -> None:
-    # 16 metrics differed on a node_exporter corpus; the cap must not hide
-    # the ones with the most differences behind the ones that sort first.
-    assert corpus_compare._EXAMPLES >= 20
+    assert back.values_differ == 2 * 21  # the cap limits the examples, not the counts
 
 
 def test_read_back_keeps_the_sample_with_the_largest_relative_difference() -> None:

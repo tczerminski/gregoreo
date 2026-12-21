@@ -1499,10 +1499,10 @@ def _ended(records: list[tuple[int, bytes]], end: bytes) -> list[tuple[int, byte
     for rtype, payload in records:
         hash_record(digest, offset, rtype, payload)
         offset += HEADER_SIZE + len(payload)
-    index_offset, count, _ = compacted._COL_END.unpack(end)
+    index_offset, count, _ = struct.unpack("<QI32s", end)
     return [
         *records,
-        (RecordType.COL_END, compacted._COL_END.pack(index_offset, count, digest.digest())),
+        (RecordType.COL_END, struct.pack("<QI32s", index_offset, count, digest.digest())),
     ]
 
 

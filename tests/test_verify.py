@@ -1336,7 +1336,7 @@ def test_verify_gives_each_pass_checks_of_its_own(full_reads: None) -> None:
     verify_log(_Shared(m, on_open=under), config)
     assert under.fired == [victim]
     verify_log(m, config)
-    assert all(isinstance(c, Check) and not c._states for c in config.checks)  # never fed
+    assert all(isinstance(c, Check) and not c.states() for c in config.checks)  # never fed
     store.close()
 
 

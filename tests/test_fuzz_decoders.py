@@ -425,7 +425,8 @@ def test_parse_records_accepts_exactly_what_recovery_accepts_whole(
         strict = None
     try:
         whole = list(wal.recover(cut=False))
-        torn = wal._torn_at is not None
+        wal.cut_tail()  # cuts the torn tail recovery left; nothing when it found none
+        torn = path.stat().st_size < len(raw)
     except WALCorrupted:
         whole, torn = None, False
     finally:
