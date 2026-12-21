@@ -37,6 +37,7 @@ from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, MemoryRec
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
+    base_of,
     compacted_name,
     segment_name,
 )
@@ -343,7 +344,7 @@ def _refused(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
 def test_recovery_refuses_a_missing_segment() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
-    del m._files[segment_name(rolled.second)]
+    m.delete(segment_name(rolled.second))
     # The full read: the chain's check, not the manifest's: the segment
     # before ends short of the next one on the medium. A missing `.col` in
     # the middle is the same. What only the manifest sees is a missing file
@@ -360,7 +361,7 @@ def _fact_with_size(m: MemoryMedium, start: int, size: int) -> None:
     for name in m.names():
         if not name.endswith(".seg"):
             continue
-        entries = m._files[name].entries
+        entries = m.content(name)
         for i, (lsn, rtype, payload) in enumerate(whole_records(m, name)):
             if rtype != RecordType.SEGMENT_COMPACTED:
                 continue
@@ -371,6 +372,7 @@ def _fact_with_size(m: MemoryMedium, start: int, size: int) -> None:
                 new = encode_segment_compacted(forged)
                 assert len(new) == len(payload)
                 entries[i] = (lsn, rtype, new)
+                m.replace(name, entries, base_of(name))
                 return
     raise AssertionError(f"no SegmentCompacted of {start}")
 
@@ -404,7 +406,7 @@ def test_recovery_refuses_a_front_cut() -> None:
     # chains and every snapshot still decodes, so only the manifest knows.
     m = MemoryMedium()
     rolled = _rolled(m)
-    del m._files[segment_name(rolled.first)]
+    m.delete(segment_name(rolled.first))
     _refused(m, f"segment {rolled.first}: the manifest lists {segment_name(rolled.first)} of")
 
 
@@ -412,7 +414,7 @@ def test_recovery_refuses_a_front_cut_down_to_the_active_segment() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     for start in (rolled.first, rolled.second, rolled.hot):
-        del m._files[segment_name(start)]
+        m.delete(segment_name(start))
     _refused(m, f"segment {rolled.first}: the manifest lists {segment_name(rolled.first)} of")
 
 
@@ -439,7 +441,7 @@ def test_recovery_refuses_an_extra_segment() -> None:
     m, twin, first = _ttl_log()
     for name in set(twin.names()) - set(m.names()):
         if name.endswith(".seg"):
-            m._files[name] = twin._files[name]
+            m.replace(name, twin.content(name), base_of(name))
     _refused(m, f"segment {first} is on the medium.*manifest")
 
 
@@ -456,12 +458,13 @@ def test_recovery_refuses_a_snapshot_manifest_that_disagrees() -> None:
         head, manifest=(dataclasses.replace(entry, chain_hash=flipped), *head.manifest[1:])
     )
     payloads = iter(snapshot_codec.encode(forged))
-    entries = m._files[segment_name(rolled.active)].entries
+    entries = m.content(segment_name(rolled.active))
     for i, (lsn, rtype, payload) in enumerate(whole_records(m, segment_name(rolled.active))):
         if rtype == RecordType.SNAPSHOT:
             new = next(payloads)
             assert len(new) == len(payload)
             entries[i] = (lsn, rtype, new)
+    m.replace(segment_name(rolled.active), entries, rolled.active)
     _refused(m, f"manifest in segment {rolled.active}'s snapshot")
 
 

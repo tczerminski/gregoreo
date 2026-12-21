@@ -54,10 +54,11 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_segment_header,
     encode_segment_header,
 )
-from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
+    base_of,
     catalog_name,
     empty_snapshot,
     encode_catalog,
@@ -109,7 +110,7 @@ class Reference(FullReplay):
 
 
 def _copy_file(src: MemoryMedium, dst: MemoryMedium, name: str) -> None:
-    dst._files[name].entries = list(src._files[name].entries)
+    dst.replace(name, src.content(name), base_of(name))
 
 
 def _rolled(log_id: bytes = LOG_A, values: Sequence[float] = (1.0, 2.0, 3.0)) -> MemoryMedium:
@@ -284,7 +285,7 @@ def _big(m: MemoryMedium) -> None:
 def test_crash_inside_a_snapshot_drops_the_new_segment() -> None:
     probe = MemoryMedium()
     _big(probe)
-    writes = sum(len(f.entries) for f in probe._files.values())
+    writes = sum(len(probe.content(name)) for name in probe.names())
     newest = medium_tools.segments(probe)[-1]
     rtypes = [r[1] for r in whole_records(probe, newest)]
     payloads = rtypes.count(RecordType.SNAPSHOT)
@@ -311,8 +312,8 @@ def test_crash_inside_a_snapshot_drops_the_new_segment() -> None:
 def test_empty_newest_segment_is_dropped() -> None:
     probe = MemoryMedium()
     _big(probe)
-    writes = sum(len(f.entries) for f in probe._files.values())
-    header_write = writes - len(probe._files[medium_tools.segments(probe)[-1]].entries) + 1
+    writes = sum(len(probe.content(name)) for name in probe.names())
+    header_write = writes - len(probe.content(medium_tools.segments(probe)[-1])) + 1
     for torn in (False, True):
         m = MemoryMedium()
         m.fail_after(header_write, torn=torn)
@@ -320,7 +321,7 @@ def test_empty_newest_segment_is_dropped() -> None:
             _big(m)
         m = m.crash()
         newest = medium_tools.segments(m)[-1]
-        assert m._files[newest].entries in ([], [_TORN])
+        assert m.content(newest) in ([], [TORN])
         with restart_tools.open_store(m, [], segment_size=1 << 16) as s:
             assert len(s.latest(CPU)) == 5_000
             assert newest not in m.names()
@@ -607,9 +608,7 @@ def _event_after_the_snapshot(m: MemoryMedium) -> MemoryMedium:
 
 def _catalog_lagging(m: MemoryMedium) -> None:
     """The catalog without its definitions, as a crash between the WAL and it leaves."""
-    m._files[CATALOG].entries[:] = [
-        e for e in whole_records(m, CATALOG) if e[1] != RecordType.DEFINITIONS
-    ]
+    m.replace(CATALOG, [e for e in whole_records(m, CATALOG) if e[1] != RecordType.DEFINITIONS])
 
 
 @pytest.mark.parametrize("refused", list(_REFUSED))
@@ -661,7 +660,9 @@ def test_a_damaged_record_is_corruption() -> None:
     )
     for name in names:
         m = _rolled()
-        m._files[name(m)].entries.insert(1, _TORN)  # bad CRC, valid records after it
+        entries = m.content(name(m))
+        entries.insert(1, TORN)  # bad CRC, valid records after it
+        m.replace(name(m), entries, base_of(name(m)))
         restart_tools.refuses(m, "corrupted", checks=[], log=FullRead)
 
 
@@ -680,7 +681,8 @@ def test_catalog_from_another_log_is_corruption() -> None:
 
 def test_closed_segment_cut_short_is_corruption() -> None:
     m = _rolled()
-    m._files[medium_tools.segments(m)[1]].entries.pop()  # its sample record
+    name = medium_tools.segments(m)[1]
+    m.replace(name, m.content(name)[:-1], base_of(name))  # its sample record
     restart_tools.refuses(m, "ends at", checks=[], log=FullRead)
 
 
@@ -690,7 +692,9 @@ def test_a_header_naming_another_start_is_corruption() -> None:
     lsn, rtype, payload = whole_records(m, name)[0]
     header = decode_segment_header(rtype, payload)
     wrong = dataclasses.replace(header, start=header.start + 1)
-    m._files[name].entries[0] = (lsn, rtype, encode_segment_header(wrong))
+    entries = m.content(name)
+    entries[0] = (lsn, rtype, encode_segment_header(wrong))
+    m.replace(name, entries, base_of(name))
     restart_tools.refuses(m, "says it starts", checks=[], log=FullRead)
 
 
@@ -730,12 +734,13 @@ def test_forks_alone_each_recover() -> None:
 
 def test_catalog_disagreeing_with_a_segment_is_corruption() -> None:
     m = _rolled()
-    entries = m._files[CATALOG].entries
+    entries = m.content(CATALOG)
     lsn, rtype, payload = whole_records(m, CATALOG)[
         2
     ]  # after the header and the end of an empty base
     assert rtype == RecordType.DEFINITIONS
     entries[2] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
+    m.replace(CATALOG, entries)
     restart_tools.refuses(m, "disagree", checks=[], log=FullRead)
 
 
@@ -758,7 +763,7 @@ def test_a_closed_segment_without_a_whole_snapshot_is_corruption() -> None:
     for keep in (0, 1, 2):  # nothing, the header, the header and the snapshot
         m = _rolled()
         name = medium_tools.segments(m)[1]
-        m._files[name].entries[keep:] = []
+        m.replace(name, m.content(name)[:keep], base_of(name))
         # The segment before the end no longer meets the next one, but the
         # frame is checked first.
         restart_tools.refuses(m, "complete snapshot", checks=[], log=FullRead)
@@ -767,18 +772,19 @@ def test_a_closed_segment_without_a_whole_snapshot_is_corruption() -> None:
 def test_a_snapshot_of_another_lsn_is_corruption() -> None:
     m = _rolled()
     name = medium_tools.segments(m)[-1]
-    entries = m._files[name].entries
+    entries = m.content(name)
     lsn, rtype, _ = whole_records(m, name)[1]
     [payload] = snapshot_codec.encode(empty_snapshot(medium_tools.segment_start(name) + 1))
     entries[1] = (lsn, rtype, payload)
+    m.replace(name, entries, base_of(name))
     restart_tools.refuses(m, "snapshot of LSN", checks=[])
 
 
 def test_only_the_newest_segment_may_lack_a_whole_snapshot() -> None:
     m = _rolled()
     *_, before, newest = medium_tools.segments(m)
-    del m._files[newest].entries[2:]  # crash during the roll...
-    del m._files[before].entries[2:]  # ...and the one before damaged too
+    m.replace(newest, m.content(newest)[:2], base_of(newest))  # crash during the roll...
+    m.replace(before, m.content(before)[:2], base_of(before))  # ...and the one before damaged too
     restart_tools.refuses(m, "complete snapshot", checks=[])
 
 
@@ -787,7 +793,7 @@ def test_the_only_segment_without_a_snapshot_must_be_a_new_log() -> None:
     *closed, newest = medium_tools.segments(m)
     for name in closed:
         m.delete(name)
-    del m._files[newest].entries[1:]
+    m.replace(newest, m.content(newest)[:1], base_of(newest))
     restart_tools.refuses(m, "only segment", checks=[])
 
 
@@ -795,7 +801,7 @@ def test_a_partial_newest_segment_of_another_log_is_not_deleted() -> None:
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     newest = medium_tools.segments(a)[-1]
     _copy_file(b, a, newest)
-    del a._files[newest].entries[1:]
+    a.replace(newest, a.content(newest)[:1], base_of(newest))
     restart_tools.refuses(a, "another log", checks=[])
 
 
@@ -828,7 +834,7 @@ def test_a_refused_log_keeps_its_torn_partial_newest_segment() -> None:
     # older segment then refuses the log, and the partial one is untouched.
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     *_, newest = medium_tools.segments(a)
-    del a._files[newest].entries[1:]
+    a.replace(newest, a.content(newest)[:1], base_of(newest))
     a.tear(newest)
     _copy_file(b, a, medium_tools.segments(a)[1])
     restart_tools.refuses(a, "another log", checks=[])
@@ -840,8 +846,7 @@ def _stale_and_partial(m: MemoryMedium) -> tuple[str, str, str]:
     end (a crash while writing it). Returns (stale, current, partial)."""
     stale, current, partial = catalog_name(0), catalog_name(5), catalog_name(9)
     for name, count in ((current, None), (partial, 1)):
-        m.open(name)
-        m._files[name].entries = list(m._files[stale].entries[:count])
+        m.replace(name, m.content(stale)[:count])
     return stale, current, partial
 
 
@@ -869,8 +874,7 @@ def test_a_partial_generation_of_another_log_is_not_deleted() -> None:
     # As for a partial newest segment: what is deleted as ours must be ours.
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     partial = catalog_name(9)
-    a.open(partial)
-    a._files[partial].entries = list(b._files[CATALOG].entries[:1])
+    a.replace(partial, b.content(CATALOG)[:1])
     restart_tools.refuses(a, "catalog generation 9 belongs to another log", checks=[])
 
 
@@ -878,7 +882,7 @@ def test_a_stale_generation_of_another_log_is_not_deleted() -> None:
     # The stale older one is held to the same rule as the partial newer.
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     stale, _, _ = _stale_and_partial(a)
-    a._files[stale].entries = list(b._files[CATALOG].entries)
+    a.replace(stale, b.content(CATALOG))
     restart_tools.refuses(a, "catalog generation 0 belongs to another log", checks=[])
 
 
@@ -890,7 +894,7 @@ def test_torn_tails_are_cut_once_recovery_passes() -> None:
     with restart_tools.open_store(m, []) as s:
         s.append(CPU, 9, 9.0)  # writes after both tails were cut
     m = m.crash()
-    assert all(_TORN not in f.entries for f in m._files.values())
+    assert all(TORN not in m.content(name) for name in m.names())
     with restart_tools.open_store(m, []) as s:
         assert [x.value for _, _, x in s.latest(CPU)] == [9.0]
 
@@ -1110,7 +1114,7 @@ def test_a_refusal_keeps_the_partial_newest_segment() -> None:
     m = _rolled()
     names = medium_tools.segments(m)
     # An older segment that doesn't follow its predecessor...
-    entries = m._files[names[1]].entries
+    entries = m.content(names[1])
     lsn, rtype, payload = whole_records(m, names[1])[0]
     header = decode_segment_header(rtype, payload)
     entries[0] = (
@@ -1118,6 +1122,7 @@ def test_a_refusal_keeps_the_partial_newest_segment() -> None:
         rtype,
         encode_segment_header(dataclasses.replace(header, prev_hash=bytes(32))),
     )
+    m.replace(names[1], entries, base_of(names[1]))
     # ...and a crash during a roll left a newest segment of a header only.
     active = whole_records(m, names[-1])
     end = active[-1][0] + HEADER_SIZE + len(active[-1][2])
@@ -1533,7 +1538,6 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             m.fail_after(n, torn=torn)
             with contextlib.suppress(SimulatedCrash):
                 store.append_batch(batch)
-            m._appends_until_failure = None  # not reached: disarm
         self.media = [m.crash() for m in self.media]
         self.job = None  # lost with the process; the restart resolves its `.col`
         self.start()

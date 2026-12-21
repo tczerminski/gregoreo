@@ -46,6 +46,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     FRAMING,
     CatalogHeader,
     TenantLog,
+    base_of,
     catalog_name,
     compacted_name,
     decode_catalog,
@@ -236,7 +237,7 @@ def test_damaged_tail_of_a_closed_segment_is_corruption() -> None:
     first = _recovered(m).segments()[0]
     # The closed segment's last record is gone (cut as invalid, say): its
     # end no longer meets the next segment's start, data was lost.
-    m._files[first.name].entries.pop()
+    m.replace(first.name, m.content(first.name)[:-1], first.start)
     with pytest.raises(WALCorrupted):
         _recovered(m)
 
@@ -599,9 +600,9 @@ def test_compaction_writes_nothing_when_no_definition_can_leave() -> None:
             s.append(CPU, t, float(t))
     log = _recovered(m)
     _delete(log, log.segments()[0].start)  # no drop: every series lives
-    before = {name: list(f.entries) for name, f in m._files.items()}
+    before = medium_tools.files(m)
     assert log.compact_catalog(2) is False
-    assert {name: list(f.entries) for name, f in m._files.items()} == before
+    assert medium_tools.files(m) == before
 
 
 # --- compacted segments (.col) ----------------------------------------------
@@ -741,11 +742,12 @@ def _verify_refuses(m: MemoryMedium, match: str) -> None:
 
 def _patch(m: MemoryMedium, name: str, rtype: int, change: Callable[[bytes], bytes]) -> None:
     """Rewrite the first record of `rtype` in a file: damage the model has no CRC to catch."""
-    entries = m._files[name].entries
+    entries = m.content(name)
     whole = whole_records(m, name)  # the same records, none torn
     i = next(i for i, e in enumerate(whole) if e[1] == rtype)
     lsn, _, payload = whole[i]
     entries[i] = (lsn, rtype, change(payload))
+    m.replace(name, entries, base_of(name))
 
 
 def _other_log(payload: bytes) -> bytes:
@@ -876,7 +878,7 @@ def test_a_fact_with_an_unfinished_col_is_refused() -> None:
     log = _recovered(m)
     _fact(log, 0, _seal(log, m, 0))
     m = m.crash()
-    m._files[compacted_name(0)].entries.pop()  # COL_END
+    m.replace(compacted_name(0), m.content(compacted_name(0))[:-1])  # COL_END
     _refused_as_found(m, "unfinished")
 
 
@@ -1098,7 +1100,9 @@ def test_an_empty_col_only_segment_is_refused() -> None:
 def test_a_compacted_newest_segment_is_refused() -> None:
     m = MemoryMedium()
     seg = _rolled(m)
-    m._files[compacted_name(seg.active)] = m._files.pop(_segment(seg.active))
+    # The `.seg` renamed: its base goes with it.
+    m.replace(compacted_name(seg.active), m.content(_segment(seg.active)), seg.active)
+    m.delete(_segment(seg.active))
     _refused_as_found(m, "newest")
 
 
@@ -1239,7 +1243,7 @@ def test_delete_of_a_col_with_a_damaged_index_deletes_nothing() -> None:
         hash_record(hasher, *record)
     count = sum(1 for t, _ in body if t == RecordType.COL_INDEX)
     end = (RecordType.COL_END, struct.pack("<QI32s", index_offset, count, hasher.digest()))
-    m._files[compacted_name(0)].entries[:] = _with_offsets([*body, end])
+    m.replace(compacted_name(0), _with_offsets([*body, end]))
     _forget(log, 0)
     with pytest.raises(WALCorrupted, match="out of order"):
         log.delete_segment(0)

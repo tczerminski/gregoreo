@@ -338,14 +338,14 @@ def test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit()
     assert isinstance(entries[0], PhaseEntry)
     assert entries[0].window == Window(0, 1)  # the recorded, early window
     m = m.crash()
-    del m._files[AUDIT].entries[audited:]
+    m.replace(AUDIT, m.content(AUDIT)[:audited])
     with _open(m, [Liar("liar", CPU, 50.0)]) as s:
         assert [q.lsn for q in s.quarantined] == [a1]
         assert list(s.audit()) == live
 
 
 def _audit_records(m: MemoryMedium) -> list[Any]:
-    return [e for e in m._files[AUDIT].entries if isinstance(e, tuple)]
+    return [e for e in m.content(AUDIT) if isinstance(e, tuple)]
 
 
 # --- what is never compared ----------------------------------------------------------

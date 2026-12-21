@@ -518,9 +518,10 @@ def test_a_corrupt_next_segment_does_not_fail_the_deletion_of_the_oldest() -> No
     m = MemoryMedium()
     store, batch, oldest = _limited(m)
     after = log_of(store).segments()[1].start
-    entries = m._files[compacted_name(after)].entries
+    entries = m.content(compacted_name(after))
     lsn, rtype, payload = whole_records(m, compacted_name(after))[1]
     entries[1] = (lsn, rtype, b"\xff" * len(payload))
+    m.replace(compacted_name(after), entries)
     store.append_batch(batch)  # no WALCorrupted: the damaged one isn't read
     assert log_of(store).segments()[0].start == after
     assert compacted_name(oldest) not in m.names()
@@ -542,9 +543,10 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     # fact says it went, so the start deletes it unread and starts.
     m = MemoryMedium()
     store, batch, oldest = _limited(m)
-    entries = m._files[compacted_name(oldest)].entries
+    entries = m.content(compacted_name(oldest))
     lsn, rtype, payload = whole_records(m, compacted_name(oldest))[1]
     entries[1] = (lsn, rtype, b"\xff" * len(payload))
+    m.replace(compacted_name(oldest), entries)
     with pytest.raises(WALCorrupted):
         store.append_batch(batch)
     assert compacted_name(oldest) in m.names()

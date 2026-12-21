@@ -38,15 +38,16 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
 from gregoreo.facts.infrastructure.medium import (
+    Medium,
     MemoryMedium,
     MemoryRecordFile,
     RecordFile,
     SimulatedCrash,
-    _File,
 )
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
+    base_of,
     compacted_name,
     segment_name,
 )
@@ -88,7 +89,7 @@ class Clock:
 
 
 def _store(
-    m: MemoryMedium,
+    m: Medium,
     *,
     clock: Callable[[], int] | None = None,
     retention: Retention | None = None,
@@ -220,19 +221,26 @@ def _config(**retention: Any) -> Config:
 # --- a start reads the hot tail only ----------------------------------------------------
 
 
-class _Spying(MemoryMedium):
-    """A medium over `files` that records which files are read (`read` and
+class _Spying:
+    """A medium over `medium` that records which files are read (`read` and
     `recover`) and how many records each gave."""
 
-    def __init__(self, files: dict[str, _File]) -> None:
-        super().__init__()
-        self._files = files
+    def __init__(self, medium: MemoryMedium) -> None:
+        self._medium = medium
         self.reads: set[str] = set()
         self.records: Counter[str] = Counter()
 
-    @override
+    def names(self) -> list[str]:
+        return self._medium.names()
+
+    def delete(self, name: str) -> None:
+        self._medium.delete(name)
+
+    def size(self, name: str) -> int:
+        return self._medium.size(name)
+
     def open(self, name: str, base: int = 0) -> MemoryRecordFile:
-        file = super().open(name, base)
+        file = self._medium.open(name, base)
         for method in ("read", "recover"):
             real = getattr(file, method)
 
@@ -250,7 +258,7 @@ class _Spying(MemoryMedium):
 
 def test_a_start_reads_only_the_hot_tail() -> None:
     base = _base()
-    m = _Spying(copied(base.m)._files)
+    m = _Spying(copied(base.m))
     catalogs = {n for n in m.names() if n.startswith("series.")}
     store = _store(m, clock=Clock(10**6), retention=Retention(ttl_ms=10**9))
     try:
@@ -270,7 +278,7 @@ def _reads_at_start(closed: int) -> int:
         b.roll()
     b.write()
     b.write()
-    m = _Spying(copied(b.m)._files)
+    m = _Spying(copied(b.m))
     b.store.close()
     _store(m).close()
     return sum(count for name, count in m.records.items() if name.startswith("wal/"))
@@ -320,7 +328,7 @@ def test_refuses_an_extra_segment() -> None:
     m = copied(base.m)
     name = segment_name(0)
     assert name not in m.names()
-    m._files[name] = copied(base.before_ttl)._files[name]
+    m.replace(name, base.before_ttl.content(name), base_of(name))
     _refused(m, "segment 0 is on the medium, yet the manifest doesn't list it")
 
 
@@ -329,7 +337,7 @@ def test_refuses_a_col_replaced_by_its_seg() -> None:
     m = copied(base.m)
     start = base.older[0]
     m.delete(compacted_name(start))
-    m._files[segment_name(start)] = copied(base.before_compaction)._files[segment_name(start)]
+    m.replace(segment_name(start), base.before_compaction.content(segment_name(start)), start)
     _refused(m, f"segment {start} was compacted, but its .col is missing")
 
 
@@ -343,7 +351,7 @@ def test_refuses_an_older_segment_of_another_size(form: str) -> None:
     names = {segment_name(s) if form == "seg" else compacted_name(s): s for s in base.older}
     name, start = next((n, s) for n, s in names.items() if n in m.names())
     size = m.size(name)
-    m._files[name].entries.pop()
+    m.replace(name, m.content(name)[:-1], base_of(name))
     _refused(m, f"segment {start}: the manifest lists {name} of {size} bytes")
 
 
@@ -352,7 +360,7 @@ def test_refuses_a_seg_replaced_by_its_col() -> None:
     m = copied(base.m)
     start = base.older[2]
     m.delete(segment_name(start))
-    m._files[compacted_name(start)] = copied(base.col_twin)._files[compacted_name(start)]
+    m.replace(compacted_name(start), base.col_twin.content(compacted_name(start)))
     _refused(m, f"segment {start} is only a .col, yet no fact says it was compacted")
 
 
@@ -363,7 +371,7 @@ def test_refuses_a_manifest_from_another_log() -> None:
     assert other.active == base.active
     m = copied(base.m)
     name = segment_name(base.active)
-    m._files[name] = copied(other.m)._files[name]
+    m.replace(name, other.m.content(name), base_of(name))
     _refused(m, f"segment {base.active} belongs to another log")
 
 
@@ -374,7 +382,7 @@ def test_refuses_a_manifest_from_a_fork_of_this_log() -> None:
     assert (fork.hot, fork.active) == (base.hot, base.active)
     m = copied(base.m)
     name = segment_name(base.active)
-    m._files[name] = copied(fork.m)._files[name]
+    m.replace(name, fork.m.content(name), base_of(name))
     _refused(m, f"segment {base.active} does not follow the one before it")
 
 
@@ -428,7 +436,7 @@ def _in_place(
 ) -> None:
     """Segment `start`'s head rewritten in place, each record valid and of the same
     size as before, so no LSN after it moves."""
-    entries = m._files[segment_name(start)].entries
+    entries = m.content(segment_name(start))
     whole = whole_records(m, segment_name(start))
     if header is not None:
         lsn, rtype, payload = whole[0]
@@ -442,6 +450,7 @@ def _in_place(
         entries[1 : 1 + len(payloads)] = [
             (e[0], e[1], p) for e, p in zip(old, payloads, strict=True)
         ]
+    m.replace(segment_name(start), entries, start)
 
 
 def test_refuses_a_hot_tail_whose_prev_hash_is_not_its_manifest_s() -> None:
@@ -498,7 +507,7 @@ def test_an_older_segment_of_another_log_is_found_by_its_first_reader() -> None:
     base, other = _base(), _base(log_id=OTHER)
     start = next(s for s in base.older if segment_name(s) in base.m.names())
     m = copied(base.m)
-    m._files[segment_name(start)] = copied(other.m)._files[segment_name(start)]
+    m.replace(segment_name(start), other.m.content(segment_name(start)), start)
     assert m.size(segment_name(start)) == base.m.size(segment_name(start))
     before = medium_tools.files(m)
     store = _store(m)
@@ -520,7 +529,7 @@ def test_an_older_segment_emptied_after_the_start_is_refused_by_its_first_reader
     m = copied(base.m)
     store = _store(m)
     try:
-        m._files[segment_name(start)].entries.clear()
+        m.replace(segment_name(start), [], start)
         before = medium_tools.files(m)
         with pytest.raises(WALCorrupted, match="no record where the manifest has a segment"):
             list(store.read_series({}, -(2**62), 2**62))
@@ -560,7 +569,7 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone(
     m = copied(base.m)
     name = segment_name(base.older[2])
     assert other.m.size(name) == m.size(name)
-    m._files[name] = copied(other.m)._files[name]
+    m.replace(name, other.m.content(name), base_of(name))
     open_tenant_store(copied(m), _config(), restart_tools.down(), Clock()).close()
     before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=f"segment {base.older[2]} does not follow"):
@@ -573,7 +582,7 @@ def test_a_same_size_replacement_inside_the_hot_tail_is_refused() -> None:
     m = copied(base.m)
     name = segment_name(base.hot)
     assert other.m.size(name) == m.size(name)
-    m._files[name] = copied(other.m)._files[name]
+    m.replace(name, other.m.content(name), base_of(name))
     _refused(m, f"segment {base.active} does not follow the one before it")
 
 
@@ -605,7 +614,7 @@ def test_crash_inside_a_roll_starts_locally() -> None:
         RecordType.SEGMENT_HEADER, encode_segment_header(SegmentHeader(LOG, end, bytes(32)))
     )
     expected = _full_read_answers(m, clock=Clock(10**6))
-    spy = _Spying(m._files)
+    spy = _Spying(m)
     store = _store(spy, clock=Clock(10**6))
     try:
         assert log_of(store).replay_starts() == [base.hot, base.active]
@@ -1223,10 +1232,11 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
 
     oldest, t = _damaged_older(write)
     name = segment_name(oldest)
-    entries = m._files[name].entries
+    entries = m.content(name)
     i = len(entries) // 2
     lsn, rtype, payload = whole_records(m, name)[i]
     entries[i] = (lsn, rtype, _flip_middle(bytearray(payload)))
+    m.replace(name, entries, oldest)
     store.close()
     m = m.crash()
     store = _store(m, clock=clock, retention=retention)
@@ -1244,11 +1254,11 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
             t = clock.now = t + 1
             store.append(CPU, t, 0.5)
     monkeypatch.setattr(MemoryMedium, "delete", real)
-    m = _Spying(m.crash()._files)
-    assert name in m.names()
-    store = _store(m, clock=clock, retention=retention)
+    spy = _Spying(m.crash())
+    assert name in spy.names()
+    store = _store(spy, clock=clock, retention=retention)
     try:
-        assert name not in m.names()
-        assert name not in m.reads
+        assert name not in spy.names()
+        assert name not in spy.reads
     finally:
         store.close()

@@ -136,9 +136,7 @@ def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
         with restart_tools.open_store(m, [_hot()]) as s:
             s.append({**CPU, "host": "a"}, 1, 99.0)
         m = m.crash()
-        m._files[AUDIT].entries[0] = (
-            0,
-            RecordType.AUDIT_HEADER,
-            struct.pack("<B", version) + restart_tools.LOG_A,
-        )
+        entries = m.content(AUDIT)
+        entries[0] = (0, RecordType.AUDIT_HEADER, struct.pack("<B", version) + restart_tools.LOG_A)
+        m.replace(AUDIT, entries)
         restart_tools.refuses(m, f"unknown audit format version {version}", checks=[_hot()])

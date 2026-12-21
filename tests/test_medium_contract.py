@@ -6,7 +6,7 @@ import pytest
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import (
-    _TORN,
+    TORN,
     Medium,
     MemoryMedium,
     RecordFile,
@@ -327,7 +327,9 @@ class _MemoryHarness:
     def damage_first_record(self) -> None:
         # The model has no bytes to flip; a torn entry in the record's place
         # is what a damaged record is to it.
-        self._medium._files[SEGMENT].entries[0] = _TORN
+        entries = self._medium.content(SEGMENT)
+        entries[0] = TORN
+        self._medium.replace(SEGMENT, entries, 1000)
 
     def restart(self) -> RecordFile:
         self._medium = self._medium.crash()

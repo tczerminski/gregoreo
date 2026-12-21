@@ -138,7 +138,7 @@ def _units(
 
 
 def _records(m: MemoryMedium, name: str = SEGMENT) -> list[tuple[int, int, bytes]]:
-    return [e for e in m._files[name].entries if isinstance(e, tuple)]
+    return [e for e in m.content(name) if isinstance(e, tuple)]
 
 
 def _record_of(m: MemoryMedium, lsn: int) -> int:
@@ -499,7 +499,7 @@ def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> 
     # The next start obeys the fact, compares what fragile did record, and
     # writes nothing more.
     restarted = [RaisesWhenDeciding("fragile", CPU, 50.0), _per_host("sound")]
-    with _open(m.crash(), restarted) as s:
+    with _open(_copy(m), restarted) as s:
         assert [(quarantined_check(q).name, q.lsn) for q in s.quarantined] == [("fragile", b1)]
     assert [e.event for e in _log(m) if isinstance(e.event, CheckQuarantined)] == [fact]
 
@@ -620,7 +620,7 @@ def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(
     [(_, _, decided)] = _decisions_by_sample(m)
     assert {d.check for d in decided} == {c.name for c in checks()}  # the raising one too
     _fold_agrees(m, checks())
-    with _open(m.crash(), checks()) as s:
+    with _open(_copy(m), checks()) as s:
         assert s.quarantined == ()
     assert not [e for e in _log(m) if holds(e, CheckQuarantined)]
 
@@ -696,7 +696,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     ]
     stream = _audit_stream(m)
     again = Seen()
-    with run(m.crash(), again) as s:
+    with run(_copy(m), again) as s:
         assert [(quarantined_check(q).identity, q.lsn) for q in s.quarantined] == [
             (NanBuggy().identity, a2)
         ]
@@ -770,7 +770,7 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
     assert fact.event.failed_lsn == a and fact.event.error == _forgotten(1)
     assert fact.event.cause == QuarantineCause(Labels.of(host("a")), 1, 99.0, a)
     found = _files(m)
-    with _open(m.crash(), [Forgetful("forgetful", CPU, 50.0)]) as s:
+    with _open(_copy(m), [Forgetful("forgetful", CPU, 50.0)]) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
     assert _files(m) == found  # obeyed: nothing more written
 
@@ -940,7 +940,7 @@ def test_a_start_after_the_audit_s_last_write_was_cut_catches_up_that_write_alon
     last = calls[-1]
     assert last and all(isinstance(e.event, SeriesPhaseChanged) for e in last)
     m = m.crash()
-    del m._files[AUDIT].entries[-1]  # the last write: one record
+    m.replace(AUDIT, m.content(AUDIT)[:-1])  # the last write: one record
     del calls[:]
     with _open(m, checks):
         pass
@@ -1115,11 +1115,11 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     whole = _audit_stream(m)
     # A restart leaves the audit as it is; one that lost the drop's audit
     # write derives the same closings again.
-    with _open(m.crash(), [check()], restart_tools.down()):
+    with _open(_copy(m), [check()], restart_tools.down()):
         pass
     assert _audit_stream(m) == whole
     m = m.crash()
-    del m._files[AUDIT].entries[audited:]
+    m.replace(AUDIT, m.content(AUDIT)[:audited])
     with _open(m, [check()], restart_tools.down()) as s:
         assert [e for e in s.audit() if e.lsn <= drop.lsn] == [
             e for e in audit if e.lsn <= drop.lsn
@@ -1159,7 +1159,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_whatever_the_config() -> No
         lsns = s.append_batch([(host("a"), 2, 99.0), (host("a"), 3, 10.0)]).lsns
     whole = _audit_stream(m)
     m = m.crash()
-    del m._files[AUDIT].entries[audited:]  # the crash came before the batch's audit write
+    m.replace(AUDIT, m.content(AUDIT)[:audited])  # the crash came before the batch's audit write
     with _open(m, [], restart_tools.down()):
         pass
     newest = lsns[-1]
@@ -1232,7 +1232,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_to_the_same_bytes(seed: int
         s.append_batch(_batches(seed + 100, 1)[0] + [(host("z"), 10_000, 99.0)])
     stream = _audit_stream(m)
     m = m.crash()
-    del m._files[AUDIT].entries[audited:]
+    m.replace(AUDIT, m.content(AUDIT)[:audited])
     with _open(m, _checks(), restart_tools.down()):
         pass
     assert _audit_stream(m) == stream
@@ -1428,13 +1428,14 @@ def test_the_ledger_ignores_an_identity_that_did_not_apply_the_sample() -> None:
 def _forge_since(m: MemoryMedium, since: int) -> None:
     """Rewrite the SINCE of the log's only phase change in place: the bytes of
     a writer that lied, which no checksum can tell from honest ones."""
-    entries = m._files[SEGMENT].entries
+    entries = m.content(SEGMENT)
     for lsn, rtype, payload in _records(m):
         at = payload.find(bytes([3]) + struct.pack("<H", 25))  # TYPE 3, BACK over a sample
         if at >= 0:
             data = bytearray(payload)
             struct.pack_into("<Q", data, at + 13, since)  # past TYPE BACK SERIES_ID FROM TO
             entries[entries.index((lsn, rtype, payload))] = (lsn, rtype, bytes(data))
+            m.replace(SEGMENT, entries)
             return
     raise AssertionError("no phase change to forge")
 
@@ -1466,7 +1467,7 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     [fact] = [e for e in _log(m) if holds(e, CheckQuarantined)]
     assert fact.lsn > end and (fact.event.failed_lsn, fact.event.error) == (seven, error)
     found = _files(m)
-    with _open(m.crash(), checks()) as s:
+    with _open(_copy(m), checks()) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     assert _files(m) == found
 

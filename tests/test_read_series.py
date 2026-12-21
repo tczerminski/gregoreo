@@ -452,11 +452,12 @@ def test_a_damaged_col_block_on_the_medium_is_corruption() -> None:
     store = _filled(m)
     _compact_all(store)
     name = compacted_name(log_of(store).segments()[0].start)
-    entries = m._files[name].entries
+    entries = m.content(name)
     whole = whole_records(m, name)
     i = next(i for i, e in enumerate(whole) if e[1] == RecordType.COL_BLOCK)
     offset, rtype, payload = whole[i]
     entries[i] = (offset, rtype, payload[:-1])
+    m.replace(name, entries)
     with pytest.raises(WALCorrupted):
         list(log_of(store).read_series({1, 2, 3}, 0, 1000))
     store.close()

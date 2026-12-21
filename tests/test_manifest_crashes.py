@@ -632,7 +632,8 @@ def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() ->
             clean.close()
 
     def restart(m: MemoryMedium) -> None:
-        m._files.update(_copy(leftover)._files)  # the leftover state, no write counted
+        for name in leftover.names():  # the leftover state, no write counted
+            m.replace(name, leftover.content(name), base_of(name))
         _open(state.scenario, m, state.clock).close()
 
     def check(m: MemoryMedium) -> None:

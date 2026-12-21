@@ -34,7 +34,7 @@ from gregoreo.facts.infrastructure.audit_codec import decode_audit_record, decod
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, hash_record
-from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, _File
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import (
     ColFound,
     TenantLog,
@@ -205,7 +205,7 @@ def spy[**P, R](real: Callable[P, R], note: Callable[P, object]) -> Callable[P, 
 
 def whole_records(m: MemoryMedium, name: str) -> list[tuple[int, int, bytes]]:
     """A memory file's records, (lsn, type, payload), asserting none is torn."""
-    entries = m._files[name].entries
+    entries = m.content(name)
     whole = [e for e in entries if isinstance(e, tuple)]
     assert len(whole) == len(entries), f"{name} has a torn record"
     return whole
@@ -664,10 +664,8 @@ def copied(m: MemoryMedium) -> MemoryMedium:
     start repairs its medium (finish_recovery) and the live store goes on.
     """
     after = MemoryMedium()
-    for name, file in m._files.items():
-        copy = _File(file.base)
-        copy.entries = list(file.entries)
-        after._files[name] = copy
+    for name in m.names():
+        after.replace(name, m.content(name), base_of(name))
     return after
 
 

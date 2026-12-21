@@ -46,8 +46,8 @@ from gregoreo.facts.domain.problems import Problem
 from gregoreo.facts.domain.series import Sample
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
-from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
-from gregoreo.facts.infrastructure.tenant_log import TenantLog
+from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
@@ -573,15 +573,13 @@ class Down:
 def _copy(medium: MemoryMedium) -> MemoryMedium:
     """What a restart would see, leaving `medium` alive (MemoryMedium.crash kills it)."""
     after = MemoryMedium()
-    for name, file in medium._files.items():
-        copy = _File(file.base)
-        copy.entries = list(file.entries)
-        after._files[name] = copy
+    for name in medium.names():
+        after.replace(name, medium.content(name), base_of(name))
     return after
 
 
 def _files(medium: MemoryMedium) -> dict[str, Any]:
-    return {name: (f.base, list(f.entries)) for name, f in medium._files.items()}
+    return {name: medium.content(name) for name in medium.names()}
 
 
 _SEGMENT = 200
@@ -1193,12 +1191,13 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
     store.close()
     medium = medium.crash()
     newest = sorted(n for n in medium.names() if n.startswith("wal/"))[-1]
-    entries = medium._files[newest].entries
+    entries = medium.content(newest)
     whole = whole_records(medium, newest)
     index = next(i for i, (_, rtype, _) in enumerate(whole) if rtype == RecordType.SNAPSHOT)
     lsn, rtype, payload = whole[index]
     assert payload[0] == 6
     entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
+    medium.replace(newest, entries, base_of(newest))
     before = _files(medium)
     with pytest.raises(WALCorrupted, match=f"unknown snapshot version {old}"):
         _open("tenant", medium, [Check("cpu_high", CPU, 0.9)])
@@ -1414,7 +1413,6 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.medium.fail_after(n, torn=torn)
         with contextlib.suppress(SimulatedCrash):
             self.store.append_batch(self._batch(values))
-        self.medium._appends_until_failure = None  # not reached: disarm
         self.medium = self.medium.crash()
         self.seen = Seen()
         self.store = self._open(self.medium, self.notifier, self.seen)

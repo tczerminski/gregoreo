@@ -298,7 +298,7 @@ def _medium_store(projections: Sequence[Check] = ()) -> tuple[MemoryMedium, Time
 
 def _written(medium: MemoryMedium) -> dict[str, list[Any]]:
     """Everything durable on the medium, to show a call wrote nothing."""
-    return {name: list(file.entries) for name, file in medium._files.items()}
+    return {name: medium.content(name) for name in medium.names()}
 
 
 def test_a_resent_batch_is_all_duplicates() -> None:

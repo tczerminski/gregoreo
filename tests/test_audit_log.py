@@ -87,7 +87,7 @@ from gregoreo.facts.infrastructure.audit_log import (
 )
 from gregoreo.facts.infrastructure.audit_scanner import AuditScanner
 from gregoreo.facts.infrastructure.event_log import RecordType, encode_ha_leader_changed
-from gregoreo.facts.infrastructure.medium import _TORN, MemoryMedium
+from gregoreo.facts.infrastructure.medium import TORN, MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, empty_snapshot
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
@@ -113,7 +113,7 @@ def _of[T](store: TimeSeriesStore, kind: type[T]) -> list[T]:
 
 
 def _audit_records(m: MemoryMedium) -> list[Any]:
-    return list(m._files[AUDIT].entries)
+    return m.content(AUDIT)
 
 
 # --- what goes in -----------------------------------------------------------------
@@ -584,7 +584,9 @@ def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again() -> None:
     m, audit = _fragmented()
     m = m.crash()
     *_, last = _audit_records(m)
-    m._files[AUDIT].entries.remove(last)  # the crash came before the write's last record
+    entries = m.content(AUDIT)
+    entries.remove(last)  # the crash came before the write's last record
+    m.replace(AUDIT, entries)
     with _store(m, Clock(1_000), [_hot()], restart_tools.down()) as s:
         assert list(s.audit()) == audit
     assert _audit_records(m)[-1] == last
@@ -598,7 +600,7 @@ def test_an_unfinished_write_whose_check_is_gone_is_cut_and_the_next_start_succe
     # well-formed: every write whole, which the second start checks.
     m, audit = _fragmented()
     m = m.crash()
-    del m._files[AUDIT].entries[-1]
+    m.replace(AUDIT, m.content(AUDIT)[:-1])
     with _store(m, Clock(1_000), [], restart_tools.down()) as s:
         first = list(s.audit())
     m = m.crash()
@@ -770,24 +772,22 @@ def _last_entry(
 
 def test_an_audit_header_of_another_log_is_refused() -> None:
     m = _audited_medium()
-    m._files[AUDIT].entries[0] = (
-        0,
-        RecordType.AUDIT_HEADER,
-        encode_audit_header(restart_tools.LOG_B),
-    )
+    entries = m.content(AUDIT)
+    entries[0] = (0, RecordType.AUDIT_HEADER, encode_audit_header(restart_tools.LOG_B))
+    m.replace(AUDIT, entries)
     restart_tools.refuses(m, "audit log belongs to another log", checks=[_hot()])
 
 
 def test_an_audit_not_beginning_with_its_header_is_refused() -> None:
     m = _audited_medium()
     lsn, _, payload = whole_records(m, AUDIT)[0]
-    m._files[AUDIT].entries[0] = (lsn, RecordType.AUDIT, payload)
+    m.replace(AUDIT, [(lsn, RecordType.AUDIT, payload), *m.content(AUDIT)[1:]])
     restart_tools.refuses(m, "audit log does not begin with a header", checks=[_hot()])
 
 
 def test_a_bad_audit_header_is_refused() -> None:
     m = _audited_medium()
-    m._files[AUDIT].entries[0] = (0, RecordType.AUDIT_HEADER, b"short")
+    m.replace(AUDIT, [(0, RecordType.AUDIT_HEADER, b"short"), *m.content(AUDIT)[1:]])
     restart_tools.refuses(m, "bad audit header", checks=[_hot()])
 
 
@@ -951,13 +951,13 @@ def _big_closing(lsn: int) -> TransitionEntry:
 
 def test_segments_without_an_audit_log_are_refused() -> None:
     m = _audited_medium()
-    del m._files[AUDIT]
+    m.delete(AUDIT)
     restart_tools.refuses(m, "segments without an audit log", checks=[_hot()])
 
 
 def test_an_audit_log_without_its_header_beside_segments_is_refused() -> None:
     m = _audited_medium()
-    m._files[AUDIT].entries.clear()
+    m.replace(AUDIT, [])
     restart_tools.refuses(m, "audit log without its header", checks=[_hot()])
 
 
@@ -997,7 +997,7 @@ def test_an_audit_with_entries_beside_a_segment_never_begun_is_refused() -> None
     first, *rest = sorted(n for n in m.names() if n.startswith("wal/"))
     for name in rest:
         m.delete(name)
-    del m._files[first].entries[1:]  # the header only
+    m.replace(first, m.content(first)[:1])  # the header only
     restart_tools.refuses(m, "an audit log with entries but no segments", checks=[_hot()])
 
 
@@ -1019,16 +1019,16 @@ def test_an_audit_beside_a_catalog_never_finished_is_refused() -> None:
         pass
     m = _without_segments(m.crash())
     [name] = [n for n in m.names() if n.endswith(".catalog")]
-    del m._files[name].entries[1:]  # the header only, no CATALOG_END
+    m.replace(name, m.content(name)[:1])  # the header only, no CATALOG_END
     restart_tools.refuses(m, "no complete catalog generation", checks=[])
 
 
 def test_a_refused_log_keeps_its_torn_audit_tail() -> None:
     m = _audited_medium()
     m.tear(AUDIT)
-    _append_audit_raw = m._files[AUDIT].entries
-    assert _append_audit_raw[-1] is _TORN
-    del m._files[AUDIT].entries[0]  # and a damage that refuses it
+    entries = m.content(AUDIT)
+    assert entries[-1] is TORN
+    m.replace(AUDIT, entries[1:])  # and a damage that refuses it
     restart_tools.refuses(m, "audit log does not begin with a header", checks=[_hot()])
 
 
@@ -1046,7 +1046,7 @@ def test_a_torn_audit_tail_is_cut_and_caught_up() -> None:
         audit = list(s.audit())
     m = m.crash()
     *_, last = _audit_records(m)
-    m._files[AUDIT].entries[-1] = _TORN  # the last entry's write was torn
+    m.replace(AUDIT, [*m.content(AUDIT)[:-1], TORN])  # the last entry's write was torn
     with restart_tools.open_store(m, [_hot()], restart_tools.down(), segment_size=1 << 20) as s:
         assert list(s.audit()) == audit
     assert _audit_records(m)[-1] == last

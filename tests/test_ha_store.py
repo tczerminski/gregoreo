@@ -624,12 +624,13 @@ def _damage_newest_snapshot(m: MemoryMedium, **change: Any) -> None:
     name = medium_tools.segments(m)[-1]
     held = medium_tools.snapshot_of(m, name)
     payloads = iter(snapshot_codec.encode(dataclasses.replace(held, **change)))
-    entries = m._files[name].entries
+    entries = m.content(name)
     for i, (lsn, rtype, payload) in enumerate(whole_records(m, name)):
         if rtype == RecordType.SNAPSHOT:
             new = next(payloads)
             assert len(new) == len(payload)
             entries[i] = (lsn, rtype, new)
+    m.replace(name, entries, medium_tools.segment_start(name))
 
 
 def test_snapshot_leaders_disagree_with_replay() -> None:
@@ -694,7 +695,7 @@ def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_see
     m = _rolled()
     names = medium_tools.segments(m)
     first = names[0] if full_read else names[-2]
-    del m._files[first].entries[1:]  # the header alone
+    m.replace(first, m.content(first)[:1], medium_tools.segment_start(first))  # the header alone
     log = functools.partial(TenantLog, full_read=full_read)
     match = f"segment {medium_tools.segment_start(first)} has no complete snapshot"
     restart_tools.refuses(m, match, opener=functools.partial(_open, log=log))

@@ -650,8 +650,8 @@ def test_a_segment_without_a_whole_snapshot_is_refused_when_its_snapshot_is_aske
     for _ in log.recover()[1]:
         pass
     oldest = log.segments()[0].start
-    file = m._files[segment_name(oldest)]
-    file.entries[:] = file.entries[:1]  # the header only: frames fine, no snapshot
+    name = segment_name(oldest)
+    m.replace(name, m.content(name)[:1], oldest)  # the header only: frames fine, no snapshot
     with pytest.raises(WALCorrupted, match=f"segment {oldest} has no complete snapshot"):
         log.snapshot_of(oldest)
     log.close()

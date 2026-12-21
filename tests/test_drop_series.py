@@ -492,7 +492,7 @@ def test_a_catalog_lagging_by_definitions_and_drops_is_caught_up_in_lsn_order() 
     # lacks: a definition, a drop, then a definition again.
     m = MemoryMedium()
     log = _log_only(m)
-    kept = len(m._files[CATALOG].entries)
+    kept = len(m.content(CATALOG))
     a, b = Labels.of(host("a")), Labels.of(host("b"))
     for sid, labels in ((1, a), (2, b)):
         list(log.append_encoded([log.encode([SeriesDefined(SeriesId(sid), labels)])]))
@@ -501,8 +501,8 @@ def test_a_catalog_lagging_by_definitions_and_drops_is_caught_up_in_lsn_order() 
     log.close()
     m = m.crash()
     # The catalog cut back to what it held before the writes: every entry lags.
-    assert len(m._files[CATALOG].entries) == kept + 3
-    del m._files[CATALOG].entries[kept:]
+    assert len(m.content(CATALOG)) == kept + 3
+    m.replace(CATALOG, m.content(CATALOG)[:kept])
     with _store(m, Clock()) as s:
         assert [r.event for r in log_of(s).replay(0)][1:] == [
             SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0),
@@ -696,11 +696,11 @@ def _catalog_append(m: MemoryMedium, payload: bytes) -> None:
 
 
 def _rewrite_catalog_drop(m: MemoryMedium, lsn: int, ids: tuple[SeriesId, ...]) -> None:
-    *rest, last = m._files[CATALOG].entries
+    *rest, last = m.content(CATALOG)
     assert isinstance(last, tuple)  # a whole record, not a torn one
     record_lsn, rtype, _ = last
     assert rtype == RecordType.CATALOG_DROPS
-    m._files[CATALOG].entries = [*rest, (record_lsn, rtype, encode_catalog_drops(lsn, ids))]
+    m.replace(CATALOG, [*rest, (record_lsn, rtype, encode_catalog_drops(lsn, ids))])
 
 
 def test_a_catalog_drop_naming_other_series_than_its_record_is_refused() -> None:
@@ -955,28 +955,30 @@ def test_restart_after_the_drop_segment_is_gone_but_before_compaction_keeps_the_
 # --- refusals of a generation, the medium left as found ----------------------------------
 
 
-def _generation(m: MemoryMedium) -> list[Any]:
-    """The records of the medium's one generation, to damage in place."""
+def _generation(m: MemoryMedium) -> tuple[str, list[Any]]:
+    """The medium's one generation and its records, to damage and put back."""
     [name] = medium_tools.generations(m)
-    return m._files[name].entries
+    return name, m.content(name)
 
 
 def test_catalog_files_without_a_complete_generation_are_refused() -> None:
     m, _ = _highest_compacted()
-    records = _generation(m)
+    name, records = _generation(m)
     end = next(i for i, r in enumerate(records) if r[1] == RecordType.CATALOG_END)
     del records[end:]  # as a crash while writing it would leave it, with no older one
+    m.replace(name, records)
     restart_tools.refuses(m, "no complete catalog generation", checks=[])
 
 
 def test_a_catalog_end_counting_other_records_is_refused() -> None:
     m, _ = _highest_compacted()
-    records = _generation(m)
+    name, records = _generation(m)
     i, (lsn, rtype, payload) = next(
         (i, r) for i, r in enumerate(records) if r[1] == RecordType.CATALOG_END
     )
     count, digest = decode_catalog_end(rtype, payload)
     records[i] = (lsn, rtype, encode_catalog_end(count + 1, digest))
+    m.replace(name, records)
     restart_tools.refuses(m, f"counts {count + 1} records, not {count}", checks=[])
 
 
@@ -984,30 +986,33 @@ def test_a_catalog_end_with_another_hash_is_refused() -> None:
     # A base record damaged but whole (its CRC taken after the damage): only
     # the end's hash tells.
     m, _ = _highest_compacted()
-    records = _generation(m)
+    name, records = _generation(m)
     lsn, rtype, payload = records[1]
     assert rtype == RecordType.DEFINITIONS
     records[1] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
+    m.replace(name, records)
     restart_tools.refuses(m, "does not hash to its end", checks=[])
 
 
 def test_a_catalog_header_with_a_next_series_id_too_low_is_refused() -> None:
     m, _ = _highest_compacted()
-    records = _generation(m)
+    name, records = _generation(m)
     lsn, rtype, payload = records[0]
     header = decode_catalog_header(rtype, payload)
     assert header.next_series_id == 4
     records[0] = (lsn, rtype, encode_catalog_header(CatalogHeader(header.log_id, 2)))
+    m.replace(name, records)
     restart_tools.refuses(m, "next series ID 2, yet holds series 2", checks=[])
 
 
 def test_a_generation_of_another_log_is_refused() -> None:
     m, _ = _highest_compacted()
-    records = _generation(m)
+    name, records = _generation(m)
     lsn, rtype, payload = records[0]
     header = decode_catalog_header(rtype, payload)
     records[0] = (lsn, rtype, encode_catalog_header(CatalogHeader(bytes([7]) * 16, 4)))
     assert header.log_id == LOG
+    m.replace(name, records)
     restart_tools.refuses(m, "belongs to another log", checks=[])
 
 
