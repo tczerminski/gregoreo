@@ -725,7 +725,7 @@ def test_a_vanished_client_does_not_stop_the_writer(submitted: threading.Semapho
         held, held_answer = _in_thread(_post, url, "m 1 1")
         assert gated.entered.wait(WAIT)
         body = b"gone 1 1\n"
-        client = socket.create_connection(("127.0.0.1", server.server_port), timeout=WAIT)
+        client = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT)
         client.sendall(
             b"POST " + PATH.encode() + b" HTTP/1.0\r\n"
             b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
@@ -765,7 +765,7 @@ def test_stop_drains_with_503() -> None:
 
 def _stalled(server: HTTPServer, declared: int = 100, sent: int = 10) -> socket.socket:
     """A connection that sends its headers and part of its body, then nothing more."""
-    client = socket.create_connection(("127.0.0.1", server.server_port), timeout=WAIT)
+    client = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT)
     client.sendall(
         b"POST " + PATH.encode() + b" HTTP/1.0\r\n"
         b"Content-Length: " + str(declared).encode() + b"\r\n\r\n" + b"m" * sent

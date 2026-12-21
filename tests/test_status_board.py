@@ -1676,8 +1676,10 @@ def test_every_static_file_is_ours_copied_or_vendored_and_pinned_in_the_adr() ->
 
 def test_the_sprite_is_lucides_and_has_a_versioned_url() -> None:
     lucide = one([v for v in VENDORED if v.name == "icons.svg"], "vendored sprites")
+    from gregoreo.query.application.page_parts import ICONS
+
     assert lucide.license.split()[0] == "ISC"
-    assert getattr(ASSETS, "icons", "").startswith("/static/icons.svg?v=")
+    assert ICONS.startswith("/static/icons.svg?v=")
     assert getattr(ASSETS, "chart", "").startswith("/static/chart.js?v=")
 
 
@@ -2585,10 +2587,10 @@ def test_the_icons_url_is_the_one_query_serves(board: Board) -> None:
     from gregoreo.query.adapters.http.static_files import url
     from gregoreo.query.application.page_parts import ICONS
 
-    assert ICONS == url("icons.svg") == ASSETS.icons
+    assert ICONS == url("icons.svg")
     for html in board.pages():
         for target in use_targets(tree(html)):
-            assert target.replace("&amp;", "&").startswith(f"{ASSETS.icons}#"), target
+            assert target.replace("&amp;", "&").startswith(f"{ICONS}#"), target
 
 
 def _main_rule_matches(selector: str, page_class: str) -> bool:
