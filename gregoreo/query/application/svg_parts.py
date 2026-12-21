@@ -24,8 +24,8 @@ the page reads in greyscale and with red-green colour blindness. The
 colours (docs/adr/0061): ok green, firing red, quarantined yellow, pending
 hatched red (on its way to firing), resolving hatched green (on its way to
 ok). Each text colour on the dark background, and the dark background as
-text on each fill, meets WCAG AA (4.5:1 for normal text): `contrast`
-computes it, and a test holds every pair used to it.
+text on each fill, meets WCAG AA (4.5:1 for normal text): the tests compute
+the ratio with their own WCAG formula and hold every pair used to it.
 
 A picture at the page's size (the chart, the episode's strip). A picture
 drawn in a viewBox and set to its box's width scales everything in it by
@@ -200,18 +200,6 @@ def esc(value: object) -> str:
     `>`, `"` and `'` escaped. The one escape the page uses; nothing is written
     without it."""
     return html.escape(str(value), quote=True)
-
-
-def contrast(foreground: str, background: str) -> float:
-    """The WCAG 2 contrast ratio of two `#rrggbb` colours, from 1 to 21."""
-
-    def luminance(colour: str) -> float:
-        channels = [int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
-        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
-        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-
-    high, low = sorted((luminance(foreground), luminance(background)), reverse=True)
-    return (high + 0.05) / (low + 0.05)
 
 
 def defs() -> str:
