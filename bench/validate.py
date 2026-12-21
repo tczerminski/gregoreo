@@ -28,7 +28,7 @@ from typing import Any
 
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
-from bench.runner import Detection, _Recorder, _series, _store, run_poll, run_push
+from bench.runner import Detection, Recorder, bench_store, decided_series, run_poll, run_push
 from bench.workload import Workload
 from gregoreo.facts.domain.checks import Alert, AlertTransition
 
@@ -48,7 +48,7 @@ class _RealRun:
     ) -> None:
         for tr in transitions:
             if tr.check == REFERENCE_CHECK and tr.to_state is Alert.State.FIRING:
-                self.fired[(_series(tr), t)] = (now - due, late)
+                self.fired[(decided_series(tr), t)] = (now - due, late)
 
 
 def _sleep_until(deadline_ns: int) -> int:
@@ -60,8 +60,8 @@ def _sleep_until(deadline_ns: int) -> int:
 
 
 def _real_push(workload: Workload, start_ns: int) -> _RealRun:
-    run, recorder = _RealRun(), _Recorder()
-    with _store("memory", [r.check for r in make_rules(workload, K)], recorder) as store:
+    run, recorder = _RealRun(), Recorder()
+    with bench_store("memory", [r.check for r in make_rules(workload, K)], recorder) as store:
         for t in range(workload.duration):
             values = workload.scrape(t)
             due = start_ns + t * 1_000_000_000
@@ -78,7 +78,7 @@ def _real_push(workload: Workload, start_ns: int) -> _RealRun:
 
 def _real_poll(workload: Workload, start_ns: int) -> _RealRun:
     run = _RealRun()
-    with _store("memory", (), None) as store:
+    with bench_store("memory", (), None) as store:
         evaluator = PollingEvaluator(store, make_rules(workload, K), INTERVAL)
         for t in range(workload.duration):
             values = workload.scrape(t)

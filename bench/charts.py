@@ -142,7 +142,7 @@ def _footer(meta: Mapping[str, Any]) -> str:
     )
 
 
-def _frame(
+def frame(
     fmt: Format,
     title: str,
     subtitle: str,
@@ -248,7 +248,7 @@ def _value(
     )
 
 
-def _save(fig: Figure, out: Path, name: str, fmt: Format, title: str) -> None:
+def save(fig: Figure, out: Path, name: str, fmt: Format, title: str) -> None:
     for ax in fig.axes:
         ax.xaxis.set_minor_formatter(NullFormatter())
         ax.yaxis.set_minor_formatter(NullFormatter())
@@ -289,7 +289,9 @@ LOWER_BOUND = (
 )
 
 
-def _marker(ax: Axes, x: float, y: float, colour: str, marker: str = "o", size: float = 8) -> None:
+def draw_marker(
+    ax: Axes, x: float, y: float, colour: str, marker: str = "o", size: float = 8
+) -> None:
     ax.plot(x, y, marker, color=colour, ms=size, mec=C.surface, mew=1.5, zorder=4)
 
 
@@ -311,7 +313,7 @@ def chart_latency(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str]
         f"detected anomalies; steady scenario, K={k} check, memory mode. Poll's data-time "
         "delay is in the key table."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta, LOWER_BOUND)
+    fig, ax = frame(fmt, title, subtitle, meta, LOWER_BOUND)
     xs = [r["n"] for r in pushes]
     labels = []
     for q, style, name in (("p50", "-", "median"), ("p99", "--", "p99")):
@@ -395,7 +397,7 @@ def chart_timeline(
         f"memory mode; {what}. Push only: in-process poll's ticks say nothing about a "
         "real rule engine's cost (see the stack benchmark)."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta)
+    fig, ax = frame(fmt, title, subtitle, meta)
     ax.plot([t["t"] for t in push], [t["utilization"] for t in push], color=C.push, lw=1.6,
             zorder=3)  # fmt: skip
     if scenario == "spike":
@@ -408,7 +410,7 @@ def chart_timeline(
                 textcoords="offset points", va="top", color=C.ink_2,
                 fontsize=8.5 * fmt.scale)  # fmt: skip
     for point, colour in highlights:
-        _marker(ax, point["t"], point["utilization"], colour, size=7)
+        draw_marker(ax, point["t"], point["utilization"], colour, size=7)
     last = push[-1]["t"]
     values = [t["utilization"] for t in push if t["utilization"] > 0]
     if max(values) / min(values) > 50:
@@ -454,7 +456,7 @@ def chart_missed(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] 
         "but the alert was still firing from an earlier anomaly of that series. Short lines: "
         "expected share between ticks, 1 − length / interval."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta)
+    fig, ax = frame(fmt, title, subtitle, meta)
     width = 0.8 / len(polls)
     for i, p in enumerate(polls):
         colour = poll_colour(p["interval"])
@@ -511,12 +513,12 @@ def chart_mixed(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] |
         f"N={n:,}, memory mode. Dashed: push with K identical checks that all match every "
         "series (steady scenario), where available."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta)
+    fig, ax = frame(fmt, title, subtitle, meta)
     labels = []
     xs, ys = [r["k"] for r in push], [r["eval_us_per_sample"] for r in push]
     ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
     for r in push:
-        _marker(ax, r["k"], r["eval_us_per_sample"], C.push)
+        draw_marker(ax, r["k"], r["eval_us_per_sample"], C.push)
     labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.3g} µs", C.push))
     worst = sorted(
         select(rows, scenario="steady", mode="memory", n=n, model="push"), key=lambda r: r["k"]
@@ -574,7 +576,7 @@ def chart_wal(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure, str] | N
         f"registry, checks, delivery); steady scenario, N={n}. Sync includes the Delivered "
         "record appended after a transition is delivered."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta, left=0.27, right=0.97)
+    fig, ax = frame(fmt, title, subtitle, meta, left=0.27, right=0.97)
     ys = list(range(len(bars)))[::-1]
     for y, (_, sync, rest, colour) in zip(ys, bars, strict=True):
         ax.barh(y, rest, height=0.55, color=colour, zorder=2)
@@ -627,12 +629,12 @@ def chart_group_commit(rows: list[Row], meta: Row, fmt: Format) -> tuple[Figure,
         f"(a scrape over 64 KiB is split into several synced records). "
         f"Sync: {meta['sync_method']}."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta)
+    fig, ax = frame(fmt, title, subtitle, meta)
     labels = []
     xs, ys = [r["n"] for r in batch], [per_sample(r) for r in batch]
     ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
     for x, y in zip(xs, ys, strict=True):
-        _marker(ax, x, y, C.push)
+        draw_marker(ax, x, y, C.push)
     labels.append(Label(xs[-1], ys[-1], f"WAL, sync per scrape: {_ms(ys[-1])}", C.push))
     if memory:
         mx, my = [r["n"] for r in memory], [per_sample(r) for r in memory]
@@ -688,7 +690,7 @@ def render(results: Path) -> list[tuple[str, str]]:
             if drawn is None:
                 break
             fig, title = drawn
-            _save(fig, out, name, fmt, title)
+            save(fig, out, name, fmt, title)
         use(LIGHT)
         if title is None:
             print(f"  {name}: not enough data in this run, skipped")

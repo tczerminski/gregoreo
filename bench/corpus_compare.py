@@ -152,7 +152,8 @@ def requests(corpus: Corpus, max_samples: int = 2000) -> Iterator[bytes]:
 
     Values go through `value_of` to a float and protobuf's double; the stale
     marker's NaN payload survives that (tests/test_corpus_compare.py decodes
-    the bodies as raw fixed64 bits and checks).
+    the bodies with the official protobuf package and compares the doubles'
+    bits).
     """
     if max_samples < 1:
         raise ValueError(f"max_samples must be at least 1, not {max_samples}")

@@ -41,14 +41,14 @@ from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.base import CAUSE_CODE, CODE_CAUSE
 from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, Window
 from gregoreo.facts.domain.labels import Labels
-from gregoreo.facts.infrastructure.decision_codec import _code
-from gregoreo.facts.infrastructure.event_log import _CODE_REASON, _REASON_CODE
+from gregoreo.facts.infrastructure.decision_codec import from_code
+from gregoreo.facts.infrastructure.event_log import CODE_REASON, REASON_CODE
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
-    _decode_str,
-    _encode_str,
     decode_labels,
+    decode_str,
     encode_labels,
+    encode_str,
 )
 
 # FROM|TO|CAUSE|HAS_WINDOW|TIMESTAMP|SINCE|COUNT after CHECK and VERSION.
@@ -116,8 +116,8 @@ def encode_phase_body(entry: PhaseEntry) -> bytes:
     window = entry.window
     since, count = (window.since, window.count) if window is not None else (0, 0)
     parts = [
-        _encode_str(entry.check),
-        _encode_str(entry.version),
+        encode_str(entry.check),
+        encode_str(entry.version),
         _PHASE_ENTRY.pack(
             PHASE_CODE[entry.from_phase],
             PHASE_CODE[entry.to_phase],
@@ -132,8 +132,8 @@ def encode_phase_body(entry: PhaseEntry) -> bytes:
         parts += [encode_labels(entry.sample.labels), _VALUE.pack(entry.sample.value)]
     if entry.drop is not None:
         parts += [
-            _REASON.pack(_REASON_CODE[entry.drop.reason]),
-            _encode_str(entry.drop.note),
+            _REASON.pack(REASON_CODE[entry.drop.reason]),
+            encode_str(entry.drop.note),
             encode_labels(entry.drop.series),
         ]
     return b"".join(parts)
@@ -149,13 +149,13 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
             raise WALCorrupted("truncated phase entry")
         return layout.unpack_from(body, pos)
 
-    check, pos = _decode_str(body, 0)
-    version, pos = _decode_str(body, pos)
+    check, pos = decode_str(body, 0)
+    version, pos = decode_str(body, pos)
     frm, to, cause_code, has_window, timestamp, since, count = _unpack(_PHASE_ENTRY, pos)
     pos += _PHASE_ENTRY.size
     if has_window > 1 or (not has_window and (since or count)):
         raise WALCorrupted("a phase entry's window not as we write it")
-    cause = _code(CODE_CAUSE, cause_code)
+    cause = from_code(CODE_CAUSE, cause_code)
     sample = drop = None
     if cause is Cause.SAMPLE:
         labels, pos = decode_labels(body, pos)
@@ -164,9 +164,9 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
         sample = DecidingSample(labels, value)
     elif cause is Cause.SERIES_DROPPED:
         (reason,) = _unpack(_REASON, pos)
-        note, pos = _decode_str(body, pos + _REASON.size)
+        note, pos = decode_str(body, pos + _REASON.size)
         series, pos = decode_labels(body, pos)
-        drop = DropCause(_code(_CODE_REASON, reason), note, series)
+        drop = DropCause(from_code(CODE_REASON, reason), note, series)
     if pos != len(body):
         raise WALCorrupted("trailing bytes in a phase entry")
     return PhaseEntry(
@@ -176,8 +176,8 @@ def decode_phase_body(body: bytes, lsn: int) -> PhaseEntry:
         # The body holds the series once, in its cause; a CONFIG cause has
         # none, and PhaseEntry refuses it (no table row) whatever is here.
         sample.labels if sample else drop.series if drop else Labels(()),
-        _code(CODE_PHASE, frm),
-        _code(CODE_PHASE, to),
+        from_code(CODE_PHASE, frm),
+        from_code(CODE_PHASE, to),
         timestamp,
         Window(since, count) if has_window else None,
         cause,

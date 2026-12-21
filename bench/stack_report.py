@@ -21,7 +21,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
 
-from bench.charts import LIGHT, THEMED, C, Format, Row, _frame, _marker, _save, use
+from bench.charts import LIGHT, THEMED, C, Format, Row, draw_marker, frame, save, use
 
 # Colours come from the active theme (bench/charts.py), read at draw time:
 # VictoriaMetrics alone is the faintest step of vmalert's orange (the same
@@ -135,7 +135,7 @@ def _bars(
     """Horizontal bars, one group per (N, K), one bar per stack; tuned runs left out."""
     totals = [t for t in totals if not t["tuned"]]
     groups = sorted({(t["n"], t["k"]) for t in totals})
-    fig, ax = _frame(fmt, title, subtitle, meta, left=0.2, right=0.95)
+    fig, ax = frame(fmt, title, subtitle, meta, left=0.2, right=0.95)
     per_group = max(sum(1 for t in totals if (t["n"], t["k"]) == g) for g in groups)
     height = 0.8 / per_group
     biggest = max(t[key] for t in totals)
@@ -235,11 +235,11 @@ def chart_latency(totals: list[Row], meta: Row, fmt: Format) -> tuple[Figure, st
         "(gregoreo) or the alert reaching an Alertmanager stand-in (vmalert). Dot: median; "
         "line: to p99."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta, left=0.27, right=0.95)
+    fig, ax = frame(fmt, title, subtitle, meta, left=0.27, right=0.95)
     for y, t in enumerate(sel):
         colour = _colour(t)
         ax.plot([t["latency_p50_s"], t["latency_p99_s"]], [y, y], color=colour, lw=2, zorder=3)
-        _marker(ax, t["latency_p50_s"], y, colour)
+        draw_marker(ax, t["latency_p50_s"], y, colour)
         missed = t["anomalies"] - t["detected"]
         note = f", missed {missed} of {t['anomalies']}" if missed else ""
         ax.annotate(
@@ -365,7 +365,7 @@ def render(results: Path) -> None:
             if drawn is None:
                 break
             fig, title = drawn
-            _save(fig, out, name, fmt, title)
+            save(fig, out, name, fmt, title)
         use(LIGHT)
         if title:
             print(f"  {name}: {title}")

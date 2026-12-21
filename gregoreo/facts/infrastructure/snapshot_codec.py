@@ -67,10 +67,10 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
-    _decode_str,
-    _encode_str,
     decode_labels,
+    decode_str,
     encode_labels,
+    encode_str,
 )
 
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
@@ -189,10 +189,10 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         return b"".join(
             (
                 _FLAG.pack(1),
-                _encode_str(snapshot.config.sha),
+                encode_str(snapshot.config.sha),
                 _AT.pack(snapshot.config.at),
                 _COUNT.pack(len(snapshot.config.identities)),
-                *(_encode_str(i) for i in snapshot.config.identities),
+                *(encode_str(i) for i in snapshot.config.identities),
             )
         )
 
@@ -202,8 +202,8 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                 return b"".join(
                     (
                         _FLAG.pack(_ALERT_KIND),
-                        _encode_str(n.check),
-                        _encode_str(n.version),
+                        encode_str(n.check),
+                        encode_str(n.version),
                         encode_labels(n.group),
                         _ALERT.pack(
                             STATE_CODE[n.from_state],
@@ -222,8 +222,8 @@ def encode(snapshot: Snapshot) -> list[bytes]:
                 return b"".join(
                     (
                         _FLAG.pack(_REMOVED_KIND),
-                        _encode_str(n.check),
-                        _encode_str(n.version),
+                        encode_str(n.check),
+                        encode_str(n.version),
                         _I64.pack(n.lsn),
                     )
                 )
@@ -233,7 +233,7 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         parts = [_POSITIONS.pack(snapshot.lsn, snapshot.delivered), _encode_config()]
         parts.append(_COUNT.pack(len(snapshot.checks)))
         for identity, state in sorted(snapshot.checks.items()):
-            parts += [_encode_str(identity), _COUNT.pack(len(state)), state]
+            parts += [encode_str(identity), _COUNT.pack(len(state)), state]
         _check_newest_samples()
         parts.append(_COUNT.pack(len(snapshot.last_timestamps)))
         for series_id, timestamp in sorted(snapshot.last_timestamps.items()):
@@ -245,18 +245,18 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         parts.append(_COUNT.pack(len(snapshot.open_alerts.decided)))
         for identity, group, lsn, alert_state in snapshot.open_alerts.decided:
             parts += [
-                _encode_str(identity),
+                encode_str(identity),
                 encode_labels(group),
                 _DECIDED.pack(lsn, STATE_CODE[alert_state]),
             ]
         parts.append(_COUNT.pack(len(snapshot.open_alerts.closed)))
         for identity, lsn in snapshot.open_alerts.closed:
-            parts += [_encode_str(identity), _I64.pack(lsn)]
+            parts += [encode_str(identity), _I64.pack(lsn)]
         parts.append(_COUNT.pack(len(snapshot.pending)))
         parts += (_encode_notification(n) for n in snapshot.pending)
         parts += [encode_ha_config(snapshot.ha_config), _COUNT.pack(len(snapshot.ha_leaders))]
         for cluster, (leader, last_seen) in sorted(snapshot.ha_leaders.items()):
-            parts += [_encode_str(cluster), _encode_str(leader), _LAST_SEEN.pack(last_seen)]
+            parts += [encode_str(cluster), encode_str(leader), _LAST_SEEN.pack(last_seen)]
         parts.append(_COUNT.pack(len(snapshot.problems)))
         for entry in sorted(snapshot.problems, key=lambda entry: entry.lsn):
             rtype, payload = _encode_problem(entry.event)
@@ -510,7 +510,7 @@ class _Reader:
         return values
 
     def string(self) -> str:
-        value, self.pos = _decode_str(self.data, self.pos)
+        value, self.pos = decode_str(self.data, self.pos)
         return value
 
     def labels(self) -> Labels:

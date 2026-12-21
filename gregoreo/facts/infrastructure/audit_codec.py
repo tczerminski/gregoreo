@@ -39,8 +39,8 @@ from gregoreo.facts.domain.checks.base import (
     Cause,
 )
 from gregoreo.facts.infrastructure.event_log import (
-    _CODE_REASON,
-    _REASON_CODE,
+    CODE_REASON,
+    REASON_CODE,
     RecordType,
     decode_check_quarantined,
     decode_config,
@@ -67,10 +67,10 @@ from gregoreo.facts.infrastructure.phase_entry_codec import (
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
-    _decode_str,
-    _encode_str,
     decode_labels,
+    decode_str,
     encode_labels,
+    encode_str,
 )
 
 LOG_ID_SIZE = 16  # as tenant_log.LOG_ID_SIZE; not imported: tenant_log imports this
@@ -175,8 +175,8 @@ def encode_body(entry: AuditEntry) -> bytes:
         match entry:
             case TransitionEntry():
                 parts = [
-                    _encode_str(entry.check),
-                    _encode_str(entry.version),
+                    encode_str(entry.check),
+                    encode_str(entry.version),
                     encode_labels(entry.group),
                     _TRANSITION.pack(
                         STATE_CODE[entry.from_state],
@@ -189,22 +189,22 @@ def encode_body(entry: AuditEntry) -> bytes:
                     parts += [encode_labels(entry.sample.labels), _VALUE.pack(entry.sample.value)]
                 if entry.drop is not None:
                     parts += [
-                        _REASON.pack(_REASON_CODE[entry.drop.reason]),
-                        _encode_str(entry.drop.note),
+                        _REASON.pack(REASON_CODE[entry.drop.reason]),
+                        encode_str(entry.drop.note),
                         encode_labels(entry.drop.series),
                     ]
                 return b"".join(parts)
             case PhaseEntry():
                 return encode_phase_body(entry)
             case CheckRemovedEntry():
-                return _encode_str(entry.check) + _encode_str(entry.version)
+                return encode_str(entry.check) + encode_str(entry.version)
             case ConfigEntry():
                 return encode_config(entry.config)
             case OperatorDropEntry():
                 return b"".join(
                     (
                         _AT.pack(entry.at),
-                        _encode_str(entry.note),
+                        encode_str(entry.note),
                         _COUNT.pack(len(entry.labels)),
                         *(encode_labels(labels) for labels in entry.labels),
                     )
@@ -247,8 +247,8 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             raise WALCorrupted("trailing bytes in audit entry")
 
     def _decode_transition() -> TransitionEntry:
-        check, pos = _decode_str(body, 0)
-        version, pos = _decode_str(body, pos)
+        check, pos = decode_str(body, 0)
+        version, pos = decode_str(body, pos)
         group, pos = decode_labels(body, pos)
         from_code, to_code, cause_code, timestamp = _unpack(_TRANSITION, body, pos)
         pos += _TRANSITION.size
@@ -265,11 +265,11 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             sample = DecidingSample(labels, value)
         elif cause is Cause.SERIES_DROPPED:
             (code,) = _unpack(_REASON, body, pos)
-            if code not in _CODE_REASON:
+            if code not in CODE_REASON:
                 raise WALCorrupted(f"unknown drop reason {code} in audit entry")
-            note, pos = _decode_str(body, pos + _REASON.size)
+            note, pos = decode_str(body, pos + _REASON.size)
             series, pos = decode_labels(body, pos)
-            drop = DropCause(_CODE_REASON[code], note, series)
+            drop = DropCause(CODE_REASON[code], note, series)
         _end(pos)
         return TransitionEntry(
             lsn,
@@ -286,7 +286,7 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
 
     def _decode_operator_drop() -> OperatorDropEntry:
         (at,) = _unpack(_AT, body, 0)
-        note, pos = _decode_str(body, _AT.size)
+        note, pos = decode_str(body, _AT.size)
         (count,) = _unpack(_COUNT, body, pos)
         pos += _COUNT.size
         labels = []
@@ -305,8 +305,8 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
             case AuditKind.SERIES_PHASE_CHANGED:
                 entry = decode_phase_body(body, lsn)
             case AuditKind.CHECK_REMOVED:
-                check, pos = _decode_str(body, 0)
-                version, pos = _decode_str(body, pos)
+                check, pos = decode_str(body, 0)
+                version, pos = decode_str(body, pos)
                 _end(pos)
                 entry = CheckRemovedEntry(lsn, check, version)
             case AuditKind.CONFIG_APPLIED:

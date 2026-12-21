@@ -35,10 +35,10 @@ from gregoreo.facts.infrastructure import decision_codec
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
 from gregoreo.facts.infrastructure.wire import (
     EntryType,
-    _decode_str,
-    _encode_str,
     decode_labels,
+    decode_str,
     encode_labels,
+    encode_str,
 )
 
 
@@ -239,8 +239,8 @@ _FAILING_HEAD = struct.Struct("<qQB")
 #
 # Explicit codes, as for states, not DropReason's order or values: renaming
 # or reordering a reason in code must not change what a stored record means.
-_REASON_CODE = {DropReason.TTL: 0, DropReason.OPERATOR: 1}
-_CODE_REASON = {code: reason for reason, code in _REASON_CODE.items()}
+REASON_CODE = {DropReason.TTL: 0, DropReason.OPERATOR: 1}
+CODE_REASON = {code: reason for reason, code in REASON_CODE.items()}
 # One table of state codes for log records and snapshots, owned by the
 # domain next to Alert.State (checks/base.py). Options were a copy here (two
 # tables that must agree, nothing making them: edit one and snapshots and
@@ -454,8 +454,8 @@ def encode_ha_leader_changed(change: HALeaderChanged) -> bytes:
         head = _HA_CHANGE.pack(change.at, change.previous is not None)
     except struct.error as error:  # a negative or huge timestamp
         raise ValueError(f"leader change can't be encoded: {error}") from None
-    previous = b"" if change.previous is None else _encode_str(change.previous)
-    return head + _encode_str(change.cluster) + _encode_str(change.leader) + previous
+    previous = b"" if change.previous is None else encode_str(change.previous)
+    return head + encode_str(change.cluster) + encode_str(change.leader) + previous
 
 
 def decode_ha_leader_changed(payload: bytes, pos: int) -> tuple[HALeaderChanged, int]:
@@ -466,11 +466,11 @@ def decode_ha_leader_changed(payload: bytes, pos: int) -> tuple[HALeaderChanged,
     at, has_previous = _HA_CHANGE.unpack_from(payload, pos)
     if has_previous > 1:
         raise WALCorrupted(f"bad previous-leader flag {has_previous}")
-    cluster, pos = _decode_str(payload, pos + _HA_CHANGE.size)
-    leader, pos = _decode_str(payload, pos)
+    cluster, pos = decode_str(payload, pos + _HA_CHANGE.size)
+    leader, pos = decode_str(payload, pos)
     previous = None
     if has_previous:
-        previous, pos = _decode_str(payload, pos)
+        previous, pos = decode_str(payload, pos)
     try:
         return HALeaderChanged(cluster, previous, leader, at), pos
     except ValueError as error:
@@ -484,8 +484,8 @@ def encode_ha_config(config: HAConfig | None) -> bytes:
     return b"".join(
         (
             _U8.pack(1),
-            _encode_str(config.cluster_label),
-            _encode_str(config.replica_label),
+            encode_str(config.cluster_label),
+            encode_str(config.replica_label),
             _U64.pack(config.failover_timeout_ms),  # below 2**64: HAConfig checks it
         )
     )
@@ -502,8 +502,8 @@ def decode_ha_config(payload: bytes, pos: int) -> tuple[HAConfig | None, int]:
         return None, pos
     if on != 1:
         raise WALCorrupted(f"bad HA config flag {on}")
-    cluster_label, pos = _decode_str(payload, pos)
-    replica_label, pos = _decode_str(payload, pos)
+    cluster_label, pos = decode_str(payload, pos)
+    replica_label, pos = decode_str(payload, pos)
     if pos + _U64.size > len(payload):
         raise WALCorrupted("truncated HA config")
     (timeout,) = _U64.unpack_from(payload, pos)
@@ -570,15 +570,15 @@ def pack_fact[
 
 
 def _encode_error(error: ErrorValue) -> bytes:
-    return _encode_str(error.type) + _encode_str(error.message)
+    return encode_str(error.type) + encode_str(error.message)
 
 
 def _decode_error(payload: bytes, pos: int) -> tuple[tuple[str, str], int]:
     """The error's TYPE and MESSAGE at `pos`, and where they end. Strings, not yet
     an ErrorValue: the caller builds it with the rest of its fact, so one
     refusal (a message past 512 characters, say) says which record it was in."""
-    type_, pos = _decode_str(payload, pos)
-    message, pos = _decode_str(payload, pos)
+    type_, pos = decode_str(payload, pos)
+    message, pos = decode_str(payload, pos)
     return (type_, message), pos
 
 
@@ -604,7 +604,7 @@ def encode_check_quarantined(event: CheckQuarantined) -> bytes:
         fixed = b"" if cause is None else _CAUSE.pack(cause.timestamp, cause.value, cause.lsn)
     except struct.error as error:
         raise ValueError(f"quarantine can't be encoded: {error}") from None
-    parts = [head, _encode_str(event.identity)]
+    parts = [head, encode_str(event.identity)]
     if cause is not None:
         parts += [fixed, encode_labels(cause.labels)]
     parts.append(_encode_error(event.error))
@@ -618,7 +618,7 @@ def decode_check_quarantined(payload: bytes) -> CheckQuarantined:
     at, failed_lsn, has_cause = _QUARANTINE_HEAD.unpack_from(payload)
     if has_cause > 1:
         raise WALCorrupted(f"bad quarantine cause flag {has_cause}")
-    identity, pos = _decode_str(payload, _QUARANTINE_HEAD.size)
+    identity, pos = decode_str(payload, _QUARANTINE_HEAD.size)
     cause = None
     if has_cause:
         if pos + _CAUSE.size > len(payload):
@@ -665,8 +665,8 @@ def encode_delivery_failing(event: DeliveryFailing) -> bytes:
     payload = b"".join(
         (
             head,
-            _encode_str(event.check),
-            _encode_str(event.version),
+            encode_str(event.check),
+            encode_str(event.version),
             b"" if event.group is None else encode_labels(event.group),
             _encode_error(event.error),
         )
@@ -681,8 +681,8 @@ def decode_delivery_failing(payload: bytes) -> DeliveryFailing:
     at, lsn, kind = _FAILING_HEAD.unpack_from(payload)
     if kind not in (_ALERT, _CHECK_REMOVED):
         raise WALCorrupted(f"bad delivery failing kind {kind}")
-    check, pos = _decode_str(payload, _FAILING_HEAD.size)
-    version, pos = _decode_str(payload, pos)
+    check, pos = decode_str(payload, _FAILING_HEAD.size)
+    version, pos = decode_str(payload, pos)
     group = None
     if kind == _ALERT:
         group, pos = decode_labels(payload, pos)
@@ -717,9 +717,9 @@ def encode_config(event: ConfigApplied) -> bytes:
     """A CONFIG_APPLIED payload; ValueError, before anything is written, if it can't be one."""
     payload = b"".join(
         (
-            _encode_str(event.sha),
+            encode_str(event.sha),
             _CONFIG.pack(event.at, len(event.identities)),
-            *(_encode_str(i) for i in event.identities),
+            *(encode_str(i) for i in event.identities),
         )
     )
     if len(payload) > MAX_PAYLOAD_SIZE:
@@ -728,14 +728,14 @@ def encode_config(event: ConfigApplied) -> bytes:
 
 
 def _decode_config(payload: bytes) -> ConfigApplied:
-    sha, pos = _decode_str(payload, 0)
+    sha, pos = decode_str(payload, 0)
     if pos + _CONFIG.size > len(payload):
         raise WALCorrupted("truncated config record")
     at, count = _CONFIG.unpack_from(payload, pos)
     pos += _CONFIG.size
     identities = []
     for _ in range(count):
-        identity, pos = _decode_str(payload, pos)
+        identity, pos = decode_str(payload, pos)
         identities.append(identity)
     if pos != len(payload):
         raise WALCorrupted("trailing bytes in config record")
@@ -747,14 +747,14 @@ def _decode_config(payload: bytes) -> ConfigApplied:
 
 def encode_retention_forced(event: RetentionForced) -> bytes:
     """A RETENTION_FORCED payload; ValueError if the reason can't be stored."""
-    return _RETENTION.pack(event.start, event.end, event.at) + _encode_str(event.reason)
+    return _RETENTION.pack(event.start, event.end, event.at) + encode_str(event.reason)
 
 
 def _decode_retention_forced(payload: bytes) -> RetentionForced:
     if len(payload) < _RETENTION.size:
         raise WALCorrupted("truncated retention record")
     start, end, at = _RETENTION.unpack_from(payload)
-    reason, pos = _decode_str(payload, _RETENTION.size)
+    reason, pos = decode_str(payload, _RETENTION.size)
     if pos != len(payload):
         raise WALCorrupted("trailing bytes in retention record")
     try:
@@ -815,8 +815,8 @@ def _split_drop(event: SeriesDropped) -> list[SeriesDropped]:
 def _encode_drop(event: SeriesDropped) -> bytes:
     return b"".join(
         (
-            _DROP_HEAD.pack(_REASON_CODE[event.reason], event.at),
-            _encode_str(event.note),
+            _DROP_HEAD.pack(REASON_CODE[event.reason], event.at),
+            encode_str(event.note),
             _U32.pack(len(event.series_ids)),
             *(_SERIES_ID.pack(series_id) for series_id in event.series_ids),
         )
@@ -842,9 +842,9 @@ def decode_series_dropped(payload: bytes) -> SeriesDropped:
     if len(payload) < _DROP_HEAD.size:
         raise WALCorrupted("truncated drop record")
     code, at = _DROP_HEAD.unpack_from(payload)
-    if code not in _CODE_REASON:
+    if code not in CODE_REASON:
         raise WALCorrupted(f"unknown drop reason {code}")
-    note, pos = _decode_str(payload, _DROP_HEAD.size)
+    note, pos = decode_str(payload, _DROP_HEAD.size)
     if pos + _U32.size > len(payload):
         raise WALCorrupted("truncated drop record")
     (count,) = _U32.unpack_from(payload, pos)
@@ -861,7 +861,7 @@ def decode_series_dropped(payload: bytes) -> SeriesDropped:
         for i in range(count)
     )
     try:
-        return SeriesDropped(ids, _CODE_REASON[code], note, at)
+        return SeriesDropped(ids, CODE_REASON[code], note, at)
     except ValueError as error:
         raise WALCorrupted(f"drop record not as we write them: {error}") from None
 
@@ -869,8 +869,8 @@ def decode_series_dropped(payload: bytes) -> SeriesDropped:
 def _encode_delivery(d: Delivery) -> bytes:
     return b"".join(
         (
-            _encode_str(d.check),
-            _encode_str(d.version),
+            encode_str(d.check),
+            encode_str(d.version),
             _DELIVERY.pack(
                 _ALERT if d.group is not None else _CHECK_REMOVED,
                 d.lsn,
@@ -878,10 +878,10 @@ def _encode_delivery(d: Delivery) -> bytes:
                 d.at,
             ),
             b"" if d.group is None else encode_labels(d.group),
-            _encode_str(d.recipient),
-            _encode_str(d.channel),
-            _encode_str(d.target),
-            _encode_str(d.reference),
+            encode_str(d.recipient),
+            encode_str(d.channel),
+            encode_str(d.target),
+            encode_str(d.reference),
         )
     )
 
@@ -892,8 +892,8 @@ def _decode_delivered(payload: bytes) -> Delivered:
     up_to, count = _DELIVERED.unpack_from(payload)
     pos, deliveries = _DELIVERED.size, []
     for _ in range(count):
-        check, pos = _decode_str(payload, pos)
-        version, pos = _decode_str(payload, pos)
+        check, pos = decode_str(payload, pos)
+        version, pos = decode_str(payload, pos)
         if pos + _DELIVERY.size > len(payload):
             raise WALCorrupted("truncated delivery")
         kind, lsn, code, at = _DELIVERY.unpack_from(payload, pos)
@@ -910,10 +910,10 @@ def _decode_delivered(payload: bytes) -> Delivered:
         group = None
         if kind == _ALERT:
             group, pos = decode_labels(payload, pos)
-        recipient, pos = _decode_str(payload, pos)
-        channel, pos = _decode_str(payload, pos)
-        target, pos = _decode_str(payload, pos)
-        reference, pos = _decode_str(payload, pos)
+        recipient, pos = decode_str(payload, pos)
+        channel, pos = decode_str(payload, pos)
+        target, pos = decode_str(payload, pos)
+        reference, pos = decode_str(payload, pos)
         deliveries.append(
             Delivery(
                 check,

@@ -151,7 +151,7 @@ class RunResult:
         return state
 
 
-class _Recorder:
+class Recorder:
     def __init__(self) -> None:
         self.decisions: list[AlertTransition] = []
 
@@ -183,7 +183,7 @@ def _timed_sync(result_box: list[int]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _store(
+def bench_store(
     mode: str, checks: Sequence[Check], notifier: Notifier | None
 ) -> Iterator[TimeSeriesStore]:
     if mode == "memory":
@@ -217,33 +217,33 @@ def _store(
         raise ValueError(f"unknown mode {mode!r}")
 
 
-def _series(decision: AlertTransition) -> int:
+def decided_series(decision: AlertTransition) -> int:
     return int(dict(decision.labels.pairs)["series"])
 
 
 def _key(t: AlertTransition) -> tuple[int, int, str, str]:
-    return (_series(t), t.timestamp, t.from_state.name, t.to_state.name)
+    return (decided_series(t), t.timestamp, t.from_state.name, t.to_state.name)
 
 
 def _note(
     result: RunResult, tr: AlertTransition, t: int, processing: int, queue: int | None
 ) -> None:
     if tr.to_state is Alert.State.FIRING:
-        result.fired.append(Fired(_series(tr), t, processing, queue))
+        result.fired.append(Fired(decided_series(tr), t, processing, queue))
     elif tr.to_state is Alert.State.OK:
-        result.resolved.append((_series(tr), t))
+        result.resolved.append((decided_series(tr), t))
 
 
 def run_push(workload: Workload, mode: str, k: int) -> RunResult:
     result = RunResult(workload, mode, k, "push", 0)
-    recorder = _Recorder()
+    recorder = Recorder()
     synced = [0]
     labels = workload.labels
     perf, cpu = time.perf_counter_ns, time.process_time_ns
     gc.collect()
     with (
         _timed_sync(synced),
-        _store(mode, [r.check for r in make_rules(workload, k)], recorder) as store,
+        bench_store(mode, [r.check for r in make_rules(workload, k)], recorder) as store,
     ):
         for t in range(workload.duration):
             values = workload.scrape(t)  # generating data is not measured
@@ -307,7 +307,7 @@ def run_poll(
     labels = workload.labels
     perf, cpu = time.perf_counter_ns, time.process_time_ns
     gc.collect()
-    with _timed_sync(synced), _store(mode, (), None) as store:
+    with _timed_sync(synced), bench_store(mode, (), None) as store:
         evaluators = [
             PollingEvaluator(store, make_rules(workload, k), interval) for k, interval in pairs
         ]

@@ -309,14 +309,14 @@ class _ReceiverHandler(BaseHTTPRequestHandler):
 # --- processes and measurement -----------------------------------------------
 
 
-def _free_port() -> int:
+def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port: int = s.getsockname()[1]
         return port
 
 
-def _wait_healthy(url: str, timeout: float = 30) -> None:
+def wait_healthy(url: str, timeout: float = 30) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
@@ -364,7 +364,7 @@ def tree_rss(process: psutil.Process) -> int:
     return total
 
 
-class _Meter:
+class Meter:
     """CPU over [start(), stop()] and RSS sampled every second, per process tree."""
 
     def __init__(self, procs: dict[str, int]) -> None:
@@ -476,7 +476,7 @@ def _send(requests: list[urllib.request.Request]) -> None:
 
 
 def _drive(
-    base_url: str, workload: Workload, ticks: int, meter: _Meter, protocol: str, ha: bool
+    base_url: str, workload: Workload, ticks: int, meter: Meter, protocol: str, ha: bool
 ) -> tuple[float, dict[str, Any]]:
     """Send every scrape to `base_url` in real time; measure from WARMUP_S to the end.
 
@@ -534,7 +534,7 @@ def _stop_all(procs: dict[str, subprocess.Popen[Any]]) -> None:
 def run_vm(
     cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ticks: int
 ) -> dict[str, Any]:
-    vm_port = _free_port()
+    vm_port = free_port()
     vm_url = f"http://127.0.0.1:{vm_port}"
     delay = TUNED_DELAY_S if cfg.tuned else DEFAULT_DELAY_S
     vm_args = [
@@ -567,12 +567,12 @@ def run_vm(
         log = open(d / "vm.log", "w")  # noqa: SIM115 (closed in finally)
         logs.append(log)
         procs["vm"] = subprocess.Popen(vm_args, stdout=log, stderr=subprocess.STDOUT)
-        _wait_healthy(vm_url)
+        wait_healthy(vm_url)
         if cfg.k:
             (d / "rules.yml").write_text(rules_yaml(rules, cfg.interval))
             receiver = _Receiver()
             threading.Thread(target=receiver.serve_forever, daemon=True).start()
-            alert_port = _free_port()
+            alert_port = free_port()
             args = [
                 str(binary("vmalert-prod")),
                 f"-rule={d / 'rules.yml'}",
@@ -587,9 +587,9 @@ def run_vm(
             log = open(d / "vmalert.log", "w")  # noqa: SIM115
             logs.append(log)
             procs["vmalert"] = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
-            _wait_healthy(f"http://127.0.0.1:{alert_port}")
+            wait_healthy(f"http://127.0.0.1:{alert_port}")
 
-        meter = _Meter({name: p.pid for name, p in procs.items()})
+        meter = Meter({name: p.pid for name, p in procs.items()})
         t0, row = _drive(vm_url, workload, ticks, meter, cfg.protocol, cfg.ha)
         if receiver is not None:
             row |= _summarize(match_detections(workload, t0, SCRAPE_S, receiver.alerts()))
@@ -609,7 +609,7 @@ def run_vm(
 
 
 def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict[str, Any]:
-    port = _free_port()
+    port = free_port()
     out = d / "fired.json"
     (d / "wal").mkdir()
     args = [
@@ -634,8 +634,8 @@ def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> d
     with open(d / "gregoreo.log", "w") as log:
         procs = {"gregoreo": subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)}
         try:
-            _wait_healthy(f"http://127.0.0.1:{port}")
-            meter = _Meter({"gregoreo": procs["gregoreo"].pid})
+            wait_healthy(f"http://127.0.0.1:{port}")
+            meter = Meter({"gregoreo": procs["gregoreo"].pid})
             t0, row = _drive(
                 f"http://127.0.0.1:{port}", workload, ticks, meter, cfg.protocol, cfg.ha
             )
