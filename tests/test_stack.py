@@ -293,7 +293,7 @@ class _Proc:
     def terminate(self) -> None:
         self._stopped = True
 
-    def wait(self, **_: object) -> int:
+    def wait(self, *_: object) -> int:
         return 0
 
     def kill(self) -> None:  # pragma: no cover (wait never times out here)

@@ -81,10 +81,12 @@ def _entry(start: int, end: int, newest: int | None, *, compacted: bool = False)
 class Script(LogFeed):
     """A LogFeed whose changes the test queues and whose files are dicts."""
 
+    # In the class: the port's are properties, which an instance can't set.
+    problem: str | None = None
+    doubt: str | None = None
+
     def __init__(self) -> None:
         self.queued: list[Any] = []
-        self.problem: str | None = None
-        self.doubt: str | None = None  # the port's: a scripted feed states it too
         self.segs: dict[int, dict[int, list[tuple[int, float]]]] = {}
         self.cols: dict[int, dict[int, list[list[tuple[int, float]]]]] = {}
         self.heads: dict[int, dict[int, int]] = {}
