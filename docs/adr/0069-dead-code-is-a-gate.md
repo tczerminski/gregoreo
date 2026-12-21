@@ -137,17 +137,17 @@ tests' claims: the gate's command alone honours every one of these ways.
 **The threat model.** The gate stops dead code written in good faith, and
 the configuration-level ways around an entry. It does not judge code that
 uses a name in a way vulture counts for every name of that spelling, and
-does not try to defeat code that pretends to use a name: a string
-holding "# noqa" on a definition's line (vulture matches the line by a
-regular expression, not by comment tokens), a `_`-prefixed variable holding the name (vulture never
-reports one, and a reference from it is a use), a `hasattr` or `getattr`
-with the name as a literal, a type comment naming it. Each further pin
-would be another rule chasing vulture's heuristics, the list does not end,
-and none of these forms is in the tree to keep a dead name. `getattr`
-with a literal is in the tree, as a real use (`"observes"` and
-`"identity"` in deciding.py, `"name"` in store.py), and it makes that
-name used everywhere for vulture: the gate does not judge it. They are a
-reviewer's to see.
+does not try to defeat code that pretends to use a name: a string holding
+"# noqa" on a definition's line (vulture matches the line by a regular
+expression, not by comment tokens), a `_`-prefixed variable holding the
+name (vulture never reports one, and a reference from it is a use), a
+`hasattr` or `getattr` with the name as a literal, a type comment naming
+it. Each further pin would be another rule chasing vulture's heuristics,
+the list does not end, and none of these forms is in the tree to keep a
+dead name. `getattr` with a literal is in the tree, as a real use
+(`"observes"` and `"identity"` in deciding.py, `"name"` in store.py), and
+it makes that name used everywhere for vulture: the gate does not judge
+it. They are a reviewer's to see.
 
 An unused parameter that a signature needs (a protocol's or a base class's)
 is named with a leading underscore, which vulture reads as unused on

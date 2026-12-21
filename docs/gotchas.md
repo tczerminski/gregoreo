@@ -863,7 +863,9 @@ test here, and to the Rust port, which is tested against this version.
   used. The tests run the gate on a copy with every `# noqa` comment
   stripped and every `__all__` blanked, refuse any vulture table, and
   refuse an import alias that repeats its name anywhere under `gregoreo/`
-  (ruff's PLC0414 says so too, but not in an `__init__.py`). Code that
+  (ruff's PLC0414 says so too, but not in an `__init__.py`), and any
+  import alias at all in a package's `__init__.py`, where a renamed import
+  is a re-export and vulture still counts the original name. Code that
   pretends to use a name (a string holding "# noqa" on the definition's
   line, a `_` variable holding it, a `getattr` literal, a type comment)
   still passes: that is a review's to catch (ADR 0069, "The threat
