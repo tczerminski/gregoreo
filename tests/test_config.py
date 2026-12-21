@@ -255,8 +255,8 @@ def test_transitions_and_deliveries_carry_the_version() -> None:
     seen = []
 
     class Notifier:
-        def notify(self, transition: Notification) -> list[Receipt]:
-            seen.append(transition)
+        def notify(self, notification: Notification) -> list[Receipt]:
+            seen.append(notification)
             return [Receipt("alice", "slack", "#oncall")]
 
     check = Check("hot", CPU, 0.9)

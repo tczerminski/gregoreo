@@ -60,10 +60,10 @@ class RecordingNotifier:
         self.down = down
         self.sent: list[Notification] = []
 
-    def notify(self, transition: Notification) -> list[Receipt]:
+    def notify(self, notification: Notification) -> list[Receipt]:
         if self.down:
             raise RuntimeError("notifier is down")
-        self.sent.append(transition)
+        self.sent.append(notification)
         return [ONCALL]
 
 

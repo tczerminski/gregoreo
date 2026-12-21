@@ -250,8 +250,8 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path: Path) -
     sent: list[Notification] = []
 
     class Notifier:
-        def notify(self, transition: Notification) -> tuple[()]:
-            sent.append(transition)
+        def notify(self, notification: Notification) -> tuple[()]:
+            sent.append(notification)
             return ()
 
     check = Check("cpu", {"__name__": "cpu"}, 0.9, independent_by=["host"])
@@ -362,8 +362,8 @@ def test_same_timestamp_other_value_is_a_conflict() -> None:
     transitions: list[Notification] = []
 
     class Notifier:
-        def notify(self, transition: Notification) -> tuple[()]:
-            transitions.append(transition)
+        def notify(self, notification: Notification) -> tuple[()]:
+            transitions.append(notification)
             return ()
 
     medium = MemoryMedium()

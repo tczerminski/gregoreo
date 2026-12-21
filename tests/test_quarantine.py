@@ -100,8 +100,8 @@ class RecordingNotifier:
     def __init__(self) -> None:
         self.sent: list[Notification] = []
 
-    def notify(self, transition: Notification) -> tuple[()]:
-        self.sent.append(transition)
+    def notify(self, notification: Notification) -> tuple[()]:
+        self.sent.append(notification)
         return ()
 
 
@@ -1300,10 +1300,10 @@ class Toggle:
         self.down = False
         self.sent: list[Any] = []
 
-    def notify(self, transition: Notification) -> tuple[()]:
+    def notify(self, notification: Notification) -> tuple[()]:
         if self.down:
             raise RuntimeError("notifier is down")
-        self.sent.append(transition)
+        self.sent.append(notification)
         return ()
 
 

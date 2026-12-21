@@ -38,8 +38,8 @@ class RecordingNotifier:
     def __init__(self) -> None:
         self.sent: list[Notification] = []
 
-    def notify(self, transition: Notification) -> tuple[()]:
-        self.sent.append(transition)
+    def notify(self, notification: Notification) -> tuple[()]:
+        self.sent.append(notification)
         return ()
 
     @property

@@ -43,11 +43,11 @@ class FlakyNotifier:
         self.calls = 0
         self.sent: list[Notification] = []
 
-    def notify(self, transition: Notification) -> list[Receipt]:
+    def notify(self, notification: Notification) -> list[Receipt]:
         self.calls += 1
         if self.down or self.calls in self.fail_on_calls:
             raise RuntimeError("notifier is down")
-        self.sent.append(transition)
+        self.sent.append(notification)
         return [ONCALL]
 
     @property
