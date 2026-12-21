@@ -68,7 +68,7 @@ def _same_as_a_query_started_now(live: LiveShard, data: Path) -> int:
     _clean(answer)
     assert answer == ReadShardAnswer(**shard(fresh(data).view), reader=answer["reader"])
     charts = 0
-    newest = live._series.newest
+    newest = live.newest()
     with open_series_log(data) as log:
         checked = live.check("hot")
         assert checked is not None

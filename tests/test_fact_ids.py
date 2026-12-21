@@ -349,7 +349,7 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
     with open_live_shard(data, None, **options) as live:
         while live.tick():
             pass
-        position, page = live.position, page_of(live._explorer.view)
+        position, page = live.position, live.snapshot(page_of)[0]
         kinds, moved = [], set()
         with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
             for i in range(PAGE_ROWS + 15):
@@ -379,7 +379,7 @@ def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path
                         moved.add(href.partition("#")[0])
         assert kinds.count("delta") > PAGE_ROWS and "reset" not in kinds, kinds
         assert moved, "the banner's fact never left the live list"
-        assert shown(page) == shown(page_of(live._explorer.view))
+        assert shown(page) == shown(live.snapshot(page_of)[0])
 
 
 def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_path: Path) -> None:

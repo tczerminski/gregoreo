@@ -15,7 +15,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo.query import open_live_shard
+from gregoreo.query import open_explorer, open_live_shard, open_series_cache
 from gregoreo.query.adapters.http import static_files
 from gregoreo.query.adapters.http.query_http import ASSETS, Stream, respond
 from gregoreo.query.adapters.http.static_files import COPIED, DIRECTORY, FILES, VENDORED
@@ -373,7 +373,8 @@ def test_a_change_of_only_the_reader_state_is_pushed(tmp_path: Path) -> None:
     """The poller fails: no audit entry moves, and every follower is told."""
     data = tmp_path / "data"
     data.mkdir()
-    with live_of(data) as live:
+    with open_explorer(data, None) as explorer, open_series_cache(data) as cache:
+        live = LiveShard(explorer, cache)
         live.tick()
         events, thread = follow_events(live, keepalive=60, coalesce=0.01)
         wait_until(lambda: len(events) == 1)  # the state on connect
@@ -381,7 +382,7 @@ def test_a_change_of_only_the_reader_state_is_pushed(tmp_path: Path) -> None:
         def broken(max_writes: int | None = None) -> NoReturn:
             raise RuntimeError("a bug in the fold")
 
-        vars(live._explorer)["read"] = broken
+        vars(explorer)["read"] = broken
         poller = threading.Thread(target=live.run, args=(0.01,), daemon=True)
         poller.start()
         poller.join(5)

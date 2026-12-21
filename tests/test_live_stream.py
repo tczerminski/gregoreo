@@ -534,7 +534,7 @@ def test_a_fold_that_raises_resets_its_followers(tmp_path: Path) -> None:
         live.tick()
         start = live.position
         audit.append(restored(1, 2))
-        view = live._explorer.view
+        view, _, _ = live.snapshot(lambda view: view)
         applied: list[AuditEntry] = []
 
         def apply(entry: AuditEntry, offset: int) -> None:
@@ -559,7 +559,7 @@ def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path: Path) -> 
         events, thread = follow_in_thread(live, None, coalesce=0, keepalive=60)
         wait_until(lambda: len(events) == 1)  # the state on connect
         audit.append(restored(1, 2))
-        view = live._explorer.view
+        view, _, _ = live.snapshot(lambda view: view)
 
         def apply(entry: AuditEntry, offset: int) -> None:
             type(view).apply(view, entry, offset)

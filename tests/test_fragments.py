@@ -879,8 +879,9 @@ def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(
             behind = True
             while behind:
                 behind = live.tick()
-                pages[live.position] = page_of(live._explorer.view)
-        fresh = shown(page_of(live._explorer.view))
+                page, _, position = live.snapshot(page_of)
+                pages[position] = page
+        fresh = shown(live.snapshot(page_of)[0])
         assert len(pages) > len(RESUME_STEPS)
         for position, page in pages.items():
             event = live.changes_after(position)
