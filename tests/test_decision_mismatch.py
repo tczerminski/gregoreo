@@ -875,6 +875,20 @@ def test_a_closed_sample_expects_nothing_more() -> None:
     assert ledger.recorded(other) is None
 
 
+def test_the_ledger_keeps_its_own_lists_of_what_was_decided() -> None:
+    # `applied` copies each identity's list: matching a recorded decision
+    # takes it out of the ledger's copy, never out of the caller's list,
+    # which the caller may still hold (to audit it, say).
+    ledger = DecisionLedger()
+    sample = SampleAppended(SeriesId(1), Sample(10, 1.0))
+    expected = _phase(1, OK, PENDING, 10, 1)
+    mine = [expected]
+    ledger.applied(10, sample, {f"{expected.check}@{expected.version}": mine})
+    assert ledger.recorded(expected) is None
+    assert mine == [expected]
+    assert ledger.close() == []  # the ledger's copy was matched all the same
+
+
 def test_a_recorded_decision_without_its_sample_is_refused_as_inert_or_not() -> None:
     # Whether a decision is inert depends on its sample's place against a
     # quarantine: without a cause there is no place to compare.
