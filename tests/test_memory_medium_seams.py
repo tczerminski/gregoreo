@@ -84,6 +84,17 @@ def test_replace_puts_damage_where_recovery_finds_it() -> None:
         list(m.open(NAME).recover())
 
 
+def test_a_torn_tail_put_back_as_another_torn_and_torn_again_is_one_torn_tail() -> None:
+    # Any Torn is a torn record, not only TORN: the class is public.
+    m = _written()
+    whole = m.content(NAME)
+    m.replace(NAME, [*whole, Torn()])
+    m.tear(NAME)
+    assert sum(isinstance(e, Torn) for e in m.content(NAME)) == 1
+    assert list(m.open(NAME).recover()) == whole
+    assert m.content(NAME) == whole  # the tail is cut
+
+
 def test_replace_refuses_another_base_than_the_file_s_and_changes_nothing() -> None:
     m = _written(base=100)
     before = m.content(NAME)
