@@ -1056,6 +1056,15 @@ def test_the_cache_holds_the_normalized_labels() -> None:
     assert first[0][0] is second[0][0]
 
 
+def test_a_head_takes_one_place_in_the_cache() -> None:
+    parser = TextParser(max_cached=2)
+    heads = ('m{b="",a="1"}', 'm{a="2"}')
+    first = [parser.parse(f"{head} 1 1", now_ms=0)[0][0][0] for head in heads]
+    second = [parser.parse(f"{head} 2 2", now_ms=0)[0][0][0] for head in heads]
+    assert first == [{"__name__": "m", "a": "1"}, {"__name__": "m", "a": "2"}]
+    assert second[0] is first[0] and second[1] is first[1]
+
+
 def test_a_refused_head_is_never_cached() -> None:
     parser = TextParser(max_cached=1)
     for _ in range(2):  # refused each time, not served from the cache the second
@@ -1114,7 +1123,7 @@ def test_an_empty_label_value_from_any_path_is_a_400_naming_it() -> None:
     writer = Writer(store)
     future = writer.submit([({"__name__": "m"}, 1, 1.0), ({"__name__": "m", "b": ""}, 2, 1.0)])
     assert writer.pump_once()
-    result = future.result()
+    result = future.result(10)
     writer.stop()
     assert answer(result, []) == (400, b"sample 1: label 'b' has an empty value\n")
     assert result.lsns[0] is not None

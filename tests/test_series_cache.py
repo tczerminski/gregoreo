@@ -424,14 +424,15 @@ def test_concurrent_first_readers_of_a_cold_seg_decode_it_once(data: Path) -> No
         answers: list[Any] = []
 
         def reader() -> None:
-            start.wait()
+            start.wait(10)
             answers.append(cached(cache, A, 0, 100))
 
-        threads = [threading.Thread(target=reader) for _ in range(8)]
+        threads = [threading.Thread(target=reader, daemon=True) for _ in range(8)]
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join()
+            thread.join(10)
+            assert not thread.is_alive()
         # Each cold segment the window reaches, decoded once for the eight.
         assert decodes.calls and len(decodes.calls) == len(set(decodes.calls))
         assert answers == [_oracle(data, A, 0, 100)] * 8

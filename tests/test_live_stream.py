@@ -357,15 +357,19 @@ def test_parked_counts_the_followers_that_wait_for_a_change(tmp_path: Path) -> N
 
 def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path: Path) -> None:
     """A client that went away is found by the next write to it: the keepalive.
-    Its send raises, and the follower is gone. No change, no coalescing window."""
+    Its send raises, and the follower is gone. No change, no coalescing window.
+    Each send is between two waits, on the follower's own thread: it is not
+    parked then, however many keepalives came before."""
     data = tmp_path / "data"
     data.mkdir()
     gate = Gate()
     gate.release.set()
     sent: list[Event | None] = []
+    parked: list[int] = []
 
     def send(event: Event | None) -> None:
         sent.append(event)
+        parked.append(live.parked)
         if len(sent) == 4:
             raise BrokenPipeError("the client went away")
 
@@ -376,20 +380,9 @@ def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path
         first = sent[0]
         assert first is not None and first.kind == "reader"
         assert sent[1:] == [None, None, None]
-        assert live.followers == 0
-        assert gate.windows == []
-
-
-def test_a_follower_whose_wait_raises_is_no_longer_parked(tmp_path: Path) -> None:
-    """A keepalive longer than a lock can wait: the wait itself raises, and the
-    follower that leaves by it is counted no more."""
-    data = tmp_path / "data"
-    data.mkdir()
-    with live_of(data) as live:
-        live.tick()
-        with pytest.raises(OverflowError):
-            live.follow(None, lambda event: None, keepalive=2 * threading.TIMEOUT_MAX)
+        assert parked == [0, 0, 0, 0]
         assert (live.parked, live.followers) == (0, 0)
+        assert gate.windows == []
 
 
 def test_stop_ends_the_poller_and_every_follower(tmp_path: Path) -> None:

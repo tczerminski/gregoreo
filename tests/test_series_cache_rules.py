@@ -377,7 +377,7 @@ def test_reads_between_polls_from_another_thread_see_whole_polls() -> None:
         except BaseException as error:  # pragma: no cover (reported below)
             errors.append(error)
 
-    thread = threading.Thread(target=reader)
+    thread = threading.Thread(target=reader, daemon=True)
     thread.start()
     try:
         for i in range(2_000):
@@ -385,7 +385,8 @@ def test_reads_between_polls_from_another_thread_see_whole_polls() -> None:
             cache.poll()
     finally:
         stop.set()
-        thread.join()
+        thread.join(10)
+    assert not thread.is_alive()
     assert errors == []
     assert len(_points(cache, "a", 0, 10**9)) == 2_003
 
@@ -459,12 +460,14 @@ def test_concurrent_first_readers_wait_for_one_load() -> None:
     script.during["columns"] = lambda: time.sleep(0.2)
     answers: list[Any] = []
     threads = [
-        threading.Thread(target=lambda: answers.append(_points(cache, "a"))) for _ in range(8)
+        threading.Thread(target=lambda: answers.append(_points(cache, "a")), daemon=True)
+        for _ in range(8)
     ]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(10)
+        assert not thread.is_alive()
     assert script.calls == [("columns", 0)]
     assert answers == [[(1, 1.0), (2, 2.0), (3, 3.0)]] * 8
 
@@ -480,12 +483,14 @@ def test_a_failed_load_is_every_waiting_readers_failure() -> None:
     script.during["head"] = None
     answers: list[Any] = []
     threads = [
-        threading.Thread(target=lambda: answers.append(_cached(cache, A, 0, 100))) for _ in range(4)
+        threading.Thread(target=lambda: answers.append(_cached(cache, A, 0, 100)), daemon=True)
+        for _ in range(4)
     ]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(10)
+        assert not thread.is_alive()
     # One load failed for all four, each read once more (the rule's second
     # pass): the second load succeeds.
     assert all(a["points"] == [(1, 1.0), (2, 2.0), (3, 3.0)] for a in answers)
@@ -656,11 +661,12 @@ def test_two_pollers_at_once_apply_each_change_once() -> None:
     script = _Streaming()
     cache = _over(script)
     script.queued = [_sample(120 + i, 0, 4 + i, float(4 + i)) for i in range(10)]
-    threads = [threading.Thread(target=cache.poll) for _ in range(2)]
+    threads = [threading.Thread(target=cache.poll, daemon=True) for _ in range(2)]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(10)
+        assert not thread.is_alive()
     assert _points(cache, "a") == [(t, float(t)) for t in range(1, 4)] + [
         (t, float(t)) for t in range(4, 14)
     ]
@@ -701,16 +707,17 @@ def _raised_by_both(error: Exception) -> tuple[BaseException, BaseException]:
             raised.append(caught)
 
     leaders: list[BaseException] = []
-    leader = threading.Thread(target=once, args=(leaders,))
+    leader = threading.Thread(target=once, args=(leaders,), daemon=True)
     leader.start()
     assert started.wait(5)
     waiters: list[BaseException] = []
-    waiter = threading.Thread(target=once, args=(waiters,))
+    waiter = threading.Thread(target=once, args=(waiters,), daemon=True)
     waiter.start()
     assert looked.wait(5)
     release.set()
     leader.join(5)
     waiter.join(5)
+    assert not leader.is_alive() and not waiter.is_alive()
     [own], [waited] = leaders, waiters
     return own, waited
 
