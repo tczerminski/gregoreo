@@ -429,18 +429,18 @@ class LogFollower:
                 file.close()
         return array("Q", [t for _, t, _ in samples]), array("d", [v for _, _, v in samples])
 
-    def last_timestamps(self, start: int, compacted_: bool) -> Mapping[int, int]:
+    def last_timestamps(self, start: int, compacted: bool) -> Mapping[int, int]:
         """Segment `start`'s snapshot's newest sample time per series before it,
         from its `.col` (after its COL_HEADER, the segment's head verbatim) or
         its `.seg`."""
         with _translated():
-            if compacted_:
+            if compacted:
                 file = self._medium.open(compacted_name(start))
             else:
                 file = self._medium.open(segment_name(start), start)
             try:
-                records = file.follow(0 if compacted_ else start)
-                if compacted_:
+                records = file.follow(0 if compacted else start)
+                if compacted:
                     self._col_header(next(records, None), start)
                 _, head = self._head_of(records, start)
                 # Keyed by plain ints, as query's series ids are (series_feed.py):
