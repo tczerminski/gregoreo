@@ -38,7 +38,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
-from tests import medium_tools
+from tests import medium_tools, restart_tools
 from tests.stores import forge_snapshots, log_of, open_test_store, tenant_log, with_log
 from tests.test_manifest import _head
 
@@ -460,17 +460,13 @@ def test_old_newest_then_new_sample_then_delete_live_equals_restart(deleted: int
     log = TenantLog(m, 128, new_log_id=lambda: LOG)
     store = with_log(TimeSeriesStore(log, (), None, clock=clock, retention=retention), log)
     t = run(store, log)
-    cpu = store._registry.get(Labels.of(CPU))
-    assert cpu is not None
-    assert [s.timestamp for s in cpu.samples] == [1, t]
+    assert [s.timestamp for _, _, s in store.held(CPU)] == [1, t]
     roll(store, log, t)
     assert log.segments()[0].start == kept
     resends = [(CPU, 1, 1.0), (CPU, t, float(t)), (MEM, t - 1, float(t - 1))]
     live = _answers(store, resends)
     assert live[2][:2] == ["OutOfOrderSample", "duplicate"]
-    cpu = store._registry.get(Labels.of(CPU))
-    assert cpu is not None
-    assert [s.timestamp for s in cpu.samples] == [t]
+    assert [s.timestamp for _, _, s in store.held(CPU)] == [t]
     store.close()
     restarted = _store(m.crash(), segment_size=128, clock=clock, retention=retention)
     assert _answers(restarted, resends) == live
@@ -490,10 +486,10 @@ def test_memory_is_the_hot_tail() -> None:
         rolls += len(log_of(store).segments()) - count
         hot = log_of(store).hot_tail_start()
         in_hot_tail = sum(1 for lsn, _ in _sample_lsns(store) if lsn >= hot)
-        assert store._registry.held() <= in_hot_tail + len(hosts)
+        assert len(store.held({})) <= in_hot_tail + len(hosts)
     assert rolls >= 10
     # And far below what was written.
-    assert store._registry.held() < len(_sample_lsns(store)) // 3
+    assert len(store.held({})) < len(_sample_lsns(store)) // 3
     store.close()
 
 
@@ -562,7 +558,7 @@ def test_snapshot_carries_newest_samples() -> None:
     snapshot = _head(m, start)[1]
     assert snapshot.newest_samples == newest
     # The registry's at the roll: a roll keeps every series' newest.
-    assert store._registry.newest_samples() == newest
+    assert restart_tools.snapshot_now(store).newest_samples == newest
     store.close()
 
 
@@ -580,10 +576,10 @@ def test_restart_right_after_a_roll_equals_live() -> None:
         t += 1
     assert len(log_of(store).segments()) == count + 1  # the last append rolled
     resends = [(CPU, x, float(x)) for x in range(1, t)]
-    live = (_answers(store, resends), store._registry.held())
+    live = (_answers(store, resends), store.held({}))
     store.close()
     restarted = _store(m.crash(), segment_size=96)
-    assert (_answers(restarted, resends), restarted._registry.held()) == live
+    assert (_answers(restarted, resends), restarted.held({})) == live
     restarted.close()
 
 

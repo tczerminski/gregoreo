@@ -51,6 +51,7 @@ from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from tests import restart_tools
 from tests.faults import for_each_failure
 from tests.stores import (
     forge_snapshots,
@@ -627,12 +628,13 @@ def _of(medium: MemoryMedium, event_type: type[DomainEvent]) -> list[Any]:
 def _state(store: TimeSeriesStore) -> tuple[Any, ...]:
     """What live and recovered must agree on: quarantines, problems, decisions,
     what is open and how far delivery got."""
+    snapshot = restart_tools.snapshot_now(store)
     return (
         [(quarantined_check(q).identity, q.lsn, q.error) for q in store.quarantined],
         store.problems(),
         store.pending,
-        store._open.snapshot(),
-        store._delivered,
+        snapshot.open_alerts,
+        snapshot.delivered,
     )
 
 
@@ -1073,6 +1075,7 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     medium = medium.crash()
     with _bad_environment():
         store = _open(kind, medium, [Flaky()], Down(), **wide)
+    recovered = _state(store)
     store.close()
     _, second = _of(medium, CheckQuarantined)
     assert second.event.failed_lsn == early and second.event.cause.lsn == early
@@ -1085,17 +1088,16 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     # The check's decisions from L' on are gone with the state that made
     # them, as a live quarantine's from L on: nothing of [L', L) is owed.
     assert [n for n in store.pending if n.check == "flaky"] == []
-    recovered = _state(store)
 
     # Run 3, a good environment: replay obeys L', the earliest fact in force,
     # so the check applies nothing from L' on, and writes no fact.
     medium = medium.crash()
     check = Flaky()
     store = _open(kind, medium, [check], Down(), **wide)
+    assert _state(store) == recovered
     store.close()
     assert all(lsn < early for lsn in check.applied)
     assert len(_of(medium, CheckQuarantined)) == 2
-    assert _state(store) == recovered
 
 
 def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored() -> None:

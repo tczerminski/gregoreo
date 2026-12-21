@@ -296,8 +296,7 @@ def test_without_retention_nothing_is_deleted() -> None:
         assert [x.timestamp for _, _, x in s.read_series(CPU, 0, 10)] == [1, 2, 3]
         # Memory is the hot tail all the same (docs/adr/0042, "Memory is the
         # hot tail"): the newest closed segment holds 3, the log the rest.
-        series = s._registry.get(Labels.of(CPU))
-        assert series is not None and [x.timestamp for x in series.samples] == [3]
+        assert [x.timestamp for _, _, x in s.held(CPU)] == [3]
 
 
 def test_disk_limit_deletes_early_and_records_it() -> None:
@@ -420,22 +419,18 @@ def test_old_samples_leave_ram_but_latest_still_answers() -> None:
         s.append({**CPU, "host": "new"}, 1001, 3.0)
         clock.now = 1150  # cutoff 1050
         s.append({**CPU, "host": "new"}, 1100, 4.0)  # rolls: retention evicts
-        new = s._registry.get(Labels.of({**CPU, "host": "new"}))
-        assert new is not None and new.samples == [Sample(1100, 4.0)]
+        [(new, _, sample)] = s.held({"host": "new"})
+        assert sample == Sample(1100, 4.0)
         # A series with none within the TTL is not kept to say nothing: it is
         # dropped (docs/adr/0030), as the same roll's eviction empties it.
-        assert set(s._registry.last_timestamps()) == {new.id}
+        assert set(restart_tools.snapshot_now(s).last_timestamps) == {new}
         assert [(dict(lbl.pairs)["host"], x) for _, lbl, x in s.latest(CPU)] == [
             ("new", Sample(1100, 4.0))
         ]
         # The same labels written again are a new series.
         s.append({**CPU, "host": "old"}, 1101, 5.0)
-        again = s._registry.get(Labels.of({**CPU, "host": "old"}))
-        assert (
-            again is not None
-            and again.id not in (new.id, SeriesId(1))
-            and again.samples == [Sample(1101, 5.0)]
-        )
+        [(again, _, sample)] = s.held({"host": "old"})
+        assert again not in (new, SeriesId(1)) and sample == Sample(1101, 5.0)
 
 
 def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list[Any]:
@@ -540,19 +535,16 @@ def test_a_restart_does_not_bring_evicted_samples_back() -> None:
             s.append_batch([({"__name__": "a"}, t, 1.0), ({"__name__": "b"}, t, 1.0)])
             t += 1
         # Both go on, so neither is dropped; a's old samples are evicted.
-        a = s._registry.get(Labels.of(A))
-        assert a is not None and min(x.timestamp for x in a.samples) >= 95 - 10
+        assert min(x.timestamp for _, _, x in s.held(A)) >= 95 - 10
         # The newest closed segment holds a's samples up to 29 (and b's at 95).
         old = [r for r in log_of(s).replay(0) if holds(r, SampleAppended)]
         assert old[0].event.sample.timestamp < 95 - 10
     with _store(m.crash(), clock, Retention(ttl_ms=10), segment_size=400) as s:
-        a = s._registry.get(Labels.of(A))
-        assert a is not None and min(x.timestamp for x in a.samples) >= 85
+        assert min(x.timestamp for _, _, x in s.held(A)) >= 85
     with _store(m.crash(), clock, None, segment_size=400) as s:
         # without retention, nothing is evicted by time (by position it
         # still is: memory is the hot tail, which here starts before 85)
-        a = s._registry.get(Labels.of(A))
-        assert a is not None and a.samples[0].timestamp < 85
+        assert min(x.timestamp for _, _, x in s.held(A)) < 85
 
 
 def test_a_series_drops_only_samples_before_the_cutoff() -> None:
@@ -699,10 +691,10 @@ def test_a_restart_decides_nothing_the_next_roll_does() -> None:
     with _store(m.crash(), clock, Retention(ttl_ms=100), [recorder]) as s:
         assert _drops_seen(recorder) == []
         # (latest has nothing: the start evicted their old samples)
-        assert set(s._registry.last_timestamps()) == {SeriesId(1), SeriesId(2)}
+        assert set(restart_tools.snapshot_now(s).last_timestamps) == {SeriesId(1), SeriesId(2)}
         s.append(_host("c"), 5000, 1.0)  # the next roll
         assert [d.series_ids for d in _drops_seen(recorder)] == [(SeriesId(1), SeriesId(2))]
-        assert set(s._registry.last_timestamps()) == {SeriesId(3)}
+        assert set(restart_tools.snapshot_now(s).last_timestamps) == {SeriesId(3)}
 
 
 def test_a_dropped_series_stays_dropped_after_a_restart() -> None:
@@ -746,7 +738,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
             owed = {
                 (n.to_state, n.cause, n.lsn) for n in s.pending if isinstance(n, AlertTransition)
             }
-            delivered = s._delivered
+            delivered = restart_tools.snapshot_now(s).delivered
             alive = {labels for _, labels, _ in s.latest(CPU)}
         fired = [
             r.lsn
@@ -950,7 +942,7 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing() -
             }
             logged = [r.event for r in records if isinstance(r.event, RetentionForced)]
             owed = {restart_tools.key(n) for n in s.pending}
-            delivered = s._delivered
+            delivered = restart_tools.snapshot_now(s).delivered
         forced = [e for e in (*recorder.events, *seen.events) if isinstance(e, RetentionForced)]
         assert set(logged) <= set(forced)
         # (1) every deletion's fact is true of the log: its range is gone,
@@ -1174,7 +1166,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         # warm up from the same hot tail, which retention never deletes.
         for _ in range(_QUIET_LIMIT):
             super().append([value])
-            if len(self.stores[0]._registry.last_timestamps()) == 1:
+            if len(restart_tools.snapshot_now(self.stores[0]).last_timestamps) == 1:
                 return
         assume(False)  # no roll reached in time: not a case about drops
 
@@ -1204,12 +1196,15 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         assert [restart_tools.plain(n) for n in subject.pending] == [
             restart_tools.plain(n) for n in reference.pending
         ]
-        assert restart_tools.checked(subject) == restart_tools.checked(reference)
+        assert restart_tools.checked(subject, self.given[0]) == restart_tools.checked(
+            reference, self.given[1]
+        )
         assert restart_tools.leaders(subject) == restart_tools.leaders(reference)
         # The newest samples, exactly: the subject deleted segments and
         # restarts from snapshots, the reference replays all it keeps
         # (ADR 0029: both answer what a restart would, so the same).
         assert restart_tools.latest(subject) == restart_tools.latest(reference)
+        assert restart_tools.held(subject) == restart_tools.held(reference)
         # Each `.col` of the subject as the `.seg` it holds (medium_tools.logical):
         # the reference keeps every segment as WAL under the same facts.
         kept, full = (
@@ -1366,10 +1361,11 @@ def test_retention_keeps_leaders_after_their_records_age_out() -> None:
     subject, reference = machine.stores
     assert _changes(subject) == []
     assert [(c.cluster, c.leader) for c in _changes(reference)] == [("c1", "a")]
-    assert subject._ha.table() == reference._ha.table() == {"c1": ("a", 2)}
+    assert restart_tools.leaders(subject) == restart_tools.leaders(reference)
+    assert restart_tools.leaders(subject)[0] == {"c1": ("a", 2)}
     machine.pair("c1", "b", 0, 10.0)  # long after a's last: b takes over, on both
     machine.the_same()
-    assert subject._ha.table()["c1"][0] == "b"
+    assert restart_tools.leaders(subject)[0]["c1"][0] == "b"
     machine.teardown()
 
 

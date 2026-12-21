@@ -34,11 +34,7 @@ import pytest
 from gregoreo.facts.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
 from gregoreo.facts.domain.checks import Check, Duration
 from gregoreo.facts.domain.series import (
-    OutOfOrderSample,
     Sample,
-    SampleConflict,
-    TooFarInFuture,
-    TooOld,
 )
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType, decode_retention_forced
@@ -54,7 +50,7 @@ from gregoreo.ingest.application.config import Retention
 from tests import restart_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import bounds, compact_inline, copied, forge_snapshots, log_of, with_log
+from tests.stores import compact_inline, copied, definitions, forge_snapshots, log_of, with_log
 from tests.test_compaction_crashes import _opened
 from tests.test_disk_crashes import _Unsynced
 from tests.test_manifest import _agrees
@@ -212,24 +208,53 @@ RESTARTS: dict[str, Callable[[Medium], TenantLog]] = {"full_read": _full_read, "
 Answers = tuple[Any, ...]
 
 
-def _answers(store: TimeSeriesStore, resends: tuple[Resend, ...] = ()) -> Answers:
+def _answers(store: TimeSeriesStore, state: State) -> Answers:
+    retention = state.scenario.retention
+    oldest = None if retention is None else state.clock.now - retention.ttl_ms
     return (
         store.latest({}),
         store.read_series({}, 0, 2**62),
         store.pending,
-        tuple(_resend(store, *r) for r in resends),
+        _decisions(store, state.scenario.resends, oldest),
+        restart_tools.held(store, oldest),
     )
 
 
-def _resend(store: TimeSeriesStore, labels: dict[str, str], t: int, value: float) -> str:
-    """What the store would answer a resend, decided as append_batch decides it
-    (RecordBatch, with the store's bounds) but not written: a model is taken
-    at every boundary of a run, and writing would change the run."""
-    try:
-        events = store._registry.batch(*bounds(store)).record(Labels.of(labels), Sample(t, value))
-    except (OutOfOrderSample, SampleConflict, TooOld, TooFarInFuture) as error:
-        return type(error).__name__
-    return "duplicate" if not events else "new"
+def _decisions(
+    store: TimeSeriesStore, resends: tuple[Resend, ...], oldest: int | None
+) -> tuple[str, ...]:
+    """What the store is to answer the resends, sent as one batch: the rule of
+    docs/adr/0042 ("Memory is the hot tail") written here plainly, over the
+    samples the store holds and each series' newest time. Not asked of the
+    store: a model is taken at every boundary of a run, and a batch would
+    change the run. `_restarted` asks a restart, and holds it to this."""
+    labels = {d.series_id: d.labels for d in definitions(store)}
+    times = restart_tools.snapshot_now(store).last_timestamps
+    newest = {labels[series_id]: t for series_id, t in times.items()}
+    values = {(k, x.timestamp): x.value for _, k, x in store.held({})}
+
+    def decide(series: Labels, t: int, value: float) -> str:
+        if oldest is not None and t < oldest:
+            return "TooOld"
+        if series not in newest or t > newest[series]:
+            newest[series] = t
+            return "new"
+        if (series, t) not in values:
+            return "OutOfOrderSample"
+        return "duplicate" if values[series, t] == value else "SampleConflict"
+
+    return tuple(decide(Labels.of(k), t, value) for k, t, value in resends)
+
+
+def _resent(store: TimeSeriesStore, resends: tuple[Resend, ...]) -> tuple[str, ...]:
+    """What the store answers the resends, sent as one batch."""
+    result = store.append_batch(resends)
+    answers = ["new"] * len(resends)
+    for i, error in result.rejected:
+        answers[i] = type(error).__name__
+    for i in result.duplicates:
+        answers[i] = "duplicate"
+    return tuple(answers)
 
 
 @dataclass
@@ -403,7 +428,7 @@ def _models(name: str) -> Models:
     facts: list[Any] = []
 
     def observe(store: TimeSeriesStore) -> None:
-        models.answers.append(_answers(store, state.scenario.resends))
+        models.answers.append(_answers(store, state))
         if state.at == 0 and len(models.answers) > 1:
             models.ends.append(len(models.answers) - 1)
         facts[:] = [r.event for r in log_of(store).replay(0)]
@@ -437,7 +462,9 @@ def _restarted(open_medium: Callable[[], Medium], state: State, restart: str) ->
         store = _open(state.scenario, m, state.clock, RESTARTS[restart], TimeSeriesStore)
         try:
             _agrees(log_of(store), m)
-            return _answers(store, state.scenario.resends)
+            answers = _answers(store, state)
+            assert _resent(store, state.scenario.resends) == answers[3]
+            return answers
         finally:
             store.close()
 
@@ -627,7 +654,7 @@ def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() ->
         clean = _open(state.scenario, m, state.clock)
         try:
             assert not any(segment_name(f.start) in m.names() for f in facts)
-            expected = _answers(clean)
+            expected = _answers(clean, state)
         finally:
             clean.close()
 
@@ -641,7 +668,7 @@ def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() ->
             again = _open(state.scenario, medium, state.clock)
             try:
                 _agrees(log_of(again), medium)
-                assert _answers(again) == expected
+                assert _answers(again, state) == expected
             finally:
                 again.close()
 

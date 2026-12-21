@@ -89,6 +89,11 @@ def _logged(store: TimeSeriesStore, kind: type) -> list[Any]:
     return [r.event for r in log_of(store).replay(0) if isinstance(r.event, kind)]
 
 
+def _leaders(store: TimeSeriesStore) -> dict[str, tuple[str, int]]:
+    """Each cluster's leader and when it was last seen."""
+    return restart_tools.snapshot_now(store).ha_leaders
+
+
 # --- the write path ----------------------------------------------------------------
 
 
@@ -143,7 +148,7 @@ def test_rejected_sample_elects_no_leader() -> None:
     with _open(m.crash()) as s:
         result = s.append_batch([(_pair("eu", "a"), 9, 1.0)])
         assert [type(e) for _, e in result.rejected] == [OutOfOrderSample]
-        assert s._ha.table() == {}
+        assert _leaders(s) == {}
         assert _logged(s, HALeaderChanged) == []
 
 
@@ -162,7 +167,7 @@ def test_a_refused_sample_takes_over_nothing() -> None:
     with _open(m, ha=fast) as s:
         result = s.append_batch([(_pair("eu", "b", host="y"), 20, 1.0)])
         assert [type(e) for _, e in result.rejected] == [OutOfOrderSample]
-        assert s._ha.table() == {"eu": ("a", 10)}
+        assert _leaders(s) == {"eu": ("a", 10)}
         assert _logged(s, HALeaderChanged) == [HALeaderChanged("eu", None, "a", 10)]
 
 
@@ -180,7 +185,7 @@ def test_a_sample_with_one_of_the_two_labels_is_rejected() -> None:
             (1, MissingReplicaLabel),
         ]
         assert result.lsns[2] is not None
-        assert s._ha.table() == {}
+        assert _leaders(s) == {}
         status, body = answer(result, [])
     assert status == 400
     assert body.decode().splitlines() == [
@@ -207,7 +212,7 @@ def test_a_duplicate_elects_no_leader() -> None:
     with _open(m.crash()) as s:
         result = s.append_batch([(_pair("eu", "a"), 5, 1.0)])
         assert result.duplicates == (0,)
-        assert s._ha.table() == {}
+        assert _leaders(s) == {}
         assert _logged(s, HALeaderChanged) == []
 
 
@@ -216,14 +221,14 @@ def test_resending_a_batch_that_elected_changes_nothing() -> None:
     batch = [(_pair("eu", "a"), 1, 1.0), (_pair("eu", "b"), 2, 1.0), (_pair("us", "x"), 3, 1.0)]
     with _open(m) as s:
         first = s.append_batch(batch)
-        table, files = s._ha.table(), medium_tools.files(m)
+        table, files = _leaders(s), medium_tools.files(m)
         again = s.append_batch(batch)
         assert again.duplicates == (0, 2) and again.not_leader == (1,)
         assert first.not_leader == (1,)
-        assert s._ha.table() == table
+        assert _leaders(s) == table
         assert medium_tools.files(m) == files  # nothing written, the audit included
     with _open(m.crash()) as s:
-        assert s._ha.table() == table
+        assert _leaders(s) == table
 
 
 def test_a_takeover_by_a_duplicate_is_undone() -> None:
@@ -241,9 +246,9 @@ def test_a_takeover_by_a_duplicate_is_undone() -> None:
     with _open(m, ha=fast) as s:
         result = s.append_batch([(_pair("eu", "b", host="y"), 100, 1.0)])
         assert result.duplicates == (0,)
-        assert s._ha.table() == {"eu": ("a", 10)}
+        assert _leaders(s) == {"eu": ("a", 10)}
     with _open(m.crash(), ha=fast) as s:
-        assert s._ha.table() == {"eu": ("a", 10)}
+        assert _leaders(s) == {"eu": ("a", 10)}
 
 
 def test_failover_in_one_cluster_leaves_the_other_alone() -> None:
@@ -252,7 +257,7 @@ def test_failover_in_one_cluster_leaves_the_other_alone() -> None:
         # eu's a goes silent; us's x keeps sending.
         for t in range(2, 30):
             s.append_batch([(_pair("eu", "b"), t, 1.0), (_pair("us", "x"), t, 1.0)])
-        assert s._ha.table() == {"eu": ("b", 29), "us": ("x", 29)}
+        assert _leaders(s) == {"eu": ("b", 29), "us": ("x", 29)}
         assert _logged(s, HALeaderChanged) == [
             HALeaderChanged("eu", None, "a", 1),
             HALeaderChanged("us", None, "x", 1),
@@ -265,7 +270,7 @@ def test_ha_off_lets_both_labels_through() -> None:
         s.append(_pair("eu", "a"), 1, 1.0)
         s.append(_pair("eu", "b"), 1, 1.0)
         assert len(definitions(s)) == 2  # two series: HA is what merges them
-        assert s._ha.table() == {}
+        assert _leaders(s) == {}
         assert _logged(s, HAConfigApplied) == []  # off, as an empty log: nothing to record
 
 
@@ -283,15 +288,15 @@ def test_ha_config_change_is_recorded_and_replay_uses_the_old_one() -> None:
         assert [e.config for e in _logged(s, HAConfigApplied)] == [HA, other]
         # Replayed with the label in force then: a's newest sample, at 5 s,
         # carries gregoreo_cluster, which `pair` would not have found.
-        assert s._ha.table() == {"eu": ("a", 5_000)}
-        assert s._ha.config == other
+        assert _leaders(s) == {"eu": ("a", 5_000)}
+        assert restart_tools.snapshot_now(s).ha_config == other
         assert [e.applied.config for e in s.audit() if isinstance(e, HAConfigEntry)] == [HA, other]
     m = m.crash()
     with _open(m, ha=other) as s:
         assert len(_logged(s, HAConfigApplied)) == 2  # the same again: nothing new
     with _open(m.crash(), ha=None) as s:
         assert [e.config for e in _logged(s, HAConfigApplied)] == [HA, other, None]
-        assert s._ha.table() == {"eu": ("a", 5_000)}  # kept while off (ADR 0034)
+        assert _leaders(s) == {"eu": ("a", 5_000)}  # kept while off (ADR 0034)
 
 
 def test_ha_config_applied_carries_the_clock() -> None:
@@ -308,7 +313,7 @@ def test_a_snapshot_holds_the_leaders_and_the_config() -> None:
     with _open(m, segment_size=32) as s:
         s.append_batch([(_pair("eu", "a"), 1_000, 1.0), (_pair("us", "x"), 1_000, 1.0)])
         s.append(_pair("eu", "a"), 2_000, 1.0)
-        table, config = s._ha.table(), s._ha.config
+        table, config = restart_tools.leaders(s)
     m = m.crash()
     *older, newest = medium_tools.segments(m)
     assert older
@@ -331,7 +336,7 @@ def test_a_snapshot_holds_the_leaders_and_the_config() -> None:
     log.close()
     assert medium_tools.segments(m) == [newest]
     with _open(m, segment_size=32) as s:
-        assert (s._ha.table(), s._ha.config) == (table, config)
+        assert restart_tools.leaders(s) == (table, config)
         assert _logged(s, HALeaderChanged) == []  # nothing left to replay them from
 
 
@@ -353,11 +358,11 @@ _FAST = HAConfig(failover_timeout_ms=30)
 
 def _failover(m: MemoryMedium, tables: list[Any], written: list[Any]) -> None:
     with _open(m, ha=_FAST, segment_size=64) as s:
-        tables.append(s._ha.table())
+        tables.append(_leaders(s))
         written.append(0)
         for batch in _FAILOVER:
             result = s.append_batch([(_pair(c, r, host="web"), t, float(t)) for c, r, t in batch])
-            tables.append(s._ha.table())
+            tables.append(_leaders(s))
             written.append(written[-1] + sum(lsn is not None for lsn in result.lsns))
 
 
@@ -374,10 +379,10 @@ def test_recovery_gives_the_same_leaders_from_any_crash_point() -> None:
             # The table of the uncrashed run after the last durable batch
             # (a batch of dropped samples only writes nothing and changes
             # nothing, so the first index with that count is as good).
-            assert s._ha.table() == tables[written.index(count)]
-            table = s._ha.table()
+            assert _leaders(s) == tables[written.index(count)]
+            table = _leaders(s)
         with _open(m.crash(), ha=_FAST, segment_size=64) as s:
-            assert s._ha.table() == table  # and a second restart agrees
+            assert _leaders(s) == table  # and a second restart agrees
 
     assert for_each_failure(lambda m: _failover(m, [], []), check) > 10
 
@@ -667,16 +672,16 @@ def test_a_store_on_disk_restores_its_leaders_after_a_restart(tmp_path: Path) ->
     with open_disk_store(path, ha=_FAST) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         s.append(_pair("eu", "b"), 40, 1.0)
-        table = s._ha.table()
+        table = _leaders(s)
     with open_disk_store(path, ha=_FAST) as s:
-        assert s._ha.table() == table == {"eu": ("b", 40)}
-        assert s._ha.config == _FAST
+        assert _leaders(s) == table == {"eu": ("b", 40)}
+        assert restart_tools.snapshot_now(s).ha_config == _FAST
 
 
 def test_the_memory_root_passes_ha_on() -> None:
     with open_test_store(MemoryMedium(), ha=_FAST) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
-        assert s._ha.table() == {"eu": ("a", 1)}
+        assert _leaders(s) == {"eu": ("a", 1)}
 
 
 def test_the_bench_log_takes_an_ha_config() -> None:
@@ -723,7 +728,7 @@ def test_an_empty_replica_label_is_dropped_before_ha() -> None:
     with _open(MemoryMedium()) as s:
         result = s.append_batch(from_text)
         assert [type(e) for _, e in result.rejected] == [MissingReplicaLabel]
-        assert s._ha.table() == {}
+        assert _leaders(s) == {}
         assert answer(result, []) == (400, b"sample 0: cluster label without a replica label\n")
 
 
@@ -736,5 +741,5 @@ def test_an_empty_ha_label_from_the_api_is_refused_before_ha() -> None:
             (0, "label '__replica__' has an empty value"),
             (1, "label 'gregoreo_cluster' has an empty value"),
         ]
-        assert s._ha.table() == {}
+        assert _leaders(s) == {}
         assert _logged(s, HALeaderChanged) == []

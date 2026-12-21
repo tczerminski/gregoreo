@@ -26,7 +26,6 @@ from gregoreo.facts.domain import (
     SeriesDropped,
 )
 from gregoreo.facts.domain.audit import Audited, AuditEntry
-from gregoreo.facts.domain.checks import Check
 from gregoreo.facts.domain.checks.base import DecidingProjection, MalformedState
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -210,14 +209,6 @@ def whole_records(m: MemoryMedium, name: str) -> list[tuple[int, int, bytes]]:
     whole = [e for e in entries if isinstance(e, tuple)]
     assert len(whole) == len(entries), f"{name} has a torn record"
     return whole
-
-
-def series_checks(store: TimeSeriesStore) -> list[Check]:
-    """The store's active checks, asserting each is a Check (its states, its
-    snapshot), as every check the tests give a store is."""
-    checks = [c for c in store._checks if isinstance(c, Check)]
-    assert len(checks) == len(store._checks), store._checks
-    return checks
 
 
 def quarantined_check(quarantine: Quarantine) -> DecidingProjection:
@@ -704,17 +695,6 @@ def open_full_read_store(
         log.close()
         raise
     return with_log(store, log)
-
-
-def bounds(store: TimeSeriesStore) -> tuple[int | None, int | None]:
-    """The sample times the store's batch accepts now, (oldest, newest), None for
-    no bound, as append_batch takes them: within the TTL and the future margin
-    of the store's clock."""
-    retention = store._retention
-    if retention is None:
-        return None, None
-    now = store._clock()
-    return now - retention.ttl_ms, now + retention.future_margin_ms
 
 
 def forge_snapshots(log: TenantLog, change: Callable[[Snapshot], Snapshot]) -> None:

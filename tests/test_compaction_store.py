@@ -941,7 +941,7 @@ class TimeLapse:
             #   full-read store less per restart, the reads only) or this.
             # And the same memory: a local start holds what the full read
             # holds once it evicted below the hot tail.
-            assert subject._registry.held() == full._registry.held()
+            assert restart_tools.held(subject) == restart_tools.held(full)
             self.full_reads += 1
         finally:
             full.close()
@@ -1266,8 +1266,8 @@ class TimeLapse:
             for r in log_of(subject).replay(hot)
             if r.lsn >= hot and isinstance(r.event, SampleAppended)
         )
-        live = len(subject._registry.labels())
-        assert subject._registry.held() <= in_hot_tail + live
+        live = len(restart_tools.snapshot_now(subject).last_timestamps)
+        assert len(subject.held({})) <= in_hot_tail + live
         self.held_checked += 1
 
 

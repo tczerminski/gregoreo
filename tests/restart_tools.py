@@ -3,7 +3,7 @@
 Shared by the snapshot, retention, drop, HA, audit and decision tests: open a
 store as the snapshot tests do (`open_store`), show that a recovery refuses
 and repairs nothing (`refuses`), and compare what a restart rebuilds with
-what the store held (`state`, `checked`, `latest`, `leaders`).
+what the store held (`state`, `checked`, `latest`, `held`, `leaders`).
 """
 
 import dataclasses
@@ -16,10 +16,13 @@ import pytest
 
 from gregoreo.facts.domain import (
     Delivery,
+    Labels,
     Projection,
     Receipt,
     Recorded,
+    Sample,
     SampleAppended,
+    SeriesId,
 )
 from gregoreo.facts.domain.checks import (
     Alert,
@@ -30,6 +33,7 @@ from gregoreo.facts.domain.checks import (
     Samples,
 )
 from gregoreo.facts.domain.ha import HAConfig
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure.event_log import Encoded
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
@@ -37,7 +41,7 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.store import EventLog
 from tests.medium_tools import files
-from tests.stores import series_checks, with_log
+from tests.stores import log_of, with_log
 
 CPU = {"__name__": "cpu"}
 LOG_A, LOG_B = bytes(16), bytes([1]) * 16
@@ -131,22 +135,28 @@ def without_lsn(n: Notification) -> tuple[Any, ...]:
     return plain(dataclasses.replace(n, lsn=0))
 
 
+def snapshot_now(store: TimeSeriesStore) -> Snapshot:
+    """The store's state now, as a roll at its log's end would write it."""
+    return store.snapshot(log_of(store).segments()[-1].end)
+
+
 def state(store: TimeSeriesStore, checks: list[Any], *, lsns: bool = True) -> tuple[Any, ...]:
     """What a restart rebuilds: check states, owed notifications, open alerts, guard."""
-    alerts = store._open.snapshot()
+    snapshot = snapshot_now(store)
+    alerts = snapshot.open_alerts
     if lsns:
         return (
             [c.states() for c in checks],
             [plain(n) for n in store.pending],
             alerts,
-            store._registry.last_timestamps(),
+            snapshot.last_timestamps,
         )
     return (
         [c.states() for c in checks],
         [without_lsn(n) for n in store.pending],
         [(i, group, state) for i, group, _, state in alerts.decided],
         [i for i, _ in alerts.closed],
-        store._registry.last_timestamps(),
+        snapshot.last_timestamps,
     )
 
 
@@ -175,19 +185,39 @@ def workload(seed: int) -> list[list[Any]]:
     ]
 
 
-def checked(store: TimeSeriesStore) -> list[Any]:
-    return [(c.identity, c.states()) for c in series_checks(store)]
+def checked(store: TimeSeriesStore, checks: Iterable[Check]) -> list[Any]:
+    """Each check the store runs now, in its order: identity, section in a
+    snapshot, states. `checks`: every check the store was given; one it
+    quarantined since is left out."""
+    given = {c.identity: c for c in checks}
+    running = snapshot_now(store).checks
+    return [(identity, section, given[identity].states()) for identity, section in running.items()]
+
+
+def _by_bits(rows: Iterable[tuple[SeriesId, Labels, Sample]]) -> list[tuple[Any, ...]]:
+    # Each value by its bits: a NaN (the machine writes them) is never ==
+    # itself, and two NaN payloads are different samples.
+    return [(i, k, x.timestamp, struct.pack("<d", x.value)) for i, k, x in rows]
 
 
 def latest(store: TimeSeriesStore) -> list[tuple[Any, ...]]:
-    """`latest({})`, each value by its bits: a NaN (the machine writes them) is
-    never == itself, and two NaN payloads are different samples."""
-    return [(i, k, x.timestamp, struct.pack("<d", x.value)) for i, k, x in store.latest({})]
+    """`latest({})`, comparable with ==."""
+    return _by_bits(store.latest({}))
+
+
+def held(store: TimeSeriesStore, oldest: int | None = None) -> list[tuple[Any, ...]]:
+    """Every sample in memory, comparable with ==: what a snapshot leaves out, and
+    what tells a resend from a late sample. With `oldest`, none older: a
+    restart evicts by the clock at once and live at its next roll, and until
+    then live refuses a sample that old as TooOld, held or not."""
+    rows = _by_bits(store.held({}))
+    return rows if oldest is None else [r for r in rows if r[2] >= oldest]
 
 
 def leaders(store: TimeSeriesStore) -> tuple[Any, ...]:
     """Who leads each HA cluster since when, and by which configuration."""
-    return store._ha.table(), store._ha.config
+    snapshot = snapshot_now(store)
+    return snapshot.ha_leaders, snapshot.ha_config
 
 
 def warming_from(check: Check, since: int) -> Check:

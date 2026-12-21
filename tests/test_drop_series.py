@@ -438,7 +438,7 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing() -> N
             owed = {
                 (n.to_state, n.cause, n.lsn) for n in s.pending if isinstance(n, AlertTransition)
             }
-            delivered, hosts = s._delivered, _hosts(s)
+            delivered, hosts = restart_tools.snapshot_now(s).delivered, _hosts(s)
         fired = [
             r.lsn
             for r in records

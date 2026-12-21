@@ -31,7 +31,6 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, 
 from gregoreo.facts.domain import Labels, Projection, Recorded, Sample, SeriesDefined
 from gregoreo.facts.domain.checks import Check, Duration
 from gregoreo.facts.domain.checks.series_state import SeriesState
-from gregoreo.facts.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
 from gregoreo.facts.infrastructure.audit_log import AUDIT
@@ -58,7 +57,6 @@ from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.verify import verify_log
 from tests import medium_tools, restart_tools
 from tests.stores import (
-    bounds,
     compact_inline,
     copied,
     holds,
@@ -67,7 +65,6 @@ from tests.stores import (
     open_full_read_store,
     open_test_tenant_store,
     read_segment,
-    series_checks,
     tenant_log,
     whole_records,
     with_log,
@@ -112,13 +109,13 @@ def _store(
 
 
 def _resend(store: TimeSeriesStore, labels: Mapping[str, Any], t: int, value: float) -> str:
-    """What the store would answer a resend, decided as append_batch decides it but
-    not written: "new", "duplicate", or why it is refused."""
-    try:
-        events = store._registry.batch(*bounds(store)).record(Labels.of(labels), Sample(t, value))
-    except (OutOfOrderSample, SampleConflict, TooOld, TooFarInFuture) as error:
-        return type(error).__name__
-    return "duplicate" if not events else "new"
+    """What the store answers a resend: "duplicate", why it is refused, or "new" if
+    it was written. A batch like any other: it ends in a delivery round and
+    may roll, so a store is asked last, after all that is read of it."""
+    result = store.append_batch([(labels, t, value)])
+    if result.rejected:
+        return type(result.rejected[0][1]).__name__
+    return "duplicate" if result.duplicates else "new"
 
 
 def _answers(
@@ -668,9 +665,9 @@ def test_idle_past_the_ttl_restarts_alike() -> None:
         b.roll()
     resends = [({**CPU, "host": "a"}, b.clock.now - 1, b.value)]
     b.clock.now += 2 * TTL
+    m = copied(b.m)
     live = _answers(b.store, resends)
     assert live == ([], [], ("TooOld",))
-    m = copied(b.m)
     b.store.close()
     kwargs: dict[str, Any] = {"clock": b.clock, "retention": Retention(ttl_ms=TTL)}
     assert _full_read_answers(m, resends, **kwargs) == live
@@ -693,11 +690,11 @@ def test_forced_delete_of_the_newest_closed_local_start() -> None:
     [active] = log_of(store).segments()
     assert log_of(store).manifest() == ()
     resends = [(CPU, t, float(t)) for t in (1, 2, 3)]
+    crashed = copied(m)
     live = _answers(store, resends)
     assert live == ([], [], ("OutOfOrderSample",) * 3)
     store.close()
     kwargs: dict[str, Any] = {"clock": clock, "retention": retention, "segment_size": 32}
-    crashed = m.crash()
     assert _full_read_answers(crashed, resends, **kwargs) == live
     store = _store(crashed, **kwargs)
     try:
@@ -723,9 +720,9 @@ def test_a_local_start_seeds_each_series_newest_from_the_hot_tail_s_snapshot() -
     assert written is not None and written < hot
     [(_, _, sample)] = b.store.latest(MEM)
     resends = [(MEM, sample.timestamp, 7.0)]
+    m = copied(b.m)
     live = _answers(b.store, resends)
     assert live[2] == ("duplicate",)
-    m = copied(b.m)
     b.store.close()
     store = _store(m, clock=b.clock)
     try:
@@ -985,7 +982,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         return (
             store.latest({}),
             store.read_series({}, -(2**62), 2**62),
-            {c.identity: c.snapshot() for c in series_checks(store)},
+            restart_tools.snapshot_now(store).checks,
             store.problems(),
             store.pending,
         )
@@ -995,17 +992,25 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         return self._answers(store)
 
     def _log_view(self, store: TimeSeriesStore) -> tuple[Any, ...]:
-        """Where its log stands, and what it decides for resends of the history: a
-        drawn sample, and the first one at or after the live hot tail's start
-        (the boundary a resend is refused as late below)."""
-        picks = self.history[self.picked % len(self.history) :][:1] if self.history else []
-        hot = log_of(self.store).hot_tail_start()
-        picks += [s for s, lsn in zip(self.history, self.lsns, strict=True) if lsn >= hot][:1]
+        """Where its log stands, and what decides a resend, whichever it is: each
+        series' newest time, and the samples held within the TTL."""
         return (
             store.status_view().durable_lsn,
             log_of(store).manifest(),
-            tuple(_resend(store, *r) for r in picks),
+            restart_tools.snapshot_now(store).last_timestamps,
+            restart_tools.held(store, self.clock.now - TTL),
         )
+
+    def _picks(self) -> list[tuple[dict[str, Any], int, float]]:
+        """The resends the two starts are asked: a drawn sample of the history, and
+        the first one at or after the live hot tail's start (the boundary a
+        resend is refused as late below). Not live: a resend of a dropped
+        series is written, and any batch may roll, which would change the
+        run; live is held to what decides them (_log_view)."""
+        picks = self.history[self.picked % len(self.history) :][:1] if self.history else []
+        hot = log_of(self.store).hot_tail_start()
+        picks += [s for s, lsn in zip(self.history, self.lsns, strict=True) if lsn >= hot][:1]
+        return picks
 
     @invariant()
     def local_equals_full_read(self) -> None:
@@ -1024,12 +1029,16 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
                     event(f"of them compacted: {min(len(tenant_log(local)._cols), 2)}")
                 assert self._answers(local) == self._answers(full)
                 assert self._log_view(local) == self._log_view(full)
-                assert local._registry.held() == full._registry.held()
+                assert restart_tools.held(local) == restart_tools.held(full)
                 # Live equals restart, at every step: a start never rolls
                 # (it would roll a segment the facts after the last roll
                 # filled, which live rolls only at its next batch).
                 assert self._live_answers(self.store) == self._live_answers(local)
                 assert self._log_view(self.store) == self._log_view(local)
+                # Last, since it writes to the two copies.
+                picks = self._picks()
+                answers = [[_resend(store, *r) for r in picks] for store in (local, full)]
+                assert answers[0] == answers[1]
             finally:
                 full.close()
         finally:
@@ -1062,7 +1071,7 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
         # live store read every segment at the first step after a restart).
         return (
             store.latest({}),
-            {c.identity: c.snapshot() for c in series_checks(store)},
+            restart_tools.snapshot_now(store).checks,
             store.problems(),
             store.pending,
         )

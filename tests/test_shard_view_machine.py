@@ -50,7 +50,7 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, pr
 
 from gregoreo.facts.domain import Delivered, Recorded
 from gregoreo.facts.domain.audit import HALeaderEntry, TransitionEntry
-from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks import Alert, Check
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.audit_follower import AuditFollower
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium, FileOps
@@ -66,6 +66,7 @@ from gregoreo.query.domain.shard_view import ShardView
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.explain_store import TEMP, WALL, NanBuggy, Switch, hot, warm
 from tests.hypothesis_profiles import examples
+from tests.restart_tools import snapshot_now
 from tests.stores import open_disk_store
 from tests.test_shard_view import everything
 
@@ -234,12 +235,11 @@ class ShardMachine(RuleBasedStateMachine):
         # alerts(): a check that raised while it warmed up is FIRING inside
         # and announced nothing, so no fact says it fired.
         running = {check.identity for check in self.checks}
-        firing = {
+        return {
             (_name(identity), group)
-            for identity in self.store._open.open_identities() & running
-            for group, _ in self.store._open.open_for(identity)
+            for identity, group, _, state in snapshot_now(self.store).open_alerts.decided
+            if identity in running and state is not Alert.State.OK
         }
-        return firing
 
     def _track(self, cause: str | None = None) -> None:
         """Count the alerts that opened and closed since the last look, a closing

@@ -71,9 +71,7 @@ def syncs(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 
 def _samples(store: TimeSeriesStore, labels: dict[str, str]) -> list[Sample]:
-    series = store._registry.get(Labels.of(labels))
-    assert series is not None
-    return series.samples
+    return [sample for _, _, sample in store.held(labels)]
 
 
 def records(path: Path) -> list[tuple[int, int]]:

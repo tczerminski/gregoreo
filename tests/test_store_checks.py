@@ -6,7 +6,7 @@ from typing import Any, override
 
 import pytest
 
-from gregoreo.facts.domain import HALeaderChanged, Labels, Projection, SampleAppended, SeriesId
+from gregoreo.facts.domain import HALeaderChanged, Projection, SampleAppended, SeriesId
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertTransition,
@@ -24,6 +24,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import SegmentInfo, TenantLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from tests import restart_tools
 from tests.stores import disk_events, log_of, open_disk_store, open_test_store
 from tests.test_quarantine import _copy
 from tests.test_tenant_log import _compact
@@ -220,9 +221,7 @@ def test_registry_still_stores_nan_samples(path: Path) -> None:
     check = Check("cpu_high", CPU, threshold=0.9)
     with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=math.nan)
-        series = store._registry.get(Labels.of(CPU))
-        assert series is not None
-        [sample] = series.samples
+        [(_, _, sample)] = store.held(CPU)
         assert math.isnan(sample.value)
     state = check.state(SeriesId(1))
     assert state is not None and state.last_seen is None  # the check saw no data
@@ -624,7 +623,7 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
             write(twin, samples)
             for s, r in zip(subscribed, recovered, strict=True):
                 assert s.states() == r.states(), (checkpoint, s.name)
-            assert store._ha.table() == twin._ha.table(), checkpoint
+            assert restart_tools.leaders(store) == restart_tools.leaders(twin), checkpoint
         assert _sampled(live) == _sampled(restarted), checkpoint
         decided += len(_sampled(live))
     # The run did what it claims: many segments, compaction (or none), a

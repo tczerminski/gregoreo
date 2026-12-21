@@ -25,7 +25,6 @@ from gregoreo.facts.domain import (
     HALeaderChanged,
     Labels,
     OutOfOrderSample,
-    Projection,
     Recorded,
     Sample,
     SampleAppended,
@@ -1006,6 +1005,7 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
             restart_tools.open_store(b, full, restart_tools.down(), log=FullReplay) as ref,
         ):
             assert restart_tools.state(subject, checks) == restart_tools.state(ref, full)
+            assert restart_tools.held(subject) == restart_tools.held(ref)
             durable = {r.lsn for r in log_of(subject).replay(0)}
             delivered = {
                 restart_tools.key(d)
@@ -1030,13 +1030,15 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
 # --- owed is the same on every path ------------------------------------------
 
 
-def _both(m: MemoryMedium, checks: Callable[[], Sequence[Projection]]) -> tuple[Any, ...]:
+def _both(m: MemoryMedium, checks: Callable[[], Sequence[Check]]) -> tuple[Any, ...]:
     """What a restart from snapshots owes and holds, and what a full replay does."""
     a, b = medium_tools.fork(m)
     out = []
     for medium, log in ((a, TenantLog), (b, FullReplay)):
-        with restart_tools.open_store(medium, checks(), restart_tools.down(), log=log) as s:
-            out.append(([restart_tools.plain(n) for n in s.pending], restart_tools.checked(s)))
+        given = checks()
+        with restart_tools.open_store(medium, given, restart_tools.down(), log=log) as s:
+            owed = [restart_tools.plain(n) for n in s.pending]
+            out.append((owed, restart_tools.checked(s, given)))
     return tuple(out)
 
 
@@ -1221,8 +1223,9 @@ HA_CONFIGS = [
 def _taken_names(store: TimeSeriesStore) -> set[str]:
     """The check names `subscribe` refuses as taken: the active checks' and the
     quarantined ones' (a quarantined check's name stays taken)."""
-    quarantined = (quarantined_check(q) for q in store.quarantined)
-    return {c.name for c in (*store._checks, *quarantined)}
+    quarantined = {quarantined_check(q).name for q in store.quarantined}
+    active = restart_tools.snapshot_now(store).checks  # by identity, name@version
+    return quarantined | {identity.rpartition("@")[0] for identity in active}
 
 
 class SnapshotEquivalence(RuleBasedStateMachine):
@@ -1265,6 +1268,9 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.ha = 0
         self.t = 0
         self.stores: list[TimeSeriesStore] = []
+        # Every check object each store was given, at its start or by a
+        # subscribe since: what `restart_tools.checked` reads states from.
+        self.given: tuple[list[Check], list[Check]] = ([], [])
         # Identity -> the hot tail's start when its check last started: the
         # first sample the reference's check of it is to see.
         self.since: dict[str, int] = {}
@@ -1282,7 +1288,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.job: _Job | None = None
         self.start()
 
-    def _checks(self) -> tuple[list[Any], list[Any]]:
+    def _checks(self) -> tuple[list[Check], list[Check]]:
         """This start's checks: the subject's, and the reference's held to the hot
         tail its state began at.
 
@@ -1346,7 +1352,9 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             lives.append((end, froms[check.identity]))
         self.since = froms
         self.running = {c.identity for c in subject}
-        return subject, [restart_tools.warming_from(c, froms[c.identity]) for c in reference]
+        reference = [restart_tools.warming_from(c, froms[c.identity]) for c in reference]
+        self.given = (subject, reference)
+        return self.given
 
     def start(self) -> None:
         checks = self._checks()
@@ -1431,12 +1439,12 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             self.incarnations.setdefault(_sub().identity, []).append((end, hot))
             self.since[_sub().identity] = hot
             self.running.add(_sub().identity)
-        for store in self.stores:
+        for store, given in zip(self.stores, self.given, strict=True):
             if "sub" not in _taken_names(store):
                 since = self.since[_sub().identity]
-                store.subscribe(
-                    _sub() if store is subject else restart_tools.warming_from(_sub(), since)
-                )
+                check = _sub() if store is subject else restart_tools.warming_from(_sub(), since)
+                store.subscribe(check)
+                given.append(check)
 
     # Compaction, a step at a time, as the writer thread will take it between
     # batches (compactor.py): begin, slices, then commit or abort, each its own
@@ -1559,7 +1567,10 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         assert [restart_tools.plain(n) for n in subject.pending] == [
             restart_tools.plain(n) for n in reference.pending
         ]
-        assert restart_tools.checked(subject) == restart_tools.checked(reference)
+        assert restart_tools.checked(subject, self.given[0]) == restart_tools.checked(
+            reference, self.given[1]
+        )
+        assert restart_tools.held(subject) == restart_tools.held(reference)
         # The audit too (docs/adr/0031): the same entries, and since the two
         # media must hold the same bytes, the same audit file.
         assert list(subject.audit()) == list(reference.audit())
@@ -1709,7 +1720,7 @@ def test_snapshot_and_full_replay_agree_on_leaders() -> None:
     machine.restart(1, 1)  # from the snapshots, with a longer timeout
     machine.the_same()
     for store in machine.stores:
-        assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
+        assert restart_tools.leaders(store)[0] == {"c1": ("b", 5), "c2": ("b", 2)}
         changes = [r.event for r in log_of(store).replay(0) if isinstance(r.event, HALeaderChanged)]
         assert [(c.cluster, c.previous, c.leader) for c in changes] == [
             ("c1", None, "a"),
@@ -1721,7 +1732,7 @@ def test_snapshot_and_full_replay_agree_on_leaders() -> None:
     machine.pair("c1", "b", 0, 99.0)
     machine.the_same()
     for store in machine.stores:
-        assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
+        assert restart_tools.leaders(store)[0] == {"c1": ("b", 5), "c2": ("b", 2)}
     assert len(medium_tools.segments(machine.media[0])) > 1
     machine.teardown()
 
