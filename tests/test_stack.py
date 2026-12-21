@@ -495,13 +495,15 @@ def test_a_stack_run_gives_every_config_what_it_was_asked(
     def git(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 0, stdout="0000000\n")
 
-    monkeypatch.setattr("bench.stack.__file__", str(tmp_path / "stack.py"))  # results beside it
+    monkeypatch.setattr("bench.stack.RESULTS", tmp_path / "results")  # not the checkout's
     monkeypatch.setattr(subprocess, "run", git)  # the image has none
     monkeypatch.setattr("bench.stack.run_vm", run_vm)
     monkeypatch.setattr("bench.stack.run_gregoreo", run_gregoreo)
     tiny = StackPreset("tiny", (5,), {5: ()}, (), (), ticks=30)
     # Not the default protocol, so a run that drops it is seen.
-    run_stack(tiny, "text", ha=True, segment_size=65536, ttl_ms=60_000)
+    out = run_stack(tiny, "text", ha=True, segment_size=65536, ttl_ms=60_000)
+    assert out.parent == tmp_path / "results"
+    assert out.name.startswith("stack-")
     assert [(c.system, c.protocol, c.ha, c.segment_size, c.ttl_ms) for c in as_vm] == [
         ("vm", "text", True, None, None)
     ]
