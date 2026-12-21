@@ -124,6 +124,14 @@ class _File:
             _TORN_SIZE if isinstance(e, Torn) else HEADER_SIZE + len(e[2]) for e in self.entries
         )
 
+    def end(self) -> int | None:
+        """Where the last record ends, as an LSN (the base with no record); None if it
+        is torn: no record can follow it. From the last entry alone, never a read."""
+        if not self.entries:
+            return self.base
+        last = self.entries[-1]
+        return None if isinstance(last, Torn) else last[0] + HEADER_SIZE + len(last[2])
+
 
 def _tear(file: _File) -> None:
     # One rule for tear() and torn failures: a torn tail torn again is still
@@ -176,6 +184,13 @@ class MemoryRecordFile:
         lsn = self.end
         if len(payload) > MAX_PAYLOAD_SIZE:
             raise ValueError("WAL - payload too large")
+        # As WriteAheadLog, which compares the file's length: the record's LSN
+        # names the handle's end, and its bytes would land at the file's. Taken
+        # here, it would leave a file no disk can hold, and a damage test would
+        # pass for a reason the disk does not have. Before the append is
+        # counted: nothing is written, so an armed failure waits for a write.
+        if self._file.end() != lsn:
+            raise OSError("WAL - the file does not end at the log's end; recover it")
         self._count_append()
         self._file.entries.append((lsn, rtype, payload))
         self._end = lsn + HEADER_SIZE + len(payload)
@@ -374,14 +389,15 @@ class MemoryMedium:
 
         In place: a handle opened before is on the changed file, as a process
         holding a file on disk is on the damage done to it. It keeps the end
-        it knew: until it recovers again, `read` stops at that old end and
-        `append` writes at that LSN, now stale (a WriteAheadLog refuses the
-        append if the file's length changed; the model does not check).
-        After `recover` it has all the new records. Swapping in a new
-        file (a rename(2) over it) would leave such a handle on the old
-        records, and the damage tests that change a file under a live log
-        would then test nothing. To give a handle the old records, `delete`
-        first: `replace` then creates a new file.
+        it knew: until it recovers again, `read` stops at that old end, and
+        `append` refuses if the file no longer ends there, as a
+        WriteAheadLog's does. `follow` goes by the file as it is now: with no
+        `recover` it gives the new records, and raises WALCorrupted on a torn
+        one in the middle. Swapping in a new file (a rename(2) over it) would
+        leave such a handle on the old records, and the damage tests that
+        change a file under a live log would then test nothing. To give a
+        handle the old records, `delete` first: `replace` then creates a new
+        file.
 
         Refuses another `base` than an existing file's (ValueError, as
         `open`): a record's LSN is stored in it. Not counted against

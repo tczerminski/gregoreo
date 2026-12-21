@@ -628,18 +628,20 @@ root [gotchas](../../../docs/gotchas.md).
   as a `rename(2)` over it would, so a log already holding the file keeps
   reading the records it had.
 - **What happens:** the file is rewritten in place, but a handle opened
-  before `replace` keeps the end it knew. Only after it recovers again does
-  it have the new records: a torn record put in the middle is then damage to
-  it, a shortened file ends earlier. Until then `read` stops at the old end,
-  so a record added past it is not seen, and `append` writes at the old
-  end's LSN, now stale (on disk a `WriteAheadLog` refuses that append if the
-  file's length changed; the model does not check). To give a live handle the
-  old records and a new file to everyone opening it afterwards, `delete`
-  the name first; `replace` then creates a new file.
+  before `replace` keeps the end it knew until it recovers again. Until then
+  `read` stops at the old end, so a record added past it is not seen, and
+  `append` refuses (`OSError`, nothing written) if the file no longer ends
+  there, as a `WriteAheadLog` does on disk. Only the end is compared: after
+  damage that leaves it where it was, the append is taken. `follow` goes by
+  the file as it is now, before any `recover`: it gives a held handle the new
+  records, and raises `WALCorrupted` on a torn record in the middle. To give
+  a live handle the old records and a new file to everyone opening it
+  afterwards, `delete` the name first; `replace` then creates a new file.
 - **Why:** damage on disk (a flipped byte, a cut, a file copied over
   another) is seen by a process that already holds the file, and the damage
   tests that change a file under a live log rely on that. `replace` is not
   a write of the process either, so it does not count against `fail_after`.
-- **Where:** `MemoryMedium.replace` in `gregoreo/facts/infrastructure/medium.py`,
+- **Where:** `MemoryMedium.replace` and `MemoryRecordFile.append` in
+  `gregoreo/facts/infrastructure/medium.py`,
   ADR [0023](../../../docs/adr/0023-core-first-over-a-storage-medium.md),
   [0024](../../../docs/adr/0024-tested-like-sqlite.md).
