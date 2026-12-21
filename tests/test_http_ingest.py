@@ -30,7 +30,6 @@ from gregoreo.ingest.adapters.remote_write.http_ingest import (
     PATH,
     WRITE_PATH,
     TextParser,
-    _Server,
     answer,
     decode_write_request,
     normalize_labels,
@@ -201,7 +200,9 @@ def test_posting_to_another_path_is_not_found(
 
 def test_serve_without_a_ready_callback_just_serves(monkeypatch: pytest.MonkeyPatch) -> None:
     served = []
-    monkeypatch.setattr(_Server, "serve_forever", lambda self: served.append(self.server_address))
+    monkeypatch.setattr(
+        HTTPServer, "serve_forever", lambda self: served.append(self.server_address)
+    )
     serve(open_memory_store(MemoryMedium()), port=0)
     [(host, port)] = served
     assert host == "127.0.0.1" and port > 0

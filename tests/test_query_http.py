@@ -29,8 +29,6 @@ from gregoreo.query import open_live_shard
 from gregoreo.query.adapters.http.query_http import (
     Reply,
     Stream,
-    _Server,
-    handler,
     respond,
     serve_query,
     sse_frame,
@@ -455,27 +453,30 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(
 ) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    with serving(data) as (url, live):
-        # A second server, bound and never served: enough to call its
-        # handler of errors as socketserver does, inside the except.
-        server = _Server(("127.0.0.1", 0), handler(live, 0.25, 15.0, 30.0))
-        try:
-            with caplog.at_level("INFO", logger="gregoreo.query.adapters.http.query_http"):
-                try:
-                    raise ConnectionResetError("reset by peer")
-                except ConnectionResetError:
-                    with socket.socket() as request:
-                        server.handle_error(request, ("127.0.0.1", 1))
-            assert "client ('127.0.0.1', 1) gone" in caplog.text
-            assert "Traceback" not in capsys.readouterr().err
+
+    class Done(Exception):
+        """Ends `serve_query` once the bound server was asked what this test asks."""
+
+    def ready(server: HTTPServer) -> None:
+        # Its handler of errors, called as socketserver does: inside the except.
+        with caplog.at_level("INFO", logger="gregoreo.query.adapters.http.query_http"):
             try:
-                raise ValueError("a bug")
-            except ValueError:
+                raise ConnectionResetError("reset by peer")
+            except ConnectionResetError:
                 with socket.socket() as request:
                     server.handle_error(request, ("127.0.0.1", 1))
-            assert "ValueError: a bug" in capsys.readouterr().err
-        finally:
-            server.server_close()
+        assert "client ('127.0.0.1', 1) gone" in caplog.text
+        assert "Traceback" not in capsys.readouterr().err
+        try:
+            raise ValueError("a bug")
+        except ValueError:
+            with socket.socket() as request:
+                server.handle_error(request, ("127.0.0.1", 1))
+        assert "ValueError: a bug" in capsys.readouterr().err
+        raise Done
+
+    with open_live_shard(data, None) as live, pytest.raises(Done):
+        serve_query(live, "127.0.0.1", 0, ready)
 
 
 # What reaches the server as bytes: every answer is JSON, whatever was sent.

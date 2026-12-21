@@ -25,7 +25,7 @@ import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
-from http.server import HTTPServer
+from http.server import HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, override
 
@@ -45,7 +45,6 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import (
     PATH,
     TextParser,
-    _Server,
     handler,
     serve,
 )
@@ -800,28 +799,27 @@ def test_a_stalled_connection_does_not_hold_off_fail_stop() -> None:
 
 
 def test_closing_the_server_waits_for_handlers_only_until_the_deadline() -> None:
-    """Even a handler stuck where no socket timeout reaches (here: waiting for a
-    writer that never answers) cannot hold the close past its deadline."""
+    """Even a handler stuck where no socket timeout reaches (here: in `after_write`,
+    on its own thread, the batch written) cannot hold the close past its deadline."""
+    entered, release = threading.Event(), threading.Event()
+
+    def stuck(result: BatchResult) -> None:
+        entered.set()
+        assert release.wait(2 * WAIT), "the test never released the handler"
+
     store = open_memory_store(MemoryMedium())
-    gated = _Gated(store)
-    writer = Writer(gated)
-    writer.start()
-    server = _Server(("127.0.0.1", 0), handler(writer, WAIT), close_timeout=0.2)
-    serving = threading.Thread(target=server.serve_forever, daemon=True)
-    serving.start()
-    url = f"http://127.0.0.1:{server.server_address[1]}"
-    held, answer = _in_thread(post_body, url, "m 1 1")
-    assert gated.entered.wait(WAIT)
-    server.shutdown()
-    closing, _ = _in_thread(server.server_close)
-    closing.join(WAIT)
-    assert not closing.is_alive(), "server_close waited past its deadline"
-    assert held.is_alive()  # still waiting: the close did not wait for it
-    gated.release.set()
-    _join(held)
-    assert answer[0][0] == 204
-    writer.stop()
-    serving.join(WAIT)
+    with serving_store(store, timeout=0.2, after_write=stuck) as (url, server, serving):
+        held, answer = _in_thread(post_body, url, "m 1 1")
+        try:
+            assert entered.wait(WAIT)
+            server.shutdown()
+            serving.join(WAIT)
+            assert not serving.is_alive(), "the close waited past its deadline"
+            assert held.is_alive()  # still waiting: the close did not wait for it
+        finally:
+            release.set()
+        _join(held)
+        assert answer[0][0] == 204
 
 
 def test_status_before_the_writer_starts_is_503_and_touches_nothing() -> None:
@@ -832,7 +830,7 @@ def test_status_before_the_writer_starts_is_503_and_touches_nothing() -> None:
     m = MemoryMedium()
     store = open_memory_store(m)
     before = medium_tools.files(m)
-    server = _Server(("127.0.0.1", 0), handler(Writer(store), 1), 1)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler(Writer(store), 1))
     serving = threading.Thread(target=server.serve_forever, daemon=True)
     serving.start()
     try:
@@ -853,8 +851,7 @@ def test_status_before_the_writer_starts_is_503_and_touches_nothing() -> None:
 def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    server = _Server(("127.0.0.1", 0), handler(Writer(open_memory_store(MemoryMedium())), 1), 1)
-    try:
+    with serving_store(open_memory_store(MemoryMedium())) as (_, server, _):
         for gone in (ConnectionResetError("reset"), BrokenPipeError("pipe"), TimeoutError("slow")):
             with caplog.at_level(
                 logging.INFO, logger="gregoreo.ingest.adapters.remote_write.http_ingest"
@@ -873,8 +870,6 @@ def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(
             with socket.socket() as request:
                 server.handle_error(request, ("10.0.0.1", 1234))
         assert "Traceback" in capsys.readouterr().err
-    finally:
-        server.server_close()
 
 
 def test_an_error_outside_the_store_call_is_fail_stop_too() -> None:
