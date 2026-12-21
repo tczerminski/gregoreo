@@ -232,10 +232,6 @@ class SeriesRegistry:
             if series.samples
         }
 
-    def held(self) -> int:
-        """The samples held in memory, every series' summed: what eviction bounds."""
-        return sum(len(series.samples) for series in self._by_id.values())
-
     def held_samples(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """Every held sample of the series whose labels include `matcher`, series in id
         order, each in time order; a copy, so no caller reaches a `Series`."""

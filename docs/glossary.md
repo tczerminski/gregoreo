@@ -991,9 +991,8 @@ segment whose build fails every time holds back every newer one until
 retention deletes it. Accepted and made visible: each WARNING names the
 stuck segment and the backlog. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Held samples (`TimeSeriesStore.held(matcher)`, `SeriesRegistry.held_samples`,
-their count `SeriesRegistry.held()`).** The samples the registry holds
-in memory, all series summed: what eviction by position bounds, at most
+**Held samples (`TimeSeriesStore.held(matcher)`, `SeriesRegistry.held_samples`).** The
+samples the registry holds in memory, all series summed: what eviction by position bounds, at most
 the hot tail's samples plus one per series.
 → [ADR 0042](adr/0042-local-recovery.md)
 
