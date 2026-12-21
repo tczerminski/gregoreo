@@ -305,7 +305,7 @@ def test_frozen_and_resolved_appear_nowhere_on_any_page(board: Board, closings: 
     """Neither word, in any case, as a word, a `data-badge` value, a class,
     a `data-*` name or a title, on any page, nor in a selector of the
     stylesheet the pages link."""
-    found = []
+    found: list[tuple[str, str]] = []
     for path, html in every_page(board, closings).items():
         found.extend(
             (path, html[max(0, m.start() - 60) : m.end() + 20]) for m in PAGE_ONLY.finditer(html)
@@ -342,7 +342,7 @@ def test_the_glossary_spells_a_state_as_the_domain_does() -> None:
     capitals (an edge's member name, `FIRED`; a marble code, `PEND`), and so
     do the marble notation's own entries, which describe the diagrams'
     notation (ADR 0043)."""
-    found = []
+    found: list[str] = []
     for paragraph in GLOSSARY.read_text().split("\n\n"):
         term = re.match(r"\*\*(.+?)\*\*", paragraph.strip(), re.DOTALL)
         if term and "marble" in term[1].lower():
@@ -371,7 +371,7 @@ def test_no_name_in_the_code_says_frozen() -> None:
     quarantined in every identifier under gregoreo/ (functions, classes,
     arguments, variables, attributes, keyword names). The one exception is
     no name of ours: `frozen=True`, a dataclass' keyword argument."""
-    found = []
+    found: list[str] = []
     for path in sorted((ROOT / "gregoreo").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(), str(path))):
             names = []
@@ -770,7 +770,7 @@ def test_each_state_has_one_colour_across_its_rules() -> None:
 
 def segment_fills(root: Node) -> list[tuple[str, str]]:
     """(state, fill) of every strip segment: its `s-*` class and its rect's fill."""
-    out = []
+    out: list[tuple[str, str]] = []
     for g in root.tagged("g"):
         if "seg" in g.classes():
             [state] = [c[2:] for c in g.classes() if c.startswith("s-")]

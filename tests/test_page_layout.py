@@ -61,7 +61,7 @@ def _rules() -> tuple[tuple[int, str, str], ...]:
     selector and its declarations. Keyframes are not rules of the page.
     Read once per run: every cascade lookup asks for them, and parsing the
     stylesheet again each time was most of the geometry tests' time."""
-    out = []
+    out: list[tuple[int, str, str]] = []
     for head, body in css_blocks(CSS.read_text()):
         if any(h.startswith("@keyframes") for h in head[:-1]):
             continue

@@ -277,7 +277,7 @@ def banner_tints() -> list[tuple[str, str, str, str]]:
                     return name
         raise AssertionError(f"{selector} has no accent")
 
-    out = []
+    out: list[tuple[str, str, str, str]] = []
     for selector, rule in rules.items():
         for prop in ("background", "border", "border-color"):
             out.extend(

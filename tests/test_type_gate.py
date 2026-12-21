@@ -33,7 +33,7 @@ def _line(path: str, source: str, number: int) -> str:
 
 def exceptions(sources: dict[str, str]) -> list[str]:
     """`path: <the line, stripped>` for every ignore and every cast, sorted."""
-    found = []
+    found: list[str] = []
     for path, source in sources.items():
         found.extend(
             f"{path}: {token.line.strip()}"
@@ -331,7 +331,7 @@ def narrowings(sources: dict[str, str]) -> list[str]:
 def getattrs(sources: dict[str, str]) -> list[str]:
     """`path: <the line, stripped>` for every `getattr(x, "literal", ...)`, sorted:
     a read of a known name that the type checker cannot see."""
-    found = []
+    found: list[str] = []
     for path, source in sources.items():
         found.extend(
             _line(path, source, node.lineno)

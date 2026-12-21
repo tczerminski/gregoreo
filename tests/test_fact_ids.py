@@ -511,7 +511,8 @@ def test_every_reference_within_a_page_reaches_an_element_on_it(board: Board) ->
     every `href="#id"` names an element of that page. A row strip that
     fills a state with `url(#hatch-…)` and a page that never defines the
     pattern draws that state as nothing, with no error anywhere."""
-    found, seen = [], 0
+    found: list[tuple[str, str]] = []
+    seen = 0
     for path, html in board.by_path.items():
         nodes = list(tree(html).walk())
         ids = {n.attrs["id"] for n in nodes if "id" in n.attrs}
