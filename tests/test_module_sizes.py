@@ -23,8 +23,9 @@ The ceilings:
   retention deletion was folded into the round as a closure, with its
   phase comment; then 10 when its checks became one dict by id (the
   list read from it). Its split follows the TLA+ spec;
-- `tenant_log.py`: 2841: the 2819 it had, then 9 more from the same folds
-  and 13 from the same typing. The growth is indentation (a folded line
+- `tenant_log.py`: 2838: the 2819 it had, then 9 more from the same folds
+  and 13 from the same typing, then 3 fewer when the codec took over
+  building a closed `.seg`'s manifest entry. The growth is indentation (a folded line
   wraps), refusals and annotations, no new behaviour; the ceilings still
   forbid new behaviour in either until its split;
 - `audit_log.py`: 600, the new-module bound, once the scanner moved to
@@ -52,7 +53,7 @@ SPLIT_DUE = {
     # (indentation) and from the strict type check (refusals, annotations,
     # the reasons of its pragmas, the log port's encoding): no new behaviour.
     "gregoreo/ingest/application/store.py": 2513 - 60 + 11 + 26 + 2 + 35 + 2 + 10,
-    "gregoreo/facts/infrastructure/tenant_log.py": 2819 + 9 + 13,
+    "gregoreo/facts/infrastructure/tenant_log.py": 2819 + 9 + 13 - 3,
     "gregoreo/facts/infrastructure/audit_log.py": 600,
     # The one kind of check, its base class folded in, and its series'
     # state: each held at the size it had then.
