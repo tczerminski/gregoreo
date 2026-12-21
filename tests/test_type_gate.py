@@ -434,9 +434,6 @@ def test_no_getattr_of_a_known_name_is_left_in_gregoreo_unlisted() -> None:
 # Every lint suppression, each with its reason.
 NOQAS = [
     'gregoreo/deliver/adapters/journal/journal.py: self._file = open(path, "a+b")  # noqa: SIM115 (open until close, not a with)',
-    "gregoreo/ingest/adapters/remote_write/http_ingest.py: def do_GET(self) -> None:  # noqa: N802 (http.server's name)",
-    "gregoreo/ingest/adapters/remote_write/http_ingest.py: def do_POST(self) -> None:  # noqa: N802 (http.server's name)",
-    "gregoreo/ingest/adapters/remote_write/http_ingest.py: do_HEAD = do_GET  # noqa: N815 (http.server's name)",
 ]
 
 
