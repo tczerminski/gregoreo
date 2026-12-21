@@ -127,8 +127,9 @@ class _File:
 
 def _tear(file: _File) -> None:
     # One rule for tear() and torn failures: a torn tail torn again is still
-    # one torn tail.
-    if not file.entries or file.entries[-1] is not TORN:
+    # one torn tail. By type, as every reader: Torn is public, so `replace`
+    # may have put back another instance than TORN.
+    if not file.entries or not isinstance(file.entries[-1], Torn):
         file.entries.append(TORN)
 
 
@@ -371,8 +372,12 @@ class MemoryMedium:
     ) -> None:
         """The file now holds exactly `entries`; created with `base` if missing.
 
-        In place: a handle opened before reads the new records, as a process
-        holding a file on disk reads the damage done to it. Swapping in a new
+        In place: a handle opened before is on the changed file, as a process
+        holding a file on disk is on the damage done to it. It keeps the end
+        it knew: until it recovers again, `read` stops at that old end and
+        `append` writes at that LSN, now stale (a WriteAheadLog refuses the
+        append if the file's length changed; the model does not check).
+        After `recover` it has all the new records. Swapping in a new
         file (a rename(2) over it) would leave such a handle on the old
         records, and the damage tests that change a file under a live log
         would then test nothing. To give a handle the old records, `delete`
