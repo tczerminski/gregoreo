@@ -9,7 +9,7 @@ of samples, the check as an operator, and the streams it makes.
   (`threshold 0.9 · debounce 3 · resolve_debounce 2`), the docs' `check:`
   row.
 - **count**: the debounce window's samples (`.` without a window).
-- **phase**: the automaton's phase after the sample, by its code in the
+- **phase**: the series phase machine's phase after the sample, by its code in the
   docs' notation (OK, PEND, FIRE, RESOLV), the edge marked.
 - **notify**: ● the alert went firing, ○ it went ok, ✗ a decision not sent
   (it waits behind a failing delivery), `.` nothing.
@@ -32,7 +32,8 @@ middle elided as one marble that says how many it skips; a gap past the
 check's `max_gap` breaks the input line (`_stream`).
 
 The rows are the check's own machine, not a picture of it: `fold` runs the
-check's `evaluate` (facts/domain/checks/check.py), built from the recorded
+check's `evaluate` (the series phase machine,
+facts/domain/checks/series_phase_machine.py), built from the recorded
 definition, over the chart's samples, exactly as the check folded them
 (a NaN is no sample: Check.apply drops it). A test holds them equal
 to the docs' marble engine over the series' every sample. The fold starts
@@ -383,7 +384,7 @@ def diagrams(
     ) -> list[str]:
         """The input stream's line, broken between two neighbouring samples further
         apart than the check's `max_gap`: there the machine forgot its window
-        (facts/domain/checks/check.py), and a line drawn through would say the
+        (facts/domain/checks/series_phase_machine.py), and a line drawn through would say the
         samples ran on. Neighbours with an elided stretch between them are not
         a gap: the elided marble says what lies there."""
         gap = check.max_gap

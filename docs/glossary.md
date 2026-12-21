@@ -282,14 +282,14 @@ hash to it. Integrity, not authentication (unkeyed). Not the physical hash.
 projection*): it follows the series its matcher selects, keeps a *series
 state* per series and emits alert transitions. It judges each sample in
 the write path, as soon as the sample is durable. The one kind of check,
-with no type name. An extended finite state machine (eFSM): the *series
-phase* is its finite state, the series state's window and last seen time
-its extended variables, the debounces and `max_gap` its guards, and the
-*transition table* (`TRANSITIONS`) the one place its transitions live.
+with no type name. The aggregate over its series: it runs the *series
+phase machine* over each of them, and reads its threshold, debounces and
+`max_gap` through it (read-only: a built check's guards cannot be
+assigned).
 → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [ADR 0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md),
 [`checks/check.py`](../gregoreo/facts/domain/checks/check.py),
-[`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
+[`checks/series_phase_machine.py`](../gregoreo/facts/domain/checks/series_phase_machine.py)
 
 **Check contract.** What every check is: a pure in-memory function
 `(state, event) -> (new state, decisions)`, with no I/O, no clock, no
@@ -819,7 +819,7 @@ machine whose every transition is a fact, and whose timeouts are decided
 by *`WallClockTicked`* facts, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **Evaluation semantics number (`EVALUATION_SEMANTICS`).** The number of
-what `Check.evaluate` and its phase machine decide, 1 today. It
+what the *series phase machine* (`SeriesPhaseMachine.evaluate`) decides, 1 today. It
 is the second key of every check's definition (`"semantics"`,
 after `"type"`), so it is hashed into every version. Bumped by a change
 that decides differently for some input, it gives every check a new
@@ -1379,7 +1379,7 @@ the series phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
 (a sample past `max_gap` restarts the running *window* and keeps the
 phase) and `DROPPED` (the series was dropped). Named for what happened, not
 for the pair of phases: ok → firing and pending → firing are both `FIRED`.
-`Check.edge(before, after)` names the edge one sample took, or
+`SeriesPhaseMachine.edge(before, after)` names the edge one sample took, or
 None when the phase is the same and no window restarted (a count going up).
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
@@ -1735,23 +1735,36 @@ place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
 **Series phase (`SeriesPhase`; `ok`, `pending`, `firing`, `resolving`).**
-Where one series of a check stands in its debounce machine:
+Where one series of a check stands in the *series phase machine*:
 `ok`, `pending` (above the threshold, waiting out its debounce), `firing`,
 `resolving` (back under it, waiting out its resolve debounce). The strips
 draw it: `ok` green and `firing` red, filled; `pending` and `resolving`
 hatched in their destination's hue (on its way to `firing`, to `ok`).
 Spelled lowercase everywhere a reader reads it; the marble notation's
 codes (`OK`, `PEND`, `FIRE`, `RESOLV`) are shown only in a diagram's
-legend, beside their words. The finite state of the check's eFSM; its
+legend, beside their words. The finite state of the series phase machine; its
 moves are the *transition table*'s (`TRANSITIONS`). Outward, as its
 alert sees it, a series only fires or does not: `SeriesState.firing` is
 true in `firing` and `resolving`, false in `ok` and `pending`; anything
 else about a series is asked of its phase.
-→ `facts/domain/checks/check.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md),
+→ [`checks/series_phase_machine.py`](../gregoreo/facts/domain/checks/series_phase_machine.py), [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md),
 [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
+**Series phase machine (`SeriesPhaseMachine`).** The extended finite
+state machine (eFSM) one series of a check runs: the *series phase* is its
+finite state, the *series state*'s window and last seen time its extended
+variables, the threshold, the debounces and `max_gap` its guards, and the
+*transition table* (`TRANSITIONS`) the one place its transitions live. A
+value of its four guards: `evaluate(state, sample)` moves a series state
+by one sample and asks the table for the move, `edge(before, after)` names
+the *phase edge* a sample took, `window(edge, before, after, now)` gives
+the *window* the edge records. A *check* runs one over each of its series;
+it holds no series of its own.
+→ [ADR 0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md),
+[`checks/series_phase_machine.py`](../gregoreo/facts/domain/checks/series_phase_machine.py)
+
 **Series state (`SeriesState`, one of `SeriesState.Variant`).** One
-series' place in a check's automaton, one variant per *series phase*, each
+series' place in the *series phase machine*, one variant per *series phase*, each
 holding only what its phase has: `SeriesState.OK` (`last_seen`, none before
 the first sample), `SeriesState.Pending` and `SeriesState.Resolving` (the
 phase's `window`, `since` and `count`, and `last_seen`), `SeriesState.Firing`
@@ -2001,7 +2014,9 @@ refuses (`WALCorrupted`, exit 65) and changes nothing.
 series phase machine's rule lives: 13 rows keyed (before, after, cause),
 10 caused by a sample and 3 by a dropped series, each naming its *phase
 edge*. `edge_of(before, after, cause)` looks a move up and raises an
-*illegal transition* for anything else. Not the *second look*'s
+*illegal transition* for anything else. `SampleEdge` is the type of the
+seven edges of the sample rows (every edge but `DROPPED`), what `edge_of`
+returns for the default cause. Not the *second look*'s
 `TRANSITIONS`, the follower machine's own table in `query`.
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
@@ -2101,7 +2116,8 @@ records: none only for a `DROPPED` out of firing, every other edge one;
 an edge that opens a window (`PENDING_ENTERED`, `RESOLVING_ENTERED`,
 `WINDOW_RESTARTED`) with a count of 1. Next to `edge_of`, the other half
 of what makes a phase change possible; `SeriesPhaseChanged` and
-`PhaseEntry` both call it, so the rule lives in one place.
+`PhaseEntry` both call it, so the rule lives in one place. The side that
+produces a sample edge's window is `SeriesPhaseMachine.window`.
 → [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
 **Wire primitives (`wire`).** The log's one string format (u16 length,

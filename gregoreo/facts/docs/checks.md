@@ -76,15 +76,19 @@ a real `Check`, through the same entry point the store uses
 check does. A diagram that no longer matches the code fails the build
 (`tests/test_marble_docs.py`, [ADR 0043](../../../docs/adr/0043-one-check-type.md)).
 
-### The check is an eFSM
+### The series phase machine is an eFSM
 
-The check is an extended finite state machine (eFSM). Its finite state is
+A check is the aggregate over its series; each series runs the series
+phase machine (`SeriesPhaseMachine`, in
+[`series_phase_machine.py`](../domain/checks/series_phase_machine.py)),
+an extended finite state machine (eFSM). Its finite state is
 the series phase (`SeriesPhase`: `OK`, `PENDING`, `FIRING`, `RESOLVING`).
 Its extended variables are the rest of the series state (`SeriesState`):
 the window of a `PENDING` or `RESOLVING` phase (`since`, the data time of
 its first sample, and `count`, the samples it holds) and the time of the
 series' last sample (`last_seen`). Its guards are the debounce, the
-resolve debounce and `max_gap`: they decide, from those variables and the
+resolve debounce and `max_gap` (with the threshold, its four guards, which
+`Check` reads through it): they decide, from those variables and the
 new sample, which of the allowed moves a sample makes. The allowed moves
 are `TRANSITIONS` in
 [`phases.py`](../domain/checks/phases.py), each a `PhaseEdge`, the one

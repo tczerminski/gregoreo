@@ -21,7 +21,7 @@ _WINDOWED = frozenset({SeriesPhase.PENDING, SeriesPhase.RESOLVING})
 
 
 class SeriesState:
-    """One series' place in the automaton: one variant per phase, each
+    """One series' place in the series phase machine: one variant per phase, each
     carrying only its own data.
 
     A namespace, not a base class: a check's state is the union `Variant`.

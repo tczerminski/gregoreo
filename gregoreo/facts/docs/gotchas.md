@@ -48,7 +48,7 @@ root [gotchas](../../../docs/gotchas.md).
   NaN, the gap and `debounce 1`; a test runs each of them.
 - **Where:** `Samples` and `Duration` in
   [`checks/debounce.py`](../domain/checks/debounce.py),
-  [`checks/check.py`](../domain/checks/check.py) (`_held`),
+  [`checks/series_phase_machine.py`](../domain/checks/series_phase_machine.py) (`_held`),
   ADR [0043](../../../docs/adr/0043-one-check-type.md).
 
 ### Renaming `for_duration` to `debounce` by hand turns milliseconds into samples
@@ -319,6 +319,24 @@ root [gotchas](../../../docs/gotchas.md).
   configured and R routed.
 - **Where:** `Check.version` in `gregoreo/facts/domain/checks/check.py`,
   `tests/test_evaluation_semantics.py`.
+
+### A check's guards cannot be assigned
+
+- **You might expect:** `check.threshold = 0.8` on a built check to change
+  what it decides, or at least to be allowed.
+- **What happens:** it raises `AttributeError`, for `threshold`,
+  `debounce`, `resolve_debounce` and `max_gap` alike. They are read-only
+  properties over the check's series phase machine (`SeriesPhaseMachine`, a
+  frozen value). To change a guard, build a new check: a changed
+  definition is a new identity anyway.
+- **Why:** the guards are stored once, in the machine. As plain attributes
+  beside it, an assignment would have changed the definition the check
+  reports but not what it decides, and its version, cached at the first
+  read, would have said neither.
+- **Where:** `Check` in `gregoreo/facts/domain/checks/check.py`,
+  `gregoreo/facts/domain/checks/series_phase_machine.py`, ADR
+  [0066](../../../docs/adr/0066-names-in-the-code-are-the-glossarys-terms.md)
+  (amended 2026-12-21).
 
 ## Storage
 

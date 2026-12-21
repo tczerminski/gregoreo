@@ -76,7 +76,7 @@ from gregoreo.facts.infrastructure.wire import (
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
 # (docs/adr/0038), 4 since the newest samples and the manifest
 # (docs/adr/0042), 5 since a series state holds COUNT, the samples in its
-# running window (checks/check.py), 6 since a check's decisions are
+# running window (checks/series_phase_machine.py), 6 since a check's decisions are
 # entries of their sample's EVENTS record (decision_codec.py). Those two
 # change no section of this codec: a check's state is bytes its own codec
 # writes inside the check section. Why bump on every format change, these two

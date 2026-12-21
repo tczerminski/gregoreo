@@ -12,6 +12,7 @@ from gregoreo.facts.domain.checks.check import Check
 from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
 from gregoreo.facts.domain.checks.decisions import Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import SeriesPhase
+from gregoreo.facts.domain.checks.series_phase_machine import SeriesPhaseMachine
 from gregoreo.facts.domain.checks.series_state import SeriesState
 
 __all__ = [
@@ -31,5 +32,6 @@ __all__ = [
     "Samples",
     "SeriesPhase",
     "SeriesPhaseChanged",
+    "SeriesPhaseMachine",
     "SeriesState",
 ]

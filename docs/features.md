@@ -271,9 +271,10 @@ comes from operators feeding it, never from a new kind:
   [0005](adr/0005-data-time-in-checks.md)). With `max_gap`, a sample
   arriving after a longer silence restarts any running wait at that
   sample, its count at 1: the silence can't count towards a debounce. A
-  gap never changes the state by itself. Internally it is an explicit
-  automaton with one extra phase, RESOLVING, which is still FIRING from
-  the outside:
+  gap never changes the state by itself. Internally each series runs
+  the series phase machine (`SeriesPhaseMachine`), an explicit state
+  machine with one extra phase, RESOLVING, which is still FIRING from the
+  outside:
 
   ```mermaid
   stateDiagram-v2

@@ -16,17 +16,20 @@ whoever needs to know whether a move is allowed, or what it is called, asks
 `edge_of`. Anything not in the table is refused with `IllegalTransition`,
 never ignored: OK -> RESOLVING, PENDING -> RESOLVING, FIRING -> PENDING,
 RESOLVING -> PENDING, staying in OK or FIRING, and any move a config causes.
+The machine that moves a series along it is `SeriesPhaseMachine`
+(series_phase_machine.py).
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
+from typing import Literal, overload
 
 from gregoreo.facts.domain.checks.kinds import Cause
 
 
 class SeriesPhase(Enum):
-    """Where a series is in the threshold automaton.
+    """Where a series is in the series phase machine (series_phase_machine.py).
 
     Two phases run a clock: PENDING waits to fire, RESOLVING waits to
     resolve. From the outside RESOLVING is still FIRING.
@@ -99,6 +102,36 @@ TRANSITIONS: Mapping[tuple[SeriesPhase, SeriesPhase, Cause], PhaseEdge] = {
 }
 
 
+# The edges a sample takes: those of the table's SAMPLE rows, every edge but
+# DROPPED. Why a type and not only a fact of the table: the series phase
+# machine's `window` matches on a sample's edge, and with no wildcard
+# (docs/adr/0068) a match over every PhaseEdge needs a DROPPED arm no input
+# reaches. Options were one table per cause, each with its own value type
+# (but the table is one flat table on purpose, above, and docs/adr/0067 puts
+# the cause on the row), an arm for DROPPED that raises under a pinned
+# pragma (one more pragma), or this alias with `edge_of` overloaded so that
+# the default cause returns it (chosen): the type checker is told, and a
+# test holds the telling, that these are exactly the SAMPLE rows' edges.
+# Cost if it ever lied: a SAMPLE row naming DROPPED would fall through
+# `window`, record no window, and SeriesPhaseChanged would refuse it with a
+# ValueError, quarantining the check loudly.
+type SampleEdge = Literal[
+    PhaseEdge.PENDING_ENTERED,
+    PhaseEdge.PENDING_CANCELLED,
+    PhaseEdge.FIRED,
+    PhaseEdge.RESOLVING_ENTERED,
+    PhaseEdge.RESOLVING_CANCELLED,
+    PhaseEdge.RESOLVED,
+    PhaseEdge.WINDOW_RESTARTED,
+]
+
+
+@overload
+def edge_of(
+    before: SeriesPhase, after: SeriesPhase, cause: Literal[Cause.SAMPLE] = Cause.SAMPLE
+) -> SampleEdge: ...
+@overload
+def edge_of(before: SeriesPhase, after: SeriesPhase, cause: Cause) -> PhaseEdge: ...
 def edge_of(before: SeriesPhase, after: SeriesPhase, cause: Cause = Cause.SAMPLE) -> PhaseEdge:
     """The edge `cause` takes from `before` to `after`, or IllegalTransition."""
     try:

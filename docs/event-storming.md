@@ -123,7 +123,7 @@ flowchart LR
   appended --> route{{"route the sample to the checks that observe its series"}}:::policy
   registry --> deciding{{"before the write: each applied check decides the sample on the side (Deciding, CheckScratchpad); a unit too big for a record refuses the sample"}}:::policy
   deciding --> recorded[SeriesPhaseChanged · AlertChanged, in the sample's record]:::event
-  route --> check[check: threshold, per series: debounce as a count of samples or a duration]:::aggregate
+  route --> check[check: per series, the series phase machine: threshold, debounce as a count of samples or a duration]:::aggregate
   check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy
   group --> transition[AlertTransition, cause = sample]:::event
   recorded --> ledger{{"after the write, and on replay: what apply decides again = what was recorded (DecisionLedger); the first difference → quarantine the check at that sample, DecisionMismatch"}}:::policy

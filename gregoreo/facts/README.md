@@ -24,7 +24,7 @@ share only what is in this package.
   `layout_read.py`), and the audit's follower with its second look
   (`audit_follower.py`, `second_look.py`). Which file holds which format:
   [formats.md](docs/formats.md).
-- `docs/`: the check's phase machine drawn as marble diagrams
+- `docs/`: the series phase machine drawn as marble diagrams
   ([checks.md](docs/checks.md), run as tests by
   `tests/test_marble_docs.py`), the check language's specification
   ([check-language.md](docs/check-language.md)), the formats
