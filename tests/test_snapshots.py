@@ -577,7 +577,7 @@ def test_a_snapshot_naming_an_undefined_series_is_refused() -> None:
         restart_tools.open_store(m, [])
     # ...so opening a store reports it as corruption, changing nothing.
     before = medium_tools.files(m)
-    with pytest.raises(WALCorrupted, match="snapshot: .*undefined series"):
+    with pytest.raises(WALCorrupted, match=r"snapshot: .*undefined series 99"):
         open_memory_store(m, [], segment_size=32)
     assert medium_tools.files(m) == before
 
@@ -953,9 +953,9 @@ def test_a_partial_head_is_no_snapshot() -> None:
 
 
 def test_a_header_is_written_only_with_ids_of_the_right_size() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="log id or hash of the wrong size"):
         encode_segment_header(SegmentHeader(b"short", 0, bytes(32)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="log id or hash of the wrong size"):
         encode_segment_header(SegmentHeader(LOG_A, 0, b"short"))
 
 

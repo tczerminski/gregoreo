@@ -283,22 +283,46 @@ _D = SeriesDefined(SeriesId(8), Labels.of({"__name__": "cpu"}))
 
 
 @pytest.mark.parametrize(
-    "unit",
+    ("unit", "reason"),
     [
-        pytest.param([_fired()], id="a decision with no sample before it"),
-        pytest.param([_sample(8), _fired(7)], id="a decision of another series than its sample"),
         pytest.param(
-            [_sample(), _D, _fired()], id="a definition between a sample and its decision"
+            [_fired()],
+            "a decision not directly after its sample",
+            id="a decision with no sample before it",
         ),
-        pytest.param([_sample(), _fired(check="b"), _fired(check="a")], id="identities descending"),
+        pytest.param(
+            [_sample(8), _fired(7)],
+            "a decision of another series than its sample",
+            id="a decision of another series than its sample",
+        ),
+        pytest.param(
+            [_sample(), _D, _fired()],
+            "a decision not directly after its sample",
+            id="a definition between a sample and its decision",
+        ),
+        pytest.param(
+            [_sample(), _fired(check="b"), _fired(check="a")],
+            "decision identities not ascending",
+            id="identities descending",
+        ),
         pytest.param(
             [_sample(), _fired(version="b" * 16), _fired(version="a" * 16)],
+            "decision identities not ascending",
             id="versions of one name descending",
         ),
-        pytest.param([_sample(), _fired(), _fired()], id="two phase changes of one identity"),
-        pytest.param([_sample(), _alert()], id="an alert change without its phase change"),
+        pytest.param(
+            [_sample(), _fired(), _fired()],
+            "decision identities not ascending",
+            id="two phase changes of one identity",
+        ),
+        pytest.param(
+            [_sample(), _alert()],
+            "an alert change not after its phase change crossing FIRING",
+            id="an alert change without its phase change",
+        ),
         pytest.param(
             [_sample(), _fired(), _alert(check="other")],
+            "an alert change not after its phase change crossing FIRING",
             id="an alert change after another identity's phase change",
         ),
         pytest.param(
@@ -309,22 +333,30 @@ _D = SeriesDefined(SeriesId(8), Labels.of({"__name__": "cpu"}))
                 ),
                 _alert(),
             ],
+            "an alert change not after its phase change crossing FIRING",
             id="an alert change after a phase change that does not cross FIRING",
         ),
         pytest.param(
             [_sample(), _fired(), _alert(frm=Alert.State.FIRING, to=Alert.State.OK)],
+            "an alert change not after its phase change crossing FIRING",
             id="an alert change crossing FIRING the other way",
         ),
-        pytest.param([_sample(), _fired(), _alert(), _alert()], id="two alert changes"),
         pytest.param(
-            [_sample(), _alert(), _fired()], id="the alert change before its phase change"
+            [_sample(), _fired(), _alert(), _alert()],
+            "an alert change not after its phase change crossing FIRING",
+            id="two alert changes",
+        ),
+        pytest.param(
+            [_sample(), _alert(), _fired()],
+            "an alert change not after its phase change crossing FIRING",
+            id="the alert change before its phase change",
         ),
     ],
 )
-def test_encode_events_refuses_a_unit_out_of_canonical_order(unit: list[Any]) -> None:
+def test_encode_events_refuses_a_unit_out_of_canonical_order(unit: list[Any], reason: str) -> None:
     # The encoder never writes what the decoder refuses: one encoding per
     # fact, and a bug in the writer fails the write, not the next restart.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=reason):
         encode_events(unit)
 
 
@@ -340,7 +372,7 @@ def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string() -> None:
     unit: list[DomainEvent] = [_sample(), _fired(check="a-b"), _fired(check="a")]
     assert encode_events(unit).data == sample_entry() + first + second
     assert [r.event for r in _decoded(sample_entry() + first + second)] == unit
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="decision identities not ascending"):
         encode_events([_sample(), _fired(check="a"), _fired(check="a-b")])
     tuple_order = (
         sample_entry()

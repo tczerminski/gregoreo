@@ -129,7 +129,7 @@ def test_bad_tenant_file_is_rejected_with_the_file_name(
     tmp_path: Path, tenant: dict[str, object]
 ) -> None:
     write(tmp_path, "tenant.json", tenant)
-    with pytest.raises(ValueError, match="tenant.json"):
+    with pytest.raises(ValueError, match=r"/tenant\.json: "):
         load_config(tmp_path)
 
 
@@ -182,7 +182,7 @@ def test_a_bad_ha_section_is_rejected(tmp_path: Path, ha: dict[str, object], mat
 @pytest.mark.parametrize("text", ["{not json", "[]", '"x"'])
 def test_a_file_that_is_not_a_json_object_is_rejected(tmp_path: Path, text: str) -> None:
     write(tmp_path, "tenant.json", text)
-    with pytest.raises(ValueError, match="tenant.json"):
+    with pytest.raises(ValueError, match=r"/tenant\.json: "):
         load_config(tmp_path)
 
 
@@ -237,7 +237,9 @@ def test_n_of_m_type_is_refused_with_a_hint(tmp_path: Path) -> None:
 def test_two_files_with_one_check_name_are_rejected(tmp_path: Path) -> None:
     write(tmp_path, "checks/a.json", GOOD)
     write(tmp_path, "checks/b.json", GOOD)
-    with pytest.raises(ValueError, match="b.json"):
+    with pytest.raises(
+        ValueError, match=r"/b\.json: check name 'cpu' is already used by .*/a\.json$"
+    ):
         load_config(tmp_path)
 
 

@@ -72,5 +72,5 @@ def test_the_collector_finds_blocks_and_their_first_row(tmp_path: Path) -> None:
 def test_the_collector_refuses_a_block_that_never_closes(tmp_path: Path) -> None:
     doc = tmp_path / "a.md"
     doc.write_text("```marble\ncheck: x\n")
-    with pytest.raises(AssertionError, match="a.md:1: a ```marble block that never closes"):
+    with pytest.raises(AssertionError, match=r"/a\.md:1: a ```marble block that never closes"):
         blocks(doc)

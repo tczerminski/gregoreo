@@ -107,7 +107,7 @@ def _failed() -> tuple[Deliverer, ScriptedAuditSource, MemorySink]:
     sink = MemorySink()
     sink.fail_after = 0
     deliverer = Deliverer(source, sink)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="Input/output error"):
         deliverer.poll()
     return deliverer, source, sink
 
@@ -154,7 +154,10 @@ def test_every_pair_outside_a_table_is_refused_and_changes_nothing(tmp_path: Pat
     path = tmp_path / "journal"
     journal = Journal(path)
     journal.notify(transition(1), (10, 0))
-    with mock.patch.object(os, "fsync", _fsync_failing_once()), pytest.raises(OSError):
+    with (
+        mock.patch.object(os, "fsync", _fsync_failing_once()),
+        pytest.raises(OSError, match="Input/output error"),
+    ):
         journal.notify(removal(2), (20, 0))
     assert journal.tail is J.UNSYNCED
     held = path.read_bytes()
@@ -378,7 +381,7 @@ class DelivererMachine(RuleBasedStateMachine):
         if self.source_raises:
             # The source raises before it hands out anything: fail-stop.
             self._edge(DE.FAILED, D.FAILED)
-            with pytest.raises(OSError):
+            with pytest.raises(OSError, match="Input/output error"):
                 self.deliverer.poll()
             return
         self.script.append(items)
@@ -510,7 +513,9 @@ class JournalMachine(RuleBasedStateMachine):
         self.writes.armed = fails == "write"
         if fails is not None:
             event(f"journal: the {fails} fails")
-            with pytest.raises(OSError):
+            with pytest.raises(
+                OSError, match=os.strerror(errno.EIO if fails == "sync" else errno.ENOSPC)
+            ):
                 self.journal.notify(entry, position)
         else:
             self.journal.notify(entry, position)

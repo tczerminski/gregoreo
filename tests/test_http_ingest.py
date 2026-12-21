@@ -1031,7 +1031,7 @@ def test_a_duplicate_with_an_empty_first_value_is_refused() -> None:
         [],
         ["series 0: duplicate label name 'a'"],
     )
-    with pytest.raises(ValueError, match="^duplicate label name 'a'$"):
+    with pytest.raises(ValueError, match=r"^duplicate label name 'a'$"):
         normalize_labels(pairs)
 
 

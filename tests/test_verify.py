@@ -29,6 +29,7 @@ from hypothesis import strategies as st
 from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined, SeriesId
 from gregoreo.facts.domain.audit import Audited
 from gregoreo.facts.domain.checks import Check
+from gregoreo.facts.domain.checks.base import MalformedState
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.events import DomainEvent, Recorded
 from gregoreo.facts.domain.series import Sample
@@ -338,11 +339,16 @@ def _damaged(kind: str) -> tuple[MemoryMedium, int]:
     return m, DAMAGE[kind](m, b)
 
 
+_REFUSALS = (WALCorrupted, MalformedState)
+"""How a damaged log is refused. Any other exception is a bug of the reader that
+raised it, and stays one when the other reader raises the same."""
+
+
 def _full_read(m: MemoryMedium) -> type[BaseException] | None:
     """What a full-read start of a copy of `m` raises, None if it starts."""
     try:
         open_full_read_store(copied(m), _config(), restart_tools.down(), Clock(10**6), LOG).close()
-    except Exception as error:  # the differential compares any type
+    except _REFUSALS as error:
         return type(error)
     return None
 
@@ -350,7 +356,7 @@ def _full_read(m: MemoryMedium) -> type[BaseException] | None:
 def _verified(m: MemoryMedium) -> type[BaseException] | None:
     try:
         verify_log(m, _config())
-    except Exception as error:
+    except _REFUSALS as error:
         return type(error)
     return None
 

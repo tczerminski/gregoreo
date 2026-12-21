@@ -293,7 +293,17 @@ EDGES = [
 
 
 @pytest.mark.parametrize(
-    "from_phase, since, count, ts, value, to_phase, to_since, to_count, overrides",
+    (
+        "from_phase",
+        "since",
+        "count",
+        "ts",
+        "value",
+        "to_phase",
+        "to_since",
+        "to_count",
+        "overrides",
+    ),
     [edge[:9] for edge in EDGES],
     ids=[f"{e[0].name}->{e[5].name}: {e[9]}" for e in EDGES],
 )
@@ -439,14 +449,20 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule() -> None:
 
 
 @pytest.mark.parametrize(
-    "make",
+    ("make", "reason"),
     [
-        lambda: Check("c", CPU, threshold=0.9, debounce=Duration(-1)),
-        lambda: Check("c", CPU, threshold=0.9, resolve_debounce=Duration(-1)),
-        lambda: Check("c", CPU, threshold=0.9, max_gap=0),
-        lambda: Check("c", CPU, threshold=math.nan),
-        lambda: Check("c", CPU, threshold=math.inf),
-        lambda: Check("c", CPU, threshold=-math.inf),
+        (
+            lambda: Check("c", CPU, threshold=0.9, debounce=Duration(-1)),
+            "a duration must be at least 1 ms",
+        ),
+        (
+            lambda: Check("c", CPU, threshold=0.9, resolve_debounce=Duration(-1)),
+            "a duration must be at least 1 ms",
+        ),
+        (lambda: Check("c", CPU, threshold=0.9, max_gap=0), "max_gap must be positive"),
+        (lambda: Check("c", CPU, threshold=math.nan), "a finite number, not nan"),
+        (lambda: Check("c", CPU, threshold=math.inf), "a finite number, not inf"),
+        (lambda: Check("c", CPU, threshold=-math.inf), "a finite number, not -inf"),
     ],
     ids=[
         "negative debounce",
@@ -460,9 +476,9 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule() -> None:
     ],
 )
 def test_a_check_that_could_never_behave_is_refused_when_configured(
-    make: Callable[[], Check],
+    make: Callable[[], Check], reason: str
 ) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=reason):
         make()
 
 
@@ -585,13 +601,13 @@ def test_transition_cause_and_value_agree() -> None:
     make(1.0, Cause.SAMPLE)
     make(None, Cause.CONFIG)
     make(None, Cause.SERIES_DROPPED)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a value is there exactly when a sample decided"):
         make(None, Cause.SAMPLE)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a value is there exactly when a sample decided"):
         make(1.0, Cause.CONFIG)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a value is there exactly when a sample decided"):
         make(1.0, Cause.SERIES_DROPPED)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a dropped series closes an alert, it can't open one"):
         make(None, Cause.SERIES_DROPPED, to=FIRING)
 
 
@@ -599,10 +615,18 @@ def test_transition_cause_and_value_agree() -> None:
 
 
 @pytest.mark.parametrize(
-    "make", [lambda: Samples(0), lambda: Samples(-1), lambda: Duration(0), lambda: Duration(-5)]
+    ("make", "reason"),
+    [
+        (lambda: Samples(0), "a sample count must be at least 1"),
+        (lambda: Samples(-1), "a sample count must be at least 1"),
+        (lambda: Duration(0), "a duration must be at least 1 ms"),
+        (lambda: Duration(-5), "a duration must be at least 1 ms"),
+    ],
 )
-def test_debounce_values_refuse_non_positive(make: Callable[[], Samples | Duration]) -> None:
-    with pytest.raises(ValueError):
+def test_debounce_values_refuse_non_positive(
+    make: Callable[[], Samples | Duration], reason: str
+) -> None:
+    with pytest.raises(ValueError, match=reason):
         make()
 
 

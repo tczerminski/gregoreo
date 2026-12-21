@@ -525,7 +525,7 @@ def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     s = with_log(TimeSeriesStore(log, (), None, clock=lambda: 0), log)
     before = medium_tools.files(m)
     manifest = log.manifest()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="newest sample of series 999, not in last_timestamps"):
         s.append(CPU, 1, 1.0)  # durable, then the roll refuses
     # The batch is durable; the roll wrote nothing: no new segment, no
     # manifest entry for a segment that never closed.

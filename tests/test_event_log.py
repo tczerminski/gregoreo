@@ -310,10 +310,10 @@ def test_a_drop_too_big_for_one_record_is_split_in_order() -> None:
 def test_a_note_that_cannot_fit_is_refused() -> None:
     with pytest.raises(ValueError, match="no room"):
         encode_series_dropped(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0xFFFF, 0))
-    with pytest.raises(ValueError):  # past a u16 length: no room either
+    with pytest.raises(ValueError, match="no room"):  # past a u16 length: no room either
         encode_series_dropped(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0x10000, 0))
     log = _events_log()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no room"):
         log.append(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0xFFFF, 0))
     assert list(log.replay(0)) == []
 
@@ -993,11 +993,11 @@ def test_a_physical_hash_is_the_size_of_the_logs_chain_hashes() -> None:
 
 
 def test_a_segment_compacted_range_hash_and_size_are_never_malformed() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"empty or negative LSN range \[10, 10\)"):
         SegmentCompacted(10, 10, _DIGEST, 1)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"empty or negative LSN range \[-1, 10\)"):
         SegmentCompacted(-1, 10, _DIGEST, 1)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a physical hash is a sha256: 32 bytes"):
         SegmentCompacted(0, 10, _DIGEST[:-1], 1)
     with pytest.raises(ValueError, match="bytes"):
         SegmentCompacted(0, 10, _DIGEST, 0)

@@ -1164,11 +1164,15 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(
         real(self, name)
 
     monkeypatch.setattr(DiskMedium, "delete", crashing)
-    t = clock.now = t + 10_000
-    with pytest.raises(SimulatedCrash):
+    clock.now = t + 10_000
+
+    def append_until_the_oldest_is_gone() -> None:
         while oldest in [s.start for s in log_of(store).segments()]:
-            t = clock.now = t + 1
-            store.append(CPU, t, 0.5)
+            clock.now += 1
+            store.append(CPU, clock.now, 0.5)
+
+    with pytest.raises(SimulatedCrash):
+        append_until_the_oldest_is_gone()
     with contextlib.suppress(Exception):
         store.close()
     monkeypatch.setattr(DiskMedium, "delete", real)
@@ -1180,8 +1184,8 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(
     try:
         assert not path.exists()
         assert active.read_bytes() == whole
-        clock.now = t + 1
-        store.append(CPU, t + 1, 0.5)
+        clock.now += 1
+        store.append(CPU, clock.now, 0.5)
     finally:
         store.close()
     opened().close()
@@ -1212,7 +1216,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
     store.close()
     m = m.crash()
     store = _store(m, clock=clock, retention=retention)
-    t = clock.now = t + 10_000
+    clock.now = t + 10_000
     real = MemoryMedium.delete
 
     def crashing(self: MemoryMedium, deleted: str) -> None:
@@ -1221,10 +1225,14 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
         real(self, deleted)
 
     monkeypatch.setattr(MemoryMedium, "delete", crashing)
-    with pytest.raises(SimulatedCrash):
+
+    def append_until_the_oldest_is_gone() -> None:
         while oldest in [s.start for s in log_of(store).segments()]:
-            t = clock.now = t + 1
-            store.append(CPU, t, 0.5)
+            clock.now += 1
+            store.append(CPU, clock.now, 0.5)
+
+    with pytest.raises(SimulatedCrash):
+        append_until_the_oldest_is_gone()
     monkeypatch.setattr(MemoryMedium, "delete", real)
     spy = medium_tools.ReadSpy(m.crash())
     assert name in spy.names()

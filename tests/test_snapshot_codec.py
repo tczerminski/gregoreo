@@ -86,7 +86,7 @@ def test_state_codec_round_trips_count(count: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "has_since, count",
+    ("has_since", "count"),
     [(1, 0), (0, 1), (0, 2**32 - 1)],
     ids=["since without a count", "count without since", "big count without since"],
 )
@@ -100,7 +100,7 @@ def test_state_decoder_refuses_inconsistent_count(has_since: int, count: int) ->
 
 
 @pytest.mark.parametrize(
-    "phase, has_since, count",
+    ("phase", "has_since", "count"),
     [
         (SeriesPhase.PENDING, 0, 0),
         (SeriesPhase.RESOLVING, 0, 0),
@@ -142,7 +142,7 @@ def test_none_and_zero_are_different_states() -> None:
 
 
 @pytest.mark.parametrize(
-    "phase, has_since, count",
+    ("phase", "has_since", "count"),
     [
         (SeriesPhase.PENDING, 1, 1),
         (SeriesPhase.FIRING, 0, 0),
@@ -195,7 +195,7 @@ def test_exactly_the_states_own_bytes_decode_and_each_re_encodes_the_same() -> N
 
 
 @pytest.mark.parametrize(
-    "decode, data",
+    ("decode", "data"),
     [
         (SeriesState.decode, b""),
         (SeriesState.decode, SeriesState.encode(SeriesState.OK())[:-1]),
@@ -535,13 +535,13 @@ def test_unknown_format_version_is_corruption() -> None:
 
 
 def test_an_unencodable_snapshot_is_a_value_error() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="snapshot can't be encoded"):
         snapshot_codec.encode(_snapshot(last_timestamps={SeriesId(1): -1}))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="string too long for the log"):
         snapshot_codec.encode(_snapshot(config=ConfigApplied("x" * 70_000, (), 0)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not a notification: 'not a notification'"):
         snapshot_codec.encode(_snapshot(pending=("not a notification",)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="snapshot can't be encoded"):
         snapshot_codec.encode(_snapshot(ha_leaders={"c": ("a", -1)}))
 
 
@@ -894,9 +894,9 @@ def test_a_damaged_problems_section_is_corruption(problems: bytes, match: str) -
 
 
 def test_an_unencodable_problem_is_a_value_error() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="snapshot can't be encoded"):
         snapshot_codec.encode(_snapshot(problems=(Recorded(-1, _FAILING),)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not a fact that opens a problem: 'not a fact'"):
         snapshot_codec.encode(_snapshot(problems=(Recorded(1, "not a fact"),)))
 
 

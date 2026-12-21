@@ -83,6 +83,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, override
 
@@ -483,26 +484,22 @@ def run(seed: int, cuts: int) -> int:
                 process = IngestProcess(config, data, command=command)
                 startup = time.monotonic() - started
                 stop = threading.Event()
-                sender = threading.Thread(
-                    target=sent_batches,
-                    args=(process, cut, len(out["sent"]), stop, out),
-                    daemon=True,
-                )
-                sender.start()
-                time.sleep(rng.uniform(0.1, 0.8))
-                if cut in COL_CUTS:
-                    deadline = time.monotonic() + COL_DEADLINE_S
-                    while not set(_cols(data)) - cols_before:
-                        assert time.monotonic() < deadline, "".join(process.lines)
-                        time.sleep(0.01)
-                power_cut(process, lazyfs)
-                cols = set(_cols(data))
-                cuts_with_new_col += bool(cols - cols_before)
-                cols_before = cols
-                stop.set()
-                sender.join(DEADLINE_S)
-                assert not sender.is_alive()
-                assert out.get("error") is None, out["error"]
+                with ThreadPoolExecutor(1) as pool:
+                    sending = pool.submit(sent_batches, process, cut, len(out["sent"]), stop, out)
+                    try:
+                        time.sleep(rng.uniform(0.1, 0.8))
+                        if cut in COL_CUTS:
+                            deadline = time.monotonic() + COL_DEADLINE_S
+                            while not set(_cols(data)) - cols_before:
+                                assert time.monotonic() < deadline, "".join(process.lines)
+                                time.sleep(0.01)
+                        power_cut(process, lazyfs)
+                        cols = set(_cols(data))
+                        cuts_with_new_col += bool(cols - cols_before)
+                        cols_before = cols
+                    finally:
+                        stop.set()
+                    sending.result(DEADLINE_S)  # raises what the sender raised
         finally:
             lazyfs.close()
 

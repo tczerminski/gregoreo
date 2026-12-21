@@ -620,7 +620,7 @@ def test_the_delete_sweep_catches_a_committed_col_deleted_first() -> None:
     # `.seg` not yet retired, deleting the `.col` first leaves, after a cut
     # between the two deletes, a fact whose `.col` is gone.
     state = State(_plan("delete-committed"))
-    with pytest.raises(AssertionError, match="recovery failed.*its .col is missing"):
+    with pytest.raises(AssertionError, match=r"recovery failed.*its \.col is missing"):
         for_each_failure(
             lambda m: _run(DeletesColFirst(m), state), _memory_check(state), deletes=True
         )
@@ -666,7 +666,7 @@ def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[State, Path]:
     state = State(plan)
     ops = CachingOps(tmp_path / "first")
     ops.fail_after(n, torn=torn)
-    with pytest.raises(Exception):  # noqa: B017 (the cut, whichever call met it)
+    with pytest.raises(OSError, match="injected at"):  # the cut, whichever call met it
         _on_disk(state)(ops)
     assert not ops.failure_pending
     assert state.done is not None, "every point is in the compaction"

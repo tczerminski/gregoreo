@@ -32,6 +32,7 @@ sleep for a fixed time: `eventually` polls a condition with a deadline.
 """
 
 import functools
+import http.client
 import itertools
 import json
 import os
@@ -51,6 +52,7 @@ from typing import Any
 
 import docker
 import pytest
+from docker.errors import DockerException
 from testcontainers.core.container import DockerContainer
 
 from gregoreo.facts.domain import (
@@ -137,7 +139,8 @@ def _runtime() -> tuple[str | None, bool]:
             version = client.version()
         finally:
             client.close()
-    except Exception as error:  # no socket, no daemon, a refused connection: all "absent"
+    # No socket, no daemon, a refused connection: all "absent".
+    except (DockerException, OSError) as error:
         return f"no container runtime answers ({error.__class__.__name__}: {error})", False
     names = " ".join(str(c.get("Name", "")) for c in version.get("Components", []))
     return None, "podman" in names.lower()
@@ -196,15 +199,15 @@ def eventually[T](
 
     Never a fixed sleep: the wait between polls is short (0.1 s), and the
     deadline is only reached by a test that already fails. A predicate that
-    raises is polled again (a container's API may not answer yet)."""
+    raises because a container's API does not answer yet is polled again."""
     deadline = time.monotonic() + timeout_s
-    last: BaseException | None = None
+    last: OSError | http.client.HTTPException | None = None
     while True:
         try:
             value = predicate()
             if value:
                 return value
-        except Exception as error:
+        except (OSError, http.client.HTTPException) as error:
             last = error
         if time.monotonic() > deadline:
             raise AssertionError(f"{what} did not hold within {timeout_s} s") from last

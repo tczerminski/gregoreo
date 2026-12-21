@@ -80,7 +80,7 @@ def test_every_other_pair_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    "before, after",
+    ("before", "after"),
     [
         (P.OK, P.RESOLVING),
         (P.PENDING, P.RESOLVING),
@@ -164,7 +164,7 @@ def test_a_window_holds_at_least_one_sample() -> None:
     assert (window.since, window.count) == (0, 1)
     assert Window(1_000, 7) == Window(1_000, 7)
     for count in (0, -1):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="a window holds at least one sample"):
             Window(1_000, count)
     with pytest.raises(AttributeError):
         window.count = 2  # type: ignore[misc]  # frozen: refused at run time too
@@ -198,7 +198,7 @@ STATES_WRITTEN_BEFORE = [
 # fmt: on
 
 
-@pytest.mark.parametrize("hex_bytes, state", STATES_WRITTEN_BEFORE)
+@pytest.mark.parametrize(("hex_bytes", "state"), STATES_WRITTEN_BEFORE)
 def test_a_state_written_before_the_move_still_decodes(
     hex_bytes: str, state: SeriesState.Variant
 ) -> None:

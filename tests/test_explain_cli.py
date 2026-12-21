@@ -10,6 +10,7 @@ import errno
 import json
 import math
 import os
+import re
 from pathlib import Path
 from typing import NoReturn
 
@@ -486,7 +487,7 @@ def test_a_label_set_names_its_group(text: str, labels: dict[str, str]) -> None:
     ],
 )
 def test_a_malformed_label_set_is_refused_saying_why(text: str, reason: str) -> None:
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises(ValueError, match=re.escape(reason)) as refused:
         parse_group(text)
     assert reason in str(refused.value)
     assert repr(text) in str(refused.value)

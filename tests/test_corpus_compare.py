@@ -675,7 +675,7 @@ def test_measure_vm_removes_its_container_when_a_write_is_refused(
     runtime = StubRuntime(s)
     time_ = FakeTime()
     s.close()  # nothing listens: the first POST is refused
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="Connection refused"):
         measure_vm(synthetic(2, 5), runtime=runtime, clock=time_.clock, sleep=time_.sleep)
     assert runtime.removed
 
@@ -1337,7 +1337,7 @@ def test_load_refuses_bad_inputs_with_the_exception_types_the_cli_catches(tmp_pa
     good = written(tmp_path, synthetic(3, 10))
     with pytest.raises(CompareError, match="at least 1"):
         load(good, (0,))
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="No such file or directory"):
         load(tmp_path / "nope.jsonl.zst", (26,))
     garbage = tmp_path / "garbage.jsonl.zst"
     garbage.write_bytes(b"this is not zstd")

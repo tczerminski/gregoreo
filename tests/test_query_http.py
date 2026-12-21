@@ -711,7 +711,7 @@ def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(
     page = answer.body.decode()
     assert page.lstrip().lower().startswith("<!doctype html"), page[:80]
     assert re.search(r'<a\s[^>]*href="/"', page), page
-    with pytest.raises(ValueError):
+    with pytest.raises(json.JSONDecodeError):
         json.loads(page)
     got, headers, body = get(url, target)
     assert (got, body) == (404, answer.body)

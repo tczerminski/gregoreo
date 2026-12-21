@@ -157,7 +157,7 @@ def test_a_segment_rolls_only_once_it_reaches_the_limit() -> None:
 
 
 def test_segment_size_must_be_positive() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="segment_size must be positive"):
         TenantLog(MemoryMedium(), segment_size=0)
 
 
@@ -335,7 +335,7 @@ def test_crash_between_wal_and_catalog_is_reconciled() -> None:
         m = MemoryMedium()
         with open_memory_store(m) as s:
             m.fail_after(2, torn=torn)  # write 1: the WAL record, write 2: the catalog
-            with pytest.raises(Exception):  # noqa: B017 - SimulatedCrash, then a dead medium
+            with pytest.raises(SimulatedCrash):
                 s.append(CPU, 1, 1.0)
         m = m.crash()
         assert _catalog(m) == {}
@@ -606,9 +606,9 @@ def test_catalog_header_and_end_round_trip_and_refuse_the_wrong_type_or_size() -
         decode_catalog_end(RecordType.DEFINITIONS, end)
     with pytest.raises(WALCorrupted, match="bad catalog end"):
         decode_catalog_end(RecordType.CATALOG_END, end[:-1])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="log id of the wrong size"):
         encode_catalog_header(CatalogHeader(b"short", 0))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="hash of the wrong size"):
         encode_catalog_end(0, b"short")
 
 

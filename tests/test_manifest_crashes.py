@@ -122,7 +122,7 @@ def _refused_roll(t: int) -> Step:
     """A batch whose roll refuses its snapshot: ValueError, the batch durable."""
 
     def write(store: TimeSeriesStore, clock: Clock) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="newest sample of series 999, not in last_timestamps"):
             _write(t)(store, clock)
 
     return write

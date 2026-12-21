@@ -521,11 +521,11 @@ def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(
         with open(path, "ab") as raw:
             raw.write(b"\x07" * 5)  # a torn tail: recover() cuts it, then syncs
         monkeypatch.setattr(os, "fdatasync", failing_once)
-        with pytest.raises(OSError) as raised:
+        with pytest.raises(OSError, match="Input/output error") as raised:
             list(log.recover())
     else:
         monkeypatch.setattr(os, "fdatasync", failing_once)
-        with pytest.raises(OSError) as raised:
+        with pytest.raises(OSError, match="Input/output error") as raised:
             log.append(0, b"failed")
     assert raised.value.errno == errno.EIO
     left = path.read_bytes()

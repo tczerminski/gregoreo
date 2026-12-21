@@ -419,7 +419,7 @@ def test_a_pagers_links_reproduce_their_page_and_keep_the_other_lists(crowded: B
 # Cost: a page draws at most PAGE_ROWS rows, whatever the list.
 
 
-@pytest.mark.parametrize("opened, closed", [(PAGE_ROWS + 10, 10), (0, PAGE_ROWS + 1)])
+@pytest.mark.parametrize(("opened", "closed"), [(PAGE_ROWS + 10, 10), (0, PAGE_ROWS + 1)])
 def test_a_page_draws_at_most_page_rows_rows_and_strips(
     opened: int,
     closed: int,

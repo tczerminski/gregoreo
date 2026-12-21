@@ -339,7 +339,7 @@ def test_a_forgotten_directory_sync_is_caught(mutant: type[CachingOps]) -> None:
     # its batches with it (or the catalog, synced later, names series the
     # log lost). The same for wal/ itself.
     journal = Journal()
-    with pytest.raises(AssertionError, match="missing|recovery failed"):
+    with pytest.raises(AssertionError, match=r"missing|recovery failed"):
         for_each_syscall_failure(_scenario(journal), _check(journal), ops=mutant)
 
 
@@ -364,7 +364,7 @@ def test_a_forgotten_fsync_is_caught() -> None:
     # recovery cuts again, and the next append's fsync syncs the size
     # anyway; no crash can tell the two apart.)
     journal = Journal()
-    with pytest.raises(AssertionError, match="missing|recovery failed"):
+    with pytest.raises(AssertionError, match=r"missing|recovery failed"):
         for_each_syscall_failure(_scenario(journal), _check(journal), ops=ForgetsFsync)
 
 
@@ -386,7 +386,9 @@ def test_enospc_fails_the_store_and_recovers(tmp_path: Path, partly: bool) -> No
     for n in allocating:
         ops = CachingOps(tmp_path / f"run-{n}")
         ops.fail_after(n, torn=partly, dies=False)
-        with pytest.raises(OSError) as raised:
+        with pytest.raises(
+            OSError, match=r"No space left on device \(injected at|short write"
+        ) as raised:
             _scenario(journal)(ops)
         assert not ops.failure_pending
         if partly and probe.calls[n - 1] == "write":
@@ -493,7 +495,7 @@ def test_a_writer_refuses_every_batch_after_a_log_failure(tmp_path: Path) -> Non
     bare = CachingOps(tmp_path / "bare")
     with DiskMedium(bare.root, base_of, ops=bare) as m, _store(m, Clock(1)) as s:
         bare.fail_after(write, dies=False)
-        with pytest.raises(OSError) as refused:
+        with pytest.raises(OSError, match="No space left on device") as refused:
             s.append_batch(_batch(1))
         assert refused.value.errno == errno.ENOSPC
         assert s.append_batch(_batch(2)).lsns[0] is not None
@@ -630,7 +632,7 @@ def _first_cut(tmp_path: Path, n: int, torn: bool) -> tuple[Journal, Path]:
     journal = Journal()
     ops = CachingOps(tmp_path / "first")
     ops.fail_after(n, torn=torn)
-    with pytest.raises(Exception):  # noqa: B017 (the cut, whichever call met it)
+    with pytest.raises(OSError, match="injected at"):  # the cut, whichever call met it
         _scenario(journal)(ops)
     assert not ops.failure_pending
     root = ops.crash(writeback=torn)
@@ -711,7 +713,7 @@ def test_the_restart_sweep_catches_a_restart_that_forgets_its_fsyncs(tmp_path: P
     _scenario(Journal())(probe)
     journal, root = _first_cut(tmp_path, _POINTS["mid-roll"][0](probe), torn=False)
     base = list(journal.acked)
-    with pytest.raises(AssertionError, match="missing|lost|no suffix|recovery failed"):
+    with pytest.raises(AssertionError, match=r"missing|lost|no suffix|recovery failed"):
         for_each_syscall_failure(
             _restart(base, journal), _check(journal), ops=lambda r: ForgetsFsync(r, seed=root)
         )
@@ -1102,7 +1104,7 @@ def test_a_failed_sync_anywhere_in_a_deciding_history_raises_and_recovers(tmp_pa
     for at in range(1, clean.syncs + 1):
         root = tmp_path / f"fail-{at}"
         ops = _FailsOneSync(at)
-        with pytest.raises(OSError) as raised:
+        with pytest.raises(OSError, match="injected EIO") as raised:
             _sweep_history(root, ops)
         assert raised.value.errno == errno.EIO, (at, raised.value)
         assert ops.after == [], (at, ops.after)
@@ -1210,7 +1212,7 @@ def test_the_model_refuses_what_the_system_would(tmp_path: Path) -> None:
     ops.close(first)
     ops.lock(second)
     ops.close(fd)
-    with pytest.raises(OSError) as closed:
+    with pytest.raises(OSError, match="Bad file descriptor") as closed:
         ops.close(fd)
     assert closed.value.errno == errno.EBADF
 
@@ -1236,13 +1238,13 @@ def _pending(ops: CachingOps) -> bool:
 
 def test_fail_after_counts_every_call_and_fires_once(tmp_path: Path) -> None:
     ops = CachingOps(tmp_path / "d")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="fail_after counts calls from 1"):
         ops.fail_after(0)
     ops.fail_after(2, dies=False)
     root = str(ops.root)
     assert ops.failure_pending
     ops.listdir(root)
-    with pytest.raises(OSError) as failed:
+    with pytest.raises(OSError, match=r"Input/output error \(injected at listdir\)") as failed:
         ops.listdir(root)
     assert failed.value.errno == errno.EIO
     assert not _pending(ops)  # read anew: the failed call cleared it
@@ -1259,7 +1261,7 @@ def test_a_power_cut_kills_the_process_mid_call(tmp_path: Path) -> None:
     fd = ops.open(f"{root}/f", _NEW)
     ops.sync_directory(root)
     ops.fail_after(1, torn=True)
-    with pytest.raises(OSError) as failed:
+    with pytest.raises(OSError, match=r"No space left on device \(injected at write\)") as failed:
         ops.write(fd, b"abcd")
     assert failed.value.errno == errno.ENOSPC
     with pytest.raises(RuntimeError):
@@ -1276,7 +1278,7 @@ def test_a_torn_call_that_fails_by_itself_still_cuts_the_power(tmp_path: Path) -
     root = str(ops.root)
     ops.close(ops.open(f"{root}/f", _NEW))
     ops.fail_after(1, torn=True)
-    with pytest.raises(OSError) as failed:
+    with pytest.raises(OSError, match=r"No space left on device \(injected at create\)") as failed:
         ops.open(f"{root}/f", _NEW)
     assert failed.value.errno == errno.ENOSPC
     with pytest.raises(RuntimeError):

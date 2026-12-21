@@ -143,7 +143,7 @@ def test_a_series_with_a_repeated_label_name_is_refused() -> None:
     ],
 )
 def test_what_is_not_remote_write_1_snappy_is_refused(headers: dict[str, str]) -> None:
-    with pytest.raises(CorpusError, match="remote write 1.0"):
+    with pytest.raises(CorpusError, match=r"remote write 1\.0"):
         Recording(interval_s=1).add(body((UP, [(1000, 1.0)])), headers)
 
 
@@ -412,7 +412,7 @@ def run_collect(
     prometheus: FakeContainer,
     clock: FakeClock,
     duration_s: float = 100.0,
-) -> tuple[Path, Corpus | None, Exception | None]:
+) -> tuple[Path, Corpus | None, CorpusError | RuntimeError | None]:
     from bench.corpus_collect import collect
 
     out = tmp_path / "c.jsonl.zst"
@@ -423,7 +423,7 @@ def run_collect(
             collect(out, 1, duration_s, runtime=runtime, sleep=clock.sleep, clock=clock),
             None,
         )
-    except Exception as error:
+    except (CorpusError, RuntimeError) as error:
         return out, None, error
 
 

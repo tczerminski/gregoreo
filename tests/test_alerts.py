@@ -445,7 +445,7 @@ def _check_file(tmp_path: Path, **extra: object) -> Path:
 
 
 @pytest.mark.parametrize(
-    "value, match",
+    ("value", "match"),
     [
         ("cluster", "wrong type"),
         ([1], "wrong type"),

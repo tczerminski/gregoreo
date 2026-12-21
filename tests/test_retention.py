@@ -837,9 +837,9 @@ def test_a_retention_forced_record_round_trips() -> None:
 
 
 def test_a_retention_forced_range_is_never_empty() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"not a range of LSNs: \[10, 10\)"):
         RetentionForced(10, 10, "max_disk_bytes", 0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"not a range of LSNs: \[-1, 10\)"):
         RetentionForced(-1, 10, "max_disk_bytes", 0)
 
 

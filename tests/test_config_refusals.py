@@ -8,6 +8,7 @@ name alone, as tests/test_config.py does for the rules themselves, lets a
 reworded message or a reordered check through."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,7 @@ def _refusal(directory: Path, content: str) -> str:
     path = directory / "checks" / "c.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises(ValueError, match=f"^{re.escape(str(path))}: ") as refused:
         load_config(directory)
     message = str(refused.value)
     assert message.startswith(f"{path}: "), message
@@ -320,7 +321,9 @@ def test_a_check_name_used_twice_names_both_files(tmp_path: Path) -> None:
     checks.mkdir()
     (checks / "a.json").write_text(_with())
     (checks / "b.json").write_text(_with(threshold=0.5))
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises(
+        ValueError, match=f"^{re.escape(str(checks / 'b.json'))}: check name"
+    ) as refused:
         load_config(tmp_path)
     assert str(refused.value) == (
         f"{checks / 'b.json'}: check name 'cpu' is already used by {checks / 'a.json'}"
@@ -446,6 +449,6 @@ def test_a_number_past_the_largest_float_in_the_tenant_file_reads_as_before(
 ) -> None:
     path = tmp_path / "tenant.json"
     path.write_text(content)
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises(ValueError, match=f"^{re.escape(str(path))}: ") as refused:
         load_config(tmp_path)
     assert str(refused.value) == f"{path}: {message}"

@@ -602,7 +602,7 @@ def _decisions_by_sample(m: MemoryMedium) -> list[tuple[Labels, float, list[Any]
 
 
 @pytest.mark.parametrize(
-    "refused, checks",
+    ("refused", "checks"),
     [
         # A sender's label the log can't hold, and a value that hits a check's
         # bug, in one batch: the bug raises in decide and in apply alike.

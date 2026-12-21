@@ -105,14 +105,14 @@ def test_passes_samples_without_either_label() -> None:
 
 def test_rejects_replica_without_cluster() -> None:
     leaders = HALeaders(CONFIG)
-    with pytest.raises(MissingClusterLabel, match="^replica label without a cluster label$"):
+    with pytest.raises(MissingClusterLabel, match=r"^replica label without a cluster label$"):
         leaders.batch().decide(_sample("a", cluster=None), 1_000)
     assert leaders.table() == {}
 
 
 def test_rejects_cluster_without_replica() -> None:
     leaders = HALeaders(CONFIG)
-    with pytest.raises(MissingReplicaLabel, match="^cluster label without a replica label$"):
+    with pytest.raises(MissingReplicaLabel, match=r"^cluster label without a replica label$"):
         leaders.batch().decide(_sample(None), 1_000)
     assert leaders.table() == {}
 

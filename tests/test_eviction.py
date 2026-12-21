@@ -608,11 +608,11 @@ def _undefined_newest() -> MemoryMedium:
 def test_a_newest_sample_of_an_undefined_series_is_corruption() -> None:
     m = _undefined_newest()
     # The domain says what is wrong with the section...
-    with pytest.raises(MalformedState, match="newest samples: .*undefined series 99"):
+    with pytest.raises(MalformedState, match=r"newest samples: .*undefined series 99"):
         _store(m)
     # ...and opening a store reports it as a damaged log, changing nothing.
     before = medium_tools.files(m)
-    with pytest.raises(WALCorrupted, match="newest samples: .*undefined series 99"):
+    with pytest.raises(WALCorrupted, match=r"newest samples: .*undefined series 99"):
         open_test_store(m, [], segment_size=32)
     assert medium_tools.files(m) == before
 

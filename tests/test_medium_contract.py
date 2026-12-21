@@ -296,7 +296,7 @@ def test_base_mismatch_is_refused_and_changes_nothing(medium: Medium) -> None:
     f.append(1, b"a")
     f.close()
     names, size = medium.names(), medium.size(SEGMENT)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"\.seg starts at 1000, not 0"):
         medium.open(SEGMENT, base=0)
     assert medium.names() == names
     assert medium.size(SEGMENT) == size
@@ -512,7 +512,7 @@ def test_a_cut_only_goes_from_a_record_within_the_file(f_factory: _Harness) -> N
     g = f_factory.restart()
     list(g.recover(cut=False))
     for at in (first + 1, g.end + 1, first - 1):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=f"no record starts at {at}$"):
             g.cut_tail(at)
     g.cut_tail(g.end)  # the end itself: nothing to cut
     assert [p for _, _, p in g.read(f_factory.base)] == [b"a"]
@@ -565,7 +565,7 @@ def test_read_from_inside_a_record_is_corruption(f: RecordFile) -> None:
 
 
 def test_oversized_payload_is_refused(f: RecordFile, base: int) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="payload too large"):
         f.append(1, b"x" * (MAX_PAYLOAD_SIZE + 1))
     assert f.append(1, b"x" * MAX_PAYLOAD_SIZE) == base
 
@@ -580,7 +580,7 @@ def test_disk_log_satisfies_the_protocol(tmp_path: Path) -> None:
 
 
 def test_failure_at_a_write_counts_from_one() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="fail_after counts appends from 1"):
         MemoryMedium().fail_after(0)
 
 

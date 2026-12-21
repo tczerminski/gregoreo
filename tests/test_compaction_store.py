@@ -1353,7 +1353,7 @@ _LONG = pytest.mark.timelapse
 
 
 @pytest.mark.parametrize(
-    "days, series",
+    ("days", "series"),
     [pytest.param(2, 12, id="2d-12-series"), pytest.param(7, 36, id="7d-36-series", marks=_LONG)],
 )
 def test_time_lapse(days: int, series: int) -> None:

@@ -435,9 +435,9 @@ def test_a_config_too_large_for_a_record_is_refused_before_anything_is_written()
 
 
 def test_config_applied_lists_identities_sorted_and_unique() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="identities must be sorted and unique"):
         ConfigApplied("", ("b@1", "a@1"), 0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="identities must be sorted and unique"):
         ConfigApplied("", ("a@1", "a@1"), 0)
 
 
@@ -488,7 +488,7 @@ def test_a_closing_is_refused_as_a_delivery_and_changes_nothing() -> None:
 def test_an_alert_goes_from_ok_to_firing_or_back() -> None:
     pending = SeriesPhase.PENDING  # a series' phase, never an alert's state
     for frm, to in ((OK, OK), (FIRING, FIRING), (OK, pending), (pending, FIRING)):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="an alert goes from OK to FIRING or back"):
             # A series phase where an alert state belongs: the refusal under test.
             _decided("a", "1", "x", frm, to, 1)  # type: ignore[arg-type]
 

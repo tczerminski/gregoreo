@@ -723,7 +723,7 @@ def test_a_local_base_named_before_its_class_is_refused_by_the_guard() -> None:
         "\n"
         "    return g, A\n"
     )
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises(ValueError, match=r"^m\.py:6 class B: ") as refused:
         violations({"m.py": early})
     assert str(refused.value) == (
         "m.py:6 class B: its base A is the function's class of line 10, "

@@ -87,7 +87,7 @@ def test_the_state_codes_are_explicit() -> None:
 
 def test_pending_is_not_an_alert_state() -> None:
     assert not hasattr(Alert.State, "PENDING")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"'pending' is not a valid Alert\.State"):
         Alert.State("pending")
     # The three-valued type is gone, from where it was defined and from
     # every module that re-exported it; the code tables live beside Alert.

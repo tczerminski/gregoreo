@@ -114,7 +114,7 @@ def test_label_too_long_leaves_log_state_and_projections_untouched(path: Path) -
     labels = {"__name__": "x" * 256}
     with open_disk_store(path, projections=[view]) as store:
         size = log_bytes(path)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="label too long: 'xxx"):
             store.append(labels, timestamp=1, value=1.0)
         assert definitions(store) == []
         assert store.latest({}) == []

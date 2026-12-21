@@ -10,6 +10,7 @@ import threading
 import time
 from array import array
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any, NoReturn, override
 
@@ -365,29 +366,23 @@ def test_blocks_decoded_stay_while_the_budget_allows() -> None:
 
 def test_reads_between_polls_from_another_thread_see_whole_polls() -> None:
     script, cache = _scripted()
-    errors: list[BaseException] = []
     stop = threading.Event()
 
     def reader() -> None:
-        try:
-            while not stop.is_set():
-                points = _points(cache, "a", 0, 10**9)
-                times = [t for t, _ in points]
-                assert times == sorted(set(times))
-        except BaseException as error:  # pragma: no cover (reported below)
-            errors.append(error)
+        while not stop.is_set():
+            points = _points(cache, "a", 0, 10**9)
+            times = [t for t, _ in points]
+            assert times == sorted(set(times))
 
-    thread = threading.Thread(target=reader, daemon=True)
-    thread.start()
-    try:
-        for i in range(2_000):
-            script.queued = [_sample(200 + i, 0, 10 + i)]
-            cache.poll()
-    finally:
-        stop.set()
-        thread.join(10)
-    assert not thread.is_alive()
-    assert errors == []
+    with ThreadPoolExecutor(1) as pool:
+        reading = pool.submit(reader)
+        try:
+            for i in range(2_000):
+                script.queued = [_sample(200 + i, 0, 10 + i)]
+                cache.poll()
+        finally:
+            stop.set()
+        reading.result(10)  # raises what the reader raised
     assert len(_points(cache, "a", 0, 10**9)) == 2_003
 
 

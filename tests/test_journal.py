@@ -313,7 +313,7 @@ def test_a_write_that_fails_partway_refuses_the_next_line(
     journal = Journal(path)
     journal.notify(transition(1), (10, 0))
     hook.armed = True
-    with pytest.raises(OSError) as raised:
+    with pytest.raises(OSError, match="No space left on device") as raised:
         journal.notify(removal(2), (20, 0))
     assert raised.value.errno == errno.ENOSPC
     # The tail took UNSYNCED before the write: the line may be anywhere
@@ -416,11 +416,13 @@ def test_a_journal_line_not_written_by_this_writer_is_refused_or_skipped(
     for raw in (before + hostile, before + hostile[:-1]):  # whole, and its newline missing
         path.write_bytes(raw)
         try:
-            expected = reference_last_position(raw)
-        except Journal.Refused as refusal:
+            expected, refusal = reference_last_position(raw), None
+        except Journal.Refused as error:
+            expected, refusal = None, str(error)
+        if refusal is not None:
             with pytest.raises(Journal.Refused) as refused:
                 Journal(path)
-            assert str(refused.value) == str(refusal)
+            assert str(refused.value) == refusal
             assert path.read_bytes() == raw
             continue
         journal = Journal(path)

@@ -76,7 +76,7 @@ def test_a_failing_sink_stops_the_poll_at_that_entry() -> None:
     sink = MemorySink()
     sink.fail_after = 1
     deliverer = Deliverer(source, sink)
-    with pytest.raises(OSError) as raised:
+    with pytest.raises(OSError, match="Input/output error") as raised:
         deliverer.poll()
     assert raised.value.errno == errno.EIO
     # The failing notify's line reached the sink whole (as a journal whose
@@ -92,7 +92,7 @@ def test_a_source_that_raises_fails_the_deliverer() -> None:
     source.raises = OSError(errno.EIO, "Input/output error")
     sink = MemorySink()
     deliverer = Deliverer(source, sink)
-    with pytest.raises(OSError) as raised:
+    with pytest.raises(OSError, match="Input/output error") as raised:
         deliverer.poll()
     assert raised.value.errno == errno.EIO
     assert deliverer.state is Deliverer.State.FAILED

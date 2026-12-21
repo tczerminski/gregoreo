@@ -6,6 +6,7 @@ one-writer lock, the names it lists and refuses, and stray files.
 """
 
 import os
+import re
 from collections.abc import Callable
 from os import PathLike
 from pathlib import Path
@@ -299,12 +300,13 @@ def test_the_wal_entry_as_a_file_is_refused_and_kept(tmp_path: Path) -> None:
 def test_a_name_the_log_would_not_write_is_refused(tmp_path: Path, name: str) -> None:
     # Refused rather than created: names() would never list it, so the file
     # would be invisible to the log that wrote it, unlike on the model.
+    refused = re.escape(f"{name!r} is not a name the log writes")
     with DiskMedium(tmp_path, base_of) as m:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=refused):
             m.open(name)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=refused):
             m.size(name)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=refused):
             m.delete(name)
     assert _tree(tmp_path) == {}
 
@@ -314,9 +316,11 @@ def test_a_new_file_whose_base_disagrees_with_its_name_is_refused(tmp_path: Path
     # here the name is where the base lives, so a disagreement is the
     # caller's bug from the start.
     with DiskMedium(tmp_path, base_of) as m:
-        with pytest.raises(ValueError):
+        with pytest.raises(
+            ValueError, match=r"wal/00000000000000001000\.seg starts at 1000, not 0"
+        ):
             m.open(segment_name(1000), 0)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"audit\.log starts at 0, not 5"):
             m.open(AUDIT, 5)
     assert _tree(tmp_path) == {}
 
@@ -327,7 +331,9 @@ def test_without_base_of_every_name_has_base_zero(tmp_path: Path) -> None:
         list(f.recover())
         assert f.append(1, b"a") == 0
         f.close()
-        with pytest.raises(ValueError):
+        with pytest.raises(
+            ValueError, match=r"wal/00000000000000001000\.seg starts at 0, not 1000"
+        ):
             m.open(segment_name(1000), 1000)
 
 
@@ -455,7 +461,9 @@ def test_unknown_names_still_ignored(tmp_path: Path) -> None:
         m.open(compacted_name(0)).close()
         assert m.names() == [compacted_name(0)]
         for name in ("wal/5.col", "wal/x.col.tmp"):
-            with pytest.raises(ValueError):
+            with pytest.raises(
+                ValueError, match=re.escape(f"{name!r} is not a name the log writes")
+            ):
                 m.open(name)
     assert base_of(compacted_name(7)) == 0  # offsets in a `.col` are its own
 

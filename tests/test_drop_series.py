@@ -549,9 +549,13 @@ def test_delete_segment_refuses_a_segment_with_an_uncataloged_drop() -> None:
     # bring series a back.
     log = _log_only(copied(m))
     assert drop in [r.lsn for r in log.replay(0)]
-    with pytest.raises(RuntimeError, match=rf"catalog lacks: \[{drop}\]"):
+
+    def delete_up_to_the_drop() -> None:
         while log.segments()[0].start <= drop:
             delete_oldest(log)
+
+    with pytest.raises(RuntimeError, match=rf"catalog lacks: \[{drop}\]"):
+        delete_up_to_the_drop()
     assert log.segments()[0].start <= drop  # still there
     # One it never read (a local start's older segment) is deleted unread:
     # its catalog check is the full read's, `verify`'s.
@@ -580,8 +584,8 @@ def test_catalog_drop_entries_round_trip_and_refuse_what_we_never_write() -> Non
             decode_catalog_drops(RecordType.CATALOG_DROPS, bad)
     with pytest.raises(WALCorrupted, match="catalog drop"):
         decode_catalog_drops(RecordType.CATALOG_DROPS, encode_catalog_drops(77, ()))
+    unsorted = encode_catalog_drops(77, (SeriesId(5), SeriesId(1)))
     with pytest.raises(WALCorrupted, match="catalog drop"):
-        unsorted = encode_catalog_drops(77, (SeriesId(5), SeriesId(1)))
         decode_catalog_drops(RecordType.CATALOG_DROPS, unsorted)
 
 
@@ -704,7 +708,8 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
 
 
 @pytest.mark.parametrize(
-    "stale, match", [("check", "names series 1 with no labels"), ("times", "undefined series 1")]
+    ("stale", "match"),
+    [("check", "names series 1 with no labels"), ("times", "undefined series 1")],
 )
 def test_a_snapshot_after_a_drop_that_still_holds_the_series_is_refused(
     stale: str, match: str

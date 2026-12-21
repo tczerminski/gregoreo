@@ -115,7 +115,7 @@ def test_a_failed_notify_holds_nothing_new(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     kind.fail_next(sink)
-    with pytest.raises(OSError) as raised:
+    with pytest.raises(OSError, match="Input/output error") as raised:
         sink.notify(removal(2), (20, 0))
     assert raised.value.errno == errno.EIO
     # Refused until reopened, and the refusal keeps nothing.
@@ -133,7 +133,7 @@ def test_a_failed_write_holds_nothing_new(kind: _Fake | _Real) -> None:
     sink = kind.open()
     sink.notify(transition(1), (10, 0))
     kind.fail_next_write(sink)
-    with pytest.raises(OSError) as raised:
+    with pytest.raises(OSError, match="No space left on device") as raised:
         sink.notify(removal(2), (20, 0))
     assert raised.value.errno == errno.ENOSPC
     # The live sink still says what it held before: half a line is no position.

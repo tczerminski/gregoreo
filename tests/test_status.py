@@ -420,13 +420,12 @@ def _serving(store: TimeSeriesStore) -> Iterator[str]:
 
 def _get(url: str, timeout: float = WAIT, path: str = "/status") -> tuple[int, str, dict[str, Any]]:
     try:
-        with urllib.request.urlopen(url + path, timeout=timeout) as r:
-            assert r.headers["Cache-Control"] == "no-store"
-            return r.status, r.headers["Content-Type"], json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        with e:  # its body is a temporary file: closed, not left to the collector
-            assert e.headers["Cache-Control"] == "no-store"
-            return e.code, e.headers["Content-Type"], json.loads(e.read())
+        answer = urllib.request.urlopen(url + path, timeout=timeout)
+    except urllib.error.HTTPError as refused:
+        answer = refused  # an answer too, with its status
+    with answer as r:  # an error's body is a temporary file: closed, not left to the collector
+        assert r.headers["Cache-Control"] == "no-store"
+        return r.status, r.headers["Content-Type"], json.loads(r.read())
 
 
 def _head(url: str, path: str) -> tuple[int, dict[str, Any], bytes]:

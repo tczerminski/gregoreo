@@ -2312,12 +2312,13 @@ def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
     headers = Message()
     headers["Content-Type"] = "application/x-protobuf"
     headers["Content-Encoding"] = encoding
+    status = None
     try:
-        samples, errors = decode_request(headers, body)
+        decode_request(headers, body)
     except Refused as refused:
-        # 4xx only: a 5xx would be retried by the sender for ever (ADR 0033).
-        assert refused.status in (400, 413)
-        return
+        status = refused.status
+    # 4xx only: a 5xx would be retried by the sender for ever (ADR 0033).
+    assert status in (None, 400, 413)
 
 
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
@@ -2974,15 +2975,16 @@ def test_a_group_argument_parses_exactly_or_is_refused(text: str) -> None:
     label set whose key is that set's, or ValueError naming the text; never
     another exception."""
     try:
-        key, labels = parse_group(text)
+        (key, labels), refusal = parse_group(text), None
     except ValueError as error:
-        assert repr(text) in str(error)
+        key, labels, refusal = "", None, str(error)
+    if refusal is not None:
+        assert repr(text) in refusal
         assert not (len(text) == 16 and set(text) <= _HEX)
+    elif labels is None:
+        assert key == text and len(key) == 16 and set(key) <= _HEX
     else:
-        if labels is None:
-            assert key == text and len(key) == 16 and set(key) <= _HEX
-        else:
-            assert key == group_key(labels)
+        assert key == group_key(labels)
 
 
 @given(st.dictionaries(_LABEL_NAMES, st.text(), max_size=4))
@@ -3294,12 +3296,14 @@ def test_a_journal_opens_at_a_valid_line_or_is_refused_unchanged(
     path = tmp_path_factory.mktemp("journal") / "journal"
     path.write_bytes(raw)
     try:
-        expected = reference_last_position(raw)
-    except Journal.Refused as refusal:
+        expected, refusal = reference_last_position(raw), None
+    except Journal.Refused as error:
+        expected, refusal = None, str(error)
+    if refusal is not None:
         event("refused")
         with pytest.raises(Journal.Refused) as refused:
             Journal(path)
-        assert str(refused.value) == str(refusal)
+        assert str(refused.value) == refusal
         assert path.read_bytes() == raw
         return
     event("no position" if expected is None else "a position")

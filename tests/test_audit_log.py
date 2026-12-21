@@ -1061,11 +1061,15 @@ def test_a_torn_audit_tail_is_cut_and_caught_up() -> None:
 
 def test_entries_refuse_what_the_store_never_decides() -> None:
     labels = Labels(())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="an alert goes from OK to FIRING or back"):
         TransitionEntry(0, "c", "v", labels, OK, OK, 1, Cause.SAMPLE, None, None)
-    with pytest.raises(ValueError):  # a sample's decision without the sample
+    with pytest.raises(
+        ValueError, match="a sample is there exactly when a sample decided"
+    ):  # a sample's decision without the sample
         TransitionEntry(0, "c", "v", labels, OK, FIRING, 1, Cause.SAMPLE, None, None)
-    with pytest.raises(ValueError):  # a drop opening an alert
+    with pytest.raises(
+        ValueError, match="a dropped series closes an alert, it can't open one"
+    ):  # a drop opening an alert
         TransitionEntry(
             0,
             "c",
@@ -1078,7 +1082,7 @@ def test_entries_refuse_what_the_store_never_decides() -> None:
             None,
             DropCause(DropReason.TTL, "", Labels(())),
         )
-    with pytest.raises(ValueError):  # a NaN decides nothing
+    with pytest.raises(ValueError, match="a NaN sample decides nothing"):  # a NaN decides nothing
         TransitionEntry(
             0,
             "c",
@@ -1091,12 +1095,19 @@ def test_entries_refuse_what_the_store_never_decides() -> None:
             DecidingSample(labels, float("nan")),
             None,
         )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a TTL drop has no note"):
         DropCause(DropReason.TTL, "a note", Labels(()))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a drop names at least one series"):
         OperatorDropEntry(0, 0, "", ())
-    for count, low, high in ((0, 1, 1), (2, 1, 1), (1, 1, 2), (3, 1, 2), (1, 2, 1)):
-        with pytest.raises(ValueError):
+    range_, one = "not a count of series in that range", "one series is a range of one ID"
+    for count, low, high, reason in (
+        (0, 1, 1, range_),
+        (2, 1, 1, range_),
+        (1, 1, 2, one),
+        (3, 1, 2, range_),
+        (1, 2, 1, range_),
+    ):
+        with pytest.raises(ValueError, match=reason):
             TTLDropEntry(0, 0, count, SeriesId(low), SeriesId(high))
 
 
@@ -1637,29 +1648,51 @@ def test_a_damaged_phase_entry_is_corruption(control: bytes, damaged: bytes) -> 
 def test_a_phase_entry_refuses_what_no_check_decides() -> None:
     _phase_entry()  # the controls: valid
     _drop_entry()
-    sampled: list[dict[str, Any]] = [
-        dict(from_phase=_P_OK, to_phase=_RESOLVING),  # not in the table
-        dict(from_phase=_P_FIRING, to_phase=_P_FIRING),  # staying in FIRING is no fact
-        dict(cause=Cause.CONFIG, sample=None),  # a config moves no series
-        dict(window=None),  # a sample's edge always has its window
-        dict(from_phase=_P_OK, to_phase=_PENDING, window=Window(70_000, 2)),  # opened: one sample
-        dict(sample=None),  # a sample's edge without its sample
-        dict(drop=DropCause(DropReason.OPERATOR, "gone", _SERIES)),  # and a drop as well
-        dict(sample=DecidingSample(_SERIES, float("nan"))),  # a NaN decides nothing
-        dict(series=Labels.of({"host": "b"})),  # another series than its sample's
+    sampled: list[tuple[str, dict[str, Any]]] = [
+        # not in the table
+        ("OK -> RESOLVING caused by SAMPLE", dict(from_phase=_P_OK, to_phase=_RESOLVING)),
+        # staying in FIRING is no fact
+        ("FIRING -> FIRING caused by SAMPLE", dict(from_phase=_P_FIRING, to_phase=_P_FIRING)),
+        # a config moves no series
+        ("PENDING -> FIRING caused by CONFIG", dict(cause=Cause.CONFIG, sample=None)),
+        # a sample's edge always has its window
+        ("FIRED out of PENDING has the wrong window", dict(window=None)),
+        # opened: one sample
+        (
+            "PENDING_ENTERED opens a window with its first sample only",
+            dict(from_phase=_P_OK, to_phase=_PENDING, window=Window(70_000, 2)),
+        ),
+        # a sample's edge without its sample
+        ("a sample is there exactly when a sample decided", dict(sample=None)),
+        # and a drop as well
+        (
+            "a drop is there exactly when a drop decided",
+            dict(drop=DropCause(DropReason.OPERATOR, "gone", _SERIES)),
+        ),
+        ("a NaN sample decides nothing", dict(sample=DecidingSample(_SERIES, float("nan")))),
+        # another series than its sample's
+        ("the series is the one its cause names", dict(series=Labels.of({"host": "b"}))),
     ]
-    for changes in sampled:
-        with pytest.raises(ValueError):
+    for reason, changes in sampled:
+        with pytest.raises(ValueError, match=reason):
             _phase_entry(**changes)
-    dropped: list[dict[str, Any]] = [
-        dict(window=Window(40_000, 2)),  # out of FIRING, nothing was open
-        dict(from_phase=_PENDING),  # out of PENDING, its window was open
-        dict(drop=None),  # a drop's closing without its drop
-        dict(sample=DecidingSample(_SERIES, 1.0)),  # and a sample as well
-        dict(series=Labels.of({"host": "b"})),  # another series than the dropped one
+    dropped: list[tuple[str, dict[str, Any]]] = [
+        # out of FIRING, nothing was open
+        ("DROPPED out of FIRING has the wrong window", dict(window=Window(40_000, 2))),
+        # out of PENDING, its window was open
+        ("DROPPED out of PENDING has the wrong window", dict(from_phase=_PENDING)),
+        # a drop's closing without its drop
+        ("a drop is there exactly when a drop decided", dict(drop=None)),
+        # and a sample as well
+        (
+            "a sample is there exactly when a sample decided",
+            dict(sample=DecidingSample(_SERIES, 1.0)),
+        ),
+        # another series than the dropped one
+        ("the series is the one its cause names", dict(series=Labels.of({"host": "b"}))),
     ]
-    for changes in dropped:
-        with pytest.raises(ValueError):
+    for reason, changes in dropped:
+        with pytest.raises(ValueError, match=reason):
             _drop_entry(**changes)
 
 
@@ -1682,9 +1715,13 @@ def test_a_sample_s_phase_change_is_audited_with_its_sample_and_time() -> None:
     sample = DecidingSample(_SERIES, 97.5)
     entry = encode_entry(Audited(4096, change, sample=sample, timestamp=70_000))
     assert entry == _phase_entry()
-    with pytest.raises(ValueError):  # the labels and value are not in the decision
+    with pytest.raises(
+        ValueError, match="at LSN 4096 without its sample and time"
+    ):  # the labels and value are not in the decision
         encode_entry(Audited(4096, change, timestamp=70_000))
-    with pytest.raises(ValueError):  # nor is the sample's time
+    with pytest.raises(
+        ValueError, match="at LSN 4096 without its sample and time"
+    ):  # nor is the sample's time
         encode_entry(Audited(4096, change, sample=sample))
 
 
@@ -1695,11 +1732,17 @@ def test_a_drop_s_phase_change_is_audited_with_its_drop_and_the_series_labels() 
     drop = SeriesDropped((SeriesId(3), SeriesId(7)), DropReason.OPERATOR, "gone", 5_000)
     entry = encode_entry(Audited(4096, change, labels=(_SERIES,), drop=drop))
     assert entry == _drop_entry()
-    with pytest.raises(ValueError):  # the reason and the note are the drop's
+    with pytest.raises(
+        ValueError, match="at LSN 4096 without its drop"
+    ):  # the reason and the note are the drop's
         encode_entry(Audited(4096, change, labels=(_SERIES,)))
-    with pytest.raises(ValueError):  # the decision names no labels
+    with pytest.raises(
+        ValueError, match="at LSN 4096 without its drop"
+    ):  # the decision names no labels
         encode_entry(Audited(4096, change, drop=drop))
-    with pytest.raises(ValueError):  # exactly the dropped series' labels
+    with pytest.raises(
+        ValueError, match="at LSN 4096 without its drop"
+    ):  # exactly the dropped series' labels
         encode_entry(Audited(4096, change, labels=(_SERIES, _SERIES), drop=drop))
     # Its time is the drop's `at`: a sample's time, handed over too, is not read.
     assert encode_entry(Audited(4096, change, labels=(_SERIES,), drop=drop, timestamp=1)) == entry
@@ -1722,9 +1765,9 @@ def test_an_alert_change_makes_the_same_entry_as_its_transition(
     assert isinstance(entry, TransitionEntry)
     assert entry == encode_entry(Audited(4096, delivered))
     assert encode_body(entry) == encode_body(encode_entry(Audited(4096, delivered)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at LSN 4096 without its sample and time"):
         encode_entry(Audited(4096, recorded, timestamp=70_000))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at LSN 4096 without its sample and time"):
         encode_entry(Audited(4096, recorded, sample=sample))
 
 

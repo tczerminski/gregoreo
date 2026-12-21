@@ -25,7 +25,7 @@ def test_labels_ignore_insertion_order() -> None:
 
 
 def test_labels_reject_unsorted_pairs() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="labels must be sorted by name with unique names"):
         Labels((("b", "2"), ("a", "1")))
 
 
@@ -56,7 +56,7 @@ def test_sample_for_undefined_series_is_rejected() -> None:
 
 # At the newest time with another value it is a conflict, not out of order:
 # that time is taken (the same value would be a duplicate, test_batch.py).
-@pytest.mark.parametrize("timestamp, error", [(5, SampleConflict), (4, OutOfOrderSample)])
+@pytest.mark.parametrize(("timestamp", "error"), [(5, SampleConflict), (4, OutOfOrderSample)])
 def test_sample_not_after_the_last_one_is_rejected(timestamp: int, error: type[Exception]) -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
@@ -166,13 +166,13 @@ def test_a_duplicate_leaves_nothing_to_undo() -> None:
 
 
 def test_series_dropped_requires_sorted_unique_ids_and_no_note_for_ttl() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a drop names at least one series"):
         SeriesDropped((), DropReason.OPERATOR, "x", 0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="series_ids must be sorted and unique"):
         SeriesDropped((SeriesId(2), SeriesId(1)), DropReason.OPERATOR, "", 0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="series_ids must be sorted and unique"):
         SeriesDropped((SeriesId(1), SeriesId(1)), DropReason.OPERATOR, "", 0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="a TTL drop has no note"):
         SeriesDropped((SeriesId(1),), DropReason.TTL, "why", 0)
     SeriesDropped((SeriesId(1), SeriesId(2)), DropReason.OPERATOR, "why", 0)
     SeriesDropped((SeriesId(1),), DropReason.TTL, "", 0)

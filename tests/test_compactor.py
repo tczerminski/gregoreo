@@ -97,11 +97,11 @@ _COMPACTOR = "gregoreo.ingest.infrastructure.compactor"
 
 
 class InlineExecutor(Executor):
-    """Runs a build at once, on the thread that submits it (the writer's).
+    """Runs a build at once: `submit` returns when it is done.
 
-    What makes a test deterministic: the build is done when `submit`
-    returns, and its future's callback (which posts to the writer) ran
-    already, so the writer's queue holds exactly what the test expects.
+    What makes a test deterministic: the callback the Compactor then gives the
+    future (which posts to the writer) runs in that call, on the writer's
+    thread, so the writer's queue holds exactly what the test expects.
     `shut` says whether the Compactor discarded it.
     """
 
@@ -110,12 +110,8 @@ class InlineExecutor(Executor):
 
     @override
     def submit[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
-        future: Future[T] = Future()
-        try:
-            future.set_result(fn(*args, **kwargs))
-        except Exception as error:
-            future.set_exception(error)
-        return future
+        with _threads() as pool:  # left when the build has returned or raised
+            return pool.submit(fn, *args, **kwargs)
 
     @override
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
