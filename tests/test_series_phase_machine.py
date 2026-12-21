@@ -305,8 +305,10 @@ def test_edge_of_tells_the_type_checker_a_sample_edge_by_default() -> None:
 
 
 def test_a_checks_guards_cannot_be_assigned() -> None:
-    # The version is cached and the definition fixed at construction, so an
-    # assignment never changed what a check decides: it is refused.
+    # The version is cached at construction. When the guards could be
+    # assigned, an assignment changed what the check decided and its
+    # `definition()` while the version stayed the old one: two definitions
+    # under one identity (docs/adr/0026). The assignment is refused.
     check = Check("cpu_high", CPU, 2, Samples(2), Duration(10), 30)
     with pytest.raises(AttributeError):
         check.threshold = 1.0  # type: ignore[misc]  # read-only: refused at run time too
