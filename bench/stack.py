@@ -84,6 +84,8 @@ from bench.workload import Workload
 from gregoreo.facts.domain.checks import Check, Debounce, Duration, Samples
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 
+# Where every run's directory is made; a test steers it by patching this name.
+RESULTS = Path(__file__).parent / "results"
 METRIC = "bench_value"
 SCRAPE_S = 10
 WORKLOAD_TICKS = 30
@@ -681,7 +683,7 @@ def run_stack(
     ttl_ms: int | None = None,
 ) -> Path:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    out = Path(__file__).parent / "results" / f"stack-{stamp}"
+    out = RESULTS / f"stack-{stamp}"
     out.mkdir(parents=True)
     plan = run_plan(preset, protocol, ha=ha, segment_size=segment_size, ttl_ms=ttl_ms)
     # Not checked: outside a checkout git fails and prints nothing, and the run
