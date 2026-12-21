@@ -298,18 +298,44 @@ def test_the_ci_lint_job_runs_the_gate_command() -> None:
     assert "if" not in ci["jobs"]["lint"] and "continue-on-error" not in ci["jobs"]["lint"]
 
 
-def test_no_import_alias_repeats_its_name() -> None:
-    # vulture counts an aliased import's original name as used, so
-    # `from m import x as x` keeps a dead `x` in m with no entry. ruff's
-    # PLC0414 refuses the form only outside `__init__.py`, and a noqa or a
-    # per-file ignore silences it; this holds every module, whatever ruff's
-    # configuration.
-    found = [
-        f"{path.relative_to(ROOT)}:{node.lineno}: {alias.name} as {alias.asname}"
-        for path in sorted((ROOT / "gregoreo").rglob("*.py"))
+def hiding_aliases(root: Path) -> list[str]:
+    """`path:line: name as alias` for every import alias under `root` that
+    keeps a name used for vulture: one that repeats its name anywhere, and
+    any alias in a package's `__init__.py`.
+
+    vulture counts an aliased import's original name as used. `from m import
+    x as x` keeps a dead `x` in m with no entry; in an `__init__.py`, where
+    vulture reports no unused import, `from m import x as y` with `"y"` in
+    `__all__` does the same, and the `__all__`-blanked copy cannot see it.
+    ruff's PLC0414 refuses the first form only outside `__init__.py`, and a
+    noqa or a per-file ignore silences it; this holds every module, whatever
+    ruff's configuration."""
+    return [
+        f"{path.relative_to(root)}:{node.lineno}: {alias.name} as {alias.asname}"
+        for path in sorted(root.rglob("*.py"))
         for node in ast.walk(ast.parse(path.read_text()))
         if isinstance(node, ast.Import | ast.ImportFrom)
         for alias in node.names
-        if alias.asname == alias.name
+        if alias.asname is not None and (alias.asname == alias.name or path.name == "__init__.py")
     ]
+
+
+def test_no_import_alias_hides_a_name_in_gregoreo() -> None:
+    found = hiding_aliases(ROOT / "gregoreo")
     assert found == [], "\n".join(found)
+
+
+def test_an_alias_that_hides_a_name_is_found(tmp_path: Path) -> None:
+    # In a subpackage, as `from` imports: a search of the top level only, or
+    # of `import` statements only, would miss both. A renaming alias in an
+    # ordinary module hides nothing (the gate reports its unused import).
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "__init__.py").write_text(
+        "from m import x as x\nfrom m import zz_dead as zz_other\n"
+    )
+    (tmp_path / "sub" / "plain.py").write_text("from m import y as y\nimport os.path as osp\n")
+    assert hiding_aliases(tmp_path) == [
+        "sub/__init__.py:1: x as x",
+        "sub/__init__.py:2: zz_dead as zz_other",
+        "sub/plain.py:1: y as y",
+    ]
