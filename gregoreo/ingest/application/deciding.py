@@ -35,7 +35,7 @@ from gregoreo.facts.domain.checks import (
     DecidingProjection,
     Notification,
 )
-from gregoreo.facts.domain.checks.decisions import Decision
+from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.events import DomainEvent, ErrorValue, SeriesDropped
 
@@ -358,10 +358,7 @@ def inert(decision: Decision, quarantined: Iterable[Stopped], *, cause: int | No
         raise ValueError("a recorded decision without its sample")
     return any(
         getattr(q.projection, "identity", None) == identity
-        and (
-            q.lsn < cause
-            or (q.lsn == cause and q.error.type != DecisionMismatch.__name__)
-        )
+        and (q.lsn < cause or (q.lsn == cause and q.error.type != DecisionMismatch.__name__))
         for q in quarantined
     )
 
