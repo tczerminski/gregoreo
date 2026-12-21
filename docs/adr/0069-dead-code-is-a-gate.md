@@ -122,20 +122,30 @@ closed: a `# noqa` comment on a definition's line (the gate also runs
 clean on a copy with every `# noqa` comment stripped), a `[tool.vulture]`
 table in pyproject.toml, and a module's `__all__`, every name of which
 vulture counts as used (the gate also runs clean on a copy with every
-`__all__` blanked). ruff's PLC0414 closes one more: `from m import x as x`,
-the PEP 484 re-export idiom, which vulture counts as a use of `x` whether
-or not the import is used. It can appear in good faith, so it gets a rule;
-a re-export is declared in `__all__` instead, where the gate sees past it.
+`__all__` blanked). One more form is closed by a test of its own:
+`from m import x as x`, the PEP 484 re-export idiom, which vulture counts
+as a use of `x` whether or not the import is used. It can appear in good
+faith, so `tests/test_vulture_gate.py` refuses any import alias that
+repeats its name anywhere under `gregoreo/`, `__init__.py` included, over
+the modules' syntax trees and whatever ruff is configured to do. ruff's
+PLC0414 says the same in the editor, but not in an `__init__.py`, and a
+`# noqa` or a per-file ignore would silence it. These are the gate's
+tests' claims: the gate's command alone honours every one of these ways.
 
 **The threat model.** The gate stops dead code written in good faith, and
-the configuration-level ways around an entry. It does not try to defeat
-code that pretends to use a name: a string holding "# noqa" on a
+the configuration-level ways around an entry. It does not judge code that
+uses a name in a way vulture counts for every name of that spelling, and
+does not try to defeat code that pretends to use a name: a string holding "# noqa" on a
 definition's line (vulture matches the line by a regular expression, not
 by comment tokens), a `_`-prefixed variable holding the name (vulture never
 reports one, and a reference from it is a use), a `hasattr` or `getattr`
 with the name as a literal, a type comment naming it. Each further pin
 would be another rule chasing vulture's heuristics, the list does not end,
-and none of these forms is in the tree. They are a reviewer's to see.
+and none of these forms is in the tree to keep a dead name. `getattr`
+with a literal is in the tree, as a real use (`"observes"` and
+`"identity"` in deciding.py, `"name"` in store.py), and it makes that
+name used everywhere for vulture: the gate does not judge it. They are a
+reviewer's to see.
 
 An unused parameter that a signature needs (a protocol's or a base class's)
 is named with a leading underscore, which vulture reads as unused on
