@@ -434,6 +434,20 @@ def test_no_getattr_of_a_known_name_is_left_in_gregoreo_unlisted() -> None:
 # Every lint suppression, each with its reason.
 NOQAS = [
     'gregoreo/deliver/adapters/journal/journal.py: self._file = open(path, "a+b")  # noqa: SIM115 (open until close, not a with)',
+    "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback name)",
+    "gregoreo/facts/domain/events.py: except Exception:  # noqa: BLE001 (a fallback text)",
+    "gregoreo/ingest/application/deciding.py: except Exception as error:  # noqa: BLE001 (the store quarantines the check)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (ends the round, tried again)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
+    "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
+    "gregoreo/ingest/infrastructure/compactor.py: except BaseException as error:  # noqa: BLE001 (gives up the build)",
+    "gregoreo/ingest/infrastructure/compactor.py: except Exception as error:  # noqa: BLE001 (gives up the build)",
+    "gregoreo/ingest/infrastructure/writer.py: except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)",
+    "gregoreo/ingest/infrastructure/writer.py: except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)",
+    "gregoreo/ingest/infrastructure/writer.py: except Exception as error:  # noqa: BLE001 (refuses every request, closes the store)",
+    "gregoreo/query/application/single_flight.py: except Exception:  # noqa: BLE001 (raises it as LogRefused, by its text)",
 ]
 
 

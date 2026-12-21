@@ -137,6 +137,10 @@ select = [
     # `__init__.py` included, whatever ruff's configuration; this rule only
     # says so in the editor, outside `__init__.py` (where ruff exempts it).
     "PLC0414",  # useless-import-alias
+    # A blind `except` belongs only where code that is not the file's own may
+    # raise anything and must not take the process down. Each such line waives
+    # the rule for itself and says what becomes of the error; a whole file
+    # switched off would let the next one in unread.
     "BLE",  # flake8-blind-except: an `except Exception` that swallows
     "ARG",  # flake8-unused-arguments
     "PLW",  # pylint's warnings: a loop variable overwritten, `run` with no `check`
@@ -175,24 +179,6 @@ allowed-confusables = ["–", "−", "×", "›", "’"]
 #   (docker, git, the gregoreo processes): starting them is the test.
 "tests/*" = ["E501", "S101", "S310", "S311", "S603", "S607"]
 "bench/*" = ["S101", "S310", "S311", "S603", "S607"]
-# A blind `except` (BLE001) belongs where code that is not the file's own may
-# raise anything and must not take the process down; each says at its line what
-# becomes of the error. Everywhere else the rule holds.
-# - events.py: an exception's own `__str__` may raise while its fact is written;
-# - deciding.py, store.py: a check or a notifier that raises is quarantined, or
-#   tried again, and the failure is a fact in the WAL (ADR 0038);
-# - compactor.py: a build's failure gives up the build, never the writer thread;
-# - writer.py: any failure refuses the requests and closes the store, never a
-#   writer thread that dies quietly;
-# - single_flight.py: an exception that cannot be copied is told by its text;
-# - corpus_collect.py: a handler's failure is recorded, and ends the collection.
-"gregoreo/facts/domain/events.py" = ["BLE001"]
-"gregoreo/ingest/application/deciding.py" = ["BLE001"]
-"gregoreo/ingest/application/store.py" = ["BLE001"]
-"gregoreo/ingest/infrastructure/compactor.py" = ["BLE001"]
-"gregoreo/ingest/infrastructure/writer.py" = ["BLE001"]
-"gregoreo/query/application/single_flight.py" = ["BLE001"]
-"bench/corpus_collect.py" = ["BLE001"]
 # The whitelist is read by vulture, never run: each entry is a bare name
 # (tests/test_vulture_gate.py), undefined (F821) and an expression with no
 # effect (B018) to a linter.
