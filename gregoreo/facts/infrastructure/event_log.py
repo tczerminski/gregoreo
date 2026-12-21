@@ -36,22 +36,20 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WAL
 
 # Re-exported: the log's readers and writers import these from here, as
 # they did before the primitives moved to their own leaf module (wire.py).
-# The `X as X` form is what marks a re-export to the type checker.
+# `__all__` (at the end of the imports) marks the re-export to the type
+# checker; the `X as X` form would too, but ruff refuses it (PLC0414) as a
+# way to keep a name past the dead-code gate (ADR 0069).
 from gregoreo.facts.infrastructure.wire import (
-    EntryType as EntryType,
+    EntryType,
+    _decode_str,
+    _encode_str,
+    decode_labels,
+    encode_labels,
 )
-from gregoreo.facts.infrastructure.wire import (
-    _decode_str as _decode_str,
-)
-from gregoreo.facts.infrastructure.wire import (
-    _encode_str as _encode_str,
-)
-from gregoreo.facts.infrastructure.wire import (
-    decode_labels as decode_labels,
-)
-from gregoreo.facts.infrastructure.wire import (
-    encode_labels as encode_labels,
-)
+
+# Only the re-exports from wire.py: every name defined here is this
+# module's anyway, and listing them all would be a second list to keep.
+__all__ = ["EntryType", "_decode_str", "_encode_str", "decode_labels", "encode_labels"]
 
 
 class RecordType(IntEnum):

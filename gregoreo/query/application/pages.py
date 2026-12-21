@@ -31,12 +31,16 @@ from gregoreo.facts.domain.status_json import series_text
 from gregoreo.query.application.alert_cards import definition_html, identity_title
 
 # The alert page, its own module (alert_page.py: why the cut is there), and
-# its names still importable from here, where the callers have found them.
-from gregoreo.query.application.alert_page import CHART_HEIGHT as CHART_HEIGHT
-from gregoreo.query.application.alert_page import CHART_WIDTH as CHART_WIDTH
-from gregoreo.query.application.alert_page import PHONE_HEIGHT as PHONE_HEIGHT
-from gregoreo.query.application.alert_page import PHONE_WIDTH as PHONE_WIDTH
-from gregoreo.query.application.alert_page import episode_page as episode_page
+# its names still importable from here, where the callers have found them:
+# `__all__` (below the imports) marks the re-export to the type checker, as
+# the `X as X` form ruff refuses (PLC0414, ADR 0069) did.
+from gregoreo.query.application.alert_page import (
+    CHART_HEIGHT,
+    CHART_WIDTH,
+    PHONE_HEIGHT,
+    PHONE_WIDTH,
+    episode_page,
+)
 from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
 from gregoreo.query.application.fact_text import title
 from gregoreo.query.application.facts import LabelsObject
@@ -66,6 +70,10 @@ from gregoreo.query.application.page_parts import (
 from gregoreo.query.application.row_strips import reach, row_strip
 from gregoreo.query.application.strips import groups
 from gregoreo.query.application.svg import esc
+
+# Only the re-exports from alert_page.py: every name defined here is this
+# module's anyway, and listing them all would be a second list to keep.
+__all__ = ["CHART_HEIGHT", "CHART_WIDTH", "PHONE_HEIGHT", "PHONE_WIDTH", "episode_page"]
 
 ROW_STRIP = 240
 """A series row's history strip, in its own units: stretched to its cell's width."""
