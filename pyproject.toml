@@ -128,8 +128,9 @@ select = [
     "S",    # flake8-bandit: bandit's checks
     # `from m import x as x`: vulture counts both names as used, so a dead
     # name imported that way would pass the dead-code gate with no entry
-    # (ADR 0069). It is also the re-export idiom of PEP 484, written in good
-    # faith, so the one form of that kind ruled out by a rule.
+    # (ADR 0069). tests/test_vulture_gate.py holds it in every module,
+    # `__init__.py` included, whatever ruff's configuration; this rule only
+    # says so in the editor, outside `__init__.py` (where ruff exempts it).
     "PLC0414",  # useless-import-alias
 ]
 
