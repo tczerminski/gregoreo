@@ -38,7 +38,7 @@ from gregoreo.facts.domain import Recorded, SegmentCompacted
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.event_log import RecordType
-from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, RecordFile
 from gregoreo.facts.infrastructure.tenant_log import (
     TenantLog,
     base_of,
@@ -585,27 +585,43 @@ def test_the_delete_sweep_catches_a_forgotten_unlink_sync(
         for_each_syscall_failure(_on_disk(state), _disk_check(state), ops=mutant)
 
 
-def test_the_delete_sweep_catches_a_committed_col_deleted_first(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+class DeletesColFirst:
+    """A medium under a log that deletes in the wrong order: a `.seg` with its `.col`
+    beside it takes the `.col` with it, first, and the log's own delete of the
+    `.col`, after, finds it gone."""
+
+    def __init__(self, medium: Medium) -> None:
+        self._medium = medium
+        self._gone: set[str] = set()
+
+    def names(self) -> list[str]:
+        return self._medium.names()
+
+    def open(self, name: str, base: int = 0) -> RecordFile:
+        return self._medium.open(name, base)
+
+    def size(self, name: str) -> int:
+        return self._medium.size(name)
+
+    def delete(self, name: str) -> None:
+        if name in self._gone:
+            return
+        col = compacted_name(base_of(name))
+        if _is_segment(name) and col in self.names():
+            self._medium.delete(col)
+            self._gone.add(col)
+        self._medium.delete(name)
+
+
+def test_the_delete_sweep_catches_a_committed_col_deleted_first() -> None:
     # The two-delete order has teeth too: with the fact durable and the
     # `.seg` not yet retired, deleting the `.col` first leaves, after a cut
     # between the two deletes, a fact whose `.col` is gone.
-    delete = TenantLog.delete_segment
-
-    def col_first(log: TenantLog, start: int) -> None:
-        c = log._compaction
-        if c is not None and c.start == start and start in log._facts:
-            log._compaction = None
-            c.file.close()
-            log._medium.delete(compacted_name(start))
-        delete(log, start)
-
-    # The checkpoints first, from the real delete (the plan is cached).
     state = State(_plan("delete-committed"))
-    monkeypatch.setattr(TenantLog, "delete_segment", col_first)
-    with pytest.raises(AssertionError, match="recovery failed"):
-        for_each_failure(lambda m: _run(m, state), _memory_check(state), deletes=True)
+    with pytest.raises(AssertionError, match="recovery failed.*its .col is missing"):
+        for_each_failure(
+            lambda m: _run(DeletesColFirst(m), state), _memory_check(state), deletes=True
+        )
 
 
 # --- a power cut inside the restart: the two-phase sweep ---------------------------

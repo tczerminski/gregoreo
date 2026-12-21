@@ -70,7 +70,6 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
-    empty_snapshot,
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
@@ -98,27 +97,31 @@ def _defined(series: int) -> list[Any]:
 
 
 def _closed_segment(steps: Iterable[Any]) -> list[tuple[int, int, bytes]]:
-    """The first segment's records, after `steps` were written to it and it rolled.
+    """The first segment's records, after `steps` were written to it.
 
     A step is a batch (a list of one sample's events each) or a fact.
     """
     m = MemoryMedium()
-    log = TenantLog(m, segment_size=1, new_log_id=lambda: LOG)
+    forced: list[tuple[int, list[tuple[int, bytes]]]] = []
+    log = TenantLog(m, new_log_id=lambda: LOG)
     list(log.recover()[1])
     log.finish_recovery()
     for step in steps:
         if isinstance(step, list):
             list(log.append_encoded([TenantLog.encode(events) for events in step]))
         elif isinstance(step, RetentionForced):
-            # As its record, past the append's rule (it must name the oldest
-            # closed segment, and this log has none): what is built here is
-            # the record's shape in a `.col`, not a deletion.
-            for rtype, payload, _ in pack_fact(step):
-                log._write(rtype, payload)
+            # As its record, put in its place below, past the append's rule
+            # (it must name the oldest closed segment, and this log has none):
+            # what is built here is the record's shape in a `.col`, not a deletion.
+            at = len(m.content(segment_name(0)))
+            forced.append((at, [(rtype, payload) for rtype, payload, _ in pack_fact(step)]))
         else:
             log.append(step)
-    assert log.roll(empty_snapshot)
-    return list(m.open(segment_name(0), 0).recover())
+    log.close()
+    records = [(rtype, payload) for _, rtype, payload in m.open(segment_name(0)).recover()]
+    for at, parts in reversed(forced):
+        records[at:at] = parts
+    return _with_offsets(records)
 
 
 def _on_medium(records: list[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]:
