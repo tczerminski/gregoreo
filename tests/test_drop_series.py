@@ -28,7 +28,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Cause, Check, Duration, SeriesPhase
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
-from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium, SimulatedCrash
 from gregoreo.facts.infrastructure.tenant_log import (
     CatalogDrop,
     CatalogHeader,
@@ -57,9 +57,11 @@ from tests.stores import (
     log_of,
     open_test_store,
     tenant_log,
+    whole_records,
     with_log,
     written,
 )
+from tests.test_compacted import _with_offsets
 from tests.test_retention import Clock, Recorder, Uncompacted
 
 CPU = {"__name__": "cpu"}
@@ -95,6 +97,7 @@ def _store(
                 tenant, list(checks), notifier, clock=clock, retention=retention, ha=ha
             ),
             tenant,
+            m,
         )
     except BaseException:
         tenant.close()
@@ -110,7 +113,7 @@ def _hosts(store: TimeSeriesStore) -> dict[str, SeriesId]:
     return {dict(labels.pairs)["host"]: sid for sid, labels, _ in store.latest(CPU)}
 
 
-def _log_only(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
+def _log_only(m: Medium, *, full_read: bool = False) -> TenantLog:
     """The medium's log, recovered, without a store: to write what a store never would."""
     log = TenantLog(m, 1 << 20, full_read=full_read)
     list(log.recover()[1])
@@ -536,19 +539,29 @@ def test_delete_segment_refuses_a_segment_with_an_uncataloged_drop() -> None:
         s.append(host("b"), 2, 1.0)
         drop = _drops(s)[0].lsn
     m = m.crash()
-    # A segment this process read (the full read reads them all).
-    log = _log_only(copied(m), full_read=True)
-    log._cataloged.discard(drop)
-    with pytest.raises(RuntimeError, match="catalog lacks"):
+    # The catalog lost the drop's entry: damage a local start doesn't see, as
+    # the drop's segment is older than the hot tail.
+    records = whole_records(m, CATALOG)
+    kept = [(t, p) for _, t, p in records if t != RecordType.CATALOG_DROPS]
+    assert len(kept) == len(records) - 1
+    m.replace(CATALOG, _with_offsets(kept))
+    # A segment this process read (a read of the whole log): its delete would
+    # bring series a back.
+    log = _log_only(copied(m))
+    assert drop in [r.lsn for r in log.replay(0)]
+    with pytest.raises(RuntimeError, match=rf"catalog lacks: \[{drop}\]"):
         while log.segments()[0].start <= drop:
             delete_oldest(log)
+    assert log.segments()[0].start <= drop  # still there
     # One it never read (a local start's older segment) is deleted unread:
     # its catalog check is the full read's, `verify`'s.
-    log = _log_only(m)
-    log._cataloged.discard(drop)
-    while log.segments()[0].start <= drop:
-        assert log.segments()[0].start in log._unread
+    spy = medium_tools.ReadSpy(m)
+    log = _log_only(spy)
+    deleted = []
+    while (oldest := log.segments()[0]).start <= drop:
+        deleted.append(oldest.name)
         delete_oldest(log)
+    assert deleted and not spy.reads.keys() & set(deleted)
 
 
 def test_catalog_drop_entries_round_trip_and_refuse_what_we_never_write() -> None:
@@ -663,26 +676,27 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
     """A log whose snapshot after a's drop still holds a, in a check or in the newest times."""
     m = MemoryMedium()
     hot = Check("hot", CPU, 50.0)
-    with _store(m, Clock(), [hot], restart_tools.Notifier(), segment_size=1 << 20) as s:
+    with _store(m, Clock(), [hot], restart_tools.Notifier()) as s:
         newest = {
             SeriesId(1): (Sample(1, 99.0), written(s, host("a"), 1, 99.0)),
             SeriesId(2): (Sample(1, 10.0), written(s, host("b"), 1, 10.0)),
         }
         held = hot.snapshot()
         s.drop_series({"host": "a"}, "")
-        log = tenant_log(s)
+    m, hot = m.crash(), Check("hot", CPU, 50.0)
+    # Restarted with a limit the next round passes, so it rolls.
+    with _store(m, Clock(), [hot], restart_tools.Notifier(), segment_size=1) as s:
         if stale == "check":
             vars(hot)["snapshot"] = lambda: held
         else:
             # The newest samples alike, as the codec requires them to agree.
             times = {sid: sample.timestamp for sid, (sample, _) in newest.items()}
             forge_snapshots(
-                log,
+                tenant_log(s),
                 lambda taken: dataclasses.replace(
                     taken, last_timestamps=times, newest_samples=newest
                 ),
             )
-        log._segment_size = 1  # the next round rolls
         s.append(host("b"), 2, 10.0)
     m = m.crash()
     assert len(medium_tools.segments(m)) == 2
@@ -893,10 +907,15 @@ def test_compaction_refuses_a_generation_at_the_current_one_s_lsn() -> None:
     # between would write its generation into the file it replaces. The
     # store never does (a roll comes between), so it is a bug, refused
     # before anything is written.
-    m, _, drop = _aged_out_drop()
+    # Reached by a catalog file renamed to the log's end: its aged-out drop
+    # can leave, and the next generation would take the file's own name.
+    m, _, _ = _aged_out_drop()
     log = _log_only(m)
-    assert log.compact_catalog(3)
-    log._drops[drop] = (SeriesId(1),)  # as if another drop could leave
+    end = log.segments()[-1].end
+    log.close()
+    m.replace(catalog_name(end), m.content(CATALOG))
+    m.delete(CATALOG)
+    log = _log_only(m)
     before = medium_tools.files(m)
     with pytest.raises(RuntimeError, match="a generation at LSN"):
         log.compact_catalog(3)

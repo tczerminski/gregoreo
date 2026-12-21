@@ -62,7 +62,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.verify import verify_log
 from tests import medium_tools
 from tests.faults import for_each_failure
-from tests.stores import events_from, forget, open_test_store, tenant_log, whole_records
+from tests.stores import events_from, forget, open_test_store, whole_records
 from tests.test_compacted import _stream_records, _with_offsets
 from tests.test_quarantine import _copy
 
@@ -75,7 +75,7 @@ def _segment(start: int) -> str:
     return f"wal/{start:020d}.seg"
 
 
-def _recovered(m: MemoryMedium, segment_size: int = 64, *, full_read: bool = False) -> TenantLog:
+def _recovered(m: Medium, segment_size: int = 64, *, full_read: bool = False) -> TenantLog:
     """A recovered log: a local start by default (the hot tail read); with
     `full_read`, every retained segment read, as `verify` does."""
     log = TenantLog(m, segment_size=segment_size, full_read=full_read)
@@ -425,20 +425,36 @@ def test_a_definition_the_catalog_cant_hold_is_refused_before_writing() -> None:
     assert m.size(log.segments()[0].name) == size
 
 
-def test_delete_segment_refuses_a_segment_with_uncataloged_definitions() -> None:
+@pytest.mark.parametrize("form", ["seg", "col"])
+def test_delete_segment_refuses_a_segment_with_uncataloged_definitions(form: str) -> None:
+    # The catalog lost the definition the oldest segment holds: damage a
+    # local start doesn't see (it holds the catalog to the hot tail alone).
+    # Once that segment was read, by a query here, its delete holds it to the
+    # catalog: deleted, its series would be defined nowhere. The `.seg` is
+    # read record by record for it, the `.col` skimmed.
     m = MemoryMedium()
     with open_memory_store(m, segment_size=64) as s:
-        for t in (1, 2):
-            s.append(CPU, t, float(t))
+        for t, labels in enumerate((MEM, CPU, CPU, CPU), 1):  # mem in segment 0 alone
+            s.append(labels, t, float(t))
     log = _recovered(m)
-    # Can't happen through the public API (recovery reconciles first); a bug
-    # that made it happen must not turn into deleted series.
-    log._cataloged.clear()
+    if form == "col":
+        _compact(log, m, 0)
     first = log.segments()[0]
+    assert first.compacted == (form == "col")
+    log.close()
+    [lsn, _] = _catalog(m)
+    assert first.start < lsn < first.end
+    header, end, _, *later = whole_records(m, CATALOG)
+    m.replace(CATALOG, _with_offsets((t, p) for _, t, p in (header, end, *later)))
+    assert lsn not in _catalog(m)
+    log = _recovered(m)
+    assert list(log.read_series({1}, 0, 100)) == [(1, 1, 1.0)]
     _forget(log, first.start)
-    with pytest.raises(RuntimeError, match="catalog lacks"):
+    before = medium_tools.files(m)
+    with pytest.raises(RuntimeError, match=rf"catalog lacks: \[{lsn}\]"):
         log.delete_segment(first.start)
-    assert first.name in m.names()
+    assert medium_tools.files(m) == before
+    log.close()
 
 
 def test_delete_segment_refuses_the_active_one_and_all_but_the_oldest() -> None:
@@ -540,8 +556,10 @@ def test_every_write_failure_during_reconciliation_recovers() -> None:
     def scenario(m: MemoryMedium) -> None:
         log = _recovered(m)
         # Records written to the WAL alone, as a crash before the catalog leaves them.
+        log.close()
         for i in range(1, 4):
-            log._write(RecordType.EVENTS, TenantLog.encode([_definition(i)]).data)
+            data = TenantLog.encode([_definition(i)]).data
+            medium_tools.append_record(m, _segment(0), RecordType.EVENTS, data)
         _recovered(m)
 
     def check(m: MemoryMedium) -> None:
@@ -707,11 +725,13 @@ def _refused_as_found(m: MemoryMedium, match: str, *, full_read: bool = False) -
 def _served_unread(m: MemoryMedium, start: int) -> None:
     """A local start passes segment `start`, older than the hot tail, unread,
     and serves its records when read: what `verify` alone would refuse."""
-    log = _recovered(m)
+    spy = medium_tools.ReadSpy(m)
+    log = _recovered(spy)
+    forms = {_segment(start), compacted_name(start)}
     try:
-        assert start in log._unread
+        assert not forms & spy.reads.keys()
         assert list(log.read_series({1, 2}, -(2**62), 2**62))  # a query's read
-        assert start not in log._unread
+        assert forms & spy.reads.keys()
         assert [r for r in log.replay(0) if r.lsn >= start]
     finally:
         log.close()
@@ -720,9 +740,10 @@ def _served_unread(m: MemoryMedium, start: int) -> None:
 def _refused_at_first_read(m: MemoryMedium, start: int, match: str) -> None:
     """A local start passes segment `start` unread; its first read refuses it,
     the medium as found."""
-    log = _recovered(m)
+    spy = medium_tools.ReadSpy(m)
+    log = _recovered(spy)
     try:
-        assert start in log._unread
+        assert not {_segment(start), compacted_name(start)} & spy.reads.keys()
         before = medium_tools.files(m)
         # A query's read, as production's first reader: by the `.col`'s index.
         with pytest.raises(WALCorrupted, match=match):
@@ -908,12 +929,14 @@ def test_a_fact_with_another_hash_is_refused() -> None:
     seg = _rolled(m)
     log = _recovered(m)
     _seal(log, m, 0)
+    m = m.crash()
     # Not the `.col`'s: `append` refuses that, a damaged log may still hold it.
-    log._write(
+    medium_tools.append_record(
+        m,
+        _segment(seg.active),
         RecordType.SEGMENT_COMPACTED,
         encode_segment_compacted(SegmentCompacted(0, seg.second, bytes(32), 1)),
     )
-    m = m.crash()
     _refused_as_found(m, "not the one")
 
 
@@ -950,12 +973,15 @@ def test_a_fact_whose_end_is_not_its_segments_is_refused() -> None:
 
 def test_a_segment_compacted_twice_is_refused() -> None:
     m = MemoryMedium()
-    _rolled(m)
+    seg = _rolled(m)
     log = _recovered(m)
-    _compact(log, m, 0)
-    # `append` refuses a second fact for a segment; a damaged log may hold one.
-    log._write(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(log._facts[0]))
+    fact = _fact(log, 0, _seal(log, m, 0))
+    log.retire_segment(0)
     log.close()
+    # `append` refuses a second fact for a segment; a damaged log may hold one.
+    medium_tools.append_record(
+        m, _segment(seg.active), RecordType.SEGMENT_COMPACTED, encode_segment_compacted(fact)
+    )
     _refused_as_found(m, "twice")
 
 
@@ -975,40 +1001,43 @@ def test_a_fact_naming_a_segment_with_no_form_is_refused() -> None:
     # fact naming one below the oldest is history, see below).
     m = MemoryMedium()
     seg = _rolled(m)
-    log = _recovered(m)
-    log._write(
+    medium_tools.append_record(
+        m,
+        _segment(seg.active),
         RecordType.SEGMENT_COMPACTED,
         encode_segment_compacted(SegmentCompacted(5, seg.second, bytes(32), 1)),
     )
-    log.close()
     _refused_as_found(m, "segment 5: no closed segment in the manifest")
 
 
-def _sealed_unchecked(
-    log: TenantLog, m: MemoryMedium, start: int, built: compacted.Built
-) -> tuple[bytes, int]:
-    """The open `.col` sealed without the seal's check of its header against the
-    manifest, which refuses a `.col` of another segment: the state a `.col`
-    replaced on disk after its commit leaves, what recovery must still refuse."""
-    c = log._compaction
-    assert c is not None and c.start == start
-    c.sealed = built.physical_hash
-    return built.physical_hash, m.size(compacted_name(start))
+def _put_in_place(m: MemoryMedium, seg: Rolled, built: compacted.Built) -> None:
+    """Segment 0's committed `.col` replaced on disk by `built`, a whole `.col` of
+    other records, and its fact, in the active segment where no chain covers
+    it yet, by one naming it. The seal refuses to commit such a `.col`, so
+    no log writes this: damage, which recovery must refuse."""
+    m.replace(compacted_name(0), _with_offsets(built.records))
+    size = m.size(compacted_name(0))
+    fact = encode_segment_compacted(SegmentCompacted(0, seg.second, built.physical_hash, size))
+    _patch(m, _segment(seg.active), RecordType.SEGMENT_COMPACTED, lambda _: fact)
 
 
 def test_a_col_that_is_not_its_segment_is_refused() -> None:
     # Whole and hashing to its fact, yet another segment than the `.seg`
-    # beside it: its chain hash is not the `.seg`'s.
+    # beside it: its chain hash is not the `.seg`'s. The seal refuses such a
+    # `.col`; one put in the committed one's place on disk, its fact changed
+    # with it, is recovery's to refuse.
     m = MemoryMedium()
-    _rolled(m)
+    seg = _rolled(m)
     log = _recovered(m)
     built = compacted.build(log.log_id, 0, _records(m, 0)[:-1])
     log.begin_compaction(0)
     log.write_compaction(built.records)
     with pytest.raises(CompactionFailed, match="another segment"):
         log.seal_compaction()
-    _fact(log, 0, _sealed_unchecked(log, m, 0, built))
-    m = m.crash()
+    log.abort_compaction()
+    _fact(log, 0, _seal(log, m, 0))
+    m = m.crash()  # both forms: committed, not yet retired
+    _put_in_place(m, seg, built)
     _refused_as_found(m, "is not the segment")
 
 
@@ -1128,20 +1157,6 @@ def test_retention_deletes_a_col() -> None:
     log.close()
 
 
-def test_retention_refuses_a_col_with_uncataloged_definitions() -> None:
-    # The same guard as for a `.seg`, over the `.col`'s logical records.
-    m = MemoryMedium()
-    _rolled(m)
-    log = _recovered(m)
-    _compact(log, m, 0)
-    log.audit([])
-    log._cataloged.clear()
-    _forget(log, 0)
-    with pytest.raises(RuntimeError, match="catalog lacks"):
-        log.delete_segment(0)
-    assert compacted_name(0) in m.names()
-
-
 def _segment_twins() -> tuple[MemoryMedium, MemoryMedium]:
     """Two copies of a log whose oldest segment holds six series, each defined
     there and then sampled many times: one to keep as `.seg`, one to compact."""
@@ -1189,7 +1204,8 @@ def test_delete_of_a_seg_holds_none_of_its_samples() -> None:
     with open_test_store(m, segment_size=1 << 22) as s:
         for t in range(samples // 10):
             s.append_batch([({"__name__": "m", "i": str(i)}, t, float(t)) for i in range(10)])
-        tenant_log(s)._segment_size = 1  # the next batch's round rolls
+    m = m.crash()
+    with open_test_store(m, segment_size=1) as s:  # the next batch's round rolls
         s.append_batch([({"__name__": "m", "i": "0"}, samples, 0.0)])
     log = _recovered(m.crash())
     log.audit([])
@@ -1603,7 +1619,7 @@ def test_a_col_only_segment_that_breaks_the_chain_is_refused() -> None:
     # other records than the segment the next one follows: its chain hash is
     # not the second segment's PREV_HASH.
     m = MemoryMedium()
-    _rolled(m)
+    seg = _rolled(m)
     log = _recovered(m)
     records = _records(m, 0)
     i = max(i for i, r in enumerate(records) if r[1] == RecordType.EVENTS)
@@ -1614,9 +1630,10 @@ def test_a_col_only_segment_that_breaks_the_chain_is_refused() -> None:
     log.write_compaction(built.records)
     with pytest.raises(CompactionFailed, match="another segment"):
         log.seal_compaction()
-    _fact(log, 0, _sealed_unchecked(log, m, 0, built))
-    log.retire_segment(0)
+    log.abort_compaction()
+    _compact(log, m, 0)
     log.close()
+    _put_in_place(m, seg, built)
     _refused_as_found(m, "does not follow", full_read=True)
     # The chain is the full read's to check (`verify`): a local start, and
     # its first reader, take the `.col` as its fact names it.
