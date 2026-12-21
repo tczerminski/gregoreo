@@ -1457,7 +1457,8 @@ def test_no_name_lives_in_the_code_only_for_the_tests() -> None:
 
     # `_Scanner = AuditScanner` was one. No test can take it through the
     # private-names check, but the dead line itself passes every gate: vulture
-    # reports no unused variable whose name starts with an underscore.
+    # reports no unused variable whose name starts with one underscore (with
+    # two it does, and an attribute set on an instance with one too).
     assert "_Scanner" not in vars(audit_log)
     # The codec lives in audit_codec; audit_log keeps none of it for callers.
     codec = {
