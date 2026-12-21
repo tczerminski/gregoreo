@@ -151,7 +151,7 @@ _RESOLVING = SeriesState.Resolving(Window(5, 2), 7)
 
 
 # fmt: off
-_WINDOWS: list[tuple[PhaseEdge, SeriesState.Variant, SeriesState.Variant, int, Window, str]] = [
+_WINDOWS: list[tuple[phases.SampleEdge, SeriesState.Variant, SeriesState.Variant, int, Window, str]] = [
     # edge                   before                               after                                  now  window             why
     (E.PENDING_CANCELLED,   _PENDING,                            SeriesState.OK(9),                     9,   Window(5, 2),      "the window before the sample"),
     (E.RESOLVING_CANCELLED, _RESOLVING,                          SeriesState.Firing(9),                 9,   Window(5, 2),      "the window before the sample"),
@@ -178,7 +178,7 @@ _WINDOWS: list[tuple[PhaseEdge, SeriesState.Variant, SeriesState.Variant, int, W
     ids=[f"{row[0].name} out of {row[1].phase.name} at {row[3]}: {row[5]}" for row in _WINDOWS],
 )
 def test_each_sample_edge_records_its_window(
-    edge: PhaseEdge,
+    edge: phases.SampleEdge,
     before: SeriesState.Variant,
     after: SeriesState.Variant,
     now: int,
