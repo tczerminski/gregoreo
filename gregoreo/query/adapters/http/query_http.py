@@ -105,6 +105,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from typing import override
 
 from gregoreo.query.adapters.http.static_files import FILES, url
+from gregoreo.query.application.alert_page import episode_page
 from gregoreo.query.application.fragments import (
     PAGE_ROWS,
     Assets,
@@ -126,7 +127,7 @@ from gregoreo.query.application.live_shard import (
     parse_event_id,
 )
 from gregoreo.query.application.marbles import decisions_of
-from gregoreo.query.application.pages import check_page, episode_page, wrong_address_page
+from gregoreo.query.application.pages import check_page, wrong_address_page
 
 logger = logging.getLogger(__name__)
 

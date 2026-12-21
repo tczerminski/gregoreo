@@ -42,8 +42,6 @@ from gregoreo.facts.infrastructure.event_log import (
     _CODE_REASON,
     _REASON_CODE,
     RecordType,
-    _decode_str,
-    _encode_str,
     decode_check_quarantined,
     decode_config,
     decode_delivered,
@@ -51,7 +49,6 @@ from gregoreo.facts.infrastructure.event_log import (
     decode_delivery_restored,
     decode_ha_config_applied,
     decode_ha_leader_changed,
-    decode_labels,
     decode_retention_forced,
     decode_segment_compacted,
     encode_check_quarantined,
@@ -61,7 +58,6 @@ from gregoreo.facts.infrastructure.event_log import (
     encode_delivery_restored,
     encode_ha_config_applied,
     encode_ha_leader_changed,
-    encode_labels,
     encode_retention_forced,
     encode_segment_compacted,
 )
@@ -70,6 +66,12 @@ from gregoreo.facts.infrastructure.phase_entry_codec import (
     encode_phase_body,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wire import (
+    _decode_str,
+    _encode_str,
+    decode_labels,
+    encode_labels,
+)
 
 LOG_ID_SIZE = 16  # as tenant_log.LOG_ID_SIZE; not imported: tenant_log imports this
 # The audit's own format number, first in its header, as a `.col` begins

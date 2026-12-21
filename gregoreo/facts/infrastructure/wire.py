@@ -7,9 +7,8 @@ while event_log.py needed decision_codec.py to dispatch on the decision
 entries: a mutual import, which worked only by binding a module and reading
 its names late. Options were that late binding (an import order every
 reader had to understand), copies in decision_codec.py (two string formats
-that could drift apart), or this module. Decided: this module.
-event_log.py re-exports every name here, so the codecs that import them
-from the log keep doing so.
+that could drift apart), or this module. Decided: this module. Every
+codec imports these names from here, where they are defined.
 
     str:    LENGTH u16 | UTF-8 bytes
     labels: COUNT u32, then NAME str | VALUE str per pair

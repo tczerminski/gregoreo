@@ -77,7 +77,6 @@ from gregoreo.facts.infrastructure.column_codec import (
     varint,
 )
 from gregoreo.facts.infrastructure.event_log import (
-    EntryType,
     RecordType,
     decode_entry,
     decode_record,
@@ -91,6 +90,7 @@ from gregoreo.facts.infrastructure.wal import (
     WALCorrupted,
     parse_records,
 )
+from gregoreo.facts.infrastructure.wire import EntryType
 
 FORMAT_VERSION = 1
 # The most samples in one block. Bounded, not a series per block: a busy

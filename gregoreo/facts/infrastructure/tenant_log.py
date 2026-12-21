@@ -40,7 +40,6 @@ from gregoreo.facts.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.facts.infrastructure.event_log import (
     LOG_ID_SIZE,
     Encoded,
-    EntryType,
     RecordType,
     SegmentHeader,
     decode_definition,
@@ -56,6 +55,7 @@ from gregoreo.facts.infrastructure.event_log import (
 )
 from gregoreo.facts.infrastructure.medium import Medium, RecordFile
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wire import EntryType
 
 _SEGMENT_PREFIX, _SEGMENT_SUFFIX = "wal/", ".seg"
 # A compacted segment: the same segment in its other form, beside the `.seg`

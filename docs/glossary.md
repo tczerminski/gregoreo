@@ -2081,7 +2081,8 @@ of what makes a phase change possible; `SeriesPhaseChanged` and
 UTF-8: `_encode_str`, `_decode_str`), its one labels format (`encode_labels`,
 `decode_labels`) and the codes of the entries in an EVENTS record
 (`EntryType`). A leaf module every codec imports, so the log's codec and the
-decision codec do not import each other; `event_log` re-exports them.
+decision codec do not import each other; every codec imports them from
+here.
 → [`facts/infrastructure/wire.py`](../gregoreo/facts/infrastructure/wire.py)
 
 **Writer thread.** The one thread that calls the store: it merges waiting

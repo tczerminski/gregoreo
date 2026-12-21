@@ -33,12 +33,6 @@ from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, Serie
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.infrastructure import decision_codec
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
-
-# Re-exported: the log's readers and writers import these from here, as
-# they did before the primitives moved to their own leaf module (wire.py).
-# `__all__` (at the end of the imports) marks the re-export to the type
-# checker; the `X as X` form would too, but ruff refuses it (PLC0414) as a
-# way to keep a name past the dead-code gate (ADR 0069).
 from gregoreo.facts.infrastructure.wire import (
     EntryType,
     _decode_str,
@@ -46,10 +40,6 @@ from gregoreo.facts.infrastructure.wire import (
     decode_labels,
     encode_labels,
 )
-
-# Only the re-exports from wire.py: every name defined here is this
-# module's anyway, and listing them all would be a second list to keep.
-__all__ = ["EntryType", "_decode_str", "_encode_str", "decode_labels", "encode_labels"]
 
 
 class RecordType(IntEnum):

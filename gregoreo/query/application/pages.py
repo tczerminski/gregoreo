@@ -3,7 +3,7 @@ the LSN it was rendered at (the status page, live, is fragments.py's). Each
 answers one question (docs/adr/0045, the status board):
 
 - an alert (`episode_page`): why did it happen, and who knows? Drawn in
-  alert_page.py, re-exported here: the two pages together outgrew the
+  alert_page.py, its own module: the two pages together outgrew the
   module limit (about 600 lines), and the alert page, the one with charts
   and strips, is the cohesive part to cut off;
 - a check (`check_page`): how is it behaving? Its state as a badge with its
@@ -29,18 +29,6 @@ from collections.abc import Collection, Mapping
 from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.status_json import series_text
 from gregoreo.query.application.alert_cards import definition_html, identity_title
-
-# The alert page, its own module (alert_page.py: why the cut is there), and
-# its names still importable from here, where the callers have found them:
-# `__all__` (below the imports) marks the re-export to the type checker, as
-# the `X as X` form ruff refuses (PLC0414, ADR 0069) did.
-from gregoreo.query.application.alert_page import (
-    CHART_HEIGHT,
-    CHART_WIDTH,
-    PHONE_HEIGHT,
-    PHONE_WIDTH,
-    episode_page,
-)
 from gregoreo.query.application.evidence import CheckAnswer, EpisodeSummary
 from gregoreo.query.application.fact_text import title
 from gregoreo.query.application.facts import LabelsObject
@@ -70,10 +58,6 @@ from gregoreo.query.application.page_parts import (
 from gregoreo.query.application.row_strips import reach, row_strip
 from gregoreo.query.application.strips import groups
 from gregoreo.query.application.svg import esc
-
-# Only the re-exports from alert_page.py: every name defined here is this
-# module's anyway, and listing them all would be a second list to keep.
-__all__ = ["CHART_HEIGHT", "CHART_WIDTH", "PHONE_HEIGHT", "PHONE_WIDTH", "episode_page"]
 
 ROW_STRIP = 240
 """A series row's history strip, in its own units: stretched to its cell's width."""

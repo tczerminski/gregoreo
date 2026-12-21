@@ -58,18 +58,20 @@ from gregoreo.facts.domain.problems import Opening
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.facts.infrastructure.event_log import (
     RecordType,
-    _decode_str,
-    _encode_str,
     decode_delivery_failing,
     decode_ha_config,
-    decode_labels,
     decode_quarantine_at,
     encode_check_quarantined,
     encode_delivery_failing,
     encode_ha_config,
-    encode_labels,
 )
 from gregoreo.facts.infrastructure.wal import MAX_PAYLOAD_SIZE, WALCorrupted
+from gregoreo.facts.infrastructure.wire import (
+    _decode_str,
+    _encode_str,
+    decode_labels,
+    encode_labels,
+)
 
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
 # (docs/adr/0038), 4 since the newest samples and the manifest
