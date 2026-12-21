@@ -78,7 +78,9 @@ def open_memory_store(
     """`open_tenant_store` over a memory medium, with each setting its own argument.
 
     For tests and the model (docs/adr/0023): the same builder as
-    `open_tenant_store`, so the two can't drift apart, but no `Config`,
+    `open_tenant_store`, so these two roots can't drift apart (the tests'
+    own opener, `open_test_store` in tests/stores.py, is a copy of the
+    builder and is not covered by that), but no `Config`,
     because the tests that use it need what a config can't say: no
     retention at all (`retention` None keeps everything and refuses no
     sample for its age) and no notifier (`Silent`). `projections` are
@@ -89,8 +91,9 @@ def open_memory_store(
     default, is HA off.
 
     A test seam of the crash model (ADR 0023, ADR 0024): nothing in gregoreo
-    calls it; the crash sweeps and most store tests open their stores with
-    it.
+    calls it. Tests that need only the store open it with this, some crash
+    sweeps among them; most store tests use the tests' own openers
+    (tests/stores.py), which also keep the store's log for the test to read.
     """
     return _open(
         medium,
@@ -115,8 +118,9 @@ def _open(
 ) -> TimeSeriesStore:
     """The one builder behind both roots: a TenantLog and a store over it.
 
-    Tests on real files call it directly (tests/stores.py), for the same
-    reason `open_memory_store` takes its settings one by one.
+    One test calls it directly, the system-call sweep over real files
+    (tests/test_disk_crashes.py), for the same reason `open_memory_store`
+    takes its settings one by one.
     """
     log = TenantLog(medium, segment_size)
     try:

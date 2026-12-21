@@ -627,9 +627,13 @@ root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** `replace` puts a new file in place of the old one,
   as a `rename(2)` over it would, so a log already holding the file keeps
   reading the records it had.
-- **What happens:** the file is rewritten in place. A handle opened before
-  `replace` reads the new records: a torn record put in the middle is
-  damage to it, a shortened file ends earlier. To give a live handle the
+- **What happens:** the file is rewritten in place, but a handle opened
+  before `replace` keeps the end it knew. Only after it recovers again does
+  it have the new records: a torn record put in the middle is then damage to
+  it, a shortened file ends earlier. Until then `read` stops at the old end,
+  so a record added past it is not seen, and `append` writes at the old
+  end's LSN, now stale (on disk a `WriteAheadLog` refuses that append if the
+  file's length changed; the model does not check). To give a live handle the
   old records and a new file to everyone opening it afterwards, `delete`
   the name first; `replace` then creates a new file.
 - **Why:** damage on disk (a flipped byte, a cut, a file copied over
