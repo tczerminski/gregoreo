@@ -158,7 +158,7 @@ class SeriesRegistry:
         With bounds, a sample older than `oldest` or newer than `newest` is
         refused (TooOld, TooFarInFuture): the tenant's retention window.
         """
-        return RecordBatch(self, oldest, newest)
+        return RecordBatch(self, self._by_labels, self._last, oldest, newest)
 
     def evict_before(self, timestamp: int) -> None:
         """Drop every sample older than `timestamp` (retention, docs/adr/0029).
@@ -314,9 +314,18 @@ class RecordBatch:
     """
 
     def __init__(
-        self, registry: SeriesRegistry, oldest: int | None = None, newest: int | None = None
+        self,
+        registry: SeriesRegistry,
+        by_labels: Mapping[Labels, Series],
+        last: Mapping[SeriesId, int],
+        oldest: int | None,
+        newest: int | None,
     ) -> None:
+        # The registry's own maps, read-only here. Options were its public
+        # `get` and `last_timestamp` (a call more, twice per sample) or this.
         self._registry = registry
+        self._registry_by_labels = by_labels
+        self._registry_last = last
         self._oldest, self._newest = oldest, newest
         self._new: dict[Labels, SeriesId] = {}  # series defined in this batch
         self._last: dict[SeriesId, int] = {}  # newest timestamp per series in this batch
@@ -339,14 +348,14 @@ class RecordBatch:
             raise TooOld(f"sample at {sample.timestamp} is older than {self._oldest}")
         if self._newest is not None and sample.timestamp > self._newest:
             raise TooFarInFuture(f"sample at {sample.timestamp} is after {self._newest}")
-        series = self._registry._by_labels.get(labels)
+        series = self._registry_by_labels.get(labels)
         if series is not None or labels in self._new:
             series_id = series.id if series is not None else self._new[labels]
             # This batch's newest time, else the registry's (not its newest
             # sample: see SeriesRegistry._last). A series has one either way.
             last = self._last.get(series_id)
             if last is None:
-                last = self._registry._last[series_id]
+                last = self._registry_last[series_id]
             if sample.timestamp <= last:
                 # Defined here, not at the top: only a sample not after its
                 # series' last time pays for the closures, never one in order.

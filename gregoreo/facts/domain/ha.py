@@ -102,7 +102,7 @@ class HALeaders:
 
     def batch(self) -> HABatch:
         """Decide the samples of one batch before any of them is applied."""
-        return HABatch(self)
+        return HABatch(self, self._table)
 
     def apply(self, event: HALeaderChanged | HAConfigApplied) -> None:
         """Take a durable fact: a leader change, or another HA config.
@@ -172,8 +172,11 @@ class HABatch:
     on the side, as RecordBatch keeps definitions (ingest/domain/registry.py).
     """
 
-    def __init__(self, leaders: HALeaders) -> None:
+    def __init__(self, leaders: HALeaders, table: Mapping[str, tuple[str, int]]) -> None:
         self._leaders = leaders
+        # The leaders' own table, read-only here: `HALeaders.table()` copies it,
+        # which would cost every cluster per batch.
+        self._leaders_table = table
         self._table: dict[str, tuple[str, int]] = {}  # clusters this batch moved
         # What `undo` puts back: (cluster, its entry before, or None for
         # none), or () for a decision that changed nothing, or None for no
@@ -209,7 +212,7 @@ class HABatch:
         # a closure: this runs once per sample.
         current = self._table.get(cluster)
         if current is None:
-            current = self._leaders._table.get(cluster)
+            current = self._leaders_table.get(cluster)
         if current is None:
             change: HALeaderChanged | None = HALeaderChanged(cluster, None, replica, timestamp)
             entry = (replica, timestamp)
