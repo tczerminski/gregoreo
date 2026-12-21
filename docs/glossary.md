@@ -1038,6 +1038,14 @@ whose own `apply` raised a class of that name would count as a
 mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`ingest/application/deciding.py`](../gregoreo/ingest/application/deciding.py)
 
+**Injected option.** An argument of a constructor or an opener through
+which a test gives its own part, to place events without a real clock,
+thread or process: `LiveShard`'s `coalescing_wait`, a store's `clock`, the
+compactor's `executor_factory`, the series cache's `feed`. gregoreo runs
+with the default or, where there is none (`feed`), with what its
+composition root passes. Not a *test seam*, which nothing in `gregoreo/`
+calls. → [ADR 0070](adr/0070-tests-use-public-api-only.md)
+
 **Ingest port (planned).** `ingest`'s one inbound port: typed
 submissions (sample batches, check definitions, wall-clock ticks, TTL
 drops, later acknowledgements) that become facts in the WAL or a refusal
@@ -1924,8 +1932,8 @@ crash model's), `LiveShard.followers`, `LiveShard.parked`,
 `SeriesCache.hot_bytes`, `TimeSeriesStore.held`. Documented where it is
 defined, and kept by an entry in the *dead-code whitelist* unless
 `gregoreo/` uses the same name elsewhere. Not a value a test reads as its
-expectation, which the test holds itself. Not an injected option either
-(`coalescing_wait`, a clock): gregoreo runs with that option's default. →
+expectation, which the test holds itself. Not an *injected option* either,
+which gregoreo itself runs through. →
 [ADR 0070](adr/0070-tests-use-public-api-only.md),
 [ADR 0069](adr/0069-dead-code-is-a-gate.md),
 [ADR 0024](adr/0024-tested-like-sqlite.md)

@@ -77,9 +77,9 @@ def open_memory_store(
     """`open_tenant_store` over a memory medium, with each setting its own argument.
 
     For tests and the model (docs/adr/0023): the same builder as
-    `open_tenant_store` and the tests' own openers (`open_store_over`), so
-    they can't drift apart, but no `Config`, because the tests that use it
-    need what a config can't say: no retention at all (`retention` None keeps
+    `open_tenant_store` (`open_store_over`), so the two roots can't drift
+    apart, but no `Config`, because the tests that use it need what a
+    config can't say: no retention at all (`retention` None keeps
     everything and refuses no sample for its age) and no notifier
     (`Silent`). `projections` are stateful as a `Config`'s checks are (see
     `open_tenant_store`): give each store its own. Closing the store writes
@@ -111,19 +111,20 @@ def open_store_over(
     retention: Retention | None,
     ha: HAConfig | None,
 ) -> TimeSeriesStore:
-    """The one builder behind every opener: a store over a log already made.
+    """The builder behind both roots: a store over a log already made.
 
     It closes `log` when it fails; the store it returns closes it afterwards.
     No setting has a default, so a root that forgets one is a type error,
     not a store without retention or HA.
 
-    Public for the tests' own openers (tests/stores.py) and the system-call
-    sweep (tests/test_disk_crashes.py): they make the log themselves, to read
-    it beside the store or to open it over real files, and build the store
-    as the roots do. Options were a public `TimeSeriesStore.log` (every
-    holder of a store could then append to its log), a copy of this builder
-    in the tests (it can drift from this one unseen), or this
-    (docs/adr/0070).
+    Public for tests that make the log themselves, to read it beside the
+    store or to open it over real files, and want the store built as the
+    roots build it: `open_test_store` and `open_full_read_store`
+    (tests/stores.py) and the system-call sweep (tests/test_disk_crashes.py).
+    Other tests construct a `TimeSeriesStore` over their log directly.
+    Options were a public `TimeSeriesStore.log` (every holder of a store
+    could then append to its log), a copy of this builder in the tests (it
+    can drift from this one unseen), or this (docs/adr/0070).
     """
     try:
         if clock is None:

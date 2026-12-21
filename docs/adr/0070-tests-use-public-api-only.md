@@ -14,8 +14,7 @@
 The tests read and set gregoreo's private state wherever that was the
 shortest way. Before this decision was carried out, ruff's `SLF001` (0.17.6)
 reported 938 private member accesses: 926 in 58 files of `tests/` and 12 in
-4 files of `gregoreo/`. Of those in `tests/`, 247 were helpers of one test
-module reached from another. A further 208 private names were imported from
+4 files of `gregoreo/`. A further 208 private names were imported from
 another module or patched by a string, which `SLF001` does not see: 187 in
 `tests/`, 15 between gregoreo's own modules, 6 in `bench/`.
 
@@ -55,22 +54,36 @@ not private.
 ### The gates
 
 - **Members:** ruff's `SLF` is in `select`, with no per-file ignore.
-- **Imports and patches by a string:** `private_uses` in
+- **Imports and names given as a string:**
+  `test_no_module_takes_a_private_name_of_another` in
   `tests/test_code_style.py` reads the syntax of `gregoreo/`, `bench/` and
-  `tests/` and refuses `from m import _x`, `import m._p`,
-  `monkeypatch.setattr(m, "_x", …)`, the forms of `unittest.mock.patch`, and
-  a private key of `vars(x)` or `x.__dict__`. `tests/test_private_names.py`
-  holds each form it refuses and each it lets pass.
+  `tests/` (`private_uses`). `tests/test_private_names.py` holds the
+  scenarios: the forms refused and the forms let pass. Refused are:
+  - an import: `from m import _x`, `import m._p`;
+  - a literal private name given to `getattr`, `hasattr`, `setattr` or
+    `delattr`, or to pytest's `monkeypatch`;
+  - the same given to `patch`, `patch.object`, `patch.multiple` or
+    `patch.dict` of `unittest.mock`;
+  - `object.__setattr__(other, "_x", …)`. With `self` first it passes: that
+    is how a frozen class sets its own field;
+  - a private key written on `vars(x)` or `x.__dict__`.
 
 The other option for imports was ruff's `PLC2701`. It is a preview rule, and
 it skips an import inside one top-level package: it reported none of the 21
 names taken inside `gregoreo/` and `bench/`. It does not read strings either.
-(`getattr(x, "_y")` with a literal is refused by ruff's `B009`.)
+For `getattr`, ruff's `B009` is not enough: it reports `getattr(x, "_y")`
+but not `getattr(x, "_y", None)`, the form for a field that may be missing.
+`private_uses` refuses both.
 
 The gates have blind spots, which are a reviewer's to see:
 
 - a name put together at run time (`getattr(x, "_" + name)`), and a constant
   holding a private name, which the check does not follow to its value;
+- the attributes' dict used through a method or a variable:
+  `vars(m).get("_x")`, `m.__dict__.update(…)`, `d = vars(m)`;
+- a patcher under another name: `from unittest.mock import patch as p`;
+- an import by a string: `importlib.import_module("m._p")`,
+  `pytest.importorskip("m._p")`;
 - a test class that overrides a private method of a class of gregoreo. The
   override and its `super()._x()` belong to the subclass, so `SLF` accepts
   them. The closure guard of
@@ -85,8 +98,10 @@ The gates have blind spots, which are a reviewer's to see:
   such as `LiveShard.parked` and `LiveShard.followers`. It has an entry in
   `vulture_whitelist.py`, unless `gregoreo/` uses the same name elsewhere
   and vulture therefore does not report it.
-- **An injected option**, whose default is what gregoreo runs with:
-  `coalescing_wait`, a clock, a feed, a process pool.
+- **An injected option:** an argument through which a test gives its own
+  part, such as `coalescing_wait`, a clock, a feed or a process pool.
+  gregoreo runs with the default or, where there is none, with what its
+  composition root passes.
 - **Damage through the medium:** `MemoryMedium.content` and `replace`, or a
   file's bytes on disk. A start then meets the damage as it would after a
   real fault.
@@ -125,12 +140,13 @@ snapshot wrong, 75 of 84 were killed before such values were added, and all
 - **The cost accepted: names that are public because tests or benchmarks'
   tests use them.** A reader of gregoreo meets them as API.
   - Nothing in `gregoreo/` calls them: `MemoryMedium.content` and `replace`,
-    `medium.TORN`, `TimeSeriesStore.held`, `LiveShard.parked`. The seams
-    that were public before (`LiveShard.followers`, `MemoryMedium.crash` and
-    others) are in ADR 0069.
+    `TimeSeriesStore.held`, `LiveShard.parked`. The seams that were public
+    before (`LiveShard.followers`, `MemoryMedium.crash` and others) are in
+    ADR 0069.
   - gregoreo uses them, but only inside their own module:
-    `ingest.open_store_over`, `TimeSeriesStore.snapshot`, and
-    `compacted.encode_index`, `block_entry` and `framed_blocks`.
+    `ingest.open_store_over`, `TimeSeriesStore.snapshot`, `medium.TORN`
+    (the record a torn write leaves), and `compacted.encode_index`,
+    `block_entry` and `framed_blocks`.
   - `LiveShard`'s option `coalescing_wait`, which `query` leaves at its
     default.
   - In `bench/`: `stack.run_vm`, `run_gregoreo`, `tree_cpu`, `tree_rss`,
