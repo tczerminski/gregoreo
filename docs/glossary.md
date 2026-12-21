@@ -1918,7 +1918,7 @@ discarded batch leaves nothing behind. *Deciding* asks each check for them.
 a test needs to drive or observe behaviour deterministically:
 `MemoryMedium.crash`, `tear`, `fail_after`, `failure_pending`, `content`
 and `replace` (with `TORN`, a torn record) and `Writer.pump_once` (the
-crash model's), `LiveShard.followers`,
+crash model's), `LiveShard.followers`, `LiveShard.parked`,
 `SeriesCache.hot_bytes`, `TimeSeriesStore.held`. Documented where it is
 defined, and kept by an entry in the *dead-code whitelist* unless
 `gregoreo/` uses the same name elsewhere. Not a value a test reads as its

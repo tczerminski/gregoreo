@@ -616,8 +616,9 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
   first checks for changes and parks in its wait. A test that writes as soon
   as `followers == 1` can land its first writes in that check: they are sent
   at once as a catch-up, not coalesced, and a "one event" test flakes.
-- **What to do:** wait until the follower is parked: `Parked`, a condition
-  that says so from inside `wait_for`, under the lock the wait releases.
+- **What to do:** wait until `LiveShard.parked` counts the follower: it is
+  counted under the lock its wait then releases, so the next change wakes
+  it.
 - **Where:** `tests/test_live_stream.py`
   (`test_fifty_writes_within_the_window_arrive_as_one_event`).
 
