@@ -148,7 +148,7 @@ class LogFollower:
                     generations.append(number)
             return segs, cols, sorted(generations)
 
-        def _cataloged(entries: Iterable[tuple[int, object]], fresh: bool) -> Cataloged:
+        def _cataloged(entries: Iterable[tuple[int, object]], *, fresh: bool) -> Cataloged:
             entries = list(entries)
             return Cataloged(
                 tuple(
@@ -429,7 +429,7 @@ class LogFollower:
                 file.close()
         return array("Q", [t for _, t, _ in samples]), array("d", [v for _, _, v in samples])
 
-    def last_timestamps(self, start: int, compacted: bool) -> Mapping[int, int]:
+    def last_timestamps(self, start: int, *, compacted: bool) -> Mapping[int, int]:
         """Segment `start`'s snapshot's newest sample time per series before it,
         from its `.col` (after its COL_HEADER, the segment's head verbatim) or
         its `.seg`."""

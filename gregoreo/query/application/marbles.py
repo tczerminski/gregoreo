@@ -305,7 +305,7 @@ def diagrams(
         )
     check = machine(definition)
 
-    def _start(at: int, above: bool) -> int:
+    def _start(at: int, *, above: bool) -> int:
         """The index of the last sample before data time `at` with a finite value on
         the `above` side of the threshold: where the fold's state is known (the
         module docstring). 0 when there is none: the chart's first sample, in
@@ -327,6 +327,7 @@ def diagrams(
         cut: int,
         edge: int,
         after: str,
+        *,
         phone: bool,
     ) -> str:
         """One diagram: the stream of `shown` columns of `folded` (an elided marble
@@ -467,7 +468,7 @@ def diagrams(
     out: list[str] = []
     drawn: list[str] = []
     for name, at, side, phase, after in edges:
-        columns = fold(check, points, _start(at, side), phase)
+        columns = fold(check, points, _start(at, above=side), phase)
         # The first sample's own decision (the module docstring).
         first = columns[0]
         first["notify"] = ("●" if first["above"] else "○") if first["t"] in decisions else "."
@@ -499,7 +500,7 @@ def diagrams(
                 f'<figure class="marble {"narrow" if phone else "wide"}"><figcaption>'
                 f'<span>{said}</span><button type="button" data-replay=""'
                 f' aria-controls="{ident}">{icon("play")}replay</button></figcaption>'
-                f"{_svg(ident, name, columns, shown, cut, edge, after, phone)}"
+                f"{_svg(ident, name, columns, shown, cut, edge, after, phone=phone)}"
                 f"{legend([columns[i]['phase'] for i in shown])}</figure>"
             )
         drawn.append(f'<div class="column">{"".join(figures)}</div>')

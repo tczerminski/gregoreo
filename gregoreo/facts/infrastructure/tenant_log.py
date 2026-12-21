@@ -844,7 +844,13 @@ class TenantLog:
         # A `.seg` holds exactly its records' bytes (base_of), so its size is
         # its range: what the medium will report for it.
         closing = ManifestEntry(
-            old, start, self._hash.digest(), False, None, self._newest[old], start - old
+            old,
+            start,
+            self._hash.digest(),
+            compacted=False,
+            physical_hash=None,
+            newest_timestamp=self._newest[old],
+            size=start - old,
         )
         head = replace(snapshot(start), manifest=(*self._manifest.values(), closing))
         self._start_segment(start, closing.chain_hash, head)
@@ -1838,7 +1844,7 @@ class TenantLog:
                 )
 
     def _resolve_compacted(
-        self, start: int, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
+        self, start: int, *, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
     ) -> str:
         """Which form holds segment `start`: "seg" or "col"; WALCorrupted if neither may.
 
@@ -2086,7 +2092,13 @@ class TenantLog:
                     # and size (a `.seg` holds exactly its records' bytes).
                     size = reader.end - start
                     manifest[start] = ManifestEntry(
-                        start, reader.end, previous, False, None, self._newest[start], size
+                        start,
+                        reader.end,
+                        previous,
+                        compacted=False,
+                        physical_hash=None,
+                        newest_timestamp=self._newest[start],
+                        size=size,
                     )
         # The catalog is written after the WAL, so it can't hold a definition
         # or a drop the retained log doesn't. If it does, one of them was damaged.
@@ -2178,7 +2190,7 @@ class TenantLog:
                     col = ColFound(fact.physical_hash)
                 if start in self._beside or start in late:
                     col, file = _read_beside(start, fact, known_chains.get(start))
-                form = self._resolve_compacted(start, start in segs, col, fact)
+                form = self._resolve_compacted(start, has_seg=start in segs, col=col, fact=fact)
                 if form == "col" and file is not None:
                     # In place: the key keeps its position among the segments.
                     seg, self._files[start] = self._files[start], file

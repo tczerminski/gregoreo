@@ -378,7 +378,7 @@ def decode_write(stream: bytes) -> list[AuditEntry]:
     return entries
 
 
-def encode_audit_record(more: bool, chunk: bytes) -> bytes:
+def encode_audit_record(*, more: bool, chunk: bytes) -> bytes:
     return _FLAG.pack(more) + chunk
 
 
@@ -386,7 +386,9 @@ def write_records(entries: Sequence[AuditEntry]) -> list[bytes]:
     """The AUDIT payloads of one write: its stream cut into CHUNK-sized parts."""
     stream = encode_write(entries)
     chunks = [stream[i : i + CHUNK] for i in range(0, len(stream), CHUNK)]
-    return [encode_audit_record(i < len(chunks) - 1, chunk) for i, chunk in enumerate(chunks)]
+    return [
+        encode_audit_record(more=i < len(chunks) - 1, chunk=chunk) for i, chunk in enumerate(chunks)
+    ]
 
 
 def decode_audit_record(payload: bytes) -> tuple[bool, bytes]:

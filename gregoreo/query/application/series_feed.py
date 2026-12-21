@@ -105,6 +105,6 @@ class LogFeed(Protocol):
         """One block of `.col` `start`, decoded."""
         ...
 
-    def last_timestamps(self, start: int, compacted: bool) -> Mapping[int, int]:
+    def last_timestamps(self, start: int, *, compacted: bool) -> Mapping[int, int]:
         """Segment `start`'s snapshot's newest sample time per series before it."""
         ...

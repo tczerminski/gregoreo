@@ -300,7 +300,7 @@ class SeriesCache:
                 if segment in state.manifest:
                     keep()
 
-        def _entry(segment: int, compacted: bool) -> Cold.Variant:
+        def _entry(segment: int, *, compacted: bool) -> Cold.Variant:
             """The segment's entry, from the LRU, or loaded once and kept: a `.col`'s
             index, a `.seg` whole when it fits the budget, else its one series."""
 
@@ -329,7 +329,7 @@ class SeriesCache:
 
         # The segment is passed: the loop below rebinds `segment` and `compacted`.
         def _cold_window(
-            segment: int, compacted: bool
+            segment: int, *, compacted: bool
         ) -> tuple[list[tuple[int, float]], int | None]:
             """A cold segment's samples of the series in the window, and its newest
             time of the series: from the LRU, or read through the feed and kept.
@@ -337,7 +337,7 @@ class SeriesCache:
             An entry in the LRU answers whatever form the manifest says now: a
             `.seg` decoded before its compaction holds the same samples as the
             `.col` after it. Not decoded yet, by the manifest's form."""
-            entry = _entry(segment, compacted)
+            entry = _entry(segment, compacted=compacted)
             if isinstance(entry, Cold.Seg):
                 with self._lock:
                     columns = entry.series.get(series_id)
@@ -409,7 +409,7 @@ class SeriesCache:
         points: list[tuple[int, float]] = []
         for segment, compacted, found in plan:
             if found is None:
-                found = _cold_window(segment, compacted)
+                found = _cold_window(segment, compacted=compacted)
             points += found[0]
             if found[1] is not None and found[1] >= end:
                 break
@@ -422,7 +422,7 @@ class SeriesCache:
                     return state.lost[1]
 
             def load() -> Mapping[int, int]:
-                found = self._feed.last_timestamps(oldest, oldest_compacted)
+                found = self._feed.last_timestamps(oldest, compacted=oldest_compacted)
                 with self._lock:
                     if self._state is state:
                         state.lost = (oldest, found)
