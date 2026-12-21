@@ -370,7 +370,7 @@ def test_one_job_at_a_time(tmp_path: Path) -> None:
     store = _disk(tmp_path)
     writer, compactor = _wired(store, _on_disk(tmp_path), build=counting)
     t = _roll(writer, store)
-    assert len(starts) == 1  # built at once (inline), its steps queued
+    assert len(starts) == 1  # built at once, its steps queued
     compactor.maybe_start()  # busy: nothing new
     writer.submit(batch_at(t))
     assert writer.pump_once()  # the build's answer, alone: begin, the first slice queued
@@ -921,7 +921,7 @@ def test_a_slice_holds_what_fits_in_slice_bytes_and_at_least_one_record(
 
 
 def _memory_build(medium: MemoryMedium) -> Callable[[str, bytes, int], Built]:
-    """A build that reads the segment from a memory medium (not picklable: inline)."""
+    """A build that reads the segment from a memory medium (not picklable: built in this process)."""
 
     def build(_name: str, log_id: bytes, start: int) -> Built:
         return compacted.build(log_id, start, read_segment(medium, start))
@@ -1332,7 +1332,7 @@ class _ThroughWriter:
 
     Reads go straight to the store (the test's thread is the writer's, as
     in pump mode). A batch is pumped only until it is answered, so the
-    compaction steps it queued (after_batch, an inline build) stay queued
+    compaction steps it queued (after_batch, a build that blocks) stay queued
     until the lapse's `_compact`: the same moment the plain time-lapse
     compacts inline, so the twin's facts land at the same place.
     """
