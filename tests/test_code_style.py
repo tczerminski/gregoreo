@@ -61,6 +61,9 @@ Why an AST scan over mypy's references and not a linter: no linter knows
 "one caller"; names alone can't tell `self._run` from another module's
 `_run`, mypy's resolved targets can. mypy runs once per set of sources
 (the package's once per session), on a copy in a temporary directory.
+
+Also here: a private name stays in its module (`private_uses`), over
+`gregoreo/`, `bench/` and `tests/`.
 """
 
 import ast
@@ -512,6 +515,92 @@ def unresolved(sources: dict[str, str]) -> list[str]:
     )
 
 
+def private_uses(sources: Mapping[str, str]) -> list[str]:
+    """Each private name of another module that `sources`, path to text, take:
+    imported, or patched by a string. A test that takes one holds an
+    implementation, not an API; a name one module of gregoreo takes from
+    another is not private. The fix: a public name, or the public behaviour
+    behind it.
+
+    A name is private if a part of its dotted path starts with an underscore
+    and is no dunder (`_x`, `m._x`, `__x`; not `__main__`). Refused:
+
+    - an import of one or through one, wherever it stands and whatever it is
+      called there: `from m import _x as x`, `from . import _x`,
+      `from m._p import y`, `import m._p`;
+    - a patch of one, by a dotted path or as an attribute's name: `setattr`
+      and `delattr`, the builtins or pytest's `monkeypatch`; `patch`,
+      `patch.object`, `patch.multiple` and `patch.dict` of `unittest.mock`;
+      a key of `vars(x)` or `x.__dict__`.
+
+    Allowed: `object.__setattr__(self, "_x", x)`, how a frozen class sets its
+    own field. Not seen: a name put together at run time; of an f-string the
+    written parts are read. An attribute, `x._y`, is ruff's SLF001. Options
+    for the imports were ruff's PLC2701 (preview only, and blind to an import
+    inside one top-level package, so to every one between gregoreo's modules)
+    or this scan, which reads the strings too.
+
+    Sorted, one line each: `path:line name`."""
+
+    def private(dotted: str) -> bool:
+        return any(
+            part.startswith("_") and not (part.startswith("__") and part.endswith("__"))
+            for part in dotted.split(".")
+        )
+
+    def text(node: ast.expr) -> str:
+        """A string as written, `*` for each value an f-string fills in; empty
+        for any other expression."""
+        if isinstance(node, ast.JoinedStr):
+            return "".join(text(part) or "*" for part in node.values)
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+
+    def called(function: ast.expr) -> list[str]:
+        """The last two names of what a call calls: `mock.patch.object` ->
+        patch, object."""
+        if isinstance(function, ast.Attribute):
+            return [*called(function.value), function.attr][-2:]
+        return [function.id] if isinstance(function, ast.Name) else []
+
+    def taken(node: ast.AST) -> list[str]:
+        """The names a node imports from another module or patches by string."""
+        match node:
+            case ast.Import():
+                return [alias.name for alias in node.names]
+            case ast.ImportFrom():
+                return [f"{node.module or ''}.{alias.name}" for alias in node.names]
+            case ast.Subscript(value=ast.Call(func=ast.Name(id="vars"))):
+                return [text(node.slice)]
+            case ast.Subscript(value=ast.Attribute(attr="__dict__")):
+                return [text(node.slice)]
+            case ast.Call():
+                keywords = {k.arg: text(k.value) for k in node.keywords if k.arg is not None}
+                match called(node.func):
+                    case ["patch", "multiple"]:
+                        fields = list(keywords)
+                    case [*_, "setattr" | "delattr" | "patch"] | ["patch", "object" | "dict"]:
+                        fields = []
+                    case _:
+                        return []
+                # The target is one dotted path, or its owner and then its
+                # name; what follows it is the new value, any string.
+                target = [text(argument) for argument in node.args[:2]]
+                target = target[:1] if target and target[0] else target
+                target += [keywords.get(k, "") for k in ("target", "in_dict", "name", "attribute")]
+                return target + fields
+            case _:
+                return []
+
+    return sorted(
+        f"{path}:{node.lineno} {name.lstrip('.')}"
+        for path, source in sources.items()
+        for node in ast.walk(ast.parse(source, path))
+        if isinstance(node, ast.stmt | ast.expr)
+        for name in taken(node)
+        if private(name)
+    )
+
+
 def package(directory: str = "gregoreo") -> dict[str, str]:
     found = sorted((ROOT / directory).rglob("*.py"))
     return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in found}
@@ -536,6 +625,14 @@ def test_every_reference_to_a_private_function_name_resolves() -> None:
     # every receiver; none is left.
     found = unresolved(package())
     assert found == [], f"{len(found)} unresolved:\n" + "\n".join(found)
+
+
+def test_no_module_takes_a_private_name_of_another() -> None:
+    sources = {**package(), **package("bench"), **package("tests")}
+    # A directory the scan skipped would pass by being unread.
+    assert {"gregoreo/__main__.py", "bench/stack.py", "tests/stores.py"} <= set(sources)
+    found = private_uses(sources)
+    assert found == [], f"{len(found)} private names taken:\n" + "\n".join(found)
 
 
 def test_every_test_class_with_a_private_method_names_its_bases() -> None:
