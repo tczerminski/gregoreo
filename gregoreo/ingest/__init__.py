@@ -87,6 +87,10 @@ def open_memory_store(
     nothing, so leaving a `with` block after a simulated crash only closes
     handles. `ha`: the tenant's HA pairs policy (docs/adr/0034); None, the
     default, is HA off.
+
+    A test seam of the crash model (ADR 0023, ADR 0024): nothing in gregoreo
+    calls it; the crash sweeps and most store tests open their stores with
+    it.
     """
     return _open(
         medium,

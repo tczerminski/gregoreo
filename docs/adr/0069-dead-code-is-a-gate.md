@@ -117,9 +117,11 @@ therefore takes each entry out in turn and fails when vulture no longer
 reports that name: an entry leaves with the use it stood for. The same file
 holds the format (a reason of at least three words), that every module is
 scanned, that a dead function planted in a copy of the tree is reported,
-and that the two other ways vulture offers to keep a name are closed: a
+and that the three other ways vulture offers to keep a name are closed: a
 `# noqa` on a definition's line (the gate also runs clean on a copy with
-every `# noqa` stripped), and a `[tool.vulture]` table in pyproject.toml.
+every `# noqa` stripped), a `[tool.vulture]` table in pyproject.toml, and
+a module's `__all__`, every name of which vulture counts as used (the gate
+also runs clean on a copy with every `__all__` blanked).
 
 An unused parameter that a signature needs (a protocol's or a base class's)
 is named with a leading underscore, which vulture reads as unused on

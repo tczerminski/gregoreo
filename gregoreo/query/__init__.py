@@ -41,6 +41,10 @@ def open_series_log(data: str | os.PathLike[str]) -> Iterator[LogSeries]:
     created, written or synced), closed when the block ends; each read is a
     fresh read-only log over it (query/infrastructure/series_log.py). `data` must
     be a directory: missing, or not one, raises the OSError a start would.
+
+    A test seam: nothing in gregoreo calls it; the cache's tests read the
+    shard fresh through it, the oracle the cache is checked against (it
+    computes from the log, it holds no expected value).
     """
     with DiskMedium(data, base_of, read_only=True) as medium:
         yield LogSeries(medium)
