@@ -2,15 +2,21 @@
 
 vulture runs as the gates run it (compose.yaml, the CI lint job):
 
-    vulture gregoreo/ vulture_whitelist.py --min-confidence 60 --ignore-decorators @override
+    uv run --locked vulture gregoreo/ vulture_whitelist.py --min-confidence 60 --ignore-decorators @override
 
 A name vulture reports is removed, wired, or kept on purpose. Kept on purpose
 means an entry in the whitelist, under one of the groups ADR 0069 names (a
 name the standard library reads by name, such as `do_POST` or
-`daemon_threads`, or a test seam, among others). The entry is the only way:
-a `# noqa` comment, which vulture honours on a definition's line, and a
-`[tool.vulture]` table in pyproject.toml, which it reads from its working
-directory, would each keep a dead name with no reason, so both are refused.
+`daemon_threads`, or a test seam, among others). vulture offers three other
+ways to keep a name, and each would keep a dead one with no reason: a noqa
+comment on the definition's line, a `[tool.vulture]` table in the
+pyproject.toml of its working directory, and the name listed in a module's
+`__all__`, which vulture counts as a use. The tests below refuse all three,
+so the entry is the only way.
+
+The gate's command is held too: compose.yaml's `gates` service and the CI
+lint job run exactly `GATE`, so a flag added there (`--exclude`,
+`--ignore-names`) or the line dropped from one of them fails here.
 
 The whitelist's format, which these tests read:
 
@@ -33,16 +39,22 @@ name out of sight.
 """
 
 import ast
+import io
 import re
 import shutil
 import subprocess
 import sys
+import tokenize
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
+
+from tests.test_ci_partition import _parse
 
 ROOT = Path(__file__).resolve().parent.parent
 WHITELIST = ROOT / "vulture_whitelist.py"
 SETTINGS = ("--min-confidence", "60", "--ignore-decorators", "@override")
+GATE = f"uv run --locked vulture gregoreo/ {WHITELIST.name} {' '.join(SETTINGS)}"
 
 # One finding: `path:line: unused <kind> 'name' (N% confidence)`.
 _FINDING = re.compile(r"^(?P<path>[^:]+):\d+: .*'(?P<name>[^']+)' \(\d+% confidence")
@@ -178,18 +190,71 @@ def test_a_dead_name_planted_in_gregoreo_is_reported(tmp_path: Path) -> None:
     assert reported(report) >= {"gregoreo_planted_dead_name"}
 
 
-def test_no_noqa_comment_hides_a_dead_name(tmp_path: Path) -> None:
-    # vulture skips a finding on a line with a bare `# noqa` (or one naming a
-    # vulture code, or F401/F841): a dead name kept that way would have no
-    # entry and no reason. With every `# noqa` in a copy of gregoreo/
-    # stripped, the gate must still find nothing.
+def rewritten(scratch: Path, rewrite: Callable[[str], str]) -> str:
+    """The gate's report over a copy of gregoreo/ with each module rewritten."""
     for source in (ROOT / "gregoreo").rglob("*.py"):
-        copy = tmp_path / source.relative_to(ROOT)
+        copy = scratch / source.relative_to(ROOT)
         copy.parent.mkdir(parents=True, exist_ok=True)
-        copy.write_text(re.sub(r"# noqa.*", "", source.read_text(), flags=re.IGNORECASE))
-    shutil.copy(WHITELIST, tmp_path / WHITELIST.name)
-    report = vulture("gregoreo/", WHITELIST.name, cwd=tmp_path)
+        copy.write_text(rewrite(source.read_text()))
+    shutil.copy(WHITELIST, scratch / WHITELIST.name)
+    return vulture("gregoreo/", WHITELIST.name, cwd=scratch)
+
+
+def without_noqa(source: str) -> str:
+    """`source` with every comment vulture reads as a noqa removed.
+
+    Comments only, found by the tokenizer: a string that holds the same
+    text is code, and is left as it is.
+    """
+    lines = source.splitlines(keepends=True)
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT and re.search(r"# noqa", token.string, re.IGNORECASE):
+            (row, start), (_, end) = token.start, token.end
+            lines[row - 1] = lines[row - 1][:start] + lines[row - 1][end:]
+    return "".join(lines)
+
+
+def without_all(source: str) -> str:
+    """`source` with every assignment to `__all__` blanked, line numbers kept."""
+    lines = source.splitlines(keepends=True)
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign | ast.AugAssign):
+            targets = [node.target]
+        else:
+            continue
+        if any(isinstance(target, ast.Name) and target.id == "__all__" for target in targets):
+            for index in range(node.lineno - 1, node.end_lineno or node.lineno):
+                lines[index] = "\n"
+    return "".join(lines)
+
+
+def test_no_noqa_comment_hides_a_dead_name(tmp_path: Path) -> None:
+    # vulture skips a finding on a line whose noqa comment is bare or names a
+    # vulture code (or F401, F841): a dead name kept that way would have no
+    # entry and no reason. With every such comment stripped from a copy of
+    # gregoreo/, the gate must still find nothing.
+    report = rewritten(tmp_path, without_noqa)
     assert not report, report
+
+
+def test_stripping_noqa_leaves_strings_alone() -> None:
+    source = 'NOTE = "see # noqa"\nx = 1  # NOQA: V107\n'
+    assert without_noqa(source) == 'NOTE = "see # noqa"\nx = 1  \n'
+
+
+def test_no_all_listing_hides_a_dead_name(tmp_path: Path) -> None:
+    # vulture counts every name in a module's `__all__` as used, so a dead
+    # name listed there needs no entry. With every `__all__` blanked in a
+    # copy of gregoreo/, the gate must still find nothing.
+    report = rewritten(tmp_path, without_all)
+    assert not report, report
+
+
+def test_blanking_all_keeps_the_rest_and_its_line_numbers() -> None:
+    source = '__all__ = [\n    "a",\n]\n__all__ += ["b"]\nkeep: list[str] = []\n'
+    assert without_all(source) == "\n\n\n\nkeep: list[str] = []\n"
 
 
 def test_vulture_has_no_configuration_but_the_gates_command() -> None:
@@ -199,3 +264,23 @@ def test_vulture_has_no_configuration_but_the_gates_command() -> None:
     # would hide dead names from the gate with no entry and no reason.
     tool = tomllib.loads((ROOT / "pyproject.toml").read_text()).get("tool", {})
     assert "vulture" not in tool, tool["vulture"]
+
+
+def test_compose_gates_run_the_gate_command() -> None:
+    text = (ROOT / "compose.yaml").read_text()
+    gates = text[text.index("\n  gates:\n") : text.index("\n  dev:\n")]
+    assert GATE in [line.strip() for line in gates.splitlines()]
+    runs = [line.strip() for line in text.splitlines() if "vulture" in line.split("#")[0]]
+    assert runs == [GATE]
+
+
+def test_the_ci_lint_job_runs_the_gate_command() -> None:
+    ci = _parse((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    runs = [
+        (name, step)
+        for name, job in ci["jobs"].items()
+        for step in job["steps"]
+        if "vulture" in step.get("run", "")
+    ]
+    assert runs == [("lint", {"name": "Vulture", "run": GATE})]
+    assert "if" not in ci["jobs"]["lint"] and "continue-on-error" not in ci["jobs"]["lint"]
