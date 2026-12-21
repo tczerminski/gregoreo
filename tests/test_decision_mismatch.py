@@ -356,6 +356,47 @@ def test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit()
         assert list(s.audit()) == live
 
 
+class _Plain:
+    """A plain projection, neither a check nor an Observer: it is handed every
+    recorded decision that is not inert."""
+
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    def apply(self, entry: Recorded) -> None:
+        if isinstance(entry.event, SeriesPhaseChanged | AlertChanged):
+            self.seen.append(entry.lsn)
+
+
+def test_a_projection_subscribed_after_a_live_mismatch_gets_the_mismatchs_decisions() -> None:
+    # A check quarantined for its own DecisionMismatch at a sample ran that
+    # sample live: its recorded decisions there are not inert, so a plain
+    # projection gets them. One subscribed later warms up from the log by
+    # the same rule, which places the decisions by their cause (the sample),
+    # never by their own LSN: an LSN is always past its sample, so by the
+    # LSN both would read as decided after the quarantine, and be dropped.
+    m = MemoryMedium()
+    live = _Plain()
+    with open_checked(m, [Liar("liar", CPU, 50.0), live]) as s:
+        [a1] = s.append_batch([(host("a"), 1, 99.0)]).lsns
+        [stop] = s.quarantined
+        assert (stop.lsn, stop.error.type) == (a1, "DecisionMismatch")
+        late = _Plain()
+        s.subscribe(late)
+    decisions = [
+        e for e in logged_events(m) if isinstance(e.event, SeriesPhaseChanged | AlertChanged)
+    ]
+    # Two decisions, both of a1: the phase change and the alert it fired.
+    assert [(type(e.event), e.cause) for e in decisions] == [
+        (SeriesPhaseChanged, a1),
+        (AlertChanged, a1),
+    ]
+    phase, alert = (e.lsn for e in decisions)
+    assert a1 < phase < alert
+    assert live.seen == [phase, alert]
+    assert late.seen == [phase, alert]
+
+
 def _audit_records(m: MemoryMedium) -> list[Any]:
     return [e for e in m.content(AUDIT) if isinstance(e, tuple)]
 
