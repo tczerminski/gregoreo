@@ -59,7 +59,7 @@ def test_the_diagram_is_what_the_check_does(path: Path, line: int, text: str) ->
 
 
 def test_the_check_is_drawn_in_docs_checks_md() -> None:
-    # Seven diagrams, one per rule of the phase machine (gregoreo/facts/docs/checks.md).
+    # Seven diagrams, one per rule of the series phase machine (gregoreo/facts/docs/checks.md).
     assert len(blocks(CHECKS_MD)) >= 7
 
 
