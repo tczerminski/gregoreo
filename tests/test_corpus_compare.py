@@ -1,8 +1,8 @@
 """The corpus replay into gregoreo: the shift, the requests, and the `.col` measurement.
 
 No container: gregoreo runs in this process on a DiskMedium in the test's
-directory, and the requests are decoded back with the recorder's protobuf
-classes (bench/corpus_collect.py), not with gregoreo's decoder, so the
+directory, and the requests are decoded back with the official protobuf
+package (tests/rw_reference.py), not with gregoreo's decoder, so the
 replay's encoding is checked by other hands than the ones that read it in
 production.
 """
@@ -26,14 +26,12 @@ import pytest
 
 import bench.corpus_compare as corpus_compare
 from bench.corpus import Corpus, CorpusSeries, bits_of, corpus_digest, value_of, write_corpus
-from bench.corpus_collect import _WRITE_REQUEST
 from bench.corpus_compare import (
     CompareError,
     GregoreoRow,
     ReadBack,
     SegmentTotals,
     VmRow,
-    _wall_clock_hour_ms,
     compare,
     gregoreo_row,
     load,
@@ -51,6 +49,7 @@ from bench.corpus_compare import (
 )
 from bench.images import VICTORIA_METRICS_IMAGE
 from gregoreo.facts.infrastructure import wal as wal_module
+from tests.rw_reference import decode_write_request
 
 STALE = 0x7FF0000000000002
 MINUTE = 60_000
@@ -130,11 +129,10 @@ def test_shift_refuses_a_window_longer_than_any_month_and_an_empty_corpus() -> N
 
 def decode(body: bytes) -> list[tuple[tuple[tuple[str, str], ...], int, int]]:
     """(labels, timestamp, bits) of every sample in a snappy body, in body order."""
-    request = _WRITE_REQUEST.FromString(bytes(cramjam.snappy.decompress_raw(body)))
     return [
-        (tuple((label.name, label.value) for label in ts.labels), s.timestamp, s.value)
-        for ts in request.timeseries
-        for s in ts.samples
+        (series.labels, timestamp, bits_of(value))
+        for series in decode_write_request(bytes(cramjam.snappy.decompress_raw(body)))
+        for timestamp, value in series.samples
     ]
 
 
@@ -532,8 +530,9 @@ def run_vm(corpus: Corpus, stub: StubVictoriaMetrics, **kwargs: Any) -> tuple[Vm
 
 
 def test_measure_vm_sends_everything_flushes_then_merges_then_reads(
-    stub: Callable[..., StubVictoriaMetrics],
+    stub: Callable[..., StubVictoriaMetrics], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    at(monkeypatch, "2026-12-12T21:59:59.999+00:00")  # replayed as if at 21:00
     s = stub(sizes=[100, 300, 300])
     corpus = synthetic(3, 20)
     row, runtime = run_vm(corpus, s)
@@ -558,7 +557,8 @@ def test_measure_vm_sends_everything_flushes_then_merges_then_reads(
     ]
     # The export asks for every series over the whole replayed window.
     (query,) = s.export_queries
-    shifted = shift(corpus, _wall_clock_hour_ms())
+    now = datetime.fromisoformat("2026-12-12T21:00:00+00:00")
+    shifted = shift(corpus, int(now.timestamp() * 1000))
     first = min(x.timestamps[0] for x in shifted.series)
     last = max(x.timestamps[-1] for x in shifted.series)
     assert "match%5B%5D=%7B__name__%21%3D%22%22%7D" in query
@@ -1180,10 +1180,17 @@ def at(monkeypatch: pytest.MonkeyPatch, iso: str) -> None:
     ],
 )
 def test_the_hour_floor_at_its_boundaries(
-    monkeypatch: pytest.MonkeyPatch, iso: str, floor: str
+    tmp_path: Path,
+    stubbed: dict[str, list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    iso: str,
+    floor: str,
 ) -> None:
     at(monkeypatch, iso)
-    assert _wall_clock_hour_ms() == int(datetime.fromisoformat(floor).timestamp() * 1000)
+    result = compare(written(tmp_path, synthetic(3, 10)), (26,), work=tmp_path / "w")
+    now_ms = int(datetime.fromisoformat(floor).timestamp() * 1000)
+    assert result["now"] == floor
+    assert [now for _, _, now in stubbed["gregoreo"]] == stubbed["vm"] == [now_ms]
 
 
 def test_compare_records_where_the_window_really_ends_near_a_month_start(
