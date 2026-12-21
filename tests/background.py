@@ -12,7 +12,9 @@ def in_background[**P, T](work: Callable[P, T], /, *args: P.args, **kwargs: P.kw
     Why not a ThreadPoolExecutor: its `with` block waits for its threads with no
     limit, and so does the interpreter's exit even after `shutdown(wait=False)`,
     so work that never returns would hang the run after `result(timeout)` had
-    already raised. A daemon thread is waited for by neither.
+    already raised. A daemon thread is waited for by neither. The cost: a worker
+    that timed out is not stopped. It runs on beside the tests that follow until
+    it returns, or until the process ends and cuts it without its `finally`.
     """
     future: Future[T] = Future()
 
