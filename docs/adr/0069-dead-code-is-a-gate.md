@@ -117,11 +117,25 @@ therefore takes each entry out in turn and fails when vulture no longer
 reports that name: an entry leaves with the use it stood for. The same file
 holds the format (a reason of at least three words), that every module is
 scanned, that a dead function planted in a copy of the tree is reported,
-and that the three other ways vulture offers to keep a name are closed: a
-`# noqa` on a definition's line (the gate also runs clean on a copy with
-every `# noqa` stripped), a `[tool.vulture]` table in pyproject.toml, and
-a module's `__all__`, every name of which vulture counts as used (the gate
-also runs clean on a copy with every `__all__` blanked).
+and that the ways vulture offers to keep a name by configuration are
+closed: a `# noqa` comment on a definition's line (the gate also runs
+clean on a copy with every `# noqa` comment stripped), a `[tool.vulture]`
+table in pyproject.toml, and a module's `__all__`, every name of which
+vulture counts as used (the gate also runs clean on a copy with every
+`__all__` blanked). ruff's PLC0414 closes one more: `from m import x as x`,
+the PEP 484 re-export idiom, which vulture counts as a use of `x` whether
+or not the import is used. It can appear in good faith, so it gets a rule;
+a re-export is declared in `__all__` instead, where the gate sees past it.
+
+**The threat model.** The gate stops dead code written in good faith, and
+the configuration-level ways around an entry. It does not try to defeat
+code that pretends to use a name: a string holding "# noqa" on a
+definition's line (vulture matches the line by a regular expression, not
+by comment tokens), a `_`-prefixed variable holding the name (vulture never
+reports one, and a reference from it is a use), a `hasattr` or `getattr`
+with the name as a literal, a type comment naming it. Each further pin
+would be another rule chasing vulture's heuristics, the list does not end,
+and none of these forms is in the tree. They are a reviewer's to see.
 
 An unused parameter that a signature needs (a protocol's or a base class's)
 is named with a leading underscore, which vulture reads as unused on
@@ -181,5 +195,19 @@ gate's tests judge whether an entry is needed on the same copy, with every
   a reviewer's call; the tests hold only that it is there.
 - vulture is a dev dependency pinned exactly, as mypy is; a new version
   that reports more is a change of its own.
+- Known limits, each visible in review rather than held by a test:
+  - vulture skips a function named `test_*` and a class with `Test` in its
+    name in any file whose path matches `*/test*.py`, `*/test/*` or
+    `*/tests/*`: a module named `test_*.py` under `gregoreo/`, or a copy of
+    the tree made under a directory named so (pytest's `tmp_path` is one),
+    hides such names;
+  - the gates' shell options (`bash -euxc` in compose.yaml) are not pinned:
+    without `-e`, a failing gate before the last command would not fail
+    the run. This holds for every gate, not vulture's alone;
+  - `is_observer -> TypeIs[Observer]` assumes `observes` is a method: a
+    projection that declares it as an optional attribute set per instance
+    passes the runtime check while the type checker holds it can never be
+    an Observer, and reports the branch unreachable (loudly, under
+    `warn_unreachable`). No projection in gregoreo is of that kind.
 - The Rust version is not bound by the whitelist: it is this reference's
   record of why a name exists without a caller.

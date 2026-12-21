@@ -852,14 +852,19 @@ test here, and to the Rust port, which is tested against this version.
   signature needs but the body does not use is named with a leading
   underscore instead of entered (`_explain` in `send_error`): an entry
   `explain` would hide the `explain` functions.
-- **And:** vulture also keeps a name quietly in three ways besides the
-  whitelist, and the gate's tests close all three. A `# noqa` on a
-  definition's line, bare or with a `V` code, is honoured: a
-  `# noqa: F841` written for ruff also silences vulture's "unused
-  variable". A `[tool.vulture]` table in pyproject.toml (`ignore_names`,
-  `exclude`) is read from the working directory. Every name in a module's
-  `__all__` counts as used, so a dead function re-exported from a package
-  passes. The tests run the gate on a copy with every `# noqa` stripped
-  and every `__all__` blanked, and refuse any vulture table.
+- **And:** vulture also keeps a name quietly by configuration, and the
+  gate closes those ways. A `# noqa` on a definition's line, bare or with a
+  `V` code, is honoured: a `# noqa: F841` written for ruff also silences
+  vulture's "unused variable". A `[tool.vulture]` table in pyproject.toml
+  (`ignore_names`, `exclude`) is read from the working directory. Every
+  name in a module's `__all__` counts as used, so a dead function
+  re-exported from a package passes. `from m import x as x` counts `x` as
+  used. The tests run the gate on a copy with every `# noqa` comment
+  stripped and every `__all__` blanked, and refuse any vulture table;
+  ruff's PLC0414 refuses the `x as x` alias, so a re-export is declared in
+  `__all__` (event_log.py, pages.py). Code that pretends to use a name (a
+  string holding "# noqa" on the definition's line, a `_` variable holding
+  it, a `getattr` literal, a type comment) still passes: that is a
+  review's to catch (ADR 0069, "The threat model").
 - **Where:** ADR [0069](adr/0069-dead-code-is-a-gate.md),
   `vulture_whitelist.py`, `tests/test_vulture_gate.py`.
