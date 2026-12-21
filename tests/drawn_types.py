@@ -33,7 +33,8 @@ What `matches` checks, exactly:
 
 - a class by `isinstance`, with PEP 484's numeric promotions (an `int` is a
   `float`, an `int` or a `float` a `complex`), as mypy accepts them;
-- `None`; a union (`X | Y`, `Optional[X]`) when any member matches;
+- `None` as `NoneType`, the class the annotation readers hand over; a union
+  (`X | Y`, `Optional[X]`) when any member matches;
 - `Literal[...]` by value and exact type (`True` is not `Literal[1]`);
 - a `NewType` by its supertype: at run time a `SeriesId` is an `int`, so a
   plain `int` drawn for it passes (what is caught is `str` for `SeriesId`);
@@ -58,10 +59,7 @@ import inspect
 import reprlib
 import typing
 from collections.abc import Callable
-from types import NoneType
 from typing import Any, Literal, NewType, ParamSpec, TypeAliasType, TypeVar, Union
-
-from hypothesis.core import HypothesisHandle
 
 
 class DrawnTypeMismatch(TypeError):
@@ -81,8 +79,6 @@ def matches(value: object, annotation: object) -> bool:
     """Whether `value` is of the type `annotation` describes, as the module says."""
     if annotation is Any or isinstance(annotation, TypeVar | ParamSpec):
         return True
-    if annotation is None or annotation is NoneType:
-        return value is None
     if isinstance(annotation, NewType):
         return matches(value, annotation.__supertype__)
     if isinstance(annotation, TypeAliasType):
@@ -125,7 +121,7 @@ def check_drawn_types(test: Callable[..., object]) -> None:
     Called once per test function: a second call would check twice.
     """
     handle = getattr(test, "hypothesis", None)
-    if not isinstance(handle, HypothesisHandle):
+    if handle is None:
         return
     inner = handle.inner_test
     drawn = inspect.signature(inner).parameters.keys() - inspect.signature(test).parameters
