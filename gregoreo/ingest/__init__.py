@@ -54,12 +54,11 @@ def open_tenant_store(
     """
     if notifier is None:
         raise TypeError("open_tenant_store needs a notifier; ingest uses Refusing")
-    return _open(
-        medium,
+    return open_store_over(
+        TenantLog(medium, config.segment_size),
         [*config.checks, *projections],
         notifier,
         clock,
-        segment_size=config.segment_size,
         retention=config.retention,
         ha=config.ha,
     )
@@ -78,14 +77,12 @@ def open_memory_store(
     """`open_tenant_store` over a memory medium, with each setting its own argument.
 
     For tests and the model (docs/adr/0023): the same builder as
-    `open_tenant_store`, so these two roots can't drift apart (the tests'
-    own opener, `open_test_store` in tests/stores.py, is a copy of the
-    builder and is not covered by that), but no `Config`,
-    because the tests that use it need what a config can't say: no
-    retention at all (`retention` None keeps everything and refuses no
-    sample for its age) and no notifier (`Silent`). `projections` are
-    stateful as a `Config`'s checks are (see `open_tenant_store`): give
-    each store its own. Closing the store writes
+    `open_tenant_store` and the tests' own openers (`open_store_over`), so
+    they can't drift apart, but no `Config`, because the tests that use it
+    need what a config can't say: no retention at all (`retention` None keeps
+    everything and refuses no sample for its age) and no notifier
+    (`Silent`). `projections` are stateful as a `Config`'s checks are (see
+    `open_tenant_store`): give each store its own. Closing the store writes
     nothing, so leaving a `with` block after a simulated crash only closes
     handles. `ha`: the tenant's HA pairs policy (docs/adr/0034); None, the
     default, is HA off.
@@ -95,34 +92,39 @@ def open_memory_store(
     sweeps among them; most store tests use the tests' own openers
     (tests/stores.py), which also keep the store's log for the test to read.
     """
-    return _open(
-        medium,
+    return open_store_over(
+        TenantLog(medium, segment_size),
         projections,
         notifier,
         clock,
-        segment_size=segment_size,
         retention=retention,
         ha=ha,
     )
 
 
-def _open(
-    medium: Medium,
+def open_store_over(
+    log: TenantLog,
     projections: Iterable[Projection],
     notifier: Notifier | None,
     clock: Callable[[], int] | None,
     *,
-    segment_size: int,
     retention: Retention | None,
     ha: HAConfig | None,
 ) -> TimeSeriesStore:
-    """The one builder behind both roots: a TenantLog and a store over it.
+    """The one builder behind every opener: a store over a log already made.
 
-    One test calls it directly, the system-call sweep over real files
-    (tests/test_disk_crashes.py), for the same reason `open_memory_store`
-    takes its settings one by one.
+    It closes `log` when it fails; the store it returns closes it afterwards.
+    No setting has a default, so a root that forgets one is a type error,
+    not a store without retention or HA.
+
+    Public for the tests' own openers (tests/stores.py) and the system-call
+    sweep (tests/test_disk_crashes.py): they make the log themselves, to read
+    it beside the store or to open it over real files, and build the store
+    as the roots do. Options were a public `TimeSeriesStore.log` (every
+    holder of a store could then append to its log), a copy of this builder
+    in the tests (it can drift from this one unseen), or this
+    (docs/adr/0070).
     """
-    log = TenantLog(medium, segment_size)
     try:
         if clock is None:
             return TimeSeriesStore(log, projections, notifier, retention=retention, ha=ha)
@@ -147,5 +149,6 @@ __all__ = [
     "Notifier",
     "TimeSeriesStore",
     "open_memory_store",
+    "open_store_over",
     "open_tenant_store",
 ]
