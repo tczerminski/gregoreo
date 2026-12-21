@@ -61,7 +61,7 @@ from gregoreo.ingest.infrastructure.writer import (
     Writer,
 )
 from tests import medium_tools
-from tests.stores import disk_events, fd_path, open_disk_store, tenant_log
+from tests.stores import disk_events, fd_path, open_disk_store, open_test_store, tenant_log
 
 
 def published(writer: Writer) -> StatusView | None:
@@ -291,7 +291,7 @@ class MergedEqualsSequential(RuleBasedStateMachine):
         super().__init__()
         self.recorders = [_Recorder(), _Recorder()]
         self.a, self.b = (
-            open_memory_store(MemoryMedium(), _checks(), r, ha=_HA) for r in self.recorders
+            open_test_store(MemoryMedium(), _checks(), r, ha=_HA) for r in self.recorders
         )
         self.writer = Writer(self.b, max_batch_samples=5)
         self.t = 0
@@ -677,7 +677,7 @@ def test_log_failure_answers_503_to_all_waiting_and_exits(submitted: threading.S
     assert all("log failed" in answer[0][1] for _, answer in waiting)
 
     after = medium.crash()
-    restarted = open_memory_store(after, _checks(), _Recorder())
+    restarted = open_test_store(after, _checks(), _Recorder())
     durable = sum(isinstance(e, SampleAppended) for e in _data(restarted))
     assert 1000 < durable < 5000, "the failure should fall inside the merged batch"
     writer = Writer(restarted)

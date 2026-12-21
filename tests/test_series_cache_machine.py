@@ -45,7 +45,7 @@ from gregoreo.query.application.series_cache import SeriesCache
 from gregoreo.query.application.series_state import Cold
 from gregoreo.query.infrastructure.series_follower import LogFollower
 from tests.hypothesis_profiles import examples
-from tests.stores import after_each_roll, compact_inline, open_disk_store, tenant_log
+from tests.stores import after_each_roll, compact_inline, log_of, open_disk_store, tenant_log
 from tests.test_retention import Clock
 
 SIZE = 200
@@ -143,7 +143,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             store.append_batch(
                 [(dict(_labels(h).pairs), t, t / 7 + i) for i, h in enumerate(hosts)]
             )
-        self.lsns.append(store._log.segments()[-1].end)
+        self.lsns.append(log_of(store).segments()[-1].end)
 
     @rule(steps=st.integers(5, 30), host=st.sampled_from(HOSTS))
     def sleep(self, steps: int, host: str) -> None:
@@ -153,16 +153,16 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         for _ in range(steps):
             self.clock.now += 97
             store.append_batch([(dict(_labels(host).pairs), self.clock.now, 1.0)])
-        self.lsns.append(store._log.segments()[-1].end)
+        self.lsns.append(log_of(store).segments()[-1].end)
 
     @rule(host=st.sampled_from(HOSTS))
     def live_briefly(self, host: str) -> None:
         store = self._open()
         self.clock.now += 1
         store.append_batch([(dict(_labels(host).pairs), self.clock.now, 2.0)])
-        self.brief.append(store._log.segments()[-1].end)
+        self.brief.append(log_of(store).segments()[-1].end)
         store.drop_series({"host": host}, "machine")
-        self.lsns.append(store._log.segments()[-1].end)
+        self.lsns.append(log_of(store).segments()[-1].end)
 
     @rule(all_of_them=st.booleans())
     def compact(self, all_of_them: bool) -> None:
@@ -174,7 +174,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
     def drop(self, host: str) -> None:
         store = self._open()
         store.drop_series({"host": host}, "machine")
-        self.lsns.append(store._log.segments()[-1].end)
+        self.lsns.append(log_of(store).segments()[-1].end)
 
     @precondition(lambda self: self.store is not None)
     @rule()

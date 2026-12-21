@@ -41,9 +41,11 @@ from tests.stores import (
     compact_inline,
     events_from,
     holds,
+    log_of,
     spy,
     tenant_log,
     whole_records,
+    with_log,
 )
 from tests.test_compacted import _seal, _stream_records
 from tests.test_quarantine import _copy
@@ -62,7 +64,9 @@ def _store(
     log: type[TenantLog] = TenantLog,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG)
-    return TimeSeriesStore(tenant, (), clock=clock or Clock(0), retention=retention)
+    return with_log(
+        TimeSeriesStore(tenant, (), clock=clock or Clock(0), retention=retention), tenant
+    )
 
 
 def _labels(host: str) -> dict[str, str]:
@@ -114,10 +118,10 @@ def test_reads_a_range_from_both_forms_alike() -> None:
     m = MemoryMedium()
     store = _filled(m)
     ids = [sid for sid, _ in store._registry.select({})]
-    before = list(store._log.read_series(ids, 0, 1000))
+    before = list(log_of(store).read_series(ids, 0, 1000))
     assert _compact_all(store) >= 2
-    assert any(s.compacted for s in store._log.segments())
-    after = list(store._log.read_series(ids, 0, 1000))
+    assert any(s.compacted for s in log_of(store).segments())
+    after = list(log_of(store).read_series(ids, 0, 1000))
     assert after == before
     # Every sample written, none twice.
     assert len(after) == 20 * 2 + 10
@@ -135,25 +139,25 @@ def test_order_is_segments_oldest_first_then_series_then_log_order() -> None:
     # Series defined in the order b, a: b gets ID 1, a ID 2.
     for t in range(1, 13):
         store.append_batch([(_labels("b"), t, float(t)), (_labels("a"), t, -float(t))])
-    segments = store._log.segments()
+    segments = log_of(store).segments()
     assert len(segments) >= 4
     expected = []
     for segment in segments:
         events = [
             r.event
-            for r in events_from(store._log, segment.start)
+            for r in events_from(log_of(store), segment.start)
             if r.lsn < segment.end and holds(r, SampleAppended)
         ]
         for sid in (1, 2):
             expected += [
                 (sid, e.sample.timestamp, e.sample.value) for e in events if e.series_id == sid
             ]
-    seg = list(store._log.read_series({2, 1}, 0, 100))
+    seg = list(log_of(store).read_series({2, 1}, 0, 100))
     assert {sid for sid, _, _ in seg} == {1, 2}
     assert seg == expected
     _compact_all(store)
-    assert [s.compacted for s in store._log.segments()][:2] == [True, True]
-    assert list(store._log.read_series([1, 2], 0, 100)) == expected
+    assert [s.compacted for s in log_of(store).segments()][:2] == [True, True]
+    assert list(log_of(store).read_series([1, 2], 0, 100)) == expected
     store.close()
 
 
@@ -261,7 +265,7 @@ def test_a_range_within_one_block_decodes_that_block_only(monkeypatch: pytest.Mo
     for t in range(1, 60):
         store.append_batch([(_labels("a"), t, t * 0.5)])
     _compact_all(store)
-    first = store._log.segments()[0]
+    first = log_of(store).segments()[0]
     assert first.compacted
     index = compacted.read_index(tenant_log(store)._files[first.start].read())
     assert len(index.blocks) >= 3
@@ -269,11 +273,11 @@ def test_a_range_within_one_block_decodes_that_block_only(monkeypatch: pytest.Mo
     decoded: list[tuple[Any, ...]] = []
     real = compacted.read_block
     monkeypatch.setattr(compacted, "read_block", spy(real, lambda *a: decoded.append(a)))
-    times = [t for _, t, _ in store._log.read_series({1}, second.min_ts, second.max_ts + 1)]
+    times = [t for _, t, _ in log_of(store).read_series({1}, second.min_ts, second.max_ts + 1)]
     assert times == list(range(second.min_ts, second.max_ts + 1))
     assert len(decoded) == 1
     decoded.clear()
-    times = [t for _, t, _ in store._log.read_series({1}, second.max_ts, third.min_ts + 1)]
+    times = [t for _, t, _ in log_of(store).read_series({1}, second.max_ts, third.min_ts + 1)]
     assert times == [second.max_ts, third.min_ts]
     assert len(decoded) == 2
     store.close()
@@ -358,7 +362,7 @@ def _real_col() -> list[tuple[int, int, bytes]]:
     m = MemoryMedium()
     store = _filled(m)
     _compact_all(store)
-    start = store._log.segments()[0].start
+    start = log_of(store).segments()[0].start
     col = list(tenant_log(store)._files[start].read())
     store.close()
     return col
@@ -447,14 +451,14 @@ def test_a_damaged_col_block_on_the_medium_is_corruption() -> None:
     m = MemoryMedium()
     store = _filled(m)
     _compact_all(store)
-    name = compacted_name(store._log.segments()[0].start)
+    name = compacted_name(log_of(store).segments()[0].start)
     entries = m._files[name].entries
     whole = whole_records(m, name)
     i = next(i for i, e in enumerate(whole) if e[1] == RecordType.COL_BLOCK)
     offset, rtype, payload = whole[i]
     entries[i] = (offset, rtype, payload[:-1])
     with pytest.raises(WALCorrupted):
-        list(store._log.read_series({1, 2, 3}, 0, 1000))
+        list(log_of(store).read_series({1, 2, 3}, 0, 1000))
     store.close()
 
 
@@ -498,7 +502,7 @@ def test_the_store_answers_what_a_restart_answers_past_the_ttl() -> None:
     assert min(s.timestamp for _, _, s in rows) == 150
     assert _plain(rows) == _plain(r for r in everything if r[2].timestamp >= 150)
     ids = [sid for sid, _ in store._registry.select({})]
-    assert len(list(store._log.read_series(ids, 0, 10**6))) == 50
+    assert len(list(log_of(store).read_series(ids, 0, 10**6))) == 50
     # What a restart at this moment answers.
     reopened = _store(_copy(m), clock=Clock(1150), retention=retention)
     assert _plain(reopened.read_series({}, 0, 10**6)) == _plain(rows)
@@ -641,16 +645,18 @@ def _differential(
         before = [_plain(subject.read_series(m, a, b)) for m, (a, b) in reads]
         twin_before = [_plain(twin.read_series(m, a, b)) for m, (a, b) in reads]
         _compact_all(subject, twin)
-        assert not any(s.compacted for s in twin._log.segments())
+        assert not any(s.compacted for s in log_of(twin).segments())
         after = [_plain(subject.read_series(m, a, b)) for m, (a, b) in reads]
         twin_after = [_plain(twin.read_series(m, a, b)) for m, (a, b) in reads]
         if many_blocks:
             event(
                 "a series of several blocks in a .col"
-                if any(_several_blocks(subject, s) for s in subject._log.segments() if s.compacted)
+                if any(
+                    _several_blocks(subject, s) for s in log_of(subject).segments() if s.compacted
+                )
                 else "no series of several blocks"
             )
-        cols = sum(s.compacted for s in subject._log.segments())
+        cols = sum(s.compacted for s in log_of(subject).segments())
         event(f"{min(cols, 3)}{'+' if cols >= 3 else ''} .col segments")
         event("a part read found samples" if any(after[:-1]) else "every part read empty")
         event("the whole read found samples" if after[-1] else "the whole read is empty")

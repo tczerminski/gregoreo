@@ -29,6 +29,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from tests.stores import log_of, with_log
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -366,7 +367,7 @@ def _store(
 ) -> TimeSeriesStore:
     log = TenantLog(m, segment_size)
     try:
-        return TimeSeriesStore(log, [], clock=clock, retention=retention)
+        return with_log(TimeSeriesStore(log, [], clock=clock, retention=retention), log)
     except BaseException:
         log.close()
         raise
@@ -386,7 +387,7 @@ def test_a_tenant_log_on_disk_survives_close_and_reopen(tmp_path: Path) -> None:
                 clock.now = t
                 s.append({**CPU, "host": "b"}, t, float(t))
             latest = s.latest(CPU)
-            segments = s._log.segments()
+            segments = log_of(s).segments()
             audit = list(s.audit())
         names = m.names()
     assert len(segments) > 1
@@ -397,7 +398,7 @@ def test_a_tenant_log_on_disk_survives_close_and_reopen(tmp_path: Path) -> None:
     assert [e.note for e in audit if isinstance(e, OperatorDropEntry)] == ["decommissioned"]
     with DiskMedium(tmp_path, base_of) as m, _store(m, clock, segment_size=64) as s:
         assert s.latest(CPU) == latest
-        assert s._log.segments() == segments
+        assert log_of(s).segments() == segments
         assert list(s.audit()) == audit
         assert m.size(segment_name(segments[-1].start)) == (segments[-1].end - segments[-1].start)
 

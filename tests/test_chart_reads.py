@@ -53,7 +53,7 @@ from gregoreo.query.infrastructure.series_log import LogSeries
 from gregoreo.verify import verify_log
 from tests.explain_store import WALL, Receipts, hot, tenant, warm
 from tests.explain_store import A as TEMP_A
-from tests.stores import compact_inline, open_disk_store, read_segment, tenant_log
+from tests.stores import compact_inline, log_of, open_disk_store, read_segment, tenant_log
 from tests.test_retention import Clock
 
 SIZE = 256
@@ -293,7 +293,7 @@ class Hooked(DiskMedium):
 def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
     """`ingest` rolls, and its retention deletes the oldest closed segment (its
     fact first, then the file); that segment's start."""
-    log = store._log
+    log = log_of(store)
     oldest = log.segments()[0]
     assert oldest.newest_timestamp is not None  # a closed segment holds samples
     clock.now = max(clock.now, oldest.newest_timestamp + TTL + 1)

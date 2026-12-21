@@ -37,7 +37,7 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.store import EventLog
 from tests.medium_tools import files
-from tests.stores import series_checks
+from tests.stores import series_checks, with_log
 
 CPU = {"__name__": "cpu"}
 LOG_A, LOG_B = bytes(16), bytes([1]) * 16
@@ -88,12 +88,13 @@ def open_store(
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: log_id)
     try:
-        return TimeSeriesStore(
+        store = TimeSeriesStore(
             tenant, default_checks() if checks is None else checks, notifier, clock=lambda: 0, ha=ha
         )
     except BaseException:
         tenant.close()
         raise
+    return with_log(store, tenant)
 
 
 def refuses(

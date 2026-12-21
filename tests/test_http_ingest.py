@@ -41,7 +41,7 @@ from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure.writer import Writer
 from tests.rw_reference import encode_write_request
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 
 
 def test_parses_labels_value_and_timestamp() -> None:
@@ -995,7 +995,7 @@ def test_both_paths_give_one_series_for_an_empty_value(
     assert _rw(url, encode_write_request([TimeSeries(pairs, ((2000, 2.0),), 0)])) == (204, "")
     assert _stored(store, {}) == [({"__name__": "m", "a": "1"}, 2000, 2.0)]  # one series
     # And one in the log: the empty label never made a second definition.
-    events = [e.event for e in store._log.replay(0)]  # the store has the directory
+    events = [e.event for e in log_of(store).replay(0)]  # the store has the directory
     defined = [e.labels for e in events if isinstance(e, SeriesDefined)]
     assert defined == [Labels.of({"__name__": "m", "a": "1"})]
 

@@ -61,7 +61,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.verify import verify_log
 from tests import medium_tools
 from tests.faults import for_each_failure
-from tests.stores import events_from, forget, tenant_log, whole_records
+from tests.stores import events_from, forget, open_test_store, tenant_log, whole_records
 from tests.test_compacted import _stream_records, _with_offsets
 from tests.test_quarantine import _copy
 
@@ -1182,7 +1182,7 @@ def test_delete_of_a_seg_holds_none_of_its_samples() -> None:
     # the segment's samples would take.
     m = MemoryMedium()
     samples = 30_000
-    with open_memory_store(m, segment_size=1 << 22) as s:
+    with open_test_store(m, segment_size=1 << 22) as s:
         for t in range(samples // 10):
             s.append_batch([({"__name__": "m", "i": str(i)}, t, float(t)) for i in range(10)])
         tenant_log(s)._segment_size = 1  # the next batch's round rolls

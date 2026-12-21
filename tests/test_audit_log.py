@@ -95,7 +95,7 @@ from gregoreo.ingest.application.config import Retention
 from tests import audit_entries as ae
 from tests import restart_tools
 from tests.faults import for_each_failure
-from tests.stores import events_from, forget, whole_records
+from tests.stores import events_from, forget, log_of, whole_records
 from tests.test_drop_series import _store, host
 from tests.test_event_log import FAILING, QUARANTINED, RESTORED
 from tests.test_retention import Clock
@@ -212,7 +212,7 @@ def test_a_ttl_drop_is_audited_as_a_count_and_id_range() -> None:
         clock.now = 100
         s.append(host("d"), 100, 1.0)  # rolls; a, b and c are past the TTL
         [entry] = _of(s, TTLDropEntry)
-        [record] = [r for r in s._log.replay(0) if isinstance(r.event, SeriesDropped)]
+        [record] = [r for r in log_of(s).replay(0) if isinstance(r.event, SeriesDropped)]
     assert entry == TTLDropEntry(record.lsn, 100, 3, SeriesId(1), SeriesId(3))
 
 
@@ -295,7 +295,7 @@ def test_the_audit_is_not_counted_against_the_disk_limit() -> None:
     with _store(m, Clock(1_000), [_hot()]) as s:
         for t in range(1, 5):
             s.append(host("a"), t, 99.0 if t % 2 else 1.0)
-        size = s._log.size()
+        size = log_of(s).size()
     assert size == sum(m.size(n) for n in m.names() if n != AUDIT)
 
 
@@ -317,7 +317,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries() -> None:
         # The drop's segment is gone, and with it the definition of a.
         assert not [
             r
-            for r in s._log.replay(0)
+            for r in log_of(s).replay(0)
             if isinstance(r.event, SeriesDropped) and r.event.reason is DropReason.OPERATOR
         ]
         assert Labels.of(host("a")) not in s._registry.labels().values()
@@ -421,7 +421,7 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once() -> None:
         config, end = _config_in_force(m), _wal_end(m)
         with _store(m, Clock(1_000), config(), restart_tools.down()) as s:
             audit = list(s.audit())
-            written = list(events_from(s._log, end))
+            written = list(events_from(log_of(s), end))
         assert [e for e in audit if e.lsn < end] == [e for e in every if e.lsn < end]
         tail = [e for e in audit if e.lsn >= end]
         assert len(tail) <= 1

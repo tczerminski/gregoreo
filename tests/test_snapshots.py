@@ -73,6 +73,7 @@ from tests.stores import (
     FullReplay,
     KeepingLog,
     delete_oldest,
+    log_of,
     quarantined_check,
     read_segment,
     tenant_log,
@@ -186,7 +187,7 @@ def test_restart_mid_count_window_equals_live() -> None:
         history(s)
     hot = checks()
     with restart_tools.open_store(restarted_m, hot, restarted) as s:
-        events = list(s._log.replay(0))
+        events = list(log_of(s).replay(0))
         [cpu] = [
             r.event.series_id
             for r in events
@@ -197,7 +198,7 @@ def test_restart_mid_count_window_equals_live() -> None:
             for r in events
             if isinstance(r.event, SampleAppended) and r.event.series_id == cpu
         ]
-        assert len(cpu_samples) == 2 and max(cpu_samples) < s._log.hot_tail_start()
+        assert len(cpu_samples) == 2 and max(cpu_samples) < log_of(s).hot_tail_start()
         [state] = hot[0].states().values()
         assert isinstance(state, SeriesState.Pending | SeriesState.Resolving)
         assert (state.window.since, state.window.count) == (1, 2)
@@ -438,10 +439,10 @@ def test_a_check_without_a_codec_warms_up() -> None:
         s.append(CPU, 1, 1.0)
         s.append(CPU, 2, 1.0)
         seen = list(live.seen)
-        defined = {r.lsn for r in s._log.replay(0) if isinstance(r.event, SeriesDefined)}
+        defined = {r.lsn for r in log_of(s).replay(0) if isinstance(r.event, SeriesDefined)}
     plain = Plain()
     with restart_tools.open_store(m.crash(), [plain]) as s:
-        hot = s._log.hot_tail_start()
+        hot = log_of(s).hot_tail_start()
         expected = [lsn for lsn in seen if lsn >= hot or lsn in defined]
         assert expected != seen  # a sample before the hot tail was held back
         assert plain.seen[: len(expected)] == expected
@@ -496,13 +497,13 @@ def test_snapshot_holds_what_went_out_but_the_position_does_not_cover() -> None:
     with restart_tools.open_store(m, checks, notifier) as s:
         # The store's snapshot, as it hands it to the log at each roll check.
         taken: list[Callable[[int], Snapshot]] = []
-        roll = s._log.roll
+        roll = log_of(s).roll
 
         def rolled(snapshot: Callable[[int], Snapshot]) -> bool:
             taken.append(snapshot)
             return roll(snapshot)
 
-        vars(s._log)["roll"] = rolled
+        vars(log_of(s))["roll"] = rolled
         lsn = s.append(CPU, 1, 99.0)
         assert [n.check for n in notifier.sent] == ["a"]
         assert [n.check for n in s.pending] == ["b"]
@@ -992,10 +993,10 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers() -> None:
             restart_tools.open_store(b, full, restart_tools.down(), log=FullReplay) as ref,
         ):
             assert restart_tools.state(subject, checks) == restart_tools.state(ref, full)
-            durable = {r.lsn for r in subject._log.replay(0)}
+            durable = {r.lsn for r in log_of(subject).replay(0)}
             delivered = {
                 restart_tools.key(d)
-                for r in subject._log.replay(0)
+                for r in log_of(subject).replay(0)
                 if isinstance(r.event, Delivered)
                 for d in r.event.deliveries
             }
@@ -1411,8 +1412,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             # It starts now, from the subject's hot tail; the reference's
             # log says the whole log is its hot tail, so the check itself
             # holds back what is before (restart_tools.warming_from).
-            hot = subject._log.hot_tail_start()
-            end = subject._log.segments()[-1].end
+            hot = log_of(subject).hot_tail_start()
+            end = log_of(subject).segments()[-1].end
             self.incarnations.setdefault(_sub().identity, []).append((end, hot))
             self.since[_sub().identity] = hot
             self.running.add(_sub().identity)
@@ -1595,7 +1596,7 @@ class _Job:
 
 
 def _starts_of(store: TimeSeriesStore) -> set[int]:
-    return {s.start for s in store._log.segments()}
+    return {s.start for s in log_of(store).segments()}
 
 
 def _quarantined(store: TimeSeriesStore) -> list[Any]:
@@ -1696,7 +1697,7 @@ def test_snapshot_and_full_replay_agree_on_leaders() -> None:
     machine.the_same()
     for store in machine.stores:
         assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
-        changes = [r.event for r in store._log.replay(0) if isinstance(r.event, HALeaderChanged)]
+        changes = [r.event for r in log_of(store).replay(0) if isinstance(r.event, HALeaderChanged)]
         assert [(c.cluster, c.previous, c.leader) for c in changes] == [
             ("c1", None, "a"),
             ("c2", None, "b"),

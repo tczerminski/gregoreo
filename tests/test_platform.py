@@ -29,7 +29,7 @@ import pytest
 
 from gregoreo.__main__ import main
 from tests.conftest import NOT_LINUX
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "gregoreo"
@@ -58,7 +58,7 @@ def _populated(data: Path) -> None:
     # segments, a catalog and the audit.
     store = open_disk_store(data, segment_size=256)
     t = 1
-    while len(store._log.segments()) < 3:
+    while len(log_of(store).segments()) < 3:
         store.append({"__name__": "temp"}, t, 0.95)
         t += 1
     store.close()

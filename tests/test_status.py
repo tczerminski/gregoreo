@@ -43,7 +43,7 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import PATH, serve
 from gregoreo.ingest.adapters.remote_write.status import StatusView, render_status, series_text
 from gregoreo.ingest.application import TimeSeriesStore, delivery
-from tests.stores import memory_events
+from tests.stores import log_of, memory_events, open_test_store
 
 WAIT = 10  # seconds: only ever reached when a test is already failing
 POISON = 666.0
@@ -361,12 +361,12 @@ def test_a_restart_from_a_snapshot_with_nothing_after_it_is_at_the_snapshot() ->
     # Retention may have deleted every event before the snapshot: the newest
     # durable thing the store knows of is the snapshot, at its segment's start.
     medium = MemoryMedium()
-    store = open_memory_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
+    store = open_test_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
     [lsn] = store.append_batch([_sample("a", 1, 0.1)]).lsns  # then rolls: a snapshot past it
     assert lsn is not None
-    [segment] = [s for s in store._log.segments() if s.start > lsn]
+    [segment] = [s for s in log_of(store).segments() if s.start > lsn]
     store.close()
-    again = open_memory_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
+    again = open_test_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
     assert again.status_view().durable_lsn == segment.start
 
 
@@ -377,15 +377,15 @@ def test_a_roll_is_durable_live_as_after_a_restart() -> None:
     # writer (on_durable), so /status publishes the same.
     medium = MemoryMedium()
     told: list[int] = []
-    store = open_memory_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
+    store = open_test_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
     store.on_durable(told.append)
     [lsn] = store.append_batch([_sample("a", 1, 0.1)]).lsns  # then rolls
     assert lsn is not None
-    [segment] = [s for s in store._log.segments() if s.start > lsn]
+    [segment] = [s for s in log_of(store).segments() if s.start > lsn]
     assert store.status_view().durable_lsn == segment.start
     assert told[-1] == segment.start
     store.close()
-    again = open_memory_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
+    again = open_test_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
     assert again.status_view().durable_lsn == segment.start
 
 

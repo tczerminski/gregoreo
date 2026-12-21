@@ -61,12 +61,15 @@ from tests.stores import (
     compact_inline,
     copied,
     holds,
+    log_of,
     open_disk_store,
     open_full_read_store,
+    open_test_tenant_store,
     read_segment,
     series_checks,
     tenant_log,
     whole_records,
+    with_log,
 )
 
 SIZE = 128
@@ -96,8 +99,11 @@ def _store(
 ) -> TimeSeriesStore:
     log = TenantLog(m, segment_size, new_log_id=lambda: log_id, full_read=full_read)
     try:
-        return TimeSeriesStore(
-            log, list(projections), None, clock=clock or Clock(), retention=retention
+        return with_log(
+            TimeSeriesStore(
+                log, list(projections), None, clock=clock or Clock(), retention=retention
+            ),
+            log,
         )
     except BaseException:
         log.close()
@@ -529,10 +535,10 @@ def test_a_damaged_older_segment_is_found_by_its_first_reader(tmp_path: Path) ->
     # it strictly, as a closed segment, and refuses it, cutting nothing.
     store = open_disk_store(tmp_path, segment_size=256)
     t = 1
-    while len(store._log.segments()) < 5:
+    while len(log_of(store).segments()) < 5:
         store.append(CPU, t, 0.5)
         t += 1
-    older = store._log.segments()[1].start
+    older = log_of(store).segments()[1].start
     store.close()
     path = tmp_path / "wal" / f"{older:020d}.seg"
     data = bytearray(path.read_bytes())
@@ -602,7 +608,7 @@ def test_crash_inside_a_roll_starts_locally() -> None:
     spy = _Spying(m._files)
     store = _store(spy, clock=Clock(10**6))
     try:
-        assert store._log.replay_starts() == [base.hot, base.active]
+        assert log_of(store).replay_starts() == [base.hot, base.active]
         assert spy.reads & {n for n in spy.names() if n.startswith("wal/")} == {
             segment_name(s) for s in (base.hot, base.active)
         }
@@ -636,7 +642,7 @@ def test_redefined_series_after_local_start() -> None:
     expected = _full_read_answers(m, clock=b.clock)
     store = _store(m, clock=b.clock)
     try:
-        assert store._log.replay_starts()[0] == hot
+        assert log_of(store).replay_starts()[0] == hot
         new = store._registry.get(Labels.of(X))
         assert new is not None and new.id == definitions[1].event.series_id != old
         assert _answers(store) == expected
@@ -675,8 +681,8 @@ def test_forced_delete_of_the_newest_closed_local_start() -> None:
     store = _store(m, clock=clock, retention=retention, segment_size=32)
     for t in (1, 2, 3):
         store.append(CPU, t, float(t))
-    [active] = store._log.segments()
-    assert store._log.manifest() == ()
+    [active] = log_of(store).segments()
+    assert log_of(store).manifest() == ()
     resends = [(CPU, t, float(t)) for t in (1, 2, 3)]
     live = _answers(store, resends)
     assert live == ([], [], ("OutOfOrderSample",) * 3)
@@ -686,8 +692,8 @@ def test_forced_delete_of_the_newest_closed_local_start() -> None:
     assert _full_read_answers(crashed, resends, **kwargs) == live
     store = _store(crashed, **kwargs)
     try:
-        assert store._log.replay_starts() == [active.start]
-        first = store._log.first_snapshot()
+        assert log_of(store).replay_starts() == [active.start]
+        first = log_of(store).first_snapshot()
         assert first is not None and first.lsn == active.start
         assert _answers(store, resends) == live
     finally:
@@ -714,7 +720,7 @@ def test_a_local_start_seeds_each_series_newest_from_the_hot_tail_s_snapshot() -
     b.store.close()
     store = _store(m, clock=b.clock)
     try:
-        assert store._log.replay_starts()[0] == hot
+        assert log_of(store).replay_starts()[0] == hot
         assert _answers(store, resends) == live
         assert [s for _, _, s in store.latest(MEM)] == [sample]
     finally:
@@ -861,7 +867,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         return Config(retention, MACHINE_SIZE, tuple(checks))
 
     def _open(self, m: MemoryMedium) -> TimeSeriesStore:
-        return open_tenant_store(m, self._config(), restart_tools.down(), self.clock)
+        return open_test_tenant_store(m, self._config(), restart_tools.down(), self.clock)
 
     def _reopen(self) -> None:
         self.store.close()
@@ -898,9 +904,9 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
     @rule(value=st.sampled_from(VALUES))
     def roll(self, value: float) -> None:
-        active = self.store._log.segments()[-1].start
+        active = log_of(self.store).segments()[-1].start
         for _ in range(50):
-            if self.store._log.segments()[-1].start != active:
+            if log_of(self.store).segments()[-1].start != active:
                 break
             self._append(["a", "b"], value)
 
@@ -940,7 +946,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
     @rule(on=st.booleans())
     def forced(self, on: bool) -> None:
-        self.limit = self.store._log.size() - 1 if on else None
+        self.limit = log_of(self.store).size() - 1 if on else None
         self._reopen()
 
     @rule(host=st.sampled_from(HOSTS))
@@ -984,17 +990,17 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         drawn sample, and the first one at or after the live hot tail's start
         (the boundary a resend is refused as late below)."""
         picks = self.history[self.picked % len(self.history) :][:1] if self.history else []
-        hot = self.store._log.hot_tail_start()
+        hot = log_of(self.store).hot_tail_start()
         picks += [s for s, lsn in zip(self.history, self.lsns, strict=True) if lsn >= hot][:1]
         return (
             store.status_view().durable_lsn,
-            store._log.manifest(),
+            log_of(store).manifest(),
             tuple(_resend(store, *r) for r in picks),
         )
 
     @invariant()
     def local_equals_full_read(self) -> None:
-        log_id = self.store._log.log_id
+        log_id = self.store.log_id
         local = self._open(copied(self.m))
         try:
             full = open_full_read_store(
@@ -1004,7 +1010,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
                 # What the run reached, for --hypothesis-show-statistics.
                 # (Not when run by hand, as an example: no test to record in.)
                 if currently_in_test_context():
-                    skipped = len(local._log.segments()) - len(local._log.replay_starts())
+                    skipped = len(log_of(local).segments()) - len(log_of(local).replay_starts())
                     event(f"older segments a local start skipped: {min(skipped, 3)}")
                     event(f"of them compacted: {min(len(tenant_log(local)._cols), 2)}")
                 assert self._answers(local) == self._answers(full)
@@ -1103,7 +1109,7 @@ def test_a_restart_after_facts_filled_the_segment_answers_as_live() -> None:
         machine.local_equals_full_read()
         machine.forced(True)
         machine.local_equals_full_read()
-        before = machine.store._log.segments()[-1].start
+        before = log_of(machine.store).segments()[-1].start
         machine.roll(0.0)
         # The facts filled it: the active segment is past its size, unrolled.
         log = tenant_log(machine.store)
@@ -1113,7 +1119,7 @@ def test_a_restart_after_facts_filled_the_segment_answers_as_live() -> None:
         machine.local_equals_full_read()
         # A restart now rolls nothing: the full segment waits for a batch.
         machine.restart()
-        assert machine.store._log.segments()[-1].start == active
+        assert log_of(machine.store).segments()[-1].start == active
         machine.local_equals_full_read()
     finally:
         machine.teardown()
@@ -1160,7 +1166,7 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(
     def write(t: int) -> list[int]:
         clock.now = t
         store.append(CPU, t, 0.5)
-        return [s.start for s in store._log.segments()]
+        return [s.start for s in log_of(store).segments()]
 
     oldest, t = _damaged_older(write)
     store.close()
@@ -1179,7 +1185,7 @@ def test_retention_deletes_a_damaged_older_segment_without_reading_it(
     monkeypatch.setattr(DiskMedium, "delete", crashing)
     t = clock.now = t + 10_000
     with pytest.raises(SimulatedCrash):
-        while oldest in [s.start for s in store._log.segments()]:
+        while oldest in [s.start for s in log_of(store).segments()]:
             t = clock.now = t + 1
             store.append(CPU, t, 0.5)
     with contextlib.suppress(Exception):
@@ -1213,7 +1219,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
     def write(t: int) -> list[int]:
         clock.now = t
         store.append(CPU, t, 0.5)
-        return [s.start for s in store._log.segments()]
+        return [s.start for s in log_of(store).segments()]
 
     oldest, t = _damaged_older(write)
     name = segment_name(oldest)
@@ -1234,7 +1240,7 @@ def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(MemoryMedium, "delete", crashing)
     with pytest.raises(SimulatedCrash):
-        while oldest in [s.start for s in store._log.segments()]:
+        while oldest in [s.start for s in log_of(store).segments()]:
             t = clock.now = t + 1
             store.append(CPU, t, 0.5)
     monkeypatch.setattr(MemoryMedium, "delete", real)

@@ -32,6 +32,7 @@ from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.infrastructure.writer import LogFailed, Writer
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
 from tests.explain_store import Receipts
+from tests.stores import log_of, open_test_store, with_log
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -55,10 +56,10 @@ def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
 
 
 def _store(m: DiskMedium, clock: Clock, retention: Retention | None = None) -> TimeSeriesStore:
-    # The roots' one builder (gregoreo.ingest._open, behind open_tenant_store), with
+    # The roots' one builder as the tests build it (open_test_store), with
     # the settings one by one: some runs need no retention, which a Config
     # can't say.
-    return _open(m, [], None, clock, segment_size=_SEGMENT_SIZE, retention=retention, ha=None)
+    return open_test_store(m, [], None, clock, segment_size=_SEGMENT_SIZE, retention=retention)
 
 
 Op = tuple[str, int]
@@ -163,7 +164,7 @@ def _recovered(root: str | PathLike[str]) -> tuple[dict[Labels, tuple[int, float
             # through every surviving segment.
             labels: dict[int, Labels] = {}
             logged: list[Sample] = []
-            for record in s._log.replay(0):
+            for record in log_of(s).replay(0):
                 event = record.event
                 if isinstance(event, SeriesDefined):
                     labels[event.series_id] = event.labels
@@ -231,7 +232,7 @@ def test_the_scenario_rolls_deletes_drops_and_starts_a_catalog_generation(tmp_pa
     with DiskMedium(root, base_of) as m:
         names = m.names()
         with _store(m, Clock(_LAST)) as s:
-            segments = s._log.segments()
+            segments = log_of(s).segments()
     assert len(segments) > 2
     assert segments[0].start > 0  # TTL deleted the oldest
     assert catalog_name(0) not in names
@@ -769,7 +770,7 @@ def _deciding_store(m: DiskMedium, checks: list[Any] | None = None) -> TimeSerie
     # One log ID for every run, so the references' `.col` hashes are the crashed runs'.
     log = TenantLog(m, _DECIDING_SIZE, new_log_id=lambda: bytes(16))
     try:
-        return TimeSeriesStore(log, checks, restart_tools.down(), Clock(1_000))
+        return with_log(TimeSeriesStore(log, checks, restart_tools.down(), Clock(1_000)), log)
     except BaseException:
         log.close()
         raise
@@ -806,7 +807,7 @@ def _deciding_state(root: Path) -> tuple[Any, ...]:
     try:
         checks = _deciding_checks()
         with _deciding_store(m, checks) as s:
-            events = [(r.lsn, r.event, r.cause) for r in events_from(s._log)]
+            events = [(r.lsn, r.event, r.cause) for r in events_from(log_of(s))]
             quarantined = []
             for q in s.quarantined:
                 assert isinstance(q.projection, Check)  # only checks are configured
@@ -867,8 +868,8 @@ def test_the_deciding_scenario_records_rolls_compacts_and_quarantines_a_mismatch
         (drops[1], SeriesPhase.PENDING, SeriesPhase.OK),
     ]
     with DiskMedium(root, base_of) as m, _deciding_store(m) as s:
-        assert len(s._log.segments()) > 2
-        assert any(segment.compacted for segment in s._log.segments())
+        assert len(log_of(s).segments()) > 2
+        assert any(segment.compacted for segment in log_of(s).segments())
     assert len(journal) == len(_DECIDING_OPS) + 1
 
 
@@ -1064,7 +1065,7 @@ def _sweep_decisions(root: Path) -> tuple[Counter[Any], Counter[Any], int]:
     from tests.stores import events_from
 
     with DiskMedium(root, base_of) as m:
-        s = _open(
+        s = open_test_store(
             m,
             _sweep_checks(),
             Receipts(),
@@ -1076,11 +1077,11 @@ def _sweep_decisions(root: Path) -> tuple[Counter[Any], Counter[Any], int]:
         try:
             wal = Counter(
                 r.cause
-                for r in events_from(s._log)
+                for r in events_from(log_of(s))
                 if isinstance(r.event, SeriesPhaseChanged | AlertChanged)
             )
             audit = Counter(e.lsn for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry))
-            segments = len(s._log.segments())
+            segments = len(log_of(s).segments())
         finally:
             s.close()
     return wal, audit, segments

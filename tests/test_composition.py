@@ -20,7 +20,7 @@ from gregoreo.facts.domain import (
 from gregoreo.facts.domain.checks import Alert, AlertTransition, Check
 from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import base_of
+from gregoreo.facts.infrastructure.tenant_log import TenantLog, base_of
 from gregoreo.ingest import open_tenant_store
 from gregoreo.ingest.adapters.remote_write.status import render_status
 from gregoreo.ingest.application.config import Config, Retention
@@ -54,20 +54,24 @@ def test_open_tenant_store_runs_retention_and_rolls_from_the_config(tmp_path: Pa
     # segments whose newest sample is past the TTL, on disk.
     clock = Clock()
     config = _config(Check("cpu_high", CPU, 0.9), ttl_ms=20, segment_size=512)
-    with (
-        DiskMedium(tmp_path, base_of) as medium,
-        open_tenant_store(medium, config, Refusing(), clock) as store,
-    ):
-        for t in range(1, 101):
-            clock.now = t
-            store.append(CPU, t, 0.5)
-        starts = _segments(medium)
-        assert starts == [s.start for s in store._log.segments()]
-        assert len(starts) > 1  # rolled: segment_size came from the config
-        assert starts[0] > 0  # retention deleted the oldest: the TTL did too
-        with pytest.raises(TooOld):  # the TTL refuses at the door as well
-            store.append({**CPU, "x": "y"}, 50, 0.5)
-        assert store._checks == list(config.checks)  # the config's checks run
+    with DiskMedium(tmp_path, base_of) as medium:
+        with open_tenant_store(medium, config, Refusing(), clock) as store:
+            for t in range(1, 101):
+                clock.now = t
+                store.append(CPU, t, 0.5)
+            starts = _segments(medium)
+            assert len(starts) > 1  # rolled: segment_size came from the config
+            assert starts[0] > 0  # retention deleted the oldest: the TTL did too
+            with pytest.raises(TooOld):  # the TTL refuses at the door as well
+                store.append({**CPU, "x": "y"}, 50, 0.5)
+            assert store._checks == list(config.checks)  # the config's checks run
+        # The files are the log's segments: the root keeps its log to
+        # itself, so they are compared with the log a restart reads.
+        log = TenantLog(medium, read_only=True)
+        for _ in log.recover()[1]:
+            pass
+        assert starts == [s.start for s in log.segments()]
+        log.close()
     # What was deleted is gone from disk too: a new process reads from the
     # oldest retained segment, and the first samples went with theirs.
     events = [r.event for r in disk_events(tmp_path)]

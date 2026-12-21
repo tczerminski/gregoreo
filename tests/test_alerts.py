@@ -43,7 +43,7 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
 from tests import medium_tools
 from tests.faults import for_each_failure
-from tests.stores import FullReplay, holds
+from tests.stores import FullReplay, holds, log_of, open_test_store, with_log
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 API = {"job": "api"}
@@ -332,14 +332,14 @@ def test_duplicate_after_crash_has_the_same_key() -> None:
 
     first = CrashAfterSending()
     with contextlib.suppress(SimulatedCrash):
-        store = open_memory_store(m, [cpu_high(independent_by=["host"])], first)
+        store = open_test_store(m, [cpu_high(independent_by=["host"])], first)
         for batch in scrape({"host=a": "▲  ▲"}):
             store.append_batch(batch)
     again = Recorder()
-    with open_memory_store(m.crash(), [cpu_high(independent_by=["host"])], again) as store:
+    with open_test_store(m.crash(), [cpu_high(independent_by=["host"])], again) as store:
         [delivered] = [
             d
-            for r in store._log.replay(0)
+            for r in log_of(store).replay(0)
             if isinstance(r.event, Delivered)
             for d in r.event.deliveries
         ]
@@ -352,13 +352,13 @@ def test_duplicate_after_crash_has_the_same_key() -> None:
 
 def test_a_removed_check_closing_is_delivered_with_no_group() -> None:
     m = MemoryMedium()
-    with open_memory_store(m, [cpu_high()], Recorder()) as store:
+    with open_test_store(m, [cpu_high()], Recorder()) as store:
         for batch in scrape({"host=a": "▲  ▲"}):
             store.append_batch(batch)
-    with open_memory_store(m.crash(), [], Recorder()) as store:
+    with open_test_store(m.crash(), [], Recorder()) as store:
         deliveries = [
             d
-            for r in store._log.replay(0)
+            for r in log_of(store).replay(0)
             if isinstance(r.event, Delivered)
             for d in r.event.deliveries
         ]
@@ -371,20 +371,20 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured() -> None:
     # the LSN of a ConfigApplied written for that, though the set is the same.
     m = MemoryMedium()
     hot = Check("hot", API, threshold=90)
-    with open_memory_store(m, [cpu_high()], Recorder()) as store:
+    with open_test_store(m, [cpu_high()], Recorder()) as store:
         store.append({"__name__": "cpu", **API, "host": "a"}, 1, BELOW)
         store.subscribe(hot)
         store.append({"__name__": "cpu", **API, "host": "a"}, 2, ABOVE)
     notifier = Recorder()
     m = m.crash()
-    with open_memory_store(m, [cpu_high()], notifier) as store:
-        config = [r for r in store._log.replay(0) if holds(r, ConfigApplied)]
+    with open_test_store(m, [cpu_high()], notifier) as store:
+        config = [r for r in log_of(store).replay(0) if holds(r, ConfigApplied)]
     assert len(config) == 2 and config[0].event.identities == config[1].event.identities
     assert notifier.sent == [CheckRemoved("hot", hot.version, config[1].lsn)]
     # Closed: the next start owes and writes nothing more.
     notifier = Recorder()
-    with open_memory_store(m.crash(), [cpu_high()], notifier) as store:
-        assert len([r for r in store._log.replay(0) if holds(r, ConfigApplied)]) == 2
+    with open_test_store(m.crash(), [cpu_high()], notifier) as store:
+        assert len([r for r in log_of(store).replay(0) if holds(r, ConfigApplied)]) == 2
     assert notifier.sent == []
 
 
@@ -482,7 +482,7 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
 
     def scenario(m: MemoryMedium) -> None:
         notifier = Recorder()
-        with open_memory_store(m, [cpu_high()], notifier, segment_size=256) as store:
+        with open_test_store(m, [cpu_high()], notifier, segment_size=256) as store:
             for t, batch in enumerate(batches):
                 notifier.down = t in (2, 3)
                 store.append_batch(batch)
@@ -491,10 +491,10 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
 
     reference = MemoryMedium()
     scenario(reference)
-    with open_memory_store(reference.crash(), [cpu_high()], segment_size=256) as store:
+    with open_test_store(reference.crash(), [cpu_high()], segment_size=256) as store:
         decided = {
             _key(d) + (d.state,)
-            for r in store._log.replay(0)
+            for r in log_of(store).replay(0)
             if isinstance(r.event, Delivered)
             for d in r.event.deliveries
         }
@@ -505,21 +505,22 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
         down.down = True
         # From the newest snapshot, and replaying the whole log: the same owed.
         a, b = medium_tools.fork(m)
+        log = TenantLog(a, 256)
         with (
-            TimeSeriesStore(TenantLog(a, 256), [cpu_high()], down) as store,
+            with_log(TimeSeriesStore(log, [cpu_high()], down), log) as store,
             TimeSeriesStore(FullReplay(b, 256), [cpu_high()], down) as replayed,
         ):
             assert store.pending == replayed.pending
             delivered = {
                 _key(d) + (d.state,)
-                for r in store._log.replay(0)
+                for r in log_of(store).replay(0)
                 if isinstance(r.event, Delivered)
                 for d in r.event.deliveries
             }
             owed = {
                 _key(n) + (n.to_state,) for n in store.pending if isinstance(n, AlertTransition)
             }
-            durable = {r.lsn for r in store._log.replay(0)}
+            durable = {r.lsn for r in log_of(store).replay(0)}
         assert owed <= decided and delivered <= decided
         assert {k for k in decided if k[3] in durable} <= owed | delivered
 

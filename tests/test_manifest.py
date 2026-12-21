@@ -45,7 +45,15 @@ from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import Log
 from tests import medium_tools
-from tests.stores import compact_inline, events_from, forge_snapshots, holds, whole_records
+from tests.stores import (
+    compact_inline,
+    events_from,
+    forge_snapshots,
+    holds,
+    log_of,
+    whole_records,
+    with_log,
+)
 from tests.test_quarantine import _copy
 from tests.test_tenant_log import _rolled
 
@@ -73,7 +81,9 @@ def _store(
 ) -> TimeSeriesStore:
     log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
     try:
-        return TimeSeriesStore(log, (), None, clock=clock or (lambda: 0), retention=retention)
+        return with_log(
+            TimeSeriesStore(log, (), None, clock=clock or (lambda: 0), retention=retention), log
+        )
     except BaseException:
         log.close()
         raise
@@ -213,11 +223,11 @@ def test_ttl_deletion_is_a_fact_first() -> None:
     with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
         s.append(CPU, 1000, 1.0)
         s.append(CPU, 1001, 1.0)
-        first, second, *_ = s._log.segments()
+        first, second, *_ = log_of(s).segments()
         clock.now = 1200
         m.ops.clear()
         s.append(CPU, 1200, 1.0)  # rolls: the two oldest are past the TTL
-        assert [x.start for x in s._log.segments()][0] == second.end
+        assert [x.start for x in log_of(s).segments()][0] == second.end
         facts: list[tuple[str, object]] = []
         for op, name, index in m.ops:
             if op == "append" and name.endswith(".seg"):
@@ -233,9 +243,9 @@ def test_ttl_deletion_is_a_fact_first() -> None:
             ("fact", RetentionForced(second.start, second.end, "ttl", 1200)),
             ("delete", segment_name(second.start)),
         ]
-        audited = [e.forced for e in s._log.read_audit() if isinstance(e, RetentionEntry)]
+        audited = [e.forced for e in s.audit() if isinstance(e, RetentionEntry)]
         assert audited == [f[1] for f in facts if f[0] == "fact"]
-        _agrees(s._log, m)
+        _agrees(log_of(s), m)
 
 
 def test_delete_without_a_fact_is_refused() -> None:
@@ -281,12 +291,12 @@ def test_segment_compacted_carries_the_col_size() -> None:
     with _store(m) as s:
         start = compact_inline(s)
         assert start is not None
-        (fact,) = [r.event for r in s._log.replay(0) if isinstance(r.event, SegmentCompacted)]
+        (fact,) = [r.event for r in log_of(s).replay(0) if isinstance(r.event, SegmentCompacted)]
         assert fact.size == m.size(compacted_name(start))
-        (entry,) = [e for e in s._log.manifest() if e.start == start]
+        (entry,) = [e for e in log_of(s).manifest() if e.start == start]
         assert entry.compacted
         assert (entry.physical_hash, entry.size) == (fact.physical_hash, fact.size)
-        _agrees(s._log, m)
+        _agrees(log_of(s), m)
 
 
 def test_segment_compacted_of_another_size_is_refused() -> None:
@@ -375,7 +385,7 @@ def test_recovery_refuses_a_col_of_another_size_than_its_fact() -> None:
     _rolled(m)
     with _store(m) as s:
         start = compact_inline(s)
-        active = s._log.segments()[-1].start
+        active = log_of(s).segments()[-1].start
     assert start is not None
     size = m.size(compacted_name(start))
     _fact_with_size(m, start, size + 1)
@@ -413,7 +423,7 @@ def _ttl_log() -> tuple[MemoryMedium, MemoryMedium, int]:
     with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
         s.append(CPU, 1000, 1.0)
         s.append(CPU, 1001, 1.0)
-        first = s._log.segments()[0].start
+        first = log_of(s).segments()[0].start
         twin = _copy(m)
         clock.now = 1200
         s.append(CPU, 1200, 1.0)  # deletes the first two
@@ -484,16 +494,16 @@ def test_recovery_completes_a_deletion_whose_file_remained() -> None:
     with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
         s.append(CPU, 1000, 1.0)
         s.append(CPU, 1001, 1.0)
-        oldest = s._log.segments()[0]
+        oldest = log_of(s).segments()[0]
         # The fact durable, then a crash before the delete.
-        s._log.append(RetentionForced(oldest.start, oldest.end, "ttl", 1000))
-        s._log.audit([])
+        log_of(s).append(RetentionForced(oldest.start, oldest.end, "ttl", 1000))
+        log_of(s).audit([])
     m = m.crash()
     assert segment_name(oldest.start) in m.names()
     with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
         assert segment_name(oldest.start) not in m.names()
-        assert oldest.start not in [e.start for e in s._log.manifest()]
-        _agrees(s._log, m)
+        assert oldest.start not in [e.start for e in log_of(s).manifest()]
+        _agrees(log_of(s), m)
 
 
 # --- a roll whose snapshot can't be encoded ------------------------------------------
@@ -505,7 +515,7 @@ def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     # A store whose snapshot the codec refuses: a newest sample of no series.
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
     forge_snapshots(log, lambda taken: dataclasses.replace(taken, newest_samples=bad))
-    s = TimeSeriesStore(log, (), None, clock=lambda: 0)
+    s = with_log(TimeSeriesStore(log, (), None, clock=lambda: 0), log)
     before = medium_tools.files(m)
     manifest = log.manifest()
     with pytest.raises(ValueError):
@@ -519,7 +529,7 @@ def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     crashed = m.crash()
     with _store(crashed) as again:
         assert [x[2].timestamp for x in again.latest({})] == [1]
-        _agrees(again._log, crashed)
+        _agrees(log_of(again), crashed)
 
 
 # --- the manifest is derivable at every LSN -------------------------------------------
@@ -549,7 +559,7 @@ class Manifests(RuleBasedStateMachine):
             self.store.append_batch(
                 [({**CPU, "host": h}, self.t, float(self.t)) for h in ("a", "b")]
             )
-            _agrees(self.store._log, self.m)
+            _agrees(log_of(self.store), self.m)
 
     @rule(n=st.integers(1, 4))
     def write(self, n: int) -> None:
@@ -569,7 +579,7 @@ class Manifests(RuleBasedStateMachine):
     def force(self) -> None:
         # A disk limit just below the log's size: the next roll deletes the
         # oldest closed segments within their TTL (a fact each).
-        self.store._retention = Retention(ttl_ms=TTL, max_disk_bytes=self.store._log.size() - 1)
+        self.store._retention = Retention(ttl_ms=TTL, max_disk_bytes=log_of(self.store).size() - 1)
         self._write(2)
         self.store._retention = Retention(ttl_ms=TTL)
 
@@ -581,7 +591,7 @@ class Manifests(RuleBasedStateMachine):
 
     @invariant()
     def agrees(self) -> None:
-        _agrees(self.store._log, self.m)
+        _agrees(log_of(self.store), self.m)
 
     @override
     def teardown(self) -> None:

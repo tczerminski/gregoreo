@@ -37,7 +37,7 @@ from gregoreo.ingest.application.config import load_config
 from gregoreo.ingest.application.delivery import Refusing
 from gregoreo.verify import LogKeptMoving
 from tests.ingest_process import IngestProcess, run_ingest, series, status, write
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 
@@ -386,10 +386,10 @@ def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(
     # the middle is refused, and the directory left as found.
     store = open_disk_store(data, segment_size=256)
     t = 1
-    while len(store._log.segments()) < 5:
+    while len(log_of(store).segments()) < 5:
         store.append({"__name__": "temp"}, t, 0.1)
         t += 1
-    *older, hot, _ = (s.start for s in store._log.segments())
+    *older, hot, _ = (s.start for s in log_of(store).segments())
     store.close()
     middle = older[1]
     assert middle < hot and len(older) > 2
@@ -407,10 +407,10 @@ def _written(data: Path, segments: int = 5) -> list[int]:
     """A closed log of `segments` segments in `data`; their starts."""
     store = open_disk_store(data, segment_size=256)
     t = 1
-    while len(store._log.segments()) < segments:
+    while len(log_of(store).segments()) < segments:
         store.append({"__name__": "temp"}, t, 0.1)
         t += 1
-    starts = [s.start for s in store._log.segments()]
+    starts = [s.start for s in log_of(store).segments()]
     store.close()
     return starts
 

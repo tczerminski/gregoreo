@@ -34,6 +34,7 @@ from tests.explain_store import Receipts, hot, tenant
 from tests.stores import (
     after_each_roll,
     before_each_delete,
+    log_of,
     open_disk_store,
     read_segment,
     tenant_log,
@@ -177,7 +178,7 @@ def test_query_follows_appends_rolls_compactions_and_retention(
                 while ingest.compact():
                     compactions += 1
             charted = max(charted, _same_as_a_query_started_now(live, data))
-        segments = ingest.store._log.segments()
+        segments = log_of(ingest.store).segments()
         # What the history reached: otherwise the test proves less than it says.
         assert ingest.retentions > 0 and segments[0].start > 0
         assert compactions > 0 and any(s.compacted for s in segments)

@@ -6,6 +6,7 @@ test's directory.
 """
 
 import os
+import weakref
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, TypeIs, override
 
@@ -41,10 +42,86 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
-from gregoreo.ingest import _open
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.store import Log, Quarantine, Segment
+
+# The log each store a test opened was built over. The store keeps its log
+# private: it is the port the composition root injected, and a public way
+# back to it would hand the writer's log (append, roll, delete) to every
+# holder of a store. A test that built the log keeps it instead, here, and
+# reads it with `log_of`. Weak keys, so a store a test let go takes its log
+# with it.
+_LOGS: weakref.WeakKeyDictionary[TimeSeriesStore, Log] = weakref.WeakKeyDictionary()
+
+
+def with_log(store: TimeSeriesStore, log: Log) -> TimeSeriesStore:
+    """`store`, which a test built over `log`: `log_of(store)` is `log` from now on."""
+    _LOGS[store] = log
+    return store
+
+
+def log_of(store: TimeSeriesStore) -> Log:
+    """The log `store` was built over, by a test opener of this module or a
+    test that built it itself (`with_log`)."""
+    assert store in _LOGS, "a store not opened by a test opener (tests/stores.py)"
+    return _LOGS[store]
+
+
+def open_test_store(
+    medium: Medium,
+    projections: Iterable[Projection] = (),
+    notifier: Notifier | None = None,
+    clock: Callable[[], int] | None = None,
+    *,
+    segment_size: int = 64 << 20,
+    retention: Retention | None = None,
+    ha: HAConfig | None = None,
+) -> TimeSeriesStore:
+    """`open_memory_store`'s store, on any medium, with its log kept: `log_of`.
+
+    The composition root's builder (`gregoreo.ingest`) as a test builds it:
+    a TenantLog over `medium`, the store over it, and a snapshot section the
+    store refuses reported as WALCorrupted, as the root reports it. For the
+    tests that read the store's log; the others open through the root,
+    which keeps it covered. Options were a public `TimeSeriesStore.log` (one
+    line, but every holder of a store could then append to, roll or delete
+    from its log) or this.
+    """
+    log = TenantLog(medium, segment_size)
+    try:
+        if clock is None:
+            store = TimeSeriesStore(log, projections, notifier, retention=retention, ha=ha)
+        else:
+            store = TimeSeriesStore(log, projections, notifier, clock, retention=retention, ha=ha)
+    except MalformedState as error:
+        log.close()
+        raise WALCorrupted(f"snapshot: {error}") from error
+    except BaseException:
+        log.close()
+        raise
+    return with_log(store, log)
+
+
+def open_test_tenant_store(
+    medium: Medium,
+    config: Config,
+    notifier: Notifier,
+    clock: Callable[[], int] | None = None,
+    *,
+    projections: Iterable[Projection] = (),
+) -> TimeSeriesStore:
+    """`open_tenant_store`'s store, built by `open_test_store` with the config's
+    settings, so its log is kept: `log_of`."""
+    return open_test_store(
+        medium,
+        [*config.checks, *projections],
+        notifier,
+        clock,
+        segment_size=config.segment_size,
+        retention=config.retention,
+        ha=config.ha,
+    )
 
 
 def open_disk_store(
@@ -60,9 +137,10 @@ def open_disk_store(
     """A store on `directory` (made if missing), with the arguments the removed
     `open_store` took (ADR 0039).
 
-    The root's builder (`gregoreo.ingest._open`, behind `open_tenant_store`), with
-    the settings one by one, for the reason `open_memory_store` takes them
-    so: a `Config` always has a retention, and these tests need none.
+    The tests' opener (`open_test_store`, the root's builder as a test
+    builds it), with the settings one by one, for the reason
+    `open_memory_store` takes them so: a `Config` always has a retention,
+    and these tests need none.
 
     The store owns its `DiskMedium` here, unlike in production: closing the
     store releases the directory, so a test reopens the same path the way a
@@ -72,7 +150,7 @@ def open_disk_store(
     os.makedirs(directory, exist_ok=True)
     medium = DiskMedium(directory, base_of)
     try:
-        store = _open(
+        store = open_test_store(
             medium,
             projections,
             notifier,
@@ -158,7 +236,8 @@ def written(store: TimeSeriesStore, labels: Mapping[str, str], timestamp: int, v
 def tenant_log(store: TimeSeriesStore) -> TenantLog:
     """The store's log as the TenantLog it is, or the one inside a FullReplay,
     for what only that log has (its medium, its segments' names)."""
-    log = store._log.log if isinstance(store._log, FullReplay) else store._log
+    log = log_of(store)
+    log = log.log if isinstance(log, FullReplay) else log
     assert isinstance(log, TenantLog)
     return log
 
@@ -556,7 +635,7 @@ def open_keeping_store(
 ) -> TimeSeriesStore:
     """`open_tenant_store`'s store, on a KeepingLog: the never-compacting twin.
 
-    `log_id`: the subject's (`store._log.log_id`), for a new log. A `.col`'s
+    `log_id`: the subject's (`store.log_id`), for a new log. A `.col`'s
     header carries its log's id, so the physical hash in each
     SegmentCompacted does too: twins with ids of their own would write
     facts, and audits, that differ in that hash alone. Options were
@@ -565,12 +644,13 @@ def open_keeping_store(
     """
     log = KeepingLog(medium, config.segment_size, new_log_id=lambda: log_id)
     try:
-        return TimeSeriesStore(
+        store = TimeSeriesStore(
             log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
         )
     except BaseException:
         log.close()
         raise
+    return with_log(store, log)
 
 
 # --- local recovery: the full read kept as the oracle ---------------------------------
@@ -604,13 +684,13 @@ def open_full_read_store(
     full_read=True)`, which reads every retained segment, checks the chain
     from the oldest, and replays the store from there (docs/adr/0042,
     "Two modes, one recovery: `full_read`"). A snapshot section the store
-    refuses is WALCorrupted, as the root reports it (`gregoreo.ingest._open`), so
+    refuses is WALCorrupted, as the root reports it (`gregoreo.ingest`), so
     the two starts are compared by exception type too. `log_id`: for a new
     log, as for `open_keeping_store`.
     """
     log = TenantLog(medium, config.segment_size, new_log_id=lambda: log_id, full_read=True)
     try:
-        return TimeSeriesStore(
+        store = TimeSeriesStore(
             log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
         )
     except MalformedState as error:
@@ -619,6 +699,7 @@ def open_full_read_store(
     except BaseException:
         log.close()
         raise
+    return with_log(store, log)
 
 
 def bounds(store: TimeSeriesStore) -> tuple[int | None, int | None]:

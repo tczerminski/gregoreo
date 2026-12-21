@@ -54,7 +54,7 @@ from gregoreo.ingest.application.config import Retention
 from tests import restart_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import bounds, compact_inline, copied, forge_snapshots
+from tests.stores import bounds, compact_inline, copied, forge_snapshots, log_of, with_log
 from tests.test_compaction_crashes import _opened
 from tests.test_disk_crashes import _Unsynced
 from tests.test_manifest import _agrees
@@ -78,7 +78,7 @@ def _bad_snapshot(log: TenantLog, *args: Any, **kwargs: Any) -> TimeSeriesStore:
     every roll raises ValueError before anything of it is written."""
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
     forge_snapshots(log, lambda taken: replace(taken, newest_samples=bad))
-    return TimeSeriesStore(log, *args, **kwargs)
+    return with_log(TimeSeriesStore(log, *args, **kwargs), log)
 
 
 # --- the steps ------------------------------------------------------------------------
@@ -288,12 +288,13 @@ def _open(
 ) -> TimeSeriesStore:
     tenant = (log or _local)(m)
     try:
-        return (store or scenario.store)(
+        opened = (store or scenario.store)(
             tenant, _checks(), restart_tools.down(), clock=clock, retention=scenario.retention
         )
     except BaseException:
         tenant.close()
         raise
+    return with_log(opened, tenant)
 
 
 class _Boundaries:
@@ -405,7 +406,7 @@ def _models(name: str) -> Models:
         models.answers.append(_answers(store, state.scenario.resends))
         if state.at == 0 and len(models.answers) > 1:
             models.ends.append(len(models.answers) - 1)
-        facts[:] = [r.event for r in store._log.replay(0)]
+        facts[:] = [r.event for r in log_of(store).replay(0)]
 
     _run(MemoryMedium(), state, observe)
     assert len(models.ends) == len(SCENARIOS[name].steps) + 1
@@ -435,7 +436,7 @@ def _restarted(open_medium: Callable[[], Medium], state: State, restart: str) ->
         # rolls as any store would.
         store = _open(state.scenario, m, state.clock, RESTARTS[restart], TimeSeriesStore)
         try:
-            _agrees(store._log, m)
+            _agrees(log_of(store), m)
             return _answers(store, state.scenario.resends)
         finally:
             store.close()
@@ -638,7 +639,7 @@ def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next() ->
         with _opened(m) as medium:
             again = _open(state.scenario, medium, state.clock)
             try:
-                _agrees(again._log, medium)
+                _agrees(log_of(again), medium)
                 assert _answers(again) == expected
             finally:
                 again.close()

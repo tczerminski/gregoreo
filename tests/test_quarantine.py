@@ -49,17 +49,19 @@ from gregoreo.facts.infrastructure.event_log import Encoded, RecordType
 from gregoreo.facts.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.facts.infrastructure.wal import WALCorrupted
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests.faults import for_each_failure
 from tests.stores import (
     forge_snapshots,
+    log_of,
     memory_events,
     open_disk_store,
+    open_test_store,
     quarantined_check,
     tenant_log,
     whole_records,
+    with_log,
     written,
 )
 
@@ -204,7 +206,7 @@ def _memory_store(
     clock: Callable[[], int] = lambda: 1_234,
 ) -> TimeSeriesStore:
     medium = MemoryMedium() if medium is None else medium
-    return open_memory_store(medium, projections, notifier, clock)
+    return open_test_store(medium, projections, notifier, clock)
 
 
 def test_a_projection_failing_on_a_delivery_round_is_quarantined() -> None:
@@ -604,7 +606,7 @@ def _open(
     full_read = kw.pop("full_read", False)
     log = TenantLog(medium, kw.pop("segment_size", default), full_read=full_read)
     try:
-        return TimeSeriesStore(log, checks, notifier, clock, **kw)
+        return with_log(TimeSeriesStore(log, checks, notifier, clock, **kw), log)
     except BaseException:
         log.close()
         raise
@@ -866,7 +868,7 @@ def test_an_earlier_failed_lsn_is_obeyed_past_its_fact_s_segment() -> None:
     early = written(store, CPU, 1, 0.5)  # L'
     with _bad_environment():
         store.append(CPU, 2, 1.0)  # L
-    assert store._log.hot_tail_start() <= early
+    assert log_of(store).hot_tail_start() <= early
     store.close()
     medium = medium.crash()
     with _bad_environment():
@@ -902,7 +904,7 @@ def test_a_quarantine_older_than_the_hot_tail_is_obeyed_and_not_derived_again() 
     [fact] = _of(medium, CheckQuarantined)
     for t in range(4, 20):
         store.append(CPU, t, 0.5)
-    hot = store._log.hot_tail_start()
+    hot = log_of(store).hot_tail_start()
     assert max(*before, failed, fact.lsn) < hot
     store.close()
     problem = None
@@ -931,7 +933,7 @@ def test_a_check_held_by_the_snapshot_is_restored_then_taken_out_at_its_fact() -
     medium, t = MemoryMedium(), 0
     # Big enough that the segment after S holds the rest without rolling.
     store = _open("tenant", medium, [Flaky()], segment_size=400)
-    while len(store._log.segments()) == 1:  # until the first roll: S
+    while len(log_of(store).segments()) == 1:  # until the first roll: S
         t += 1
         store.append(CPU, t, 0.5)
     between = [written(store, CPU, t + 1, 0.5), written(store, CPU, t + 2, 0.5)]
@@ -1057,8 +1059,8 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     with _bad_environment():
         failed = written(store, CPU, 3, 1.0)  # L
     # "tenant" still restarts from a snapshot: the log rolled.
-    assert len(store._log.segments()) == (2 if kind == "tenant" else 1)
-    assert store._log.hot_tail_start() <= early
+    assert len(log_of(store).segments()) == (2 if kind == "tenant" else 1)
+    assert log_of(store).hot_tail_start() <= early
     store.close()
     [first] = _of(medium, CheckQuarantined)
     assert first.event.failed_lsn == failed
@@ -1476,10 +1478,10 @@ def test_the_machine_reaches_a_mismatch_at_a_dropped_series_last_sample() -> Non
     # where hot (restored there) applies the sample; before it, hot would sit
     # the sample out and compare nothing.
     machine = LiveAndRecovered()
-    while len(machine.store._log.segments()) < 2:
+    while len(log_of(machine.store).segments()) < 2:
         machine.append([0.1])
     machine.append([0.5])
-    assert len(machine.store._log.segments()) == 2
+    assert len(log_of(machine.store).segments()) == 2
     [sample] = [
         r.lsn
         for r in _logged(machine.medium)

@@ -28,7 +28,7 @@ from gregoreo.facts.domain.checks import (
 from gregoreo.facts.domain.checks.base import AlertTransition
 from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.ingest.application import TimeSeriesStore
-from tests.stores import disk_events, holds, open_disk_store
+from tests.stores import disk_events, holds, log_of, open_disk_store
 
 FIRING = Alert.State.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -235,9 +235,9 @@ PROBLEMS: list[DomainEvent] = [FAILING, QUARANTINED, RESTORED]
 
 def _append_problems(store: TimeSeriesStore) -> None:
     """PROBLEMS written to the store's log, each as the fact of its kind."""
-    store._log.append(FAILING)
-    store._log.append(QUARANTINED)
-    store._log.append(RESTORED)
+    log_of(store).append(FAILING)
+    log_of(store).append(QUARANTINED)
+    log_of(store).append(RESTORED)
 
 
 def test_problem_facts_reach_plain_projections_only(path: Path) -> None:

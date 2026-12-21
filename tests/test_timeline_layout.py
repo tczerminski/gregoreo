@@ -31,7 +31,7 @@ from gregoreo.facts.domain import DeliveryFailing, SeriesDropped
 from gregoreo.query import open_live_shard
 from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.explain_store import WALL, A, Switch, hot
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 from tests.test_page_boxes import (  # noqa: F401  (pytestmark: js, skipped without a browser)
     ZONES,
     chrome,
@@ -67,7 +67,7 @@ def laid_out(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             store.drop_series({"host": f"gone{i:03}"}, "the host was retired")
         facts = [
             r.lsn
-            for r in store._log.replay(0)
+            for r in log_of(store).replay(0)
             if isinstance(r.event, SeriesDropped | DeliveryFailing)
         ]
     assert len(facts) == DROPS + 1

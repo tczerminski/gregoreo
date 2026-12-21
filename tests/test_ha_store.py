@@ -36,14 +36,20 @@ from gregoreo.facts.infrastructure import snapshot_codec
 from gregoreo.facts.infrastructure.event_log import Encoded, RecordType, decode_record
 from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog
-from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.adapters.remote_write.http_ingest import TextParser, answer, to_samples
 from gregoreo.ingest.adapters.remote_write.remote_write import TimeSeries
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.store import EventLog
 from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
-from tests.stores import delete_oldest, open_disk_store, whole_records
+from tests.stores import (
+    delete_oldest,
+    log_of,
+    open_disk_store,
+    open_test_store,
+    whole_records,
+    with_log,
+)
 
 CPU = {"__name__": "cpu"}
 HA = HAConfig()  # the defaults: gregoreo_cluster, __replica__, 30 s
@@ -72,14 +78,14 @@ def _open(
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG_ID)
     try:
-        return TimeSeriesStore(tenant, list(checks), notifier, clock=clock, ha=ha)
+        return with_log(TimeSeriesStore(tenant, list(checks), notifier, clock=clock, ha=ha), tenant)
     except BaseException:
         tenant.close()
         raise
 
 
 def _logged(store: TimeSeriesStore, kind: type) -> list[Any]:
-    return [r.event for r in store._log.replay(0) if isinstance(r.event, kind)]
+    return [r.event for r in log_of(store).replay(0) if isinstance(r.event, kind)]
 
 
 # --- the write path ----------------------------------------------------------------
@@ -452,7 +458,7 @@ def test_the_audit_caught_up_after_any_crash_equals_the_live_one() -> None:
 
     def check(m: MemoryMedium) -> None:
         with _open(m, ha=_FAST, segment_size=64) as s:
-            end = max(r.lsn for r in s._log.replay(0))
+            end = max(r.lsn for r in log_of(s).replay(0))
             caught_up = _ha_entries(s)
         assert caught_up == [e for e in live if e[0] <= end]
         with _open(m.crash(), ha=_FAST, segment_size=64) as s:
@@ -486,7 +492,7 @@ def test_two_changes_in_one_record_are_caught_up_as_live() -> None:
 
     def check(m: MemoryMedium) -> None:
         with _open(m, ha=_FAST, segment_size=64) as s:
-            end = max(r.lsn for r in s._log.replay(0))
+            end = max(r.lsn for r in log_of(s).replay(0))
             caught_up = _ha_entries(s)
         assert caught_up == [e for e in live if e[0] <= end]
 
@@ -499,7 +505,7 @@ def _with_change(change: HALeaderChanged) -> MemoryMedium:
     # The log held here, not read back from the store: the store holds it
     # without its encoding (its port, Log), and this writes past the store.
     tenant = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)
-    with TimeSeriesStore(tenant, clock=lambda: 7, ha=HA) as s:
+    with with_log(TimeSeriesStore(tenant, clock=lambda: 7, ha=HA), tenant) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         list(tenant.append_encoded([tenant.encode([change])]))
     return m.crash()
@@ -568,7 +574,7 @@ def _change_then(
     `series` is eu's series ID, `unused` one no series has."""
     m = MemoryMedium()
     tenant = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)  # held, as in _with_change
-    with TimeSeriesStore(tenant, clock=lambda: 7, ha=HA) as s:
+    with with_log(TimeSeriesStore(tenant, clock=lambda: 7, ha=HA), tenant) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         [series] = s._registry.labels()
         first, *rest = after(series, SeriesId(series + 1))
@@ -666,14 +672,14 @@ def test_a_store_on_disk_restores_its_leaders_after_a_restart(tmp_path: Path) ->
 
 
 def test_the_memory_root_passes_ha_on() -> None:
-    with open_memory_store(MemoryMedium(), ha=_FAST) as s:
+    with open_test_store(MemoryMedium(), ha=_FAST) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         assert s._ha.table() == {"eu": ("a", 1)}
 
 
 def test_the_bench_log_takes_an_ha_config() -> None:
     log = MemoryEventLog()  # keeps no snapshot: its first_snapshot returns None
-    with TimeSeriesStore(log, ha=_FAST) as s:
+    with with_log(TimeSeriesStore(log, ha=_FAST), log) as s:
         assert s.append_batch(
             [(_pair("eu", "a"), 1, 1.0), (_pair("eu", "b"), 2, 1.0)]
         ).not_leader == (1,)

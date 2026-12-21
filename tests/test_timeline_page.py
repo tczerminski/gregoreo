@@ -33,7 +33,7 @@ from gregoreo.query.application.page_parts import PAGE_ROWS
 from tests.board_tools import Node, tree
 from tests.explain_store import WALL, Receipts, hot
 from tests.page_tools import answered
-from tests.stores import open_disk_store
+from tests.stores import log_of, open_disk_store
 
 FACT_ID = re.compile(r"f-(\d+)-(\d+)")
 DROPS = PAGE_ROWS + 15
@@ -48,7 +48,7 @@ def dropped(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[int]]:
         for i in range(DROPS):
             store.append({"__name__": "temp", "host": f"gone{i:03}"}, 1_000 + i, 0.1)
             store.drop_series({"host": f"gone{i:03}"}, "the host was retired")
-        lsns = [r.lsn for r in store._log.replay(0) if isinstance(r.event, SeriesDropped)]
+        lsns = [r.lsn for r in log_of(store).replay(0) if isinstance(r.event, SeriesDropped)]
     assert len(lsns) == DROPS
     return data, lsns
 

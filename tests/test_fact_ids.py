@@ -42,7 +42,7 @@ from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
 from tests.page_tools import answered, apply_swaps, shown
-from tests.stores import audit_writes, open_disk_store
+from tests.stores import audit_writes, log_of, open_disk_store
 from tests.test_deltas import rows_after
 from tests.test_fragments import folded, page_of
 from tests.test_status_board import Board, board  # noqa: F401  (the module's fixture)
@@ -195,7 +195,7 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
             store.append(A, 1_000 * (i + 1), value)
         store.append(A, 5_000, 0.5)
         quarantined = next(
-            r.lsn for r in store._log.replay(0) if isinstance(r.event, CheckQuarantined)
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, CheckQuarantined)
         )
     [index] = [
         i
@@ -282,7 +282,9 @@ def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_fir
     data = tmp_path / "data"
     with open_disk_store(data, [hot(), warm()], Once(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        failing = next(r.lsn for r in store._log.replay(0) if isinstance(r.event, DeliveryFailing))
+        failing = next(
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
+        )
     with _walked(data) as live:
         [href] = _banner_links(live)
         assert href == f"#f-{failing}-1", href
@@ -428,7 +430,9 @@ def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_liste
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        failing = next(r.lsn for r in store._log.replay(0) if isinstance(r.event, DeliveryFailing))
+        failing = next(
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
+        )
     _drop_many(data, Switch(False), 5)
     with _walked(data) as live:
         [href] = _banner_links(live)
@@ -464,7 +468,9 @@ def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-        failing = next(r.lsn for r in store._log.replay(0) if isinstance(r.event, DeliveryFailing))
+        failing = next(
+            r.lsn for r in log_of(store).replay(0) if isinstance(r.event, DeliveryFailing)
+        )
     _drop_many(data, Switch(False), 5)
     with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
         store.append(B, 100_000, 0.95)

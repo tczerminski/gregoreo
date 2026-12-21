@@ -74,9 +74,8 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WALCorrupted
-from gregoreo.ingest import open_memory_store
 from tests.hypothesis_profiles import examples
-from tests.stores import spy, tenant_log
+from tests.stores import open_test_store, spy, tenant_log
 
 LOG = bytes(range(16))
 _U64 = 2**64
@@ -452,7 +451,7 @@ def test_index_many_series() -> None:
 def test_snapshot_reads_through_segment_reader() -> None:
     m = MemoryMedium()
     check = Check("hot", {"__name__": "cpu"}, threshold=3)
-    with open_memory_store(m, [check], segment_size=64) as s:
+    with open_test_store(m, [check], segment_size=64) as s:
         for t in range(1, 6):
             s.append({"__name__": "cpu"}, t, float(t))
         _, closed, following, *_ = tenant_log(s).segments()

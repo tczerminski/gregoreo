@@ -66,7 +66,14 @@ from gregoreo.ingest.infrastructure.compactor import (
 from gregoreo.ingest.infrastructure.writer import Post, Writer
 from tests import builds
 from tests.ingest_process import ROOT, write
-from tests.stores import compact_inline, open_disk_store, read_segment, tenant_log
+from tests.stores import (
+    compact_inline,
+    log_of,
+    open_disk_store,
+    read_segment,
+    tenant_log,
+    with_log,
+)
 from tests.test_compaction_store import (
     _HOT_DEBOUNCES,
     _SEGMENT_SIZE,
@@ -478,7 +485,7 @@ def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_d
     warnings = _warnings(caplog)
     assert all(f"segment {stuck[0]} " in w for w in warnings)
     assert set(stuck) == {stuck[0]}  # never a newer one
-    assert not any(s.compacted for s in store._log.segments())
+    assert not any(s.compacted for s in log_of(store).segments())
     counts = [re.search(r"(\d+) segments? \(", w) for w in warnings]
     backlog = [int(count[1]) for count in counts if count is not None]
     assert len(backlog) == len(warnings)
@@ -495,7 +502,7 @@ def test_compaction_backlog_counts_the_closed_segments_not_compacted_but_the_new
     assert store.compaction_backlog() == (0, 0)
     for t in range(1, 5):
         store.append_batch(_batch(t))
-    segments = store._log.segments()
+    segments = log_of(store).segments()
     waiting = segments[:-2]
     assert store.compaction_backlog() == (
         len(waiting),
@@ -937,7 +944,7 @@ def test_retention_cancels_a_job_with_a_warning(
         assert writer.pump_once()
         executor.answer()
     _pump(writer)
-    assert job.start not in [s.start for s in store._log.segments()]
+    assert job.start not in [s.start for s in log_of(store).segments()]
     [warning] = _warnings(caplog)
     assert f"segment {job.start}" in warning and "cancelled" in warning
     assert store._compacting is None and compactor._job is None
@@ -946,7 +953,7 @@ def test_retention_cancels_a_job_with_a_warning(
     for t in range(101, 105):
         writer.submit(_batch(t))
         _pump(writer)
-    assert any(s.compacted for s in store._log.segments())
+    assert any(s.compacted for s in log_of(store).segments())
     assert not [n for n in m.names() if n == compacted_name(job.start)]
     writer.stop()
     compactor.close()
@@ -980,12 +987,12 @@ def test_a_job_whose_segment_retention_deleted_does_not_delay_the_next(
     clock.now = 100  # cutoff 2: only the oldest segment (t=1) goes
     writer.submit(_batch(100))
     assert writer.pump_once()
-    assert first not in [s.start for s in store._log.segments()]
+    assert first not in [s.start for s in log_of(store).segments()]
     executor.answer()  # the build's late answer: its job is cancelled at begin
     _pump(writer)
     [warning] = _warnings(caplog)
     assert f"segment {first}" in warning and "gone" in warning
-    assert any(s.compacted for s in store._log.segments())  # the next, at once
+    assert any(s.compacted for s in log_of(store).segments())  # the next, at once
     writer.stop()
     compactor.close()
 
@@ -1311,14 +1318,17 @@ class _WriterLapse(TimeLapse):
     @override
     def _open(self) -> None:
         super()._open()
-        self.through = _ThroughWriter(self.stores[0], self.media[0])
+        store = self.stores[0]
+        self.through = _ThroughWriter(store, self.media[0])
         # A proxy in the store's place: it answers the writes itself and
         # hands every other attribute to the store (__getattr__), which no
         # type says. Options were a Protocol of every store member the
-        # lapse touches (its private `_log` and `_compacting` included,
-        # restated here and kept in step by hand) or a subclass of the store
-        # that is no store; the proxy keeps one script for both lapses.
+        # lapse touches (its private `_compacting` included, restated here
+        # and kept in step by hand) or a subclass of the store that is no
+        # store; the proxy keeps one script for both lapses. The store's log
+        # is the proxy's too, for the lapse's `log_of`.
         self.stores[0] = self.through  # type: ignore[call-overload]
+        with_log(self.stores[0], log_of(store))
 
     @override
     def _compact(self) -> None:
@@ -1330,7 +1340,7 @@ class _WriterLapse(TimeLapse):
         while (start := twin.compactable()) is not None:
             assert compact_inline(twin, start) == start
             self.compactions += 1
-        self.retained_deleted |= twin._log.segments()[0].start > 0
+        self.retained_deleted |= log_of(twin).segments()[0].start > 0
 
 
 def test_time_lapse_through_the_writer() -> None:

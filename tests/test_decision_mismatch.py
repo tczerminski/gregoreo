@@ -65,7 +65,7 @@ from gregoreo.ingest.application.deciding import (
     mismatched,
 )
 from tests import restart_tools
-from tests.stores import compact_inline, copied, memory_events, quarantined_check
+from tests.stores import compact_inline, copied, log_of, memory_events, quarantined_check, with_log
 from tests.test_drop_series import _store
 from tests.test_quarantine import _files
 from tests.test_retention import Clock
@@ -360,7 +360,7 @@ def _full(
     """The full read's start: every retained segment replayed, older ones included."""
     log = TenantLog(m, segment_size, full_read=True)
     try:
-        return TimeSeriesStore(log, list(checks), notifier, Clock(AT))
+        return with_log(TimeSeriesStore(log, list(checks), notifier, Clock(AT)), log)
     except BaseException:
         log.close()
         raise
@@ -424,9 +424,9 @@ def _before_the_hot_tail() -> _Case:
         # One batch, no roll: the newest snapshot, taken while hot was out,
         # holds no section of it, so hot is not held but warms up, and a
         # full read meets its old entries with hot in dispatch, cold.
-        segments = len(s._log.segments())
+        segments = len(log_of(s).segments())
         _flapping(s, "a", t, 1)
-        assert len(s._log.segments()) == segments
+        assert len(log_of(s).segments()) == segments
     return m, lambda: [hot()], (), {}
 
 
@@ -436,7 +436,7 @@ def _held_until_its_snapshot() -> _Case:
     m = MemoryMedium()
     with _open(m, [hot()], segment_size=500) as s:
         _flapping(s, "a", 1, 30)
-        assert len(s._log.segments()) >= 3
+        assert len(log_of(s).segments()) >= 3
     return m, lambda: [hot()], (), {"segment_size": 500}
 
 

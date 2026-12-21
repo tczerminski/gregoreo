@@ -83,6 +83,7 @@ from tests.stores import (
     memory_events,
     open_disk_store,
     quarantined_check,
+    with_log,
 )
 from tests.test_drop_series import _store
 from tests.test_quarantine import _copy, _files
@@ -1457,7 +1458,7 @@ def test_a_forged_window_quarantines_the_check_at_replay() -> None:
     honest = replace(forged, window=Window(7, 1))
     error = ErrorValue("DecisionMismatch", f"recorded {forged} / recomputed {honest}")
     full = snap.FullRead(_copy(m), 1 << 20, read_only=True)
-    with TimeSeriesStore(full, checks(), None, Clock(1_000), read_only=True) as s:
+    with with_log(TimeSeriesStore(full, checks(), None, Clock(1_000), read_only=True), full) as s:
         assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     end = _log(m)[-1].lsn
     with _open(m, checks()) as s:

@@ -64,12 +64,14 @@ from tests import medium_tools, restart_tools
 from tests.stores import (
     compact_inline,
     copied,
+    log_of,
     memory_events,
     open_disk_store,
     open_full_read_store,
     read_segment,
     tenant_log,
     whole_records,
+    with_log,
 )
 from tests.test_local_recovery import Clock, _head_payloads, _rewrite_head
 
@@ -135,7 +137,9 @@ def _history(
 def _memory_store(m: MemoryMedium, clock: Clock, log_id: bytes = LOG) -> TimeSeriesStore:
     log = TenantLog(m, SIZE, new_log_id=lambda: log_id)
     try:
-        return TimeSeriesStore(log, [_hot()], None, clock=clock, retention=Retention(ttl_ms=TTL))
+        return with_log(
+            TimeSeriesStore(log, [_hot()], None, clock=clock, retention=Retention(ttl_ms=TTL)), log
+        )
     except BaseException:
         log.close()
         raise
@@ -447,12 +451,12 @@ def test_compaction_refuses_a_same_size_replacement_it_reads_first() -> None:
     store = _memory_store(m, Clock(10**6))
     try:
         assert store.compactable() == swapped
-        built = compacted.build(store._log.log_id, swapped, read_segment(m, swapped))
+        built = compacted.build(store.log_id, swapped, read_segment(m, swapped))
         assert store.compaction_begin(swapped)
         assert store.compaction_write(swapped, built.records)
         assert not store.compaction_commit(swapped, built.physical_hash)
         assert name in m.names() and compacted_name(swapped) not in m.names()
-        assert not store._log.manifest()[2].compacted
+        assert not log_of(store).manifest()[2].compacted
     finally:
         store.close()
 
@@ -776,7 +780,7 @@ def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(
     # records yet), and its manifest doesn't list it: "unlisted" alone would
     # pass that loss as retention, "below every retained segment" doesn't.
     store, clock = _ingest_beside(tmp_path)
-    log = store._log
+    log = log_of(store)
     before = log.segments()[-1].start
     while rolled and log.segments()[-1].start == before:
         store.append_batch([({**CPU, "host": h}, clock.now, 1.0) for h in "ab"])
@@ -1189,7 +1193,7 @@ def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads
     # verify read first), the `.seg` still beside its `.col`: the retire
     # comes while verify reads, and changes no manifest.
     m, store, clock = _serving()
-    log = store._log
+    log = log_of(store)
     retire = log.retire_segment
     vars(log)["retire_segment"] = lambda start: None
     start = compact_inline(store)
@@ -1211,7 +1215,7 @@ def test_read_only_store_refuses_writes() -> None:
     m = copied(_built().quiet)
     before = medium_tools.files(m)
     log = TenantLog(m, SIZE, full_read=True)
-    store = TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True)
+    store = with_log(TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True), log)
     try:
         writes: dict[str, Callable[[], object]] = {
             "append_batch": lambda: store.append_batch([(CPU, 10**6, 1.0)]),
@@ -1240,7 +1244,7 @@ def test_a_read_only_store_never_finishes_recovery() -> None:
     m.tear(segment_name(_built().active))
     before = medium_tools.files(m)
     log = TenantLog(m, SIZE, full_read=True)
-    TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True).close()
+    with_log(TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True), log).close()
     assert log._unrepaired is not None
     assert medium_tools.files(m) == before
 
@@ -1268,7 +1272,9 @@ def test_verify_reports_a_mismatch_and_writes_nothing() -> None:
     assert still.identity == _hot().identity
     before = medium_tools.files(m)
     log = TenantLog(m, SIZE, full_read=True, read_only=True)
-    with TimeSeriesStore(log, [still], None, clock=Clock(10**6), read_only=True) as store:
+    with with_log(
+        TimeSeriesStore(log, [still], None, clock=Clock(10**6), read_only=True), log
+    ) as store:
         assert [(q.projection, q.lsn, q.error) for q in store.quarantined] == [(still, k, error)]
     assert medium_tools.files(m) == before
     config = Config(Retention(ttl_ms=TTL), SIZE, (_Still("hot", CPU, 50.0),))
