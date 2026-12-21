@@ -218,7 +218,7 @@ def test_a_strips_segments_keep_the_state_words(board: Board) -> None:  # noqa: 
     for i, alert in enumerate(board.alerts):
         for strip in strips(tree(alert["html"]).by_id("strip")):
             states = {
-                g.attrs["data-seg"]: [c[2:] for c in g.classes() if c.startswith("s-")][0]
+                g.attrs["data-seg"]: next(c[2:] for c in g.classes() if c.startswith("s-"))
                 for g in strip.tagged("g")
                 if "seg" in g.classes()
             }

@@ -710,7 +710,7 @@ def test_a_segment_the_audit_has_not_reached_is_not_deleted() -> None:
     log.audit([])
     for t in (1, 2):
         list(log.append_encoded([log.encode([*_defined(t), *_sampled(t)])]))
-        log.roll(lambda lsn: empty_snapshot(lsn))
+        log.roll(empty_snapshot)
     first = log.segments()[0].start
     forget(log, first)  # its fact durable, as retention writes it
     with pytest.raises(RuntimeError, match="audit"):

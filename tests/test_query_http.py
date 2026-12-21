@@ -196,7 +196,7 @@ def test_a_check_of_any_name_is_reachable_percent_encoded(tmp_path: Path) -> Non
 # Refusals: 400, 404 and 405, with nothing changed.
 
 REFUSED = [
-    # Malformed: 400.
+    # Malformed, so 400.
     ("/api/checks/%zz", 400),
     ("/api/checks/%C5", 400),  # not UTF-8
     ("/api/checks/%", 400),
@@ -224,7 +224,7 @@ REFUSED = [
     ("/events?after=1", 400),
     ("/events?after=1-2&after=1-2", 400),
     ("api/shard", 400),
-    # Unknown: 404.
+    # Unknown, so 404.
     ("/nothing", 404),
     ("/api", 404),
     ("/api/shard/", 404),

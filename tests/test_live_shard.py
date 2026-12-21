@@ -371,8 +371,10 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
                 return getattr(cache, name)
 
             def poll(self) -> None:
-                for alert in live.shard()["open_alerts"]:
-                    charts.append(live.series("hot", alert["group_key"], alert["opened"]["lsn"]))
+                charts.extend(
+                    live.series("hot", alert["group_key"], alert["opened"]["lsn"])
+                    for alert in live.shard()["open_alerts"]
+                )
                 cache.poll()
 
         live = LiveShard(explorer, Hooked())
@@ -420,8 +422,10 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
         assert not racing.armed  # the batch landed in that tick
         charts: list[SeriesAnswer | None] = []
         for _ in range(2):
-            for alert in live.shard()["open_alerts"]:
-                charts.append(live.series("hot", alert["group_key"], alert["opened"]["lsn"]))
+            charts.extend(
+                live.series("hot", alert["group_key"], alert["opened"]["lsn"])
+                for alert in live.shard()["open_alerts"]
+            )
             live.tick()
     assert None not in charts
     assert [chart["note"] for chart in charts if chart] == [None]

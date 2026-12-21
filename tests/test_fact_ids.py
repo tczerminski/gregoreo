@@ -517,8 +517,7 @@ def test_every_reference_within_a_page_reaches_an_element_on_it(board: Board) ->
         ids = {n.attrs["id"] for n in nodes if "id" in n.attrs}
         wanted = set(URL_REF.findall(html))
         wanted |= {n.attrs["href"][1:] for n in nodes if n.attrs.get("href", "").startswith("#")}
-        for ident in sorted(wanted - ids):
-            found.append((path, ident))
+        found.extend((path, ident) for ident in sorted(wanted - ids))
         seen += len(wanted)
     assert not found, "\n".join(map(str, found[:40]))
     assert seen

@@ -292,7 +292,7 @@ def test_series_that_would_merge_are_refused() -> None:
     # Two series that differ only in `instance` become one.
     a = make("up", [START], [1.0])
     b = CorpusSeries(
-        labels("up")[:1] + (("instance", "other:1"),) + labels("up")[2:], (START,), (0,)
+        (*labels("up")[:1], ("instance", "other:1"), *labels("up")[2:]), (START,), (0,)
     )
     with pytest.raises(ValueError, match="merge"):
         anonymize(Corpus({}, tuple(sorted((a, b), key=lambda s: s.labels))))
@@ -317,6 +317,7 @@ def test_cli(tmp_path: Path) -> None:
         [sys.executable, "-m", "bench", "corpus", "anonymize", str(source), str(target)],
         capture_output=True,
         text=True,
+        check=False,
     )
     assert run.returncode == 0
     assert "11 series, 42 samples" in run.stdout
@@ -325,6 +326,7 @@ def test_cli(tmp_path: Path) -> None:
         [sys.executable, "-m", "bench", "corpus", "anonymize", str(tmp_path / "none"), str(target)],
         capture_output=True,
         text=True,
+        check=False,
     )
     assert bad.returncode == 2
 
@@ -453,12 +455,16 @@ def test_round_cli(tmp_path: Path) -> None:
         [*argv, "--metric", "process_start_time_seconds", "--decimals", "3"],
         capture_output=True,
         text=True,
+        check=False,
     )
     assert run.returncode == 0, run.stderr
     assert "1 values of process_start_time_seconds changed" in run.stdout
     expected = round_series(start_corpus([1767225592.5640001]), "process_start_time_seconds", 3)
     assert read_corpus(target) == expected
     bad = subprocess.run(
-        [*argv, "--metric", "no_such_metric", "--decimals", "3"], capture_output=True, text=True
+        [*argv, "--metric", "no_such_metric", "--decimals", "3"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert bad.returncode == 2 and "no series named no_such_metric" in bad.stderr

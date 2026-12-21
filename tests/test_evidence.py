@@ -15,7 +15,7 @@ import json
 import math
 import os
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, get_args, override
@@ -1429,7 +1429,7 @@ def test_a_definition_is_the_configs_check_of_that_identity() -> None:
     config = tenant(hot(), warm())
 
     class Quiet(AuditSource):
-        last_offsets: list[int] = []
+        last_offsets: Sequence[int] = ()
         behind = False
         problem = None
         doubt = None

@@ -185,13 +185,16 @@ def _pytest_as_if_on(platform: str | None, plugins: Path) -> subprocess.Complete
         arguments = ["-p", "foreign_platform"]
     path = os.pathsep.join(filter(None, [str(plugins), os.environ.get("PYTHONPATH")]))
     return subprocess.run(
-        [sys.executable, "-m", "pytest", *arguments, "tests/test_check_purity.py"]
-        + ["--collect-only", "-q", "--no-cov", "-p", "no:cacheprovider"],
+        [
+            *(sys.executable, "-m", "pytest", *arguments, "tests/test_check_purity.py"),
+            *("--collect-only", "-q", "--no-cov", "-p", "no:cacheprovider"),
+        ],
         cwd=ROOT,
         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": path},
         capture_output=True,
         text=True,
         timeout=120,
+        check=False,
     )
 
 

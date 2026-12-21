@@ -107,11 +107,8 @@ def _reference(
             break
         if outcome is CLEAN:
             look, where, verdict = F, None, None
-        elif (
-            outcome is CHANGED
-            or outcome is DAMAGE
-            and look is D
-            and (where, verdict) == (place, said)
+        elif outcome is CHANGED or (
+            outcome is DAMAGE and look is D and (where, verdict) == (place, said)
         ):
             look, where, verdict = S, None, said
         else:

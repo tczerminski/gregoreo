@@ -37,6 +37,7 @@ at the cost of fewer ticks on a very narrow range (the FIRED at 0.8984375
 reads against ticks 0.8 and 0.9, its dot and its title saying its value).
 """
 
+import itertools
 import math
 from decimal import Decimal
 from typing import Any
@@ -137,7 +138,7 @@ def assert_two_round_ticks(values: list[Decimal], said: object) -> None:
 
     assert len(values) >= 2, (said, values)
     ordered = sorted(values)
-    steps = {b - a for a, b in zip(ordered, ordered[1:], strict=False)}
+    steps = {b - a for a, b in itertools.pairwise(ordered)}
     assert len(steps) == 1, (said, steps)
     [step] = steps
     assert is_round_step(step), (said, step)

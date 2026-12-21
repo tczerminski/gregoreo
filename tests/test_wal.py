@@ -381,7 +381,8 @@ def test_after_a_failed_sync_the_handle_refuses_everything(path: Path, where: st
             call()
     log.close()
     fresh = WriteAheadLog(path)
-    assert [lsn for lsn, _, _ in fresh.recover()][0] == first
+    kept = [lsn for lsn, _, _ in fresh.recover()]
+    assert kept[0] == first
     fresh.append(0, b"after")
     fresh.close()
 
@@ -540,7 +541,8 @@ def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(
     assert path.read_bytes() == left
     log.close()
     fresh = WriteAheadLog(path)
-    assert [lsn for lsn, _, _ in fresh.recover()][0] == first
+    kept = [lsn for lsn, _, _ in fresh.recover()]
+    assert kept[0] == first
     end = fresh.end
     assert fresh.append(0, b"after") == end
     fresh.close()

@@ -87,7 +87,7 @@ VALUES = [0.1, 0.6, 0.95, 2.0, math.nan, math.inf, -math.inf]
 CONFIGS: dict[str, Callable[[], list[Check]]] = {
     "hot": lambda: [hot()],
     "hot+warm": lambda: [hot(), warm()],
-    "none": lambda: [],
+    "none": list,
     "hot@0.5": lambda: [hot(0.5)],
     "nanny+hot": lambda: [NanBuggy(), hot()],
 }

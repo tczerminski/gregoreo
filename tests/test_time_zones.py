@@ -328,8 +328,10 @@ def test_the_toggle_hidden_by_the_server_stays_hidden_by_the_stylesheet(board: B
 def _alert_charts(board: Board) -> list[tuple[Node, list[int], tuple[Any, ...]]]:  # noqa: F811
     out = []
     for i, alert in enumerate(board.alerts):
-        for svg in charts(tree(alert["html"])):
-            out.append((svg, event_times(alert["evidence"]), (i, alert["check"], view_box(svg)[2])))
+        out.extend(
+            (svg, event_times(alert["evidence"]), (i, alert["check"], view_box(svg)[2]))
+            for svg in charts(tree(alert["html"]))
+        )
     return out
 
 

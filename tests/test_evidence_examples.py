@@ -29,7 +29,7 @@ ELISION = "..."
 
 
 def _json_blocks(markdown: str) -> list[str]:
-    return re.findall(r"^```json\n(.*?)\n```$", markdown, re.S | re.M)
+    return re.findall(r"^```json\n(.*?)\n```$", markdown, re.DOTALL | re.MULTILINE)
 
 
 def _evidence_blocks(markdown: str) -> list[str]:

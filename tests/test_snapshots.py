@@ -1162,7 +1162,7 @@ CONFIGS: list[Callable[[], list[Check]]] = [
         Check("hot", CPU, 70.0),
         Check("late", CPU, 50.0, debounce=Samples(1)),
     ],
-    lambda: [],
+    list,
     # One alert per host (docs/adr/0028), and the subscribed check configured.
     lambda: [
         Check("hot", CPU, 50.0, debounce=Duration(1), independent_by=["host"]),
@@ -1261,7 +1261,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     """
 
     # The pair's series: cpu, so the checks see the leader's stream.
-    PAIR = CPU
+    PAIR: ClassVar[dict[str, str]] = CPU
 
     def __init__(self) -> None:
         super().__init__()

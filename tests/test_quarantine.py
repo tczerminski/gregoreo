@@ -4,7 +4,7 @@ import itertools
 import logging
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, override
+from typing import Any, ClassVar, override
 
 import pytest
 from hypothesis import event, settings
@@ -980,7 +980,7 @@ class _Watching(TimeSeriesStore):
     what replay left, before that config closes anything. Noted as the start
     hands the fact to its log, which it applies right after."""
 
-    seen: list[Any] = []
+    seen: ClassVar[list[Any]] = []
 
     def __init__(self, log: TenantLog, *args: Any, **kwargs: Any) -> None:
         append = log.append
@@ -1119,7 +1119,7 @@ def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored() -
         store.append(CPU, t, 1.0)
     store.close()
     medium = medium.crash()
-    newest = sorted(n for n in medium.names() if n.startswith("wal/"))[-1]
+    newest = max(n for n in medium.names() if n.startswith("wal/"))
     snapshot = TenantLog(copy_of(medium), _SEGMENT).recover()[0]
     assert newest.endswith(f"{snapshot.lsn:020d}.seg") and Flaky().identity in snapshot.checks
     store = _open("tenant", medium, [Flaky()])
@@ -1194,7 +1194,7 @@ def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old: int)
         store.append(CPU, t, 1.0)
     store.close()
     medium = medium.crash()
-    newest = sorted(n for n in medium.names() if n.startswith("wal/"))[-1]
+    newest = max(n for n in medium.names() if n.startswith("wal/"))
     entries = medium.content(newest)
     whole = whole_records(medium, newest)
     index = next(i for i, (_, rtype, _) in enumerate(whole) if rtype == RecordType.SNAPSHOT)

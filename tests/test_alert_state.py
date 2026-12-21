@@ -187,8 +187,10 @@ def _set_state_byte(
     for lsn, t, payload in records:
         if lsn == hit:
             assert payload[at] in (OK_CODE, FIRING_CODE), payload[at]
-            payload = reseal(payload[:at] + bytes([PENDING_CODE]) + payload[at + 1 :])
-        image.append(encode_record(lsn, t, payload))
+            changed = reseal(payload[:at] + bytes([PENDING_CODE]) + payload[at + 1 :])
+            image.append(encode_record(lsn, t, changed))
+        else:
+            image.append(encode_record(lsn, t, payload))
     path.write_bytes(b"".join(image))
 
 

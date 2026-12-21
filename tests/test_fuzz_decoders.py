@@ -3001,8 +3001,10 @@ def test_a_group_written_as_prometheus_writes_it_parses_back(pairs: dict[str, st
 # an API route (the stream route aside).
 
 _ROUTE_WORDS = st.sampled_from(
-    ["", "api", "shard", "checks", "alerts", "timeline", "series", "events", "hot", "cold"]
-    + ["%", "%2F", "%zz", "%C5", "%C5%BC", "+", "ż", "1", "01", "-1", "1-0", "?", "#", "."]
+    [
+        *("", "api", "shard", "checks", "alerts", "timeline", "series", "events", "hot", "cold"),
+        *("%", "%2F", "%zz", "%C5", "%C5%BC", "+", "ż", "1", "01", "-1", "1-0", "?", "#", "."),
+    ]
 )
 _PARAM_NAMES = st.sampled_from(
     ["before", "limit", "check", "group_key", "opening_lsn", "after", "x", "", "%zz", "lim%69t"]

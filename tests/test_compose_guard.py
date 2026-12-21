@@ -31,7 +31,7 @@ def _run(tmp_path: Path, *targets: str) -> subprocess.CompletedProcess[str]:
     table.write_text("".join(_mount(t) + "\n" for t in targets))
     script = _guard().replace(MOUNTINFO, str(table)) + "\necho cleared"
     return subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True
+        ["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True, check=False
     )
 
 

@@ -232,7 +232,7 @@ def test_ttl_deletion_is_a_fact_first() -> None:
         clock.now = 1200
         m.ops.clear()
         s.append(CPU, 1200, 1.0)  # rolls: the two oldest are past the TTL
-        assert [x.start for x in log_of(s).segments()][0] == second.end
+        assert log_of(s).segments()[0].start == second.end
         facts: list[tuple[str, object]] = []
         for op, name, index in m.ops:
             if op == "append" and name.endswith(".seg"):

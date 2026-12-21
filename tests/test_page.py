@@ -497,7 +497,7 @@ def test_a_check_named_dot_dot_has_reachable_pages(tmp_path: Path) -> None:
         assert f'href="{alert}"' in page
         check = answered(live, "GET", "/checks?name=..")
         assert check.status == 200
-        assert re.search(r"<h1\b[^>]*>(?:(?!</h1>).)*\.\.", check.body.decode(), re.S)
+        assert re.search(r"<h1\b[^>]*>(?:(?!</h1>).)*\.\.", check.body.decode(), re.DOTALL)
         assert f'href="{alert}"' in check.body.decode()
         reply = answered(live, "GET", alert.replace("&amp;", "&"))
         assert reply.status == 200 and re.search(r'class="chart\b', reply.body.decode())

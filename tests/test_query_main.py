@@ -168,8 +168,10 @@ def test_query_beside_ingest_end_to_end(tmp_path: Path, config: Path) -> None:
     data.mkdir()
     ingest = IngestProcess(config, data)
     query = subprocess.Popen(
-        [sys.executable, "-m", "gregoreo", "query", "--data", str(data)]
-        + ["--config", str(config), "--port", "0"],
+        [
+            *(sys.executable, "-m", "gregoreo", "query", "--data", str(data)),
+            *("--config", str(config), "--port", "0"),
+        ],
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
         stdout=subprocess.DEVNULL,

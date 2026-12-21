@@ -141,13 +141,16 @@ def status(url: str) -> tuple[int, dict[str, Any]]:
 def run_ingest(config: Path, data: Path, timeout: float = 20.0) -> subprocess.CompletedProcess[Any]:
     """An `ingest` expected to refuse before binding: its exit code and output."""
     return subprocess.run(
-        [sys.executable, "-m", "gregoreo", "ingest", "--config", str(config)]
-        + ["--data", str(data), "--port", "0"],
+        [
+            *(sys.executable, "-m", "gregoreo", "ingest", "--config", str(config)),
+            *("--data", str(data), "--port", "0"),
+        ],
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
         capture_output=True,
         text=True,
         timeout=timeout,
+        check=False,
     )
 
 

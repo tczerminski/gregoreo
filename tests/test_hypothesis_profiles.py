@@ -75,6 +75,7 @@ def test_a_run_with_the_variable_set_loads_the_deep_profile() -> None:
         capture_output=True,
         text=True,
         timeout=120,
+        check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert "2 passed" in done.stdout, done.stdout

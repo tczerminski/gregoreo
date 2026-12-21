@@ -354,7 +354,7 @@ def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered: Board, di
     400 saying "a page is a number from 1", which the number given is, and
     not an error from 4301 digits on, where Python's int() refuses a
     decimal string (its 4300-digit limit)."""
-    for _, parameter in LISTS + (("audit", FACTS_PAGE),):
+    for _, parameter in (*LISTS, ("audit", FACTS_PAGE)):
         past = get(ordered, f"/checks/hot?{parameter}=2")
         assert past.status == 404, (parameter, past.status)
         reply = get(ordered, f"/checks/hot?{parameter}={digits}")

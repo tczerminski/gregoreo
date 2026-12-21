@@ -23,6 +23,7 @@ The tests pin the rule, not the values: a palette re-derived to meet it
 passes whatever its hex values.
 """
 
+import itertools
 import math
 import re
 
@@ -159,7 +160,7 @@ def test_oklch_is_ottossons() -> None:
 def hue_spread(hues: list[float]) -> float:
     """The smallest arc, in degrees, holding every hue (hue is circular)."""
     ordered = sorted(hues)
-    gaps = [b - a for a, b in zip(ordered, ordered[1:], strict=False)]
+    gaps = [b - a for a, b in itertools.pairwise(ordered)]
     gaps.append(ordered[0] + 360 - ordered[-1])
     return 360 - max(gaps)
 
@@ -200,7 +201,7 @@ def test_the_neutrals_share_one_hue() -> None:
 def test_the_neutrals_lightness_rises_along_the_ramp() -> None:
     ramp = [BACKGROUND, PANEL, GRID, MUTED, TEXT]
     lightness = [oklch(c.lower())[0] for c in ramp]
-    steps = [b - a for a, b in zip(lightness, lightness[1:], strict=False)]
+    steps = [b - a for a, b in itertools.pairwise(lightness)]
     assert all(step >= RAMP_STEP for step in steps), dict(
         zip(RAMP, [round(x, 3) for x in lightness], strict=True)
     )
@@ -279,8 +280,10 @@ def banner_tints() -> list[tuple[str, str, str, str]]:
     out = []
     for selector, rule in rules.items():
         for prop in ("background", "border", "border-color"):
-            for name in re.findall(r"var\(--([\w-]+)\)", rule.get(prop, "")):
-                out.append((selector, prop, name, accent(selector)))
+            out.extend(
+                (selector, prop, name, accent(selector))
+                for name in re.findall(r"var\(--([\w-]+)\)", rule.get(prop, ""))
+            )
     return out
 
 

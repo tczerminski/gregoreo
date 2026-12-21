@@ -105,7 +105,12 @@ def test_the_identity_holds_no_clock_and_no_environment() -> None:
     for seed, tz in (("1", "UTC"), ("2", "Asia/Tokyo")):
         env = {**os.environ, "PYTHONHASHSEED": seed, "TZ": tz, "PYTHONPATH": ROOT}
         out = subprocess.run(
-            [sys.executable, "-c", code], env=env, cwd="/", capture_output=True, text=True
+            [sys.executable, "-c", code],
+            env=env,
+            cwd="/",
+            capture_output=True,
+            text=True,
+            check=False,
         )
         assert out.returncode == 0, out.stderr
         found.add(out.stdout.strip())

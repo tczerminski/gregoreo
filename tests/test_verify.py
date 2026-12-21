@@ -261,8 +261,9 @@ def _catalog_cut(m: MemoryMedium, b: _Built) -> int:
     for _, rtype, payload in whole_records(m, name):
         if rtype == RecordType.DEFINITIONS:
             kept = [(lsn, d) for lsn, d in decode_catalog(rtype, payload) if d.series_id != 1]
-            payload = encode_catalog(kept)
-        records.append((rtype, payload))
+            records.append((rtype, encode_catalog(kept)))
+        else:
+            records.append((rtype, payload))
     _rewrite(m, name, records)
     return b.older[0]
 
@@ -1060,13 +1061,8 @@ def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads: No
     gone: list[str] = []
 
     def under(name: str, medium: _Shared) -> None:
-        if (
-            name == first
-            and medium.full
-            and not gone
-            or name == second
-            and not medium.full
-            and gone == [first]
+        if (name == first and medium.full and not gone) or (
+            name == second and not medium.full and gone == [first]
         ):
             gone.append(name)
             _goes(store, clock)

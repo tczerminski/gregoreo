@@ -402,11 +402,11 @@ def test_restored_check_decides_like_the_original_at_alert_level() -> None:
         entries.append(
             Recorded(lsn := lsn + 1, SeriesDefined(SeriesId(sid), labels[SeriesId(sid)]))
         )
-    for t in (0, 10_000):
-        for sid in (1, 2):
-            entries.append(
-                Recorded(lsn := lsn + 1, SampleAppended(SeriesId(sid), Sample(t, ABOVE)))
-            )
+    entries.extend(
+        Recorded(lsn := lsn + 1, SampleAppended(SeriesId(sid), Sample(t, ABOVE)))
+        for t in (0, 10_000)
+        for sid in (1, 2)
+    )
     for entry in entries:
         original.apply(entry)
     original.drain()
@@ -493,7 +493,7 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
     scenario(reference)
     with open_test_store(reference.crash(), [cpu_high()], segment_size=256) as store:
         decided = {
-            _key(d) + (d.state,)
+            (*_key(d), d.state)
             for r in log_of(store).replay(0)
             if isinstance(r.event, Delivered)
             for d in r.event.deliveries
@@ -512,14 +512,12 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
         ):
             assert store.pending == replayed.pending
             delivered = {
-                _key(d) + (d.state,)
+                (*_key(d), d.state)
                 for r in log_of(store).replay(0)
                 if isinstance(r.event, Delivered)
                 for d in r.event.deliveries
             }
-            owed = {
-                _key(n) + (n.to_state,) for n in store.pending if isinstance(n, AlertTransition)
-            }
+            owed = {(*_key(n), n.to_state) for n in store.pending if isinstance(n, AlertTransition)}
             durable = {r.lsn for r in log_of(store).replay(0)}
         assert owed <= decided and delivered <= decided
         assert {k for k in decided if k[3] in durable} <= owed | delivered

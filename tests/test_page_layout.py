@@ -66,8 +66,9 @@ def _rules() -> tuple[tuple[int, str, str], ...]:
         if any(h.startswith("@keyframes") for h in head[:-1]):
             continue
         floors = [int(n) for h in head[:-1] for n in re.findall(r"min-width\s*:\s*(\d+)px", h)]
-        for selector in head[-1].split(","):
-            out.append((max(floors, default=0), selector.strip(), body))
+        out.extend(
+            (max(floors, default=0), selector.strip(), body) for selector in head[-1].split(",")
+        )
     return tuple(out)
 
 
@@ -227,8 +228,9 @@ def _gutters(node: Node) -> list[tuple[int, str, list[str]]]:
                 parts = tokens(value)
                 out.append((floor, selector, parts[1::2] if len(parts) > 1 else parts))
             for side in ("inline", "left", "right"):
-                for value in _values(body, f"{prop}-{side}"):
-                    out.append((floor, selector, tokens(value)))
+                out.extend(
+                    (floor, selector, tokens(value)) for value in _values(body, f"{prop}-{side}")
+                )
     return out
 
 
@@ -726,7 +728,7 @@ def test_the_path_heads_every_page_above_its_content(board: Board) -> None:  # n
         page = tree(html)
         nav = one(page.having("aria-label", "breadcrumb"), "breadcrumbs")
         main = main_of(page)
-        first = [c for c in main.children if isinstance(c, Node)][0]
+        first = next(c for c in main.children if isinstance(c, Node))
         assert first is nav, (first.tag, first.attrs)
         assert len(page.tagged("h1")) == 1
 
@@ -1051,7 +1053,7 @@ def _length(value: str) -> float:
 
 
 def _css() -> list[tuple[list[str], str]]:
-    return css_blocks(re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S))
+    return css_blocks(re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.DOTALL))
 
 
 def _keyframes() -> dict[str, str]:
@@ -1296,7 +1298,7 @@ def test_the_episode_timeline_is_a_glossary_term() -> None:
     from tests.test_status_board import ROOT
 
     glossary = (ROOT / "docs" / "glossary.md").read_text()
-    assert re.search(r"^\*\*Episode timeline\b", glossary, flags=re.M), "no glossary entry"
+    assert re.search(r"^\*\*Episode timeline\b", glossary, flags=re.MULTILINE), "no glossary entry"
 
 
 def test_a_stretched_plot_is_no_image_of_its_own(board: Board) -> None:  # noqa: F811

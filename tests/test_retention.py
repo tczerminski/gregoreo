@@ -8,9 +8,10 @@ with cause `series_dropped`.
 """
 
 import dataclasses
+import itertools
 import math
 from collections.abc import Callable, Iterable
-from typing import Any, override
+from typing import Any, ClassVar, override
 
 import pytest
 from hypothesis import assume, settings
@@ -318,7 +319,7 @@ def test_disk_limit_deletes_early_and_records_it() -> None:
     assert {f.at for f in forced} == {1000, 1001, 1002, 1003, 1004}
     # Every deleted range is recorded, and nothing else.
     assert forced[0].start == 0
-    assert all(x.end == y.start for x, y in zip(forced, forced[1:], strict=False))
+    assert all(x.end == y.start for x, y in itertools.pairwise(forced))
     assert forced[-1].end == active.start
     # A restart replays what is left like any other event.
     recorder = Recorder()
@@ -1072,7 +1073,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     # Not cpu: a pair's series has a sample only when its leader sends, so
     # it is often silent, and a silent series seen by checks breaks warm-up
     # (see quiet). The leaders are what is tested here, not the checks.
-    PAIR = {"__name__": "ha"}
+    PAIR: ClassVar[dict[str, str]] = {"__name__": "ha"}
 
     def __init__(self) -> None:
         # KeepAll's `gone`, kept here as the media are: a restart's new log

@@ -35,9 +35,11 @@ def exceptions(sources: dict[str, str]) -> list[str]:
     """`path: <the line, stripped>` for every ignore and every cast, sorted."""
     found = []
     for path, source in sources.items():
-        for token in tokenize.generate_tokens(io.StringIO(source).readline):
-            if token.type == tokenize.COMMENT and _IGNORE.match(token.string):
-                found.append(f"{path}: {token.line.strip()}")
+        found.extend(
+            f"{path}: {token.line.strip()}"
+            for token in tokenize.generate_tokens(io.StringIO(source).readline)
+            if token.type == tokenize.COMMENT and _IGNORE.match(token.string)
+        )
         tree = ast.parse(source, path)
         casts = {
             alias.asname or alias.name
@@ -331,16 +333,16 @@ def getattrs(sources: dict[str, str]) -> list[str]:
     a read of a known name that the type checker cannot see."""
     found = []
     for path, source in sources.items():
-        for node in ast.walk(ast.parse(source, path)):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "getattr"
-                and len(node.args) >= 2
-                and isinstance(node.args[1], ast.Constant)
-                and isinstance(node.args[1].value, str)
-            ):
-                found.append(_line(path, source, node.lineno))
+        found.extend(
+            _line(path, source, node.lineno)
+            for node in ast.walk(ast.parse(source, path))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        )
     return sorted(found)
 
 

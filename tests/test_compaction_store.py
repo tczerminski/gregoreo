@@ -1508,7 +1508,7 @@ DEBOUNCES = st.tuples(_DEBOUNCE, _DEBOUNCE)
 @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn(
-    hours: list[Hour], limit: None | int, debounces: tuple[Samples | Duration, Samples | Duration]
+    hours: list[Hour], limit: int | None, debounces: tuple[Samples | Duration, Samples | Duration]
 ) -> None:
     # The time-lapse under drawn scripts: a TTL of two hours and 16 KiB
     # segments, so eight hours hold four TTLs and some thirty rolls; and a
@@ -1523,7 +1523,7 @@ def test_time_lapse_drawn(
 @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn_long(
-    hours: list[Hour], limit: None | int, debounces: tuple[Samples | Duration, Samples | Duration]
+    hours: list[Hour], limit: int | None, debounces: tuple[Samples | Duration, Samples | Duration]
 ) -> None:
     # The same scripts, some 200 of them, for the nightly run (its time: _LONG).
     drawn(hours, limit, debounces=debounces)

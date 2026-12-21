@@ -264,4 +264,6 @@ def test_a_hostile_check_name_is_named_whole_and_escaped() -> None:
 
 def test_the_newer_facts_indicator_is_a_glossary_term() -> None:
     glossary = (ROOT / "docs" / "glossary.md").read_text()
-    assert re.search(r"^\*\*Newer facts indicator\b", glossary, flags=re.M), "no glossary entry"
+    assert re.search(r"^\*\*Newer facts indicator\b", glossary, flags=re.MULTILINE), (
+        "no glossary entry"
+    )

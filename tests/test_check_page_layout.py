@@ -130,9 +130,8 @@ def test_a_long_check_pages_lists_use_a_wide_screen(
             )
             covered, reach = 0.0, y0
             for start, end in beside:
-                start = max(start, reach)
-                if end > start:
-                    covered, reach = covered + end - start, end
+                if end > reach:
+                    covered, reach = covered + end - max(start, reach), end
             empty += ((y1 - y0) - covered) * (width - (x1 - x0))
         tall = max(b[3] for b in boxes.values()) - min(b[1] for b in boxes.values())
         if empty > EMPTY_SHARE * width * tall:

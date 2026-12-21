@@ -87,12 +87,9 @@ def test_a_mounted_point_returns_at_once(driver: ModuleType, tmp_path: Path) -> 
 
 
 # LazyFS (main.cpp, pinned commit 3edad01) finds its configuration file with
-#
-#     strcasestr(argv[i + 1], "-o")
-#
-# on the argument after `--config-path`: a match is taken for the next FUSE
-# option, the path is treated as missing, and LazyFS falls back to the
-# relative config/default.toml, aborting with "toml::parse: file open
+# `strcasestr(argv[i + 1], "-o")` on the argument after `--config-path`: a
+# match is taken for the next FUSE option, the path is treated as missing, and
+# LazyFS falls back to the relative config/default.toml, aborting with "toml::parse: file open
 # error". Any work directory whose name contains "-o", whatever the case,
 # breaks the mount; tempfile.mkdtemp makes the suffix from [a-z0-9_], so a
 # suffix starting with "o" (1 in 37) is a flaky CI failure.

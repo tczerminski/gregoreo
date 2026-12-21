@@ -8,6 +8,7 @@ closed segment holds.
 
 import dataclasses
 import hashlib
+import itertools
 import random
 import struct
 from collections.abc import Callable, Collection, Iterable
@@ -366,7 +367,7 @@ def test_busy_series_spans_blocks() -> None:
     assert all(_read(col, e)[1][0] == e.min_ts for e in entries)
     assert all(e.count <= MAX_BLOCK_SAMPLES for e in entries)
     assert sum(e.count for e in entries) == 20_000
-    assert all(a.max_ts < b.min_ts for a, b in zip(entries, entries[1:], strict=False))
+    assert all(a.max_ts < b.min_ts for a, b in itertools.pairwise(entries))
 
 
 def test_a_block_too_big_for_a_record_is_halved() -> None:
@@ -666,8 +667,9 @@ def _forged(how: str) -> tuple[list[Any], str]:
         case "bad end":
             # Its size is checked before its hash: a hash it doesn't hold
             # whole can't be compared.
-            return seal([(t, p) for _, t, p in col[:-1]])[:-1] + [
-                (col[-1][0], RecordType.COL_END, col[-1][2] + b"x")
+            return [
+                *seal([(t, p) for _, t, p in col[:-1]])[:-1],
+                (col[-1][0], RecordType.COL_END, col[-1][2] + b"x"),
             ], "bad .col end"
         case "index count":
             return assemble(head, blocks, streams, (index_offset, 10**6)), "index records of"
@@ -1069,9 +1071,11 @@ def expanded_answer(records: list[tuple[int, int, bytes]]) -> list[Any]:
     for lsn, rtype, payload in records:
         if rtype in (RecordType.SEGMENT_HEADER, RecordType.SNAPSHOT, RecordType.SNAPSHOT_END):
             continue
-        for entry in decode_record(lsn, rtype, payload):
-            if not isinstance(entry.event, SampleAppended):
-                others.append(entry)
+        others.extend(
+            entry
+            for entry in decode_record(lsn, rtype, payload)
+            if not isinstance(entry.event, SampleAppended)
+        )
     return others
 
 

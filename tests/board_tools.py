@@ -413,7 +413,7 @@ def plotted(line: Node) -> list[tuple[float, float, int, str]]:
 def css_blocks(css: str) -> list[tuple[list[str], str]]:
     """The stylesheet's rules, flattened: (the @-rules it sits in, outermost
     first, then its selector; its declarations)."""
-    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
     out: list[tuple[list[str], str]] = []
 
     def parse(text: str, context: list[str]) -> None:

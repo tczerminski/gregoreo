@@ -224,9 +224,8 @@ def classify(
         for node in ast.walk(ast.parse(source, path)):
             if isinstance(node, ast.ClassDef):
                 for base in node.bases:
-                    if isinstance(base, ast.Subscript):
-                        base = base.value
-                    name = getattr(base, "attr", None) or getattr(base, "id", None)
+                    named = base.value if isinstance(base, ast.Subscript) else base
+                    name = getattr(named, "attr", None) or getattr(named, "id", None)
                     if name is not None:
                         bases.setdefault(node.name, set()).add(name)
                 methods.setdefault(node.name, set()).update(

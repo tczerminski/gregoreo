@@ -591,8 +591,10 @@ def test_a_data_directory_of_an_older_snapshot_format_exits_65_and_is_left_as_fo
         first = True
         for _, rtype, payload in records:
             if rtype == RecordType.SNAPSHOT and first:
-                payload, first = bytes([3]) + payload[1:], False
-            file.append(rtype, payload)
+                file.append(rtype, bytes([3]) + payload[1:])
+                first = False
+            else:
+                file.append(rtype, payload)
         file.close()
     before = contents(data)
     older = f"data directory {data}: corrupted log: "

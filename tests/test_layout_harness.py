@@ -48,6 +48,7 @@ def wait_for_port(tmp_path: Path, script: str, bound: int) -> dict[str, Any]:
         text=True,
         stdin=subprocess.DEVNULL,
         timeout=30,
+        check=False,
     )
     assert found.returncode == 0, found.stderr
     measured: dict[str, Any] = json.loads(found.stdout.strip().splitlines()[-1])

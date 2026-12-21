@@ -2,7 +2,7 @@ import subprocess
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from email.message import Message
 from pathlib import Path
-from typing import Any, NoReturn, override
+from typing import Any, ClassVar, NoReturn, override
 
 import psutil
 import pytest
@@ -254,7 +254,7 @@ class _Recorder:
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:  # noqa: N802
+            def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 with lock:
                     recorder.requests.append((self.path, self.headers, body))
@@ -277,7 +277,7 @@ class _Recorder:
 class _Proc:
     """subprocess.Popen without a process: keeps its args, is always running until stopped."""
 
-    started: list[list[str]] = []
+    started: ClassVar[list[list[str]]] = []
 
     def __init__(self, args: Iterable[object], **_: object) -> None:
         import os

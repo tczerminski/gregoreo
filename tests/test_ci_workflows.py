@@ -164,6 +164,7 @@ def _audit(tmp_path: Path, workflow: str, status: int) -> subprocess.CompletedPr
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
 
 

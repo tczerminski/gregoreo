@@ -2,6 +2,7 @@
 
 import hashlib
 import inspect
+import itertools
 import struct
 import tracemalloc
 from collections.abc import Callable, Iterator, Sequence
@@ -121,7 +122,7 @@ def test_lsns_are_global_across_segments() -> None:
     # A segment is named by its first LSN, and each starts where the one
     # before it ended: the LSN is the byte offset in the whole log.
     assert segments[0].start == 0
-    for prev, nxt in zip(segments, segments[1:], strict=False):
+    for prev, nxt in itertools.pairwise(segments):
         assert nxt.start == prev.end
     assert [i.name for i in segments] == [_segment(i.start) for i in segments]
     assert [n for n in m.names() if n.startswith("wal/")] == [i.name for i in segments]

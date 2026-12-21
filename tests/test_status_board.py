@@ -22,6 +22,7 @@ contract and read by tests/board_tools.py.
 """
 
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -371,7 +372,7 @@ def test_every_banner_text_meets_aa_contrast(board: Board) -> None:
     the colour its rules give it (or its parent's), against the nearest
     background at or above it, is at least 4.5:1; the colours read from
     shard.css's tokens, so a token's change is checked too."""
-    css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S)
+    css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.DOTALL)
     tokens = dict(re.findall(r"(--[\w-]+)\s*:\s*(#[0-9a-fA-F]{3,6})\b", css))
     rules = [
         (selector.strip(), body)
@@ -447,7 +448,7 @@ def test_every_summary_is_a_target_at_least_24_px_high(board: Board, tmp_path: P
     picked by a rule that sets `min-height` to 24 px or more."""
     rules = [
         (selector.strip(), body)
-        for head, body in css_blocks(re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S))
+        for head, body in css_blocks(re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.DOTALL))
         if len(head) == 1
         for selector in head[-1].split(",")
     ]
@@ -1218,7 +1219,7 @@ def test_no_two_event_marks_overprint(board: Board) -> None:
             marks = event_marks(strip)
             for scale in SCALES:
                 boxes = sorted(mark_box(m, scale)[1:3] for m in marks)
-                for (x, w), (x_next, _) in zip(boxes, boxes[1:], strict=False):
+                for (x, w), (x_next, _) in itertools.pairwise(boxes):
                     assert x_next >= x + w - 0.05, (alert["check"], scale, boxes)
             titles = [title_text(m) for m in marks]
             assert len(titles) == len(said)
@@ -1498,10 +1499,7 @@ def test_each_marble_diagram_holds_its_edge_and_counts_what_it_elides(board: Boa
             shown_t = [int(c.attrs["data-t"]) for c in columns]
             # Between two neighbours shown: nothing, or one `…` marble counting it.
             elided = [int(attr(n, "data-elided")) for n in diagram.having("data-elided")]
-            gaps = [
-                sum(1 for t in times if a < t < b)
-                for a, b in zip(shown_t, shown_t[1:], strict=False)
-            ]
+            gaps = [sum(1 for t in times if a < t < b) for a, b in itertools.pairwise(shown_t)]
             assert sorted(g for g in gaps if g) == sorted(elided), (gaps, elided)
             # The window starts where the wait began (the last OK sample) or at the
             # series' first sample.
@@ -1806,8 +1804,8 @@ def test_nothing_is_fixed_wider_than_a_phone(board: Board) -> None:
             assert int(px) <= PHONE, (head, prop, px)
         for columns in re.findall(r"grid-template-columns\s*:\s*([^;]+)", body):
             # `min(100%, Npx)` is never wider than its box, whatever N.
-            columns = re.sub(r"min\(\s*100%\s*,[^()]*\)", "", columns)
-            assert sum(int(n) for n in re.findall(r"(\d+)px", columns)) <= PHONE, (head, columns)
+            bare = re.sub(r"min\(\s*100%\s*,[^()]*\)", "", columns)
+            assert sum(int(n) for n in re.findall(r"(\d+)px", bare)) <= PHONE, (head, bare)
     rules = [(head, body) for head, body in css_blocks(CSS.read_text())]
     phone = [
         (head[-1], body) for head, body in rules if not any("min-width" in h for h in head[:-1])
@@ -2118,7 +2116,7 @@ def test_a_gap_past_max_gap_breaks_the_input_line(board: Board) -> None:
             ts = [int(c.attrs["data-t"]) for c in columns]
             gaps = [
                 i
-                for i, (a, b) in enumerate(zip(ts, ts[1:], strict=False))
+                for i, (a, b) in enumerate(itertools.pairwise(ts))
                 if spec.max_gap is not None
                 and b - a > spec.max_gap
                 # an elided stretch between them is not one gap
@@ -2387,7 +2385,7 @@ FLAP_MIN = 3
 
 def test_each_series_row_says_its_age_and_marks_flapping(board: Board) -> None:
     flapped = 0
-    for _, (answer, html) in board.checks.items():
+    for answer, html in board.checks.values():
         for row in tree(html).having("data-group"):
             key = row.attrs["data-group"]
             ages = [t for t in row.tagged("time") if AGE.match(time_parts(t)[0])]
@@ -2833,7 +2831,7 @@ def declared_values(node: Node, prop: str) -> set[str]:
     """Every value the stylesheet's top-level rules that pick `node` give `prop`."""
     rules = [
         (selector.strip(), body)
-        for head, body in css_blocks(re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S))
+        for head, body in css_blocks(re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.DOTALL))
         if len(head) == 1
         for selector in head[-1].split(",")
     ]
@@ -2889,7 +2887,7 @@ def _resolved(node: Node, prop: str) -> str | None:
 
 def _token_values() -> dict[str, str]:
     """The page's colour tokens (`:root`'s custom properties): name to value."""
-    css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S)
+    css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.DOTALL)
     root = next(body for head, body in css_blocks(css) if head == [":root"])
     return dict(re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", root))
 

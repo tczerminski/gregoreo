@@ -342,12 +342,15 @@ _OUTPUT_ONLY = {"-v", "-vv", "-q", "-s", "-rs", "--no-cov"}
 @functools.cache
 def _collected(arguments: tuple[str, ...]) -> frozenset[str]:
     run = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov"]
-        + ["-p", "no:cacheprovider", *arguments],
+        [
+            *(sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov"),
+            *("-p", "no:cacheprovider", *arguments),
+        ],
         cwd=ROOT,
         capture_output=True,
         text=True,
         timeout=300,
+        check=False,
     )
     assert run.returncode == 0, f"pytest {' '.join(arguments)}:\n{run.stdout}{run.stderr}"
     return frozenset(line for line in run.stdout.splitlines() if "::" in line)

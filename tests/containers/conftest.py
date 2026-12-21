@@ -32,6 +32,7 @@ sleep for a fixed time: `eventually` polls a condition with a deadline.
 """
 
 import functools
+import itertools
 import json
 import os
 import struct
@@ -549,7 +550,7 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
     class Logged(Handler):  # type: ignore[misc]
         _body: bytes | None = None
 
-        def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+        def do_POST(self) -> None:  # http.server's name
             if gregoreo.answer is not None:
                 path = self.path.partition("?")[0]
                 override = gregoreo.answer(self.headers, path)
@@ -840,7 +841,7 @@ def assert_counter_has_no_gap_and_no_repeat(
     assert values == [float(v) for v in range(int(values[0]), int(values[0]) + len(values))], (
         f"{series}: not consecutive: {values}"
     )
-    assert all(a < b for a, b in zip(times, times[1:], strict=False)), "times not increasing"
+    assert all(a < b for a, b in itertools.pairwise(times)), "times not increasing"
     return values
 
 

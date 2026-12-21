@@ -791,7 +791,7 @@ def _hot() -> Check:
 
 # The check sets a `config` step moves between: none, one, one more.
 CHECK_SETS: tuple[Callable[[], list[Check]], ...] = (
-    lambda: [],
+    list,
     lambda: [_hot()],
     lambda: [_hot(), Check("warm", CPU, threshold=0.2)],
 )

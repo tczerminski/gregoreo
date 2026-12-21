@@ -96,7 +96,7 @@ def _box(name: str, value: str) -> dict[str, str]:
             1: lambda p: (p[0], p[0], p[0], p[0]),
             2: lambda p: (p[0], p[1], p[0], p[1]),
             3: lambda p: (p[0], p[1], p[2], p[1]),
-            4: lambda p: tuple(p),
+            4: tuple,
         }
         top, right, bottom, left = spread[len(parts)](parts)
         return {
@@ -162,8 +162,7 @@ def cascaded(node: Node, prop: str, screen: int) -> str | None:
         for place, (name, value) in enumerate(
             re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body)
         ):
-            value = value.replace("!important", "").strip()
-            found = longhands(name, value).get(prop)
+            found = longhands(name, value.replace("!important", "").strip()).get(prop)
             rank = (specificity(selector), order, place)
             if found is not None and (best is None or rank >= best[0]):
                 best = (rank, found)

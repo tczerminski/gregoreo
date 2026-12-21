@@ -11,6 +11,7 @@ that the traffic rolled a segment and that the audit agrees with the WAL
 election is known: `p0` leads until it stops.
 """
 
+import itertools
 from collections.abc import Callable
 from typing import Any
 
@@ -153,8 +154,8 @@ def test_ha_failover_when_the_leader_container_stops(
     contents = gregoreo.read_back()
     assert _changes(contents) == [(None, "p0"), ("p0", "p1")]
     times = [t for t, _ in contents.samples[_up_test(gregoreo, metrics_target)]]
-    assert all(a < b for a, b in zip(times, times[1:], strict=False))
-    gap = max(b - a for a, b in zip(times, times[1:], strict=False))
+    assert all(a < b for a, b in itertools.pairwise(times))
+    gap = max(b - a for a, b in itertools.pairwise(times))
     # The follower's first sample past the timeout takes over, and its
     # samples are a scrape apart: no gap longer than the timeout plus one.
     assert gap <= TIMEOUT_MS + SCRAPE_MS, gap

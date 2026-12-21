@@ -533,9 +533,7 @@ def _readout(
 ) -> tuple[int, str]:
     svg = charts(page)[0]
     width = view_box(svg)[2]
-    x, y, t, _ = sorted(
-        (p for line in series_lines(svg) for p in plotted(line)), key=lambda p: p[2]
-    )[0]
+    x, y, t, _ = min((p for line in series_lines(svg) for p in plotted(line)), key=lambda p: p[2])
     steps = [
         *steps_before,
         ["pointer", ["svg.chart", 0], (x + 0.2) * SCALE, y],

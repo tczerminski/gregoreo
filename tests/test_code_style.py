@@ -139,6 +139,7 @@ def _refs(sources: tuple[tuple[str, str], ...]) -> dict[str, list[dict[str, Any]
             cwd=work,
             capture_output=True,
             text=True,
+            check=False,
         )
         version = f"{sys.version_info.major}.{sys.version_info.minor}"
         found = {}

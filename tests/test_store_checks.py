@@ -569,8 +569,10 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting: bool) -> Non
                 value = rng.choice([0.5, 0.95, 0.95, 0.99])
                 out.append(({"__name__": "cpu", "host": host}, t, value))
             value = rng.choice([0.5, 0.95])
-            for replica in ["a", "b"] if t <= 800 else ["b"]:
-                out.append(({**_PAIR, "__replica__": replica}, t, value))
+            out.extend(
+                ({**_PAIR, "__replica__": replica}, t, value)
+                for replica in (["a", "b"] if t <= 800 else ["b"])
+            )
         return out
 
     def write(store: TimeSeriesStore, samples: list[tuple[dict[str, str], int, float]]) -> None:

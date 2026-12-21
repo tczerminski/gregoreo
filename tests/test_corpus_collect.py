@@ -267,7 +267,7 @@ def test_a_series_that_starts_late_or_ends_early_is_listed_with_its_distance() -
     # starts 5 s after the run began, ends with it
     recording.add(body((LOAD, [(t * 1000, 1.0) for t in range(5, 11)])), HEADERS)
     # starts with the run, ends 8 s before its end
-    recording.add(body((other, [(t * 1000, 1.0) for t in range(0, 3)])), HEADERS)
+    recording.add(body((other, [(t * 1000, 1.0) for t in range(3)])), HEADERS)
     assert recording.ragged_edges() == [
         (series_key(LOAD), "starts late", 5000),
         (series_key(other), "ends early", 8000),
