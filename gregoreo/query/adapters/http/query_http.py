@@ -167,7 +167,6 @@ ASSETS = Assets(
     icon=url("favicon.svg"),
     icon_ico=url("favicon.ico"),
     mark=url("mark-dark.svg"),
-    icons=url("icons.svg"),
     chart=url("chart.js"),
     zone=url("zone.js"),
 )
@@ -566,8 +565,6 @@ class _Server(ThreadingHTTPServer):
     def server_bind(self) -> None:
         # No reverse DNS for server_name (http_ingest.py's _Server says why).
         socketserver.TCPServer.server_bind(self)
-        host, port = self.server_address[:2]
-        self.server_name, self.server_port = str(host), int(port)
 
     @override
     def handle_error(

@@ -17,8 +17,6 @@ do_POST  # http.server dispatches a POST request to do_POST by name
 daemon_threads  # socketserver.ThreadingMixIn reads it when it starts a handler thread
 block_on_close  # socketserver.ThreadingMixIn reads it in server_close
 request_queue_size  # socketserver.TCPServer passes it to listen()
-server_name  # HTTPServer's attribute, set in server_bind as HTTPServer.server_bind does
-server_port  # HTTPServer's attribute, set in server_bind; tests read it for the bound port
 close_connection  # BaseHTTPRequestHandler.handle reads it to end a keep-alive connection
 request_version  # BaseHTTPRequestHandler.send_response reads it to choose the status line
 __cause__  # the exception machinery reads it: the chained cause a traceback prints
@@ -36,15 +34,18 @@ poller_failure  # Reader's key: why the poller stopped
 audit_doubt  # Reader's key: a doubt about audit.log, not yet a problem
 series_doubt  # Reader's key: a doubt about the series, not yet a problem
 
-# Test seams of the crash model (ADR 0023, ADR 0024): the crash sweeps and
-# the fault tests drive them; nothing in gregoreo does. Each is documented
-# where it is defined.
+# Test seams: documented public hooks a test needs to drive or observe
+# behaviour deterministically, which no expectation held in the test can
+# stand for. The crash model's (ADR 0023, ADR 0024) are driven by the crash
+# sweeps and the fault tests; nothing in gregoreo calls any of them. Each is
+# documented where it is defined.
 crash  # MemoryMedium.crash: what a restart sees after a crash
 tear  # MemoryMedium.tear: a torn record, as a power cut mid-write leaves
 fail_after  # MemoryMedium.fail_after: the n-th next write crashes, clean or torn
 failure_pending  # MemoryMedium.failure_pending: whether an armed failure has not fired
 pump_once  # Writer.pump_once: one batch on the calling thread, to step a writer
 followers  # LiveShard.followers: streams connected; the stream tests wait on it, never sleep
+hot_bytes  # SeriesCache.hot_bytes: the hot tail's memory (ADR 0045); tests observe its bound
 
 # Codec halves fuzzed on their own: gregoreo reaches the same bytes through
 # another path, and the decoder fuzz and the codec tests call these.
@@ -59,13 +60,12 @@ encode_catalog  # tenant_log: a DEFINITIONS payload, against decode_catalog
 drop_series  # an operator's drop: the ingest port over Unix domain sockets will call it
 subscribe  # a check added at runtime: checks as facts in the WAL settle whether it stays
 
-# Records read outside gregoreo/: the provenance of the static files (their
-# sources, hashes and licences), the sprite's URL, the WAL's sync call in
-# each benchmark run's metadata, and the hot tail's memory ADR 0045
-# measures. A name kept only so a test can read it is dead code instead:
-# the test holds its own expectation.
+# Records: provenance kept beside the files it describes, and a value a
+# benchmark run records. The vendoring record (where a static file came from,
+# its hash and licence) is read by tests, which check the files against it;
+# it is the record itself, not a test's expected value parked in gregoreo.
+# SYNC_METHOD is read by bench/run.py. A name kept only so a test can read
+# its expected value is dead code instead: the test holds it.
 COPIED  # the logo files' sources and sha256; tests hold the copies and docs/assets to them
 license  # Vendored.license: each vendored file's licence; tests hold it permissive
-icons  # Assets.icons: the sprite's versioned URL; tests hold the pages' icons to it
 SYNC_METHOD  # the WAL's sync call, named in each benchmark run's metadata (bench/run.py)
-hot_bytes  # SeriesCache.hot_bytes: the hot tail's memory, outside the budget (ADR 0045)

@@ -703,13 +703,12 @@ class _Server(ThreadingHTTPServer):
     @override
     def server_bind(self) -> None:
         # HTTPServer.server_bind resolves the host's FQDN (reverse DNS) only to
-        # fill server_name, which nothing here reads. That lookup can take
-        # seconds where reverse DNS is slow (a macOS CI runner hung a test on
-        # it, before ADR 0052). Bind as plain TCP and name the server after
-        # the address it was given.
+        # fill server_name and server_port, which nothing here reads (only
+        # http.server's CGI handler does; the bound address is
+        # `server_address`). That lookup can take seconds where reverse DNS
+        # is slow (a macOS CI runner hung a test on it, before ADR 0052).
+        # Bind as plain TCP and leave both unset.
         socketserver.TCPServer.server_bind(self)
-        host, port = self.server_address[:2]
-        self.server_name, self.server_port = str(host), int(port)
 
 
 def serve(
