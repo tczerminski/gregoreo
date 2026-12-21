@@ -953,7 +953,7 @@ The manifest records it (`ManifestEntry.compacted`, FORM 0 or 1).
 constant like `COL_RECORD_TARGET` included) means a new version or a
 migration. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Framing (of a `COL_BLOCK` record, `_framed_blocks`).** Reading a block
+**Framing (of a `COL_BLOCK` record, `framed_blocks`).** Reading a block
 record as blocks head to head that fill it exactly, by their 12-byte heads,
 without decoding them. `expand` frames every record; a range read frames
 each record it decodes from, and refuses an index entry that is not one

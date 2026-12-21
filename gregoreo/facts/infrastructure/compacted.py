@@ -241,7 +241,7 @@ def _head_end(records: Sequence[tuple[int, int, bytes]], at: int) -> int:
     return at + 1
 
 
-def _entry(
+def block_entry(
     series_id: int, place: tuple[int, int, int], ts: Sequence[int], values: Sequence[float]
 ) -> BlockEntry:
     def _value_range() -> tuple[float, float]:
@@ -257,7 +257,7 @@ def _entry(
     return BlockEntry(series_id, *place, len(ts), min(ts), max(ts), low, high)
 
 
-def _encode_index(blocks: Iterable[BlockEntry]) -> bytes:
+def encode_index(blocks: Iterable[BlockEntry]) -> bytes:
     return b"".join(
         _INDEX_ENTRY.pack(
             e.series_id,
@@ -280,7 +280,7 @@ def _decode_index(stream: bytes) -> tuple[BlockEntry, ...]:
     return tuple(BlockEntry(*fields) for fields in _INDEX_ENTRY.iter_unpack(stream))
 
 
-def _framed_blocks(payload: bytes) -> list[tuple[int, int]]:
+def framed_blocks(payload: bytes) -> list[tuple[int, int]]:
     """(within, length) of each block in a COL_BLOCK payload, which they must fill."""
     places, at = [], 0
     while at < len(payload):
@@ -472,14 +472,14 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
     index: list[BlockEntry] = []
     spans_left = iter(spans)
     for payload in _pack():
-        for within, length in _framed_blocks(payload):
+        for within, length in framed_blocks(payload):
             series_id, ts, values = next(spans_left)
-            index.append(_entry(series_id, (offset, within, length), ts, values))
+            index.append(block_entry(series_id, (offset, within, length), ts, values))
         out.append((RecordType.COL_BLOCK, payload))
         offset += HEADER_SIZE + len(payload)
     out += _stream_records(RecordType.COL_RECORDS, bytes(items))
     out += _stream_records(RecordType.COL_FRAME, bytes(frame))
-    index_records = _stream_records(RecordType.COL_INDEX, _encode_index(index))
+    index_records = _stream_records(RecordType.COL_INDEX, encode_index(index))
     index_offset = sum(HEADER_SIZE + len(p) for _, p in out)
     out += index_records
     physical = hashlib.sha256()
@@ -800,7 +800,7 @@ def select(
             # record of a few long blocks; about 0.3 ms, ~35 times one
             # block's decode, when one block is wanted from a 64 KiB record
             # of 1,722 one-sample blocks.
-            places = set(_framed_blocks(record[2]))
+            places = set(framed_blocks(record[2]))
         if (entry.within, entry.length) not in places:
             raise WALCorrupted(f"the .col's index names no block of its record at {entry.offset}")
         series_id, ts, values = read_block(record[2], entry.within, entry.length)
@@ -979,7 +979,7 @@ def expand(col: Iterable[tuple[int, int, bytes]]) -> Iterator[tuple[int, int, by
         derived: list[BlockEntry] = []
         previous = b""
         for block_offset, _, payload in blocks:
-            places = _framed_blocks(payload)
+            places = framed_blocks(payload)
             # Packed as `build` packs: no record that could have taken the next
             # one's first block. One list of blocks, one packing.
             if previous and len(previous) + places[0][1] <= COL_RECORD_TARGET:
@@ -996,7 +996,7 @@ def expand(col: Iterable[tuple[int, int, bytes]]) -> Iterator[tuple[int, int, by
                 if derived and series_id < derived[-1].series_id:
                     raise WALCorrupted("column blocks out of series order")
                 samples.setdefault(series_id, []).extend(zip(ts, values, strict=True))
-                derived.append(_entry(series_id, (block_offset, within, length), ts, values))
+                derived.append(block_entry(series_id, (block_offset, within, length), ts, values))
         # A series' blocks apart in time, as each block's own times are
         # (read_block): the order read_tail holds an index to, held here to the
         # blocks themselves, so the samples put back in a series' records are in
@@ -1004,7 +1004,7 @@ def expand(col: Iterable[tuple[int, int, bytes]]) -> Iterator[tuple[int, int, by
         _check_index_order(derived)
         # The index is derived from the blocks; a stored one that says other
         # things would send selective reads to the wrong blocks.
-        expected = _encode_index(derived)
+        expected = encode_index(derived)
         if _unstreamed([p for _, _, p in streams[2]], len(expected)) != expected:
             raise WALCorrupted("the .col's index is not its blocks'")
 
