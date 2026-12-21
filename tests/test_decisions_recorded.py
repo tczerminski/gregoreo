@@ -450,7 +450,27 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
 # --- a check that raises while deciding ----------------------------------------------
 
 
-class _RaisingBatch(CheckBatch):
+class WrappedBatch(CheckBatch):
+    """The batch a check made, its three calls passed on: a double overrides
+    `decide` and needs nothing of how a CheckBatch is built."""
+
+    def __init__(self, made: CheckBatch) -> None:
+        self._made = made
+
+    @override
+    def define(self, series_id: SeriesId, labels: Labels) -> None:
+        self._made.define(series_id, labels)
+
+    @override
+    def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
+        return self._made.decide(series_id, sample)
+
+    @override
+    def undo(self) -> None:
+        self._made.undo()
+
+
+class _RaisingBatch(WrappedBatch):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         if sample.value == 66.0:
@@ -463,7 +483,7 @@ class RaisesWhenDeciding(Check):
 
     @override
     def batch(self) -> CheckBatch:
-        return _RaisingBatch(self)
+        return _RaisingBatch(super().batch())
 
 
 def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> None:
@@ -731,7 +751,7 @@ def test_a_check_quarantined_at_a_sample_leaves_that_sample_s_decisions_inert() 
     assert audit == []
 
 
-class _Forgets(CheckBatch):
+class _Forgets(WrappedBatch):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         super().decide(series_id, sample)
@@ -744,7 +764,7 @@ class Forgetful(Check):
 
     @override
     def batch(self) -> CheckBatch:
-        return _Forgets(self)
+        return _Forgets(super().batch())
 
 
 def _forgotten(at: int) -> ErrorValue:

@@ -66,6 +66,7 @@ from gregoreo.ingest.application.deciding import (
 )
 from tests import restart_tools
 from tests.stores import compact_inline, copied, log_of, memory_events, quarantined_check, with_log
+from tests.test_decisions_recorded import WrappedBatch
 from tests.test_drop_series import _store
 from tests.test_quarantine import _files
 from tests.test_retention import Clock
@@ -299,7 +300,7 @@ def test_a_mismatch_in_a_batch_quarantines_once_at_its_sample() -> None:
     )
 
 
-class _Lies(CheckBatch):
+class _Lies(WrappedBatch):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         def lie(d: Decision) -> Decision:
@@ -317,7 +318,7 @@ class Liar(Check):
 
     @override
     def batch(self) -> CheckBatch:
-        return _Lies(self)
+        return _Lies(super().batch())
 
 
 def test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit() -> None:
@@ -629,7 +630,7 @@ def test_a_check_quarantined_at_a_sample_has_not_applied_the_next() -> None:
     assert b > a
 
 
-class _ForgetsOn77(CheckBatch):
+class _ForgetsOn77(WrappedBatch):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         made = super().decide(series_id, sample)
@@ -641,7 +642,7 @@ class Forgets77(Check):
 
     @override
     def batch(self) -> CheckBatch:
-        return _ForgetsOn77(self)
+        return _ForgetsOn77(super().batch())
 
 
 def test_a_mismatch_s_later_samples_stay_out_of_the_audit() -> None:
