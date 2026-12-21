@@ -109,7 +109,7 @@ class DiskMedium:
     def __init__(
         self,
         directory: str | os.PathLike[str],
-        base_of: Callable[[str], int] = lambda n: 0,
+        base_of: Callable[[str], int] = lambda _n: 0,
         *,
         ops: FileOps | None = None,
         read_only: bool = False,

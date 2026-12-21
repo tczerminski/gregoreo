@@ -436,8 +436,9 @@ def state_spans(
             # The same state again (a version change's announcement keeps the
             # alert FIRING): one segment, titled by the decision that began it.
             last = spans.pop()
-            t, title = last.start, last.title
-        spans.append(Span(t, next_t, state, title))
+            spans.append(Span(last.start, next_t, state, last.title))
+        else:
+            spans.append(Span(t, next_t, state, title))
     held = evidence["quarantined_since"]
     if held is None:
         return spans
@@ -568,10 +569,11 @@ def history_spans(
             kind, what = "ok", "ok: live, nothing firing"
         else:
             kind, what = "dead", "dead: no config runs it"
+        start = a
         if spans and (spans[-1].kind, spans[-1].label) == (kind, what):
-            a = spans.pop().start
-        title = f"{what} · LSN {a} to {b - 1} · audit order (an LSN axis has no clock)"
-        spans.append(Span(a, b, kind, title, what))
+            start = spans.pop().start
+        title = f"{what} · LSN {start} to {b - 1} · audit order (an LSN axis has no clock)"
+        spans.append(Span(start, b, kind, title, what))
     return spans, lo, hi
 
 

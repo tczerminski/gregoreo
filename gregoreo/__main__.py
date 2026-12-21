@@ -561,7 +561,7 @@ def ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:
     host, port = server.server_address[:2]
     print(f"gregoreo listening on {str(host)}:{port}", file=sys.stderr, flush=True)
 
-    def stop(number: int, frame: object) -> None:
+    def stop(_number: int, _frame: object) -> None:
         threading.Thread(target=server.shutdown, name="gregoreo-stop", daemon=True).start()
 
     for number in (signal.SIGTERM, signal.SIGINT):

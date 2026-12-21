@@ -344,7 +344,7 @@ def respond(
         # taken before its evidence is read, so a fact folded in between is sent
         # again on the stream (the indicator shows for a fact the page already
         # holds, a reload too many) and never lost (the page silently stale).
-        _, _, position = live.snapshot(lambda view: None)
+        _, _, position = live.snapshot(lambda _view: None)
         episode = live.alert_chart(name, key, lsn)
         if episode is None:
             return _missing(f"episode {name}/{key}/{lsn}")

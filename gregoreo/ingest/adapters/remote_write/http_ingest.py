@@ -191,8 +191,8 @@ class TextParser:
 
         samples, errors = [], []
         cache = self._labels
-        for number, line in enumerate(body.splitlines(), 1):
-            line = line.strip()
+        for number, raw in enumerate(body.splitlines(), 1):
+            line = raw.strip()
             if not line or line[0] == "#":
                 continue
             try:

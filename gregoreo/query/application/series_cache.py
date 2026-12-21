@@ -407,9 +407,8 @@ class SeriesCache:
             return columns
 
         points: list[tuple[int, float]] = []
-        for segment, compacted, found in plan:
-            if found is None:
-                found = _cold_window(segment, compacted=compacted)
+        for segment, compacted, held in plan:
+            found = _cold_window(segment, compacted=compacted) if held is None else held
             points += found[0]
             if found[1] is not None and found[1] >= end:
                 break
