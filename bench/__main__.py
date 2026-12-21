@@ -110,7 +110,11 @@ def main() -> None:
         from bench.stack_report import render as render_stack
 
         out = run_stack(
-            STACK_PRESETS[args.preset], args.protocol, args.ha, args.segment_size, args.ttl_ms
+            STACK_PRESETS[args.preset],
+            args.protocol,
+            ha=args.ha,
+            segment_size=args.segment_size,
+            ttl_ms=args.ttl_ms,
         )
         render_stack(out)
     elif args.command == "stack-report":

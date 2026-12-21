@@ -476,7 +476,7 @@ def _send(requests: list[urllib.request.Request]) -> None:
 
 
 def _drive(
-    base_url: str, workload: Workload, ticks: int, meter: Meter, protocol: str, ha: bool
+    base_url: str, workload: Workload, ticks: int, meter: Meter, protocol: str, *, ha: bool
 ) -> tuple[float, dict[str, Any]]:
     """Send every scrape to `base_url` in real time; measure from WARMUP_S to the end.
 
@@ -590,7 +590,7 @@ def run_vm(
             wait_healthy(f"http://127.0.0.1:{alert_port}")
 
         meter = Meter({name: p.pid for name, p in procs.items()})
-        t0, row = _drive(vm_url, workload, ticks, meter, cfg.protocol, cfg.ha)
+        t0, row = _drive(vm_url, workload, ticks, meter, cfg.protocol, ha=cfg.ha)
         if receiver is not None:
             row |= _summarize(match_detections(workload, t0, SCRAPE_S, receiver.alerts()))
         for name, p in procs.items():
@@ -637,7 +637,7 @@ def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> d
             wait_healthy(f"http://127.0.0.1:{port}")
             meter = Meter({"gregoreo": procs["gregoreo"].pid})
             t0, row = _drive(
-                f"http://127.0.0.1:{port}", workload, ticks, meter, cfg.protocol, cfg.ha
+                f"http://127.0.0.1:{port}", workload, ticks, meter, cfg.protocol, ha=cfg.ha
             )
             if procs["gregoreo"].poll() is not None:
                 raise RuntimeError(f"gregoreo exited early, see {d}")
@@ -657,6 +657,7 @@ def run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> d
 def run_plan(
     preset: StackPreset,
     protocol: str = "remote_write",
+    *,
     ha: bool = False,
     segment_size: int | None = None,
     ttl_ms: int | None = None,
@@ -676,6 +677,7 @@ def run_plan(
 def run_stack(
     preset: StackPreset,
     protocol: str = "remote_write",
+    *,
     ha: bool = False,
     segment_size: int | None = None,
     ttl_ms: int | None = None,
@@ -683,7 +685,7 @@ def run_stack(
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out = Path(__file__).parent / "results" / f"stack-{stamp}"
     out.mkdir(parents=True)
-    plan = run_plan(preset, protocol, ha, segment_size, ttl_ms)
+    plan = run_plan(preset, protocol, ha=ha, segment_size=segment_size, ttl_ms=ttl_ms)
     commit = subprocess.run(
         ["git", "describe", "--always", "--dirty"], capture_output=True, text=True
     ).stdout.strip()
