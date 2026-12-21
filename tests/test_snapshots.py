@@ -42,8 +42,8 @@ from gregoreo.facts.domain.checks import (
     Samples,
     SeriesState,
 )
-from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import Decision
+from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.facts.infrastructure import compacted, snapshot_codec
@@ -395,8 +395,8 @@ def test_quarantined_check_has_no_section_and_warms_up() -> None:
         assert not state.firing
 
 
-class _DecidesNothing(CheckBatch):
-    """A check's batch (CheckBatch's three calls) for a check that decides nothing."""
+class _DecidesNothing(CheckScratchpad):
+    """A check's scratchpad (CheckScratchpad's three calls) for a check that decides nothing."""
 
     def __init__(self) -> None:
         pass  # no check, so no overlay: nothing it is asked touches one
@@ -432,7 +432,7 @@ def test_a_check_without_a_codec_warms_up() -> None:
         def decided(self) -> list[Decision]:
             return []
 
-        def batch(self) -> CheckBatch:
+        def scratchpad(self) -> CheckScratchpad:
             return _DecidesNothing()
 
         def alerts(self) -> list[Alert]:
@@ -1804,9 +1804,9 @@ class _Asked(Check):
         super().apply(entry)
 
     @override
-    def batch(self) -> CheckBatch:
-        self.asked.append("batch")
-        return super().batch()
+    def scratchpad(self) -> CheckScratchpad:
+        self.asked.append("scratchpad")
+        return super().scratchpad()
 
     @override
     def drain(self) -> list[AlertTransition]:

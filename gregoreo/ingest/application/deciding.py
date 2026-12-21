@@ -3,7 +3,7 @@ durable, written after each sample in its record, and compared again once
 the sample is applied, live and on replay.
 
 `Deciding` is the tentative side. Per batch it asks each applied check's
-`CheckBatch` what a sample will make it decide, on an overlay that leaves
+`CheckScratchpad` what a sample will make it decide, on an overlay that leaves
 the check as it was, so the decisions can be encoded with their sample:
 one record holds both, durable together or not at all, with no second sync
 and no recovery state "a sample without its decisions". The check itself
@@ -35,8 +35,8 @@ from gregoreo.facts.domain.checks import (
     DecidingProjection,
     Notification,
 )
-from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.events import DomainEvent, ErrorValue, SeriesDropped
 
 
@@ -83,12 +83,14 @@ class Deciding:
         # once and cannot disagree with the lookup.
         self._by_id, self._applied = by_id, applied
         self._routes = routes
-        self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
+        self._scratchpads: dict[int, CheckScratchpad] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[DecidingProjection]] = {}  # series defined in this batch
         self._silent: set[int] = set()
         self._raised: dict[SampleAppended, list[tuple[DecidingProjection, Exception]]] = {}
-        # The last unit's definition, sample and the batches that decided it: undo's.
-        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = None
+        # The last unit's definition, sample and the scratchpads that decided it: undo's.
+        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckScratchpad]] | None = (
+            None
+        )
 
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
         """The decisions of one unit (`[HALeaderChanged?, SeriesDefined?,
@@ -103,10 +105,10 @@ class Deciding:
             check = self._by_id.get(id(projection))
             return check if check is not None and check.identity in self._applied else None
 
-        def _batch(check: DecidingProjection) -> CheckBatch:
-            if (batch := self._batches.get(id(check))) is None:
-                batch = self._batches[id(check)] = check.batch()
-            return batch
+        def _scratchpad(check: DecidingProjection) -> CheckScratchpad:
+            if (scratchpad := self._scratchpads.get(id(check))) is None:
+                scratchpad = self._scratchpads[id(check)] = check.scratchpad()
+            return scratchpad
 
         defined, appended, undo, by_identity = None, None, [], []
         for event in events:
@@ -131,15 +133,15 @@ class Deciding:
                         if id(check) in self._silent:
                             continue
                         try:
-                            batch = _batch(check)
+                            scratchpad = _scratchpad(check)
                             if defined is not None:
-                                batch.define(series_id, labels)
-                            decisions = batch.decide(series_id, sample)
+                                scratchpad.define(series_id, labels)
+                            decisions = scratchpad.decide(series_id, sample)
                         except Exception as error:  # noqa: BLE001 (the store quarantines the check)
                             self._silent.add(id(check))
                             self._raised.setdefault(event, []).append((check, error))
                             continue
-                        undo.append(batch)
+                        undo.append(scratchpad)
                         by_identity.append((check.identity, decisions))
                 case _:
                     pass  # an HA leader change: decided by the store, not a check
@@ -147,25 +149,25 @@ class Deciding:
         return [d for _, decisions in sorted(by_identity, key=lambda p: p[0]) for d in decisions]
 
     def undo(self) -> None:
-        """Take back the last unit, which the log refused: each batch that decided
+        """Take back the last unit, which the log refused: each scratchpad that decided
         it, its definition, and a raise in it (nothing durable, nothing to
         quarantine), with the silence that raise began."""
         if self._last is None:
             raise RuntimeError("undo follows a decide")
-        defined, sample, batches = self._last
-        for batch in batches:
-            batch.undo()
+        defined, sample, scratchpads = self._last
+        for scratchpad in scratchpads:
+            scratchpad.undo()
         # A raise at a sample that never happened silences nothing: apply
         # never meets that sample, so it decides the batch's later samples
         # as if the raise never was, and their records must hold the
         # check's decisions too, or the write and every replay mismatch.
-        # What the raising batch left open (a definition written before
+        # What the raising scratchpad left open (a definition written before
         # decide raised) is not taken back: its entry is the refused
         # series', and nothing reads it. The registry may reuse that series
         # ID in the batch, but a define the check doesn't observe writes
         # nothing over it, so what keeps it unread is the route: a series
         # defined in the batch goes only to the checks that observe it
-        # (wants), and a check that does defines it afresh. The batch,
+        # (wants), and a check that does defines it afresh. The scratchpad,
         # stale entry included, dies with the batch. Options were reverting
         # it too (code no test can tell from this) or this.
         raised = [] if sample is None else self._raised.pop(sample, [])  # no sample: no raise

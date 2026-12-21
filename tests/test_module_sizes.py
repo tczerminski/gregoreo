@@ -65,7 +65,7 @@ NEW_MODULE_LIMIT = 600
 NEW_MODULES = [
     "gregoreo/ingest/application/admission.py",
     "gregoreo/ingest/application/deciding.py",
-    "gregoreo/facts/domain/checks/batch.py",
+    "gregoreo/facts/domain/checks/scratchpad.py",
     "gregoreo/facts/domain/checks/decisions.py",
     "gregoreo/facts/domain/checks/kinds.py",
     "gregoreo/facts/domain/checks/phases.py",

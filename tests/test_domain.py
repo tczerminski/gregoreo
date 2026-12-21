@@ -108,61 +108,65 @@ def test_a_series_without_samples_has_no_latest() -> None:
 def test_undo_takes_back_only_the_last_record() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
-    batch = registry.batch()
+    scratchpad = registry.scratchpad()
     with pytest.raises(RuntimeError):
-        batch.undo()  # nothing recorded yet
-    batch.record(labels, Sample(1, 1.0))
-    batch.record(labels, Sample(5, 1.0))
-    batch.undo()
+        scratchpad.undo()  # nothing recorded yet
+    scratchpad.record(labels, Sample(1, 1.0))
+    scratchpad.record(labels, Sample(5, 1.0))
+    scratchpad.undo()
     with pytest.raises(RuntimeError):
-        batch.undo()  # one step only
+        scratchpad.undo()  # one step only
     # The series' clock is back at 1: 2 is after it, 1 still is not.
-    assert batch.record(labels, Sample(2, 1.0)) == [SampleAppended(SeriesId(1), Sample(2, 1.0))]
+    assert scratchpad.record(labels, Sample(2, 1.0)) == [
+        SampleAppended(SeriesId(1), Sample(2, 1.0))
+    ]
     with pytest.raises(OutOfOrderSample):
-        batch.record(labels, Sample(0, 1.0))
+        scratchpad.record(labels, Sample(0, 1.0))
     # And the undone sample's value is gone: once the clock passes 5, a
     # sample at 5 is late, not a duplicate of one never written.
-    batch.record(labels, Sample(6, 1.0))
+    scratchpad.record(labels, Sample(6, 1.0))
     with pytest.raises(OutOfOrderSample):
-        batch.record(labels, Sample(5, 1.0))
+        scratchpad.record(labels, Sample(5, 1.0))
 
 
 def test_undo_of_a_new_series_forgets_its_sample() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
-    batch = registry.batch()
-    batch.record(labels, Sample(5, 1.0))
-    batch.undo()
+    scratchpad = registry.scratchpad()
+    scratchpad.record(labels, Sample(5, 1.0))
+    scratchpad.undo()
     # Defined again (the same ID: the undone one was never handed out).
-    assert batch.record(labels, Sample(6, 1.0))[0] == SeriesDefined(SeriesId(1), labels)
+    assert scratchpad.record(labels, Sample(6, 1.0))[0] == SeriesDefined(SeriesId(1), labels)
     with pytest.raises(OutOfOrderSample):
-        batch.record(labels, Sample(5, 1.0))
+        scratchpad.record(labels, Sample(5, 1.0))
 
 
-def test_a_batch_reads_the_registry_as_it_is_now() -> None:
-    # Not as it was when the batch was made: a copy would cost every series,
-    # and what is applied while the batch is open would be decided twice.
+def test_a_scratchpad_reads_the_registry_as_it_is_now() -> None:
+    # Not as it was when the scratchpad was made: a copy would cost every series,
+    # and what is applied while the scratchpad is open would be decided twice.
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
-    batch = registry.batch()
+    scratchpad = registry.scratchpad()
     registry.apply(SeriesDefined(SeriesId(1), labels), 0)
     registry.apply(SampleAppended(SeriesId(1), Sample(5, 1.0)), 1)
     with pytest.raises(OutOfOrderSample):
-        batch.record(labels, Sample(4, 1.0))
+        scratchpad.record(labels, Sample(4, 1.0))
     registry.apply(SampleAppended(SeriesId(1), Sample(7, 1.0)), 2)
     with pytest.raises(OutOfOrderSample):
-        batch.record(labels, Sample(6, 1.0))
-    assert batch.record(labels, Sample(8, 1.0)) == [SampleAppended(SeriesId(1), Sample(8, 1.0))]
+        scratchpad.record(labels, Sample(6, 1.0))
+    assert scratchpad.record(labels, Sample(8, 1.0)) == [
+        SampleAppended(SeriesId(1), Sample(8, 1.0))
+    ]
 
 
 def test_a_duplicate_leaves_nothing_to_undo() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
-    batch = registry.batch()
-    batch.record(labels, Sample(5, 1.0))
-    assert batch.record(labels, Sample(5, 1.0)) == []
+    scratchpad = registry.scratchpad()
+    scratchpad.record(labels, Sample(5, 1.0))
+    assert scratchpad.record(labels, Sample(5, 1.0)) == []
     with pytest.raises(RuntimeError):
-        batch.undo()
+        scratchpad.undo()
 
 
 def test_series_dropped_requires_sorted_unique_ids_and_no_note_for_ttl() -> None:
@@ -198,7 +202,7 @@ def test_registry_forgets_a_dropped_series_and_never_reuses_its_id() -> None:
     assert registry.next_id == 3
     # A pair no series has any more is gone from the index, a shared one stays.
     assert registry.latest({"__name__": "cpu"})[0][0] == SeriesId(1)
-    [defined, _] = registry.batch().record(two, Sample(6, 1.0))
+    [defined, _] = registry.scratchpad().record(two, Sample(6, 1.0))
     assert defined == SeriesDefined(SeriesId(3), two)
 
 
@@ -210,7 +214,7 @@ def test_the_id_counter_survives_dropping_the_highest_series_and_only_moves_forw
     assert registry.next_id == 3
     registry.restore_next_id(10)
     assert registry.next_id == 10
-    defined = registry.batch().record(Labels.of({"a": "b"}), Sample(1, 1.0))[0]
+    defined = registry.scratchpad().record(Labels.of({"a": "b"}), Sample(1, 1.0))[0]
     assert isinstance(defined, SeriesDefined)
     assert defined.series_id == 10
 

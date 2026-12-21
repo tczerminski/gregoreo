@@ -43,7 +43,7 @@ from gregoreo.facts.domain.checks import (
     SeriesPhaseChanged,
 )
 from gregoreo.facts.domain.events import holds
-from gregoreo.facts.domain.ha import HABatch, HAConfig, HALeaders
+from gregoreo.facts.domain.ha import HAConfig, HALeaders, ScrapingScratchpad
 from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.facts.domain.problems import Problem, Problems, StatusView
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
@@ -62,7 +62,7 @@ from gregoreo.ingest.application.deciding import (
     wants,
 )
 from gregoreo.ingest.application.delivery import Notifier, Silent, delivery_order, identity_of
-from gregoreo.ingest.domain.registry import RecordBatch, SeriesRegistry, UnknownSeries
+from gregoreo.ingest.domain.registry import RecordScratchpad, SeriesRegistry, UnknownSeries
 
 logger = logging.getLogger(__name__)
 
@@ -428,8 +428,8 @@ class TimeSeriesStore:
         # EventLog.
         def _admit(
             samples: Iterable[tuple[Mapping[str, str], int, float]],
-            registry: RecordBatch,
-            ha: HABatch,
+            registry: RecordScratchpad,
+            ha: ScrapingScratchpad,
             deciding: Deciding,
         ) -> tuple[Admitted, Callable[[], Iterator[tuple[int, list[int]]]]]:
             """The batch admitted with the log's encoder, and the write of it."""
@@ -1364,7 +1364,7 @@ class TimeSeriesStore:
         # docs/adr/0049. The applied checks decide each sample on the side
         # first (Deciding), so its decisions are written in its unit.
         deciding = Deciding(self._checks_by_id, self._applied, self._routes)
-        registry, ha = self._registry.batch(*_bounds()), self._ha.batch()
+        registry, ha = self._registry.scratchpad(*_bounds()), self._ha.scratchpad()
         admitted, write = self._admit(samples, registry, ha, deciding)
         lsns: list[int | None] = [None] * admitted.count
         if admitted.accepted:

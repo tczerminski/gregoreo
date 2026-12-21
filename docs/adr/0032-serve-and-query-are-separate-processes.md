@@ -411,3 +411,5 @@ What this decision's design said, and what holds now:
 The rest of this ADR's direction (the writer's RAM without samples,
 `compact`, `downsample`, `audit` and `deliver` as processes) is unchanged
 and still planned.
+
+Amended 2026-12-21: `RecordBatch` is `RecordScratchpad`, ADR 0066.

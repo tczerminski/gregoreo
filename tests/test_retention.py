@@ -578,12 +578,12 @@ def test_the_registry_keeps_definitions_and_newest_times() -> None:
 
 def test_bounds_are_checked_before_a_series_is_defined() -> None:
     registry = SeriesRegistry()
-    batch = registry.batch(oldest=10, newest=20)
+    scratchpad = registry.scratchpad(oldest=10, newest=20)
     with pytest.raises(TooOld):
-        batch.record(Labels.of(CPU), Sample(9, 1.0))
+        scratchpad.record(Labels.of(CPU), Sample(9, 1.0))
     with pytest.raises(TooFarInFuture):
-        batch.record(Labels.of(CPU), Sample(21, 1.0))
-    [definition, _] = batch.record(Labels.of(CPU), Sample(10, 1.0))
+        scratchpad.record(Labels.of(CPU), Sample(21, 1.0))
+    [definition, _] = scratchpad.record(Labels.of(CPU), Sample(10, 1.0))
     assert isinstance(definition, SeriesDefined)
     assert definition.series_id == SeriesId(1)
 

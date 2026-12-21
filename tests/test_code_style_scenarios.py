@@ -1176,10 +1176,10 @@ def test_the_guard_answers_generated_modules(shapes: list[str]) -> None:
 # (about 55 ns), accepted in ADR 0066 for the outers it lists; one built
 # before an early return is paid by the calls that return there too.
 _WRITE_PATH = {
-    ("gregoreo/ingest/domain/registry.py", "RecordBatch.record"): (0, 0),
-    # `_decides`, `_batch` and the decisions' sort key.
+    ("gregoreo/ingest/domain/registry.py", "RecordScratchpad.record"): (0, 0),
+    # `_decides`, `_scratchpad` and the decisions' sort key.
     ("gregoreo/ingest/application/deciding.py", "Deciding.decide"): (3, 3),
-    ("gregoreo/facts/domain/ha.py", "HABatch.decide"): (0, 0),
+    ("gregoreo/facts/domain/ha.py", "ScrapingScratchpad.decide"): (0, 0),
     ("gregoreo/ingest/application/store.py", "TimeSeriesStore._dispatch"): (3, 3),
     ("gregoreo/facts/infrastructure/decision_codec.py", "CanonicalOrder.place"): (0, 0),
     ("gregoreo/facts/infrastructure/tenant_log.py", "TenantLog.append_encoded"): (0, 0),

@@ -10,10 +10,10 @@ from gregoreo.facts.domain.projection import Projection
 from gregoreo.facts.domain.series import SeriesId
 
 if TYPE_CHECKING:
-    # Only for DecidingProjection.batch's annotation, evaluated lazily (PEP
-    # 649): batch.py imports series_state.py, which imports this module, so
+    # Only for DecidingProjection.scratchpad's annotation, evaluated lazily (PEP
+    # 649): scratchpad.py imports series_state.py, which imports this module, so
     # a runtime import here would be a cycle.
-    from gregoreo.facts.domain.checks.batch import CheckBatch
+    from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 
 __all__ = [
     # CAUSE_CODE, CODE_CAUSE, Cause and AlertChanged are defined in kinds.py
@@ -200,9 +200,9 @@ class DecidingProjection(Projection, Protocol):
         to take after each record it applies: a second outbox, see Check)."""
         ...
 
-    def batch(self) -> CheckBatch:
+    def scratchpad(self) -> CheckScratchpad:
         """A batch's decisions before its samples are durable, the check left as
-        it was: `define`, `decide`, `undo` (see CheckBatch)."""
+        it was: `define`, `decide`, `undo` (see CheckScratchpad)."""
         ...
 
     def alerts(self) -> list[Alert]:

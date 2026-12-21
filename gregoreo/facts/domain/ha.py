@@ -15,8 +15,8 @@ restart, a slow disk or a replayed log would elect differently than live
 did, and recovery could not check a change against its log) or this. The
 cost: clock skew between replicas moves a failover by the skew.
 
-Driven like the registry: `HALeaders.batch()` decides a batch's samples
-without changing anything (`HABatch.decide`, `undo` when the registry then
+Driven like the registry: `HALeaders.scratchpad()` decides a batch's samples
+without changing anything (`ScrapingScratchpad.decide`, `undo` when the registry then
 refuses the sample), and only after the batch is durable does the store
 `apply` the changes and `observe` the accepted samples, live and on replay
 alike.
@@ -100,9 +100,9 @@ class HALeaders:
     def config(self) -> HAConfig | None:
         return self._config
 
-    def batch(self) -> HABatch:
+    def scratchpad(self) -> ScrapingScratchpad:
         """Decide the samples of one batch before any of them is applied."""
-        return HABatch(self, self._table)
+        return ScrapingScratchpad(self, self._table)
 
     def apply(self, event: HALeaderChanged | HAConfigApplied) -> None:
         """Take a durable fact: a leader change, or another HA config.
@@ -163,15 +163,15 @@ class HALeaders:
         self._config = config
 
 
-class HABatch:
+class ScrapingScratchpad:
     """Decides a batch's samples without changing the leaders.
 
     A batch is written as a whole before anything is applied, so a decision
     must already see the earlier decisions of its batch: a leader elected by
     its first sample, a `last_seen` moved by its second. They are kept here,
-    on the side, as RecordBatch keeps definitions (ingest/domain/registry.py).
+    on the side, as RecordScratchpad keeps definitions (ingest/domain/registry.py).
 
-    A batch is not held across `HALeaders.restore`: it overlays tentative
+    A scratchpad is not held across `HALeaders.restore`: it overlays tentative
     decisions on the table it was made over, which a restore rebinds. The
     store restores only at start, before any batch.
     """
@@ -249,7 +249,7 @@ class HABatch:
         `decide` returned: it is not written, not applied, and decided
         nothing. Undoing a sample that passed or was dropped changes nothing.
 
-        RuntimeError with no decision to take back, as RecordBatch.undo.
+        RuntimeError with no decision to take back, as RecordScratchpad.undo.
         """
         match self._undo:
             case (cluster, previous):

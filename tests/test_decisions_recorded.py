@@ -62,9 +62,9 @@ from gregoreo.facts.domain.checks import (
     SeriesState,
 )
 from gregoreo.facts.domain.checks.base import AlertTransition
-from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.events import DomainEvent
 from gregoreo.facts.domain.ha import HAConfig
 from gregoreo.facts.domain.projection import Observer
@@ -455,11 +455,11 @@ def test_a_unit_too_big_for_a_record_refuses_the_sample() -> None:
 # --- a check that raises while deciding ----------------------------------------------
 
 
-class WrappedBatch(CheckBatch):
-    """The batch a check made, its three calls passed on: a double overrides
-    `decide` and needs nothing of how a CheckBatch is built."""
+class WrappedScratchpad(CheckScratchpad):
+    """The scratchpad a check made, its three calls passed on: a double overrides
+    `decide` and needs nothing of how a CheckScratchpad is built."""
 
-    def __init__(self, made: CheckBatch) -> None:
+    def __init__(self, made: CheckScratchpad) -> None:
         self._made = made
 
     @override
@@ -475,7 +475,7 @@ class WrappedBatch(CheckBatch):
         self._made.undo()
 
 
-class _RaisingBatch(WrappedBatch):
+class _RaisingScratchpad(WrappedScratchpad):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         if sample.value == 66.0:
@@ -484,11 +484,11 @@ class _RaisingBatch(WrappedBatch):
 
 
 class RaisesWhenDeciding(Check):
-    """Decides through a batch that raises on 66.0; `apply` never raises."""
+    """Decides through a scratchpad that raises on 66.0; `apply` never raises."""
 
     @override
-    def batch(self) -> CheckBatch:
-        return _RaisingBatch(super().batch())
+    def scratchpad(self) -> CheckScratchpad:
+        return _RaisingScratchpad(super().scratchpad())
 
 
 def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> None:
@@ -534,7 +534,7 @@ def test_a_check_raising_only_when_deciding_is_quarantined_after_the_write() -> 
 
 def test_a_check_raising_when_deciding_a_refused_sample_is_never_undone() -> None:
     # The raise comes on the batch's first sample, which the log then
-    # refuses: the raising check's batch decided nothing, so there is
+    # refuses: the raising check's scratchpad decided nothing, so there is
     # nothing of it to take back, and the batch goes on. Nothing of the
     # refused sample was durable, so nothing is quarantined: the check
     # decides the next batch as ever.
@@ -676,7 +676,7 @@ def test_every_check_raising_on_a_refused_sample_decides_on() -> None:
 
 
 def test_a_refused_series_id_reused_by_an_unobserved_series_records_nothing() -> None:
-    # The refused cpu sample's definition may leave buggy's batch tracking its
+    # The refused cpu sample's definition may leave buggy's scratchpad tracking its
     # series ID; the next series defined, mem, which buggy does not observe,
     # gets that ID. A series defined in the batch goes only to the checks
     # that observe it, so nothing of buggy is recorded for mem.
@@ -758,7 +758,7 @@ def test_a_check_quarantined_at_a_sample_leaves_that_sample_s_decisions_inert() 
     assert audit == []
 
 
-class _Forgets(WrappedBatch):
+class _Forgets(WrappedScratchpad):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         super().decide(series_id, sample)
@@ -770,8 +770,8 @@ class Forgetful(Check):
     record and replay disagree at every deciding sample."""
 
     @override
-    def batch(self) -> CheckBatch:
-        return _Forgets(super().batch())
+    def scratchpad(self) -> CheckScratchpad:
+        return _Forgets(super().scratchpad())
 
 
 def _forgotten(at: int) -> ErrorValue:
@@ -1324,7 +1324,7 @@ def test_decided_is_part_of_the_check_protocol() -> None:
         def alerts(self) -> list[Alert]:
             return []
 
-        def batch(self) -> CheckBatch:
+        def scratchpad(self) -> CheckScratchpad:
             raise NotImplementedError
 
     class With(Without):
@@ -1333,11 +1333,11 @@ def test_decided_is_part_of_the_check_protocol() -> None:
 
     # A member that is not there: None, as for __hash__. Made with type():
     # a class statement would override With's method with a non-method.
-    NoBatch = type("NoBatch", (With,), {"batch": None})
+    NoScratchpad = type("NoScratchpad", (With,), {"scratchpad": None})
 
     assert not isinstance(Without(), DecidingProjection)
     assert isinstance(With(), DecidingProjection)
-    assert not isinstance(NoBatch(), DecidingProjection)
+    assert not isinstance(NoScratchpad(), DecidingProjection)
 
 
 # --- who sees a recorded decision --------------------------------------------------------

@@ -377,9 +377,9 @@ ANYS = [
     # Keys of several kinds (IDs, names, tuples), only compared.
     "gregoreo/facts/infrastructure/snapshot_codec.py: def _strictly_ascending(keys: Sequence[Any], what: str) -> None:",
     # One undo log over three overlays of different key and value types.
-    "gregoreo/facts/domain/checks/batch.py: self._open: list[tuple[dict[Any, Any], object, object]] = []",
-    "gregoreo/facts/domain/checks/batch.py: self._last: list[tuple[dict[Any, Any], object, object]] | None = None",
-    "gregoreo/facts/domain/checks/batch.py: def _put(self, overlay: dict[Any, Any], key: object, value: object) -> None:",
+    "gregoreo/facts/domain/checks/scratchpad.py: self._open: list[tuple[dict[Any, Any], object, object]] = []",
+    "gregoreo/facts/domain/checks/scratchpad.py: self._last: list[tuple[dict[Any, Any], object, object]] | None = None",
+    "gregoreo/facts/domain/checks/scratchpad.py: def _put(self, overlay: dict[Any, Any], key: object, value: object) -> None:",
     # The audit table's one erasure: a dict can't tie a key's type to its
     # value's parameter, so each row is checked where it is made (`_row`),
     # and the table holds the checked encoders under this one alias.

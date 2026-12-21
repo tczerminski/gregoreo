@@ -11,10 +11,10 @@ from gregoreo.facts.domain.checks.base import (
     Cause,
     MalformedState,
 )
-from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
 from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.facts.domain.checks.phases import PhaseEdge, SeriesPhase, Window, edge_of
+from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.domain.events import (
     DomainEvent,
@@ -476,8 +476,8 @@ class Check:
         definition, and changes nothing.
 
         The one place a sample is decided. `apply` stores what it returns;
-        a CheckBatch keeps it in its overlay. Options were a second copy of
-        this logic in the batch (two places that could drift) or this step
+        a CheckScratchpad keeps it in its overlay. Options were a second copy of
+        this logic in the scratchpad (two places that could drift) or this step
         both call (chosen), so a tentative decision is the applied one.
         """
         if math.isnan(sample.value):
@@ -507,10 +507,10 @@ class Check:
             )
         return after, firing + (1 if now else -1), decisions
 
-    def batch(self) -> CheckBatch:
+    def scratchpad(self) -> CheckScratchpad:
         """Decides a batch's samples before they are durable, without
-        changing this check (see CheckBatch)."""
-        return CheckBatch(self, self._groups, self._states, self._firing, self._decide)
+        changing this check (see CheckScratchpad)."""
+        return CheckScratchpad(self, self._groups, self._states, self._firing, self._decide)
 
     def drain(self) -> list[AlertTransition]:
         decided, self._outbox = self._outbox, []

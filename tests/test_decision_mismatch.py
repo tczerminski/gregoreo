@@ -48,9 +48,9 @@ from gregoreo.facts.domain.checks import (
     SeriesPhase,
     SeriesPhaseChanged,
 )
-from gregoreo.facts.domain.checks.batch import CheckBatch
 from gregoreo.facts.domain.checks.decisions import Decision
 from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.scratchpad import CheckScratchpad
 from gregoreo.facts.domain.checks.series_state import SeriesState
 from gregoreo.facts.infrastructure.audit_log import AUDIT
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -66,7 +66,7 @@ from gregoreo.ingest.application.deciding import (
 )
 from tests import restart_tools
 from tests.stores import compact_inline, copied, log_of, memory_events, quarantined_check, with_log
-from tests.test_decisions_recorded import WrappedBatch
+from tests.test_decisions_recorded import WrappedScratchpad
 from tests.test_drop_series import store_on
 from tests.test_quarantine import files_of
 from tests.test_retention import Clock
@@ -301,7 +301,7 @@ def test_a_mismatch_in_a_batch_quarantines_once_at_its_sample() -> None:
     )
 
 
-class _Lies(WrappedBatch):
+class _Lies(WrappedScratchpad):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         def lie(d: Decision) -> Decision:
@@ -318,8 +318,8 @@ class Liar(Check):
     whose live record and live apply differ, its record holding entries."""
 
     @override
-    def batch(self) -> CheckBatch:
-        return _Lies(super().batch())
+    def scratchpad(self) -> CheckScratchpad:
+        return _Lies(super().scratchpad())
 
 
 def test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit() -> None:
@@ -634,7 +634,7 @@ def test_a_check_quarantined_at_a_sample_has_not_applied_the_next() -> None:
     assert b > a
 
 
-class _ForgetsOn77(WrappedBatch):
+class _ForgetsOn77(WrappedScratchpad):
     @override
     def decide(self, series_id: SeriesId, sample: Sample) -> list[Decision]:
         made = super().decide(series_id, sample)
@@ -645,8 +645,8 @@ class Forgets77(Check):
     """Its tentative side forgets what it decides at 77.0, keeping its overlay."""
 
     @override
-    def batch(self) -> CheckBatch:
-        return _ForgetsOn77(super().batch())
+    def scratchpad(self) -> CheckScratchpad:
+        return _ForgetsOn77(super().scratchpad())
 
 
 def test_a_mismatch_s_later_samples_stay_out_of_the_audit() -> None:

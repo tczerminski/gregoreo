@@ -157,7 +157,7 @@ root [gotchas](../../../docs/gotchas.md).
 - **You might expect:** each sample evaluated once by each check that
   tracks its series.
 - **What happens:** live, a check decides each sample twice: once on the
-  side before the batch is written (`Deciding`, through its `CheckBatch`),
+  side before the batch is written (`Deciding`, through its `CheckScratchpad`),
   so the decisions go into the sample's record, and once in `apply`, after
   the record is durable. Replay evaluates once. A NaN, or a series the
   check doesn't track, reaches no `evaluate` either way.
@@ -170,19 +170,19 @@ root [gotchas](../../../docs/gotchas.md).
 - **Where:** `gregoreo/ingest/application/deciding.py`, ADR
   [0049](../../../docs/adr/0049-decisions-are-facts-in-the-wal.md).
 
-### A batch is not held across a restore
+### A scratchpad is not held across a restore
 
-- **You might expect:** a `CheckBatch` or `HABatch` made before a `restore`
+- **You might expect:** a `CheckScratchpad` or `ScrapingScratchpad` made before a `restore`
   to decide from what was restored.
 - **What happens:** it decides from the tables it was made over, which
   `Check.restore` and `HALeaders.restore` rebind. Nothing in the store
-  reaches this: it restores only while it starts, and a batch lives inside
+  reaches this: it restores only while it starts, and a scratchpad lives inside
   one `append_batch`.
-- **Why:** a batch is an overlay of tentative decisions on the state it was
-  made over, and handing it the tables (not a copy) is what keeps a batch
+- **Why:** a scratchpad is an overlay of tentative decisions on the state it was
+  made over, and handing it the tables (not a copy) is what keeps a scratchpad
   from costing every tracked series. Refilling the tables in place would
   make `restore` pay for a case no caller has.
-- **Where:** `gregoreo/facts/domain/checks/batch.py`,
+- **Where:** `gregoreo/facts/domain/checks/scratchpad.py`,
   `gregoreo/facts/domain/ha.py`.
 
 ### A check that raises only while deciding is quarantined at that sample

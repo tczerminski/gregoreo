@@ -40,7 +40,7 @@ recorded. A gotcha that spans packages stays in the root
   old resends would make memory grow with the TTL again and make live and
   restart decide differently. Prometheus and vmagent resend within minutes,
   and the hot tail at 64 MiB covers hours.
-- **Where:** `SeriesRegistry.roll`, `RecordBatch.record`'s `_is_duplicate` and `Series.value_at`,
+- **Where:** `SeriesRegistry.roll`, `RecordScratchpad.record`'s `_is_duplicate` and `Series.value_at`,
   ADR [0042](../../../docs/adr/0042-local-recovery.md) ("The behaviour that changes for
   users"), [0029](../../../docs/adr/0029-retention-ttl-per-tenant.md) (amendment, local
   recovery).

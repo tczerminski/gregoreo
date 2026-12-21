@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from gregoreo.facts.domain import DomainEvent, Labels, OutOfOrderSample, Sample
 from gregoreo.facts.domain.audit import DecidingSample
 from gregoreo.facts.domain.checks.decisions import Decision
-from gregoreo.facts.domain.ha import HABatch
-from gregoreo.ingest.domain.registry import RecordBatch
+from gregoreo.facts.domain.ha import ScrapingScratchpad
+from gregoreo.ingest.domain.registry import RecordScratchpad
 
 
 @dataclass(frozen=True)
@@ -71,15 +71,15 @@ class BatchResult:
 
 def admit[Encoded](
     samples: Iterable[tuple[Mapping[str, str], int, float]],
-    batch: RecordBatch,
-    ha: HABatch,
+    registry: RecordScratchpad,
+    ha: ScrapingScratchpad,
     encode: Callable[[Sequence[DomainEvent]], Encoded],
     decide: Callable[[list[DomainEvent], Labels], list[Decision]] | None = None,
     undo: Callable[[], None] | None = None,
 ) -> Admitted[Encoded]:
     """Admit each sample of a batch, or refuse it, changing no state.
 
-    `batch` and `ha` are the registry's and the leaders' batches, which
+    `registry` and `ha` are the registry's and the leaders' scratchpads, which
     the caller discards or applies; `encode` is the log's encoder;
     `decide` what the checks decide for a sample's events, written after
     them in its unit, and `undo` its taking back (Deciding), None for none.
@@ -127,13 +127,13 @@ def admit[Encoded](
             not_leader.append(index)
             continue
         try:
-            events = batch.record(Labels.of(stripped), Sample(timestamp, value))
+            events = registry.record(Labels.of(stripped), Sample(timestamp, value))
         except (OutOfOrderSample, ValueError) as error:
             ha.undo()
             rejected.append((index, error))
             continue
         if not events:
-            # A duplicate (RecordBatch): accepted, but nothing to write
+            # A duplicate (RecordScratchpad): accepted, but nothing to write
             # or show checks, which have seen it once already.
             ha.undo()
             duplicates.append(index)
@@ -148,7 +148,7 @@ def admit[Encoded](
         try:
             encoded.append(encode(events))
         except ValueError as error:
-            batch.undo()  # its definition must not be used by later samples
+            registry.undo()  # its definition must not be used by later samples
             ha.undo()  # nor its election or takeover
             if undo is not None:
                 undo()  # nor its decisions

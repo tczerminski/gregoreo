@@ -221,7 +221,7 @@ _OPS = st.lists(
 def _decide(registry: SeriesRegistry, labels: Labels, sample: Sample) -> str:
     """A resend's answer: new, a duplicate, or why it is refused."""
     try:
-        return "duplicate" if not registry.batch().record(labels, sample) else "new"
+        return "duplicate" if not registry.scratchpad().record(labels, sample) else "new"
     except (OutOfOrderSample, SampleConflict) as error:
         return type(error).__name__
 

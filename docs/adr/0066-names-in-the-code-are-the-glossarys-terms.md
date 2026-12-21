@@ -365,3 +365,29 @@ are public: the marble diagrams of `gregoreo/facts/docs/checks.md` are
 written in the check files' grammar and read through them, a second user
 outside the package (as private names, the closure rule would fold the
 debounce parser into its one caller in `gregoreo/`).
+
+## Amended 2026-12-21: the scratchpads
+
+Three types decided on the side for the record about to be written, and
+dropped after it, were each called a batch: `CheckBatch` (a check's phase
+and alert decisions), `RecordBatch` (the registry's definitions and
+duplicates) and `HABatch` (the scraping leaders' elections). "Batch" is
+already the word for the samples one request carries (ADR 0013's group
+commit, the writer's batches, remote write's batch), so one word named
+two things: the samples, and what is decided about them on the side.
+
+Decided: the three are scratchpads, `CheckScratchpad`, `RecordScratchpad`
+and `ScrapingScratchpad`, one glossary entry "Scratchpad" for all three.
+The factory methods that make them follow the type: `Check.scratchpad()`,
+`SeriesRegistry.scratchpad()`, `HALeaders.scratchpad()` and
+`DecidingProjection.scratchpad`; the module `checks/batch.py` is
+`checks/scratchpad.py`. A method named `batch()` returning a scratchpad
+would be two words for one thing. "Batch" stays wherever it means the
+samples.
+
+So `HABatch` leaves the acronym rule's list above, and the closure costs'
+list reads `RecordScratchpad.record` and `ScrapingScratchpad.decide` where
+it says `RecordBatch.record` and `HABatch.decide`. The HA family
+(`HALeaders`, `HALeaderChanged`, `HAConfig` and the rest) is not renamed
+here. A rename only: no stored or wire string carries any of the three
+names, so no byte changes.

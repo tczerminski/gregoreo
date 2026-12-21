@@ -99,3 +99,5 @@ What a bad sample in a batch does:
 - A single `append` is a batch of one and pays its machinery: about 1 µs
   more per sample in memory (3.0 -> 4.0 µs). A fast path for one sample is an
   option if that matters.
+
+Amended 2026-12-21: `RecordBatch` is `RecordScratchpad`, ADR 0066.

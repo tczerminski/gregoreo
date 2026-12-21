@@ -80,7 +80,9 @@ def _admit(
 
     registry = SeriesRegistry() if registry is None else registry
     leaders = _leaders() if leaders is None else leaders
-    return admit(samples, registry.batch(oldest, newest), leaders.batch(), TenantLog.encode)
+    return admit(
+        samples, registry.scratchpad(oldest, newest), leaders.scratchpad(), TenantLog.encode
+    )
 
 
 def _accepted(admitted: Admitted) -> list[tuple[int, list[Any]]]:

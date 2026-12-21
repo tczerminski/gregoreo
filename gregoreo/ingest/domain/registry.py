@@ -47,7 +47,7 @@ class SeriesRegistry:
         # used by the write path (push routes per series, see the store).
         self._postings: dict[tuple[str, str], dict[SeriesId, None]] = {}
         # Newest sample time per series: what the out-of-order guard checks
-        # (RecordBatch). Kept apart from the samples on purpose (docs/adr/0027):
+        # (RecordScratchpad). Kept apart from the samples on purpose (docs/adr/0027):
         # after a restart from a snapshot, or once retention drops a series'
         # samples, the samples no longer say how far a series got, and a late
         # sample must still be refused. One int per series; a snapshot
@@ -144,21 +144,21 @@ class SeriesRegistry:
         return [(sid, self._by_id[sid].labels) for sid in self._matching(matcher)]
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
-        """The events one sample produces; changes no state (see RecordBatch).
+        """The events one sample produces; changes no state (see RecordScratchpad).
 
         `[]` for an exact duplicate (a retained sample with the same time and
         value, bit for bit): accepted, and nothing to write. A refusal raises
         (OutOfOrderSample, SampleConflict), never returns `[]`.
         """
-        return self.batch().record(labels, sample)
+        return self.scratchpad().record(labels, sample)
 
-    def batch(self, oldest: int | None = None, newest: int | None = None) -> RecordBatch:
+    def scratchpad(self, oldest: int | None = None, newest: int | None = None) -> RecordScratchpad:
         """Decide the events of several samples before any of them is applied.
 
         With bounds, a sample older than `oldest` or newer than `newest` is
         refused (TooOld, TooFarInFuture): the tenant's retention window.
         """
-        return RecordBatch(self, self._by_labels, self._last, oldest, newest)
+        return RecordScratchpad(self, self._by_labels, self._last, oldest, newest)
 
     def evict_before(self, timestamp: int) -> None:
         """Drop every sample older than `timestamp` (retention, docs/adr/0029).
@@ -250,7 +250,7 @@ class SeriesRegistry:
                 # Below the counter: an ID some series had, perhaps dropped
                 # since. IDs are never reused (docs/adr/0030): a Delivered,
                 # a snapshot or a reader holding the old ID would otherwise
-                # mean another series. RecordBatch never does this, so only a
+                # mean another series. RecordScratchpad never does this, so only a
                 # log that contradicts itself gets here; recovery refuses it
                 # first, as corruption (TenantLog).
                 if series_id < self._next_id:
@@ -295,14 +295,14 @@ class SeriesRegistry:
                 pass  # deliveries, configs, HA and problem facts hold no series
 
 
-class RecordBatch:
+class RecordScratchpad:
     """Decides the events of a batch of samples without changing the registry.
 
     The registry only changes in `apply`, after the events are durable. A
     batch is written as a whole before anything is applied, so deciding its
     second sample must already see what its first one would do: a new series
     defined earlier in the batch, a later timestamp for a series that already
-    got one. This keeps those effects on the side, in the batch.
+    got one. This keeps those effects on the side, in the scratchpad.
 
     `undo` takes back the last `record`, for a sample the log then refuses to
     encode (labels too long): it must not leave a definition behind that later

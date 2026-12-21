@@ -3,7 +3,7 @@
 One test per rule of the policy, then properties over arbitrary streams.
 The store's part (decide before the registry, undo on a refusal, replay)
 is in tests/test_ha_store.py; here the policy runs on its own, the way the
-store drives it: a batch decides, then each accepted change is applied and
+store drives it: a scratchpad decides, then each accepted change is applied and
 each accepted sample observed, as live and replay both do.
 """
 
@@ -39,7 +39,7 @@ def _accept(
     leaders: HALeaders, labels: dict[str, str], t: int
 ) -> tuple[dict[str, str] | None, HALeaderChanged | None]:
     """Decide one sample in a batch of its own; apply what is accepted, as the store does."""
-    stripped, change = leaders.batch().decide(labels, t)
+    stripped, change = leaders.scratchpad().decide(labels, t)
     if change is not None:
         leaders.apply(change)
     if stripped is not None:
@@ -106,14 +106,14 @@ def test_passes_samples_without_either_label() -> None:
 def test_rejects_replica_without_cluster() -> None:
     leaders = HALeaders(CONFIG)
     with pytest.raises(MissingClusterLabel, match=r"^replica label without a cluster label$"):
-        leaders.batch().decide(_sample("a", cluster=None), 1_000)
+        leaders.scratchpad().decide(_sample("a", cluster=None), 1_000)
     assert leaders.table() == {}
 
 
 def test_rejects_cluster_without_replica() -> None:
     leaders = HALeaders(CONFIG)
     with pytest.raises(MissingReplicaLabel, match=r"^cluster label without a replica label$"):
-        leaders.batch().decide(_sample(None), 1_000)
+        leaders.scratchpad().decide(_sample(None), 1_000)
     assert leaders.table() == {}
 
 
@@ -133,38 +133,38 @@ def test_strips_only_the_replica_label() -> None:
 def test_undo_restores_leader_and_last_seen() -> None:
     leaders = HALeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
-    batch = leaders.batch()
+    scratchpad = leaders.scratchpad()
 
     # The leader's sample, taken back: the next decision sees the old last_seen.
-    batch.decide(_sample("a"), 20_000)
-    batch.undo()
-    assert batch.decide(_sample("b"), 1_000 + TIMEOUT + 1)[1] == HALeaderChanged(
+    scratchpad.decide(_sample("a"), 20_000)
+    scratchpad.undo()
+    assert scratchpad.decide(_sample("b"), 1_000 + TIMEOUT + 1)[1] == HALeaderChanged(
         "prod", "a", "b", 1_000 + TIMEOUT + 1
     )
     # A takeover, taken back: "a" leads again within this batch.
-    batch.undo()
-    assert batch.decide(_sample("a"), 2_000) == (_strip(_sample("a")), None)
+    scratchpad.undo()
+    assert scratchpad.decide(_sample("a"), 2_000) == (_strip(_sample("a")), None)
 
     # An election in a new cluster, taken back: the next replica is elected.
-    batch.decide(_sample("x", cluster="dev"), 5_000)
-    batch.undo()
-    assert batch.decide(_sample("y", cluster="dev"), 6_000)[1] == HALeaderChanged(
+    scratchpad.decide(_sample("x", cluster="dev"), 5_000)
+    scratchpad.undo()
+    assert scratchpad.decide(_sample("y", cluster="dev"), 6_000)[1] == HALeaderChanged(
         "dev", None, "y", 6_000
     )
-    # Undo never touches what is applied: the batch is all on the side.
+    # Undo never touches what is applied: the scratchpad is all on the side.
     assert leaders.table() == {"prod": ("a", 1_000)}
 
 
 def test_undo_takes_back_only_the_last_decision() -> None:
     leaders = HALeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
-    batch = leaders.batch()
-    batch.decide(_sample("a"), 9_000)
-    batch.decide(_sample("a", instance="web-2"), 20_000)
-    batch.undo()
-    # last_seen is the batch's 9_000 again, not 20_000 nor the applied 1_000.
-    assert batch.decide(_sample("b"), 9_000 + TIMEOUT) == (None, None)
-    assert batch.decide(_sample("b"), 9_000 + TIMEOUT + 1)[1] == HALeaderChanged(
+    scratchpad = leaders.scratchpad()
+    scratchpad.decide(_sample("a"), 9_000)
+    scratchpad.decide(_sample("a", instance="web-2"), 20_000)
+    scratchpad.undo()
+    # last_seen is the scratchpad's 9_000 again, not 20_000 nor the applied 1_000.
+    assert scratchpad.decide(_sample("b"), 9_000 + TIMEOUT) == (None, None)
+    assert scratchpad.decide(_sample("b"), 9_000 + TIMEOUT + 1)[1] == HALeaderChanged(
         "prod", "a", "b", 9_000 + TIMEOUT + 1
     )
 
@@ -172,51 +172,51 @@ def test_undo_takes_back_only_the_last_decision() -> None:
 def test_undo_of_a_pass_or_a_drop_changes_nothing() -> None:
     leaders = HALeaders(CONFIG)
     _accept(leaders, _sample("a"), 1_000)
-    batch = leaders.batch()
-    batch.decide(_sample("a"), 9_000)
-    batch.decide(_sample(None, cluster=None), 9_500)  # passes: nothing to take back
-    batch.undo()
-    batch.decide(_sample("b"), 10_000)  # dropped: nothing to take back
-    batch.undo()
+    scratchpad = leaders.scratchpad()
+    scratchpad.decide(_sample("a"), 9_000)
+    scratchpad.decide(_sample(None, cluster=None), 9_500)  # passes: nothing to take back
+    scratchpad.undo()
+    scratchpad.decide(_sample("b"), 10_000)  # dropped: nothing to take back
+    scratchpad.undo()
     # The leader's 9_000 still counts in this batch: 9_000 + TIMEOUT is not passed.
-    assert batch.decide(_sample("b"), 9_000 + TIMEOUT) == (None, None)
+    assert scratchpad.decide(_sample("b"), 9_000 + TIMEOUT) == (None, None)
 
 
 def test_undo_twice_or_before_any_decision_is_a_bug() -> None:
-    batch = HALeaders(CONFIG).batch()
+    scratchpad = HALeaders(CONFIG).scratchpad()
     with pytest.raises(RuntimeError, match="nothing to undo"):
-        batch.undo()
-    batch.decide(_sample("a"), 1_000)
-    batch.undo()
+        scratchpad.undo()
+    scratchpad.decide(_sample("a"), 1_000)
+    scratchpad.undo()
     with pytest.raises(RuntimeError, match="nothing to undo"):
-        batch.undo()
+        scratchpad.undo()
 
 
 def test_a_refused_decision_leaves_nothing_to_undo() -> None:
-    batch = HALeaders(CONFIG).batch()
-    batch.decide(_sample("a"), 1_000)
+    scratchpad = HALeaders(CONFIG).scratchpad()
+    scratchpad.decide(_sample("a"), 1_000)
     with pytest.raises(MissingReplicaLabel):
-        batch.decide(_sample(None), 2_000)
+        scratchpad.decide(_sample(None), 2_000)
     with pytest.raises(RuntimeError, match="nothing to undo"):
-        batch.undo()
+        scratchpad.undo()
 
 
-def test_a_batch_sees_its_own_earlier_decisions() -> None:
-    batch = HALeaders(CONFIG).batch()
-    assert batch.decide(_sample("a"), 1_000)[1] == HALeaderChanged("prod", None, "a", 1_000)
-    assert batch.decide(_sample("b"), 2_000) == (None, None)
-    assert batch.decide(_sample("a"), 20_000)[1] is None
-    assert batch.decide(_sample("b"), 20_000 + TIMEOUT) == (None, None)
+def test_a_scratchpad_sees_its_own_earlier_decisions() -> None:
+    scratchpad = HALeaders(CONFIG).scratchpad()
+    assert scratchpad.decide(_sample("a"), 1_000)[1] == HALeaderChanged("prod", None, "a", 1_000)
+    assert scratchpad.decide(_sample("b"), 2_000) == (None, None)
+    assert scratchpad.decide(_sample("a"), 20_000)[1] is None
+    assert scratchpad.decide(_sample("b"), 20_000 + TIMEOUT) == (None, None)
 
 
-def test_a_batch_reads_the_leaders_as_they_are_now() -> None:
-    # Not as they were when the batch was made: a copy would cost every cluster.
+def test_a_scratchpad_reads_the_leaders_as_they_are_now() -> None:
+    # Not as they were when the scratchpad was made: a copy would cost every cluster.
     leaders = HALeaders(CONFIG)
-    batch = leaders.batch()
+    scratchpad = leaders.scratchpad()
     _accept(leaders, _sample("a"), 1_000)
-    assert batch.decide(_sample("b"), 2_000) == (None, None)
+    assert scratchpad.decide(_sample("b"), 2_000) == (None, None)
     _accept(leaders, _sample("a"), 20_000)
-    assert batch.decide(_sample("b"), 2_000 + TIMEOUT) == (None, None)
+    assert scratchpad.decide(_sample("b"), 2_000 + TIMEOUT) == (None, None)
 
 
 def test_two_clusters_are_independent() -> None:
@@ -234,7 +234,7 @@ def test_two_clusters_are_independent() -> None:
 def test_config_none_passes_everything() -> None:
     leaders = HALeaders(None)
     for labels in (_sample("a"), _sample("a", cluster=None), _sample(None), _sample(None, None)):
-        assert leaders.batch().decide(labels, 1_000) == (labels, None)
+        assert leaders.scratchpad().decide(labels, 1_000) == (labels, None)
         leaders.observe(Labels.of(labels), 1_000)
     assert leaders.table() == {}
 
@@ -284,7 +284,7 @@ def test_a_config_applied_changes_the_policy_and_keeps_the_leaders() -> None:
     leaders.apply(HAConfigApplied(None, 0))
     assert _config(leaders) is None
     assert leaders.table() == {"prod": ("a", 1_000)}
-    assert leaders.batch().decide(_sample("b"), 2_000) == (_sample("b"), None)
+    assert leaders.scratchpad().decide(_sample("b"), 2_000) == (_sample("b"), None)
 
 
 def test_restore_replaces_table_and_config() -> None:
@@ -357,9 +357,9 @@ def _run(
     leaders = HALeaders(HAConfig(failover_timeout_ms=timeout))
     decisions: list[tuple[dict[str, str] | None, HALeaderChanged | None]] = []
     for start in range(0, len(stream), batch_size):
-        batch = leaders.batch()
+        scratchpad = leaders.scratchpad()
         decided = [
-            (batch.decide(_sample(r, cluster=c), t), t)
+            (scratchpad.decide(_sample(r, cluster=c), t), t)
             for c, r, t in stream[start : start + batch_size]
         ]
         for (stripped, change), t in decided:
@@ -465,9 +465,9 @@ def test_a_lone_label_is_always_rejected(
     before = leaders.table()
     labels = _sample(None, cluster=cluster) if keep_cluster else _sample(replica, cluster=None)
     error = MissingReplicaLabel if keep_cluster else MissingClusterLabel
-    batch = leaders.batch()
+    scratchpad = leaders.scratchpad()
     with pytest.raises(error):
-        batch.decide(labels, t)
+        scratchpad.decide(labels, t)
     assert leaders.table() == before
 
 
@@ -511,15 +511,15 @@ def test_decide_then_undo_is_never_deciding(
         leaders = HALeaders(HAConfig(failover_timeout_ms=timeout))
         decisions: list[tuple[dict[str, str] | None, HALeaderChanged | None]] = []
         for start in range(0, len(stream), batch_size):
-            batch = leaders.batch()
+            scratchpad = leaders.scratchpad()
             kept: list[tuple[tuple[dict[str, str] | None, HALeaderChanged | None], int]] = []
             for c, r, t, refused in stream[start : start + batch_size]:
                 if refused:
                     if undo:
-                        batch.decide(_sample(r, cluster=c), t)
-                        batch.undo()
+                        scratchpad.decide(_sample(r, cluster=c), t)
+                        scratchpad.undo()
                     continue
-                kept.append((batch.decide(_sample(r, cluster=c), t), t))
+                kept.append((scratchpad.decide(_sample(r, cluster=c), t), t))
             for (stripped, change), t in kept:
                 if change is not None:
                     leaders.apply(change)

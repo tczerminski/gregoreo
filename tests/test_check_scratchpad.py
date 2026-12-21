@@ -1,12 +1,12 @@
-"""Tentative decisions: a check's batch decides what `apply` will decide,
+"""Tentative decisions: a check's scratchpad decides what `apply` will decide,
 before the samples are durable, without changing the check.
 
 The oracle is a twin check: the same definition, fed the same entries
-through `apply`. A batch's `decide` results, concatenated, must equal the
-twin's `decided()` for the same samples; and the check the batch came from
+through `apply`. A scratchpad's `decide` results, concatenated, must equal the
+twin's `decided()` for the same samples; and the check the scratchpad came from
 must be exactly as it was (snapshot bytes, alerts, both outboxes).
 
-The generator is biased towards the places a batch could disagree with
+The generator is biased towards the places a scratchpad could disagree with
 `apply`: values exactly at the threshold (not above it), NaNs, steps just
 under, at and just over `max_gap`, runs of samples one short of a
 `Samples(n)` debounce and runs that reach it, several series in two groups
@@ -74,7 +74,7 @@ def _check(
 
 
 class Twins:
-    """A check that only batches, and its twin that is fed every entry."""
+    """A check that only makes scratchpads, and its twin that is fed every entry."""
 
     def __init__(self, **params: Any) -> None:
         self.check, self.twin = _check(**params), _check(**params)
@@ -85,13 +85,13 @@ class Twins:
         return Recorded(self.lsn, event_)
 
     def history(self, event_: DomainEvent) -> None:
-        """An entry both have applied: the past the batch starts from."""
+        """An entry both have applied: the past the scratchpad starts from."""
         entry = self.entry(event_)
         self.check.apply(entry)
         self.twin.apply(entry)
 
     def settle(self) -> None:
-        """Empties both checks' outboxes, so what follows is only the batch's."""
+        """Empties both checks' outboxes, so what follows is only the scratchpad's."""
         for check in (self.check, self.twin):
             check.decided()
             check.drain()
@@ -102,7 +102,7 @@ class Twins:
 
 
 def _seen(check: Check) -> tuple[Any, ...]:
-    """Everything a batch must leave untouched. `decided()` and `drain()`
+    """Everything a scratchpad must leave untouched. `decided()` and `drain()`
     are outboxes, emptied by reading; `_seen` is taken after `settle`, so
     they must still be empty."""
     return check.snapshot(), check.alerts(), check.decided(), check.drain()
@@ -218,7 +218,7 @@ def test_decide_equals_apply(history: _History) -> None:
     t.settle()
     seen = _seen(t.check)
 
-    batch = t.check.batch()
+    scratchpad = t.check.scratchpad()
     tentative, applied = [], []
     mid_batch = set()
     # A unit is a decide with the define right before it; the property
@@ -226,20 +226,20 @@ def test_decide_equals_apply(history: _History) -> None:
     # already applied that definition.
     defined_last = False
 
-    def into_batch(n: int, sample: Sample | None, *, undo: bool) -> None:
+    def into_scratchpad(n: int, sample: Sample | None, *, undo: bool) -> None:
         nonlocal defined_last
         series_id = SeriesId(n)
         if sample is None:
             labels = _labels(n, observed=n not in unobserved)
-            batch.define(series_id, labels)
+            scratchpad.define(series_id, labels)
             applied.extend(t.twin_decides(SeriesDefined(series_id, labels)))
             mid_batch.add(n)
             defined_last = True
             return
-        decided = batch.decide(series_id, sample)
+        decided = scratchpad.decide(series_id, sample)
         if undo and not defined_last:
             # Refused by the log: taken back, and skipped on the twin.
-            batch.undo()
+            scratchpad.undo()
             event("a unit undone" + (" after deciding" if decided else ""))
             return
         defined_last = False
@@ -250,14 +250,14 @@ def test_decide_equals_apply(history: _History) -> None:
         tentative.extend(decided)
         applied.extend(expected)
 
-    _play(batched, clock, into_batch)
+    _play(batched, clock, into_scratchpad)
     assert tentative == applied
     _count(applied)
-    # And the check the batch came from is as it was.
+    # And the check the scratchpad came from is as it was.
     assert _seen(t.check) == seen
 
 
-# --- The batch changes nothing ------------------------------------------------
+# --- The scratchpad changes nothing -------------------------------------------
 
 
 def _busy(params: dict[str, Any] | None = None) -> Twins:
@@ -280,30 +280,30 @@ def _busy(params: dict[str, Any] | None = None) -> Twins:
 def test_decide_changes_nothing() -> None:
     t = _busy()
     seen = _seen(t.check)
-    batch = t.check.batch()
+    scratchpad = t.check.scratchpad()
     decided = []
     for i, (n, value) in enumerate([(1, 1.0), (1, 1.0), (2, 0.0), (3, 0.0), (4, 1.0), (2, 0.0)]):
-        decided += batch.decide(SeriesId(n), Sample(100 + i, value))
-    batch.define(SeriesId(5), _labels(5))
-    decided += batch.decide(SeriesId(5), Sample(200, 1.0))
-    assert decided  # the batch did decide: PENDING fired, a resolve, new series
+        decided += scratchpad.decide(SeriesId(n), Sample(100 + i, value))
+    scratchpad.define(SeriesId(5), _labels(5))
+    decided += scratchpad.decide(SeriesId(5), Sample(200, 1.0))
+    assert decided  # the scratchpad did decide: PENDING fired, a resolve, new series
     assert _seen(t.check) == seen
 
 
 def test_nothing_is_decided_for_a_nan_or_a_series_the_check_does_not_track() -> None:
     t = _busy()
-    batch = t.check.batch()
-    assert batch.decide(SeriesId(1), Sample(100, NAN)) == []
-    assert batch.decide(SeriesId(9), Sample(100, 1.0)) == []  # never defined
-    batch.define(SeriesId(5), _labels(5, observed=False))
-    assert batch.decide(SeriesId(5), Sample(100, 1.0)) == []  # not observed
+    scratchpad = t.check.scratchpad()
+    assert scratchpad.decide(SeriesId(1), Sample(100, NAN)) == []
+    assert scratchpad.decide(SeriesId(9), Sample(100, 1.0)) == []  # never defined
+    scratchpad.define(SeriesId(5), _labels(5, observed=False))
+    assert scratchpad.decide(SeriesId(5), Sample(100, 1.0)) == []  # not observed
 
 
 def test_decisions_come_in_order_phase_change_then_alert_change() -> None:
     t = Twins()
     t.history(SeriesDefined(SeriesId(1), _labels(1)))
     t.settle()
-    [change, alert] = t.check.batch().decide(SeriesId(1), Sample(10, 1.0))
+    [change, alert] = t.check.scratchpad().decide(SeriesId(1), Sample(10, 1.0))
     assert isinstance(change, SeriesPhaseChanged)
     assert isinstance(alert, AlertChanged)
 
@@ -313,52 +313,52 @@ def test_decisions_come_in_order_phase_change_then_alert_change() -> None:
 
 def test_undo_takes_back_one_unit() -> None:
     t = _busy()  # series 2 FIRING, waiting two samples to resolve
-    batch = t.check.batch()
+    scratchpad = t.check.scratchpad()
     a, b = (SeriesId(1), Sample(100, 1.0)), (SeriesId(2), Sample(100, 0.0))
-    assert batch.decide(*a) == t.twin_decides(SampleAppended(*a))
-    assert batch.decide(*b) != []  # RESOLVING_ENTERED, which the log then refuses
-    batch.undo()
+    assert scratchpad.decide(*a) == t.twin_decides(SampleAppended(*a))
+    assert scratchpad.decide(*b) != []  # RESOLVING_ENTERED, which the log then refuses
+    scratchpad.undo()
     # c: series 2 is FIRING again in the batch, so staying above decides
     # nothing; had b stayed, it would cancel a resolving window.
     c = (SeriesId(2), Sample(101, 1.0))
-    assert batch.decide(*c) == t.twin_decides(SampleAppended(*c)) == []
+    assert scratchpad.decide(*c) == t.twin_decides(SampleAppended(*c)) == []
     d = (SeriesId(2), Sample(102, 0.0))
-    assert batch.decide(*d) == t.twin_decides(SampleAppended(*d)) != []
+    assert scratchpad.decide(*d) == t.twin_decides(SampleAppended(*d)) != []
 
 
 def test_undo_takes_back_a_definition_with_its_sample_and_its_firing_count() -> None:
     t = Twins()  # no wait: a sample above fires at once
     t.history(SeriesDefined(SeriesId(1), _labels(1)))  # group y, OK
     t.settle()
-    batch = t.check.batch()
-    batch.define(SeriesId(5), _labels(5))  # group y
-    [_, alert] = batch.decide(SeriesId(5), Sample(10, 1.0))
+    scratchpad = t.check.scratchpad()
+    scratchpad.define(SeriesId(5), _labels(5))  # group y
+    [_, alert] = scratchpad.decide(SeriesId(5), Sample(10, 1.0))
     assert isinstance(alert, AlertChanged)  # first in: the group's alert fires
-    batch.undo()
+    scratchpad.undo()
     # Series 5 is not tracked any more,
-    assert batch.decide(SeriesId(5), Sample(11, 1.0)) == []
+    assert scratchpad.decide(SeriesId(5), Sample(11, 1.0)) == []
     # and group y has no firing series again: series 1 firing is the first in.
     one = (SeriesId(1), Sample(12, 1.0))
-    decided = batch.decide(*one)
+    decided = scratchpad.decide(*one)
     assert decided == t.twin_decides(SampleAppended(*one))
     assert isinstance(decided[-1], AlertChanged)
 
 
 def test_undo_restores_what_an_earlier_unit_of_the_batch_wrote() -> None:
-    # The undone unit overwrote the batch's own entries, not the check's: undo
+    # The undone unit overwrote the scratchpad's own entries, not the check's: undo
     # must put back the earlier unit's values, not fall back to the check's.
     t = Twins(debounce=Samples(3))
     t.history(SeriesDefined(SeriesId(1), _labels(1)))
     t.settle()
-    batch = t.check.batch()
+    scratchpad = t.check.scratchpad()
     first = (SeriesId(1), Sample(10, 1.0))
-    assert batch.decide(*first) == t.twin_decides(SampleAppended(*first))  # PENDING (10, 1)
-    batch.decide(SeriesId(1), Sample(20, 1.0))  # PENDING (10, 2), which the log refuses
-    batch.undo()
+    assert scratchpad.decide(*first) == t.twin_decides(SampleAppended(*first))  # PENDING (10, 1)
+    scratchpad.decide(SeriesId(1), Sample(20, 1.0))  # PENDING (10, 2), which the log refuses
+    scratchpad.undo()
     # Back at (10, 1), so t=30 is the second sample: no decision. From the
     # check's OK it would enter PENDING instead.
     third = (SeriesId(1), Sample(30, 1.0))
-    assert batch.decide(*third) == t.twin_decides(SampleAppended(*third)) == []
+    assert scratchpad.decide(*third) == t.twin_decides(SampleAppended(*third)) == []
 
 
 def test_undo_restores_a_firing_count_an_earlier_unit_of_the_batch_wrote() -> None:
@@ -366,77 +366,77 @@ def test_undo_restores_a_firing_count_an_earlier_unit_of_the_batch_wrote() -> No
     for n in (2, 4):  # both in group x
         t.history(SeriesDefined(SeriesId(n), _labels(n)))
     t.settle()
-    batch = t.check.batch()
+    scratchpad = t.check.scratchpad()
     first = (SeriesId(2), Sample(10, 1.0))
-    assert len(batch.decide(*first)) == 2  # FIRED, and group x's alert: count 1
+    assert len(scratchpad.decide(*first)) == 2  # FIRED, and group x's alert: count 1
     t.twin_decides(SampleAppended(*first))
-    batch.decide(SeriesId(4), Sample(10, 1.0))  # FIRED, count 2, which the log refuses
-    batch.undo()
+    scratchpad.decide(SeriesId(4), Sample(10, 1.0))  # FIRED, count 2, which the log refuses
+    scratchpad.undo()
     # Back at a count of 1, so series 2 resolving is the last one out and
     # closes the alert. From the check's count of 0 it would not.
     resolve = (SeriesId(2), Sample(20, 0.0))
-    decided = batch.decide(*resolve)
+    decided = scratchpad.decide(*resolve)
     assert decided == t.twin_decides(SampleAppended(*resolve))
     assert isinstance(decided[-1], AlertChanged)
 
 
 def test_undo_with_nothing_to_take_back_is_refused() -> None:
     t = _busy()
-    batch = t.check.batch()
+    scratchpad = t.check.scratchpad()
     with pytest.raises(RuntimeError):
-        batch.undo()  # nothing decided yet
-    batch.decide(SeriesId(1), Sample(100, 1.0))
-    batch.undo()
+        scratchpad.undo()  # nothing decided yet
+    scratchpad.decide(SeriesId(1), Sample(100, 1.0))
+    scratchpad.undo()
     with pytest.raises(RuntimeError):
-        batch.undo()  # one unit only
+        scratchpad.undo()  # one unit only
 
 
-# --- A new batch starts from the check -----------------------------------------
+# --- A new scratchpad starts from the check ------------------------------------
 
 
-def test_a_batch_after_a_restore_starts_from_what_was_restored() -> None:
-    # Also on a check that made a batch before: restore replaces its state.
+def test_a_scratchpad_after_a_restore_starts_from_what_was_restored() -> None:
+    # Also on a check that made a scratchpad before: restore replaces its state.
     t = _busy()
     restored = _check(debounce=t.check.debounce, resolve_debounce=t.check.resolve_debounce)
-    restored.batch()
+    restored.scratchpad()
     restored.restore(t.check.snapshot(), {SeriesId(n): _labels(n) for n in (1, 2, 3, 4)})
-    batch = restored.batch()
+    scratchpad = restored.scratchpad()
     decided = []
     for i, (n, value) in enumerate([(1, 1.0), (2, 0.0), (2, 0.0), (3, 0.0), (4, 1.0)]):
         unit = (SeriesId(n), Sample(100 + i, value))
-        decided.append(batch.decide(*unit))
+        decided.append(scratchpad.decide(*unit))
         assert decided[-1] == t.twin_decides(SampleAppended(*unit))
     assert any(decided)
 
 
-def test_a_batch_reads_the_check_as_it_is_now() -> None:
-    # Not as it was when the batch was made: a copy would cost every tracked
+def test_a_scratchpad_reads_the_check_as_it_is_now() -> None:
+    # Not as it was when the scratchpad was made: a copy would cost every tracked
     # series. Series 2 and 4 share a group, so its firing count is read too.
     t = Twins()  # no wait: a sample above fires at once
-    batch = t.check.batch()
+    scratchpad = t.check.scratchpad()
     for n in (2, 4):
         t.history(SeriesDefined(SeriesId(n), _labels(n)))
     t.history(SampleAppended(SeriesId(2), Sample(10, 1.0)))
     t.settle()
     second = (SeriesId(4), Sample(20, 1.0))
-    decided = batch.decide(*second)
+    decided = scratchpad.decide(*second)
     assert decided == t.twin_decides(SampleAppended(*second))
     assert [type(d) for d in decided] == [SeriesPhaseChanged]  # the alert fires already
     resolved = (SeriesId(2), Sample(20, 0.0))
-    decided = batch.decide(*resolved)
+    decided = scratchpad.decide(*resolved)
     assert decided == t.twin_decides(SampleAppended(*resolved))
     assert [type(d) for d in decided] == [SeriesPhaseChanged]  # series 4 still fires
 
 
-def test_a_second_batch_starts_from_the_check() -> None:
+def test_a_second_scratchpad_starts_from_the_check() -> None:
     t = _busy()
-    first = t.check.batch()
+    first = t.check.scratchpad()
     first.define(SeriesId(5), _labels(5))
     for i in range(5):
         for n in (1, 2, 3, 4, 5):
             first.decide(SeriesId(n), Sample(100 + i, 1.0 if n % 2 else 0.0))
-    # Discarded: the next batch decides as the twin, which never saw it.
-    second = t.check.batch()
+    # Discarded: the next scratchpad decides as the twin, which never saw it.
+    second = t.check.scratchpad()
     for i, (n, value) in enumerate([(1, 1.0), (1, 1.0), (2, 0.0), (3, 0.0), (4, 1.0)]):
         sample = Sample(200 + i, value)
         assert second.decide(SeriesId(n), sample) == t.twin_decides(

@@ -291,18 +291,6 @@ its extended variables, the debounces and `max_gap` its guards, and the
 [`checks/check.py`](../gregoreo/facts/domain/checks/check.py),
 [`checks/phases.py`](../gregoreo/facts/domain/checks/phases.py)
 
-**Check batch (`CheckBatch`, `Check.batch()`).** What a check will
-decide for a batch's samples, known before they are durable, with the
-check left as it was. It keeps an overlay of only what the batch touched
-(the states of its series, their groups' firing counts, the series it
-defined); reads fall through to the check, and discarding the batch
-discards the overlay. `decide` returns the *tentative decisions* of one
-sample, `define` adds a series defined earlier in the batch, and `undo`
-takes back the last unit (one `decide`, with its `define`), once. It
-decides through the check's one pure step (`Check._decide`), the
-same step `apply` uses. The registry's `RecordBatch` is its precedent.
-→ [`checks/batch.py`](../gregoreo/facts/domain/checks/batch.py)
-
 **Check contract.** What every check is: a pure in-memory function
 `(state, event) -> (new state, decisions)`, with no I/O, no clock, no
 randomness and no threads. Its time comes only from facts; its whole
@@ -611,7 +599,7 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 [`ingest/application/config.py`](../gregoreo/ingest/application/config.py)
 
 **Deciding (`Deciding`).** The write path's tentative side: per batch,
-each applied check's *check batch*, asked for a sample's decisions before
+each applied check's *scratchpad*, asked for a sample's decisions before
 the sample is written, so they go into its unit (`decide`), and taken
 back with a unit the log refuses (`undo`). A known series goes to the
 checks of its route, one defined in the batch to those that observe it.
@@ -1654,6 +1642,30 @@ never the target, as the figure: over the full segments (every one but the
 last, which the corpus' end cuts short) and over all of them. → [ADR 0041](adr/0041-codec-corpus.md),
 [ADR 0040](adr/0040-compacted-segments.md)
 
+**Scratchpad (`CheckScratchpad`, `RecordScratchpad`, `ScrapingScratchpad`).**
+Tentative decisions for the record about to be written, kept on the side
+and dropped after it: the aggregate it was made from is left as it was,
+and changes only in `apply`, once the record is durable. A scratchpad
+lives for one batch of samples and keeps an overlay of only what the
+batch touched; reads fall through to its aggregate, and discarding the
+scratchpad discards the overlay. Each one's `undo` takes back the last
+unit, once, for a sample the log then refuses. A check's
+(`CheckScratchpad`, made by `Check.scratchpad()`) holds its phase and
+alert decisions: the states of the series it sampled, their groups'
+firing counts and the series it defined; `decide` returns the
+*tentative decisions* of one sample, `define` adds a series defined
+earlier in the batch, and it decides through the check's one pure step
+(`Check._decide`), the same step `apply` uses. The registry's
+(`RecordScratchpad`, made by `SeriesRegistry.scratchpad()`) holds
+definitions and duplicates (`record`), the check's precedent. The
+scraping leader's (`ScrapingScratchpad`, made by `HALeaders.scratchpad()`)
+holds the leaders' elections and `last_seen` moves (`decide`). "Batch"
+stays the word for the samples one request carries.
+→ [ADR 0066](adr/0066-names-in-the-code-are-the-glossarys-terms.md),
+[`checks/scratchpad.py`](../gregoreo/facts/domain/checks/scratchpad.py),
+[`ingest/domain/registry.py`](../gregoreo/ingest/domain/registry.py),
+[`facts/domain/ha.py`](../gregoreo/facts/domain/ha.py)
+
 **Second look (`SecondLook`, `judge`, `TRANSITIONS`).** The machine both
 `query` followers judge each poll with: FOLLOWING, DOUBTING (a *doubt*)
 and STOPPED (a `problem`), its edges in one table, a look from STOPPED
@@ -1915,13 +1927,13 @@ only: data time moves with a *watermark*, wall time with a *wall-clock
 tick*; a sample moves neither. Its rise (time advance) is how an operator
 learns that time passed with no data. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 5.3
 
-**Tentative decision.** A *decision* a *check batch* returns for a sample
+**Tentative decision.** A *decision* a check's *scratchpad* returns for a sample
 not yet durable, so it can be written in the same record as its sample.
 After the record is durable, `apply` decides the same one again and
 changes the check, and the *decision ledger* holds the two to each other;
 a refused sample's tentative decisions are taken back with `undo`, and a
-discarded batch leaves nothing behind. *Deciding* asks each check for them.
-→ [`checks/batch.py`](../gregoreo/facts/domain/checks/batch.py)
+discarded scratchpad leaves nothing behind. *Deciding* asks each check for them.
+→ [`checks/scratchpad.py`](../gregoreo/facts/domain/checks/scratchpad.py)
 
 **Test seam.** A documented public hook nothing in `gregoreo/` calls, which
 a test needs to drive or observe behaviour deterministically, since tests

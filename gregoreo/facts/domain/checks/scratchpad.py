@@ -4,7 +4,7 @@ known before the samples are durable, with the check left as it was.
 A sample and the decisions it causes are written in one record, so the
 decisions must be known before the write; the check itself may change
 only in `apply`, after the record is durable (nothing in memory may
-reflect an event a crash could take back). `RecordBatch` (registry.py) is
+reflect an event a crash could take back). `RecordScratchpad` (registry.py) is
 the precedent: it decides a batch's events on the side, sees its own
 earlier samples, and can take back the last one the log refuses.
 
@@ -13,7 +13,7 @@ every tracked series' state for a batch that touches a few, and the copy
 is a second check that could drift from the first) or an overlay of only
 what the batch touched (chosen): the states of the series it sampled, the
 firing counts of their groups and the series it defined. Reads fall
-through to the check; writes stay here; discarding the batch discards
+through to the check; writes stay here; discarding the scratchpad discards
 them. Both paths decide through the check's one pure step
 (`Check._decide`), so a tentative decision is the applied one.
 """
@@ -27,7 +27,7 @@ from gregoreo.facts.domain.labels import Labels
 from gregoreo.facts.domain.series import Sample, SeriesId
 
 if TYPE_CHECKING:
-    # Only for annotations: check.py builds a CheckBatch, so a runtime
+    # Only for annotations: check.py builds a CheckScratchpad, so a runtime
     # import of check here would be a cycle.
     from gregoreo.facts.domain.checks.check import Check
 
@@ -35,14 +35,14 @@ if TYPE_CHECKING:
 _ABSENT = object()
 
 
-class CheckBatch:
+class CheckScratchpad:
     """A check's decisions for one batch, on an overlay of what it touched.
 
     A unit is one `decide`, with the `define` right before it when its
     series is new, as the store records them. `undo` takes back the last
-    unit, for a sample the log then refuses; once, as RecordBatch.undo.
+    unit, for a sample the log then refuses; once, as RecordScratchpad.undo.
 
-    A batch is not held across `Check.restore`: it overlays tentative
+    A scratchpad is not held across `Check.restore`: it overlays tentative
     decisions on the tables it was made over, which a restore rebinds. The
     store restores only at start, before any batch.
     """
@@ -58,7 +58,7 @@ class CheckBatch:
             tuple[SeriesState.Variant, int, list[Decision]],
         ],
     ) -> None:
-        # What the overlay falls through to, handed over by `Check.batch`: the
+        # What the overlay falls through to, handed over by `Check.scratchpad`: the
         # check's own tables, read-only here and never copied (a copy costs
         # every tracked series), and its step. Options were public reads on
         # Check (more names for one caller, and a call per sample) or this.

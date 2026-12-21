@@ -90,7 +90,7 @@ decides with the one in force then.
 
 Decisions are recorded facts (ADR 0049). Before a batch is written, each
 applied check decides its samples on the side (`Deciding`, through each
-check's `CheckBatch`), leaving the check as it was. A sample's decisions,
+check's `CheckScratchpad`), leaving the check as it was. A sample's decisions,
 `SeriesPhaseChanged` and `AlertChanged`, are written right after it, in
 the same record, in the canonical order, so the two are durable together
 or not at all, with no second sync. Once the record is durable, `apply`
@@ -121,7 +121,7 @@ flowchart LR
   registry --> defined[SeriesDefined]:::event
   registry --> appended[SampleAppended]:::event
   appended --> route{{"route the sample to the checks that observe its series"}}:::policy
-  registry --> deciding{{"before the write: each applied check decides the sample on the side (Deciding, CheckBatch); a unit too big for a record refuses the sample"}}:::policy
+  registry --> deciding{{"before the write: each applied check decides the sample on the side (Deciding, CheckScratchpad); a unit too big for a record refuses the sample"}}:::policy
   deciding --> recorded[SeriesPhaseChanged · AlertChanged, in the sample's record]:::event
   route --> check[check: threshold, per series: debounce as a count of samples or a duration]:::aggregate
   check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy

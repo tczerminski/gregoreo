@@ -165,3 +165,5 @@ class hides a part that should have its own public interface, and the first
 answer is to split it. If ruff's import rule leaves preview and covers
 imports inside one package, it replaces that half of `private_uses`; the
 strings stay with the check.
+
+Amended 2026-12-21: `CheckBatch` is `CheckScratchpad`, ADR 0066.
