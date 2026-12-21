@@ -148,7 +148,7 @@ class Script(LogFeed):
         return array("Q", [t for t, _ in rows]), array("d", [v for _, v in rows])
 
     @override
-    def last_timestamps(self, start: int, compacted: bool) -> Mapping[int, int]:
+    def last_timestamps(self, start: int, *, compacted: bool) -> Mapping[int, int]:
         self._call("head", start)
         return self.heads[start]
 
