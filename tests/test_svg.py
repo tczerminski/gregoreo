@@ -72,9 +72,11 @@ def test_contrast_is_the_wcag_formula() -> None:
     # examples: it pins the exponent, 2.4 (2.2, a gamma, gives 4.06).
     assert round(contrast("#767676", "#ffffff"), 2) == 4.54
     # A channel of 10/255 lies on the formula's linear segment (at or under
-    # 0.03928), which the pairs above never reach: it pins the 12.92
-    # (12.0 gives 19.71).
-    assert round(contrast("#ffffff", "#0a0a0a"), 2) == 19.80
+    # 0.03928), which the pairs above never reach. Four decimals, because the
+    # two segments nearly meet there: they pin the 12.92 (12.9 gives
+    # 19.7964) and the threshold (0.039 or 0.03 gives 19.7984). 0.04045, the
+    # sRGB standard's own threshold, is the same on 8-bit channels.
+    assert round(contrast("#ffffff", "#0a0a0a"), 4) == 19.7981
 
 
 def test_the_stylesheet_uses_the_palette() -> None:
