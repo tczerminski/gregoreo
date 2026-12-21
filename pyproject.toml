@@ -126,6 +126,11 @@ select = [
     "UP",   # pyupgrade
     "SIM",  # flake8-simplify
     "S",    # flake8-bandit: bandit's checks
+    # A private member stays with its owner, in tests and benchmarks too: a
+    # test that reads one pins an implementation. No exemption: what a test
+    # needs is public. Names imported or patched by a string, which this rule
+    # does not see, are tests/test_code_style.py's.
+    "SLF",  # flake8-self: private member access
     # `from m import x as x`: vulture counts both names as used, so a dead
     # name imported that way would pass the dead-code gate with no entry
     # (ADR 0069). tests/test_vulture_gate.py holds it in every module,
