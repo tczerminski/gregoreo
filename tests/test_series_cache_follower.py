@@ -260,10 +260,10 @@ def test_a_col_must_be_this_logs_and_this_segments(tmp_path: Path) -> None:
             follower.blocks(first)
         (ours / compacted_name(first)).write_bytes((ours / compacted_name(second)).read_bytes())
         with pytest.raises(LogRefused, match=f"says it starts at {second}"):
-            follower.last_timestamps(first, True)
+            follower.last_timestamps(first, compacted=True)
         (ours / compacted_name(first)).write_bytes(b"")
         with pytest.raises(LogRefused, match="is empty"):
-            follower.last_timestamps(first, True)
+            follower.last_timestamps(first, compacted=True)
         (ours / compacted_name(first)).unlink()
         with pytest.raises(LogMoved):
             follower.block(first, Block(0, 0, 0, 0, 1, 0, 0, 0.0, 0.0))
@@ -409,7 +409,7 @@ def test_the_oldest_head_of_another_log_is_refused(tmp_path: Path) -> None:
         SeriesCache(follower).poll()
         (ours / segment_name(0)).write_bytes((theirs / segment_name(0)).read_bytes())
         with pytest.raises(LogRefused, match="segment 0 belongs to another log"):
-            follower.last_timestamps(0, False)
+            follower.last_timestamps(0, compacted=False)
         with pytest.raises(LogRefused, match="segment 0 belongs to another log"):
             follower.columns(0)
 

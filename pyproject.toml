@@ -137,7 +137,31 @@ select = [
     # `__init__.py` included, whatever ruff's configuration; this rule only
     # says so in the editor, outside `__init__.py` (where ruff exempts it).
     "PLC0414",  # useless-import-alias
+    "BLE",  # flake8-blind-except: an `except Exception` that swallows
+    "ARG",  # flake8-unused-arguments
+    "PLW",  # pylint's warnings: a loop variable overwritten, `run` with no `check`
+    "ERA",  # eradicate: commented-out code
+    "FBT",  # flake8-boolean-trap: a flag is named at its call
+    "PT",   # flake8-pytest-style
+    "RUF",  # ruff's own
+    "PIE",  # flake8-pie: code that does nothing
+    "RET",  # flake8-return
+    "FURB",  # refurb: an older idiom with a newer one
+    "PERF",  # perflint: a loop that is a comprehension
 ]
+ignore = [
+    # A lambda around a call looks needless, but it reads the name when it is
+    # called, not when it is made: `compactor(lambda work: writer.post(work))`
+    # stands before the line that makes `writer`. The fix reads the name at once,
+    # an unbound name or the wrong object. The rule cannot tell the two apart,
+    # and each lambda it finds here is of that kind.
+    "PLW0108",  # unnecessary-lambda
+]
+# Typography the pages, the docs and the comments mean, not a slip for the ASCII
+# character it resembles: the range and "no value" dash, the minus and
+# multiplication signs, the breadcrumb's separator, the apostrophe inside a
+# word. Any other look-alike is an escape ("\uff10") where a test needs one.
+allowed-confusables = ["–", "−", "×", "›", "’"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests hold tables (e.g. the automaton's edges) that read better unwrapped.
@@ -151,6 +175,24 @@ select = [
 #   (docker, git, the gregoreo processes): starting them is the test.
 "tests/*" = ["E501", "S101", "S310", "S311", "S603", "S607"]
 "bench/*" = ["S101", "S310", "S311", "S603", "S607"]
+# A blind `except` (BLE001) belongs where code that is not the file's own may
+# raise anything and must not take the process down; each says at its line what
+# becomes of the error. Everywhere else the rule holds.
+# - events.py: an exception's own `__str__` may raise while its fact is written;
+# - deciding.py, store.py: a check or a notifier that raises is quarantined, or
+#   tried again, and the failure is a fact in the WAL (ADR 0038);
+# - compactor.py: a build's failure gives up the build, never the writer thread;
+# - writer.py: any failure refuses the requests and closes the store, never a
+#   writer thread that dies quietly;
+# - single_flight.py: an exception that cannot be copied is told by its text;
+# - corpus_collect.py: a handler's failure is recorded, and ends the collection.
+"gregoreo/facts/domain/events.py" = ["BLE001"]
+"gregoreo/ingest/application/deciding.py" = ["BLE001"]
+"gregoreo/ingest/application/store.py" = ["BLE001"]
+"gregoreo/ingest/infrastructure/compactor.py" = ["BLE001"]
+"gregoreo/ingest/infrastructure/writer.py" = ["BLE001"]
+"gregoreo/query/application/single_flight.py" = ["BLE001"]
+"bench/corpus_collect.py" = ["BLE001"]
 # The whitelist is read by vulture, never run: each entry is a bare name
 # (tests/test_vulture_gate.py), undefined (F821) and an expression with no
 # effect (B018) to a linter.
