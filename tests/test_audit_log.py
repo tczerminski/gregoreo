@@ -1122,7 +1122,7 @@ def test_an_audited_closing_needs_its_drop_and_an_operator_drop_its_labels() -> 
     closing = AlertTransition(
         "c", "v", Labels(()), FIRING, OK, 5, 1, SeriesId(1), Labels(()), None, Cause.SERIES_DROPPED
     )
-    with pytest.raises(ValueError, match="drop"):
+    with pytest.raises(ValueError, match=r"^a drop's closing at LSN 5 without its drop$"):
         encode_entry(Audited(5, closing))
     drop = SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0)
     with pytest.raises(ValueError, match="labels"):
@@ -1299,7 +1299,7 @@ def test_an_ha_change_handed_over_without_its_sample_is_not_encoded() -> None:
     # Why a refusal and not an empty sample: an entry that hides that its cause
     # is unknown is worse than a write that fails loudly (the drop's labels
     # are refused the same way).
-    with pytest.raises(ValueError, match="without its sample"):
+    with pytest.raises(ValueError, match=r"^an HA leader change at LSN 1 without its sample$"):
         encode_entry(Audited(1, HALeaderChanged("eu", None, "a", 1)))
 
 
@@ -1724,11 +1724,11 @@ def test_a_sample_s_phase_change_is_audited_with_its_sample_and_time() -> None:
     entry = encode_entry(Audited(4096, change, sample=sample, timestamp=70_000))
     assert entry == _phase_entry()
     with pytest.raises(
-        ValueError, match="at LSN 4096 without its sample and time"
+        ValueError, match=r"^a phase change at LSN 4096 without its sample and time$"
     ):  # the labels and value are not in the decision
         encode_entry(Audited(4096, change, timestamp=70_000))
     with pytest.raises(
-        ValueError, match="at LSN 4096 without its sample and time"
+        ValueError, match=r"^a phase change at LSN 4096 without its sample and time$"
     ):  # nor is the sample's time
         encode_entry(Audited(4096, change, sample=sample))
 
@@ -1741,15 +1741,15 @@ def test_a_drop_s_phase_change_is_audited_with_its_drop_and_the_series_labels() 
     entry = encode_entry(Audited(4096, change, labels=(_SERIES,), drop=drop))
     assert entry == _drop_entry()
     with pytest.raises(
-        ValueError, match="at LSN 4096 without its drop"
+        ValueError, match=r"^a drop's phase change at LSN 4096 without its drop$"
     ):  # the reason and the note are the drop's
         encode_entry(Audited(4096, change, labels=(_SERIES,)))
     with pytest.raises(
-        ValueError, match="at LSN 4096 without its drop"
+        ValueError, match=r"^a drop's phase change at LSN 4096 without its drop$"
     ):  # the decision names no labels
         encode_entry(Audited(4096, change, drop=drop))
     with pytest.raises(
-        ValueError, match="at LSN 4096 without its drop"
+        ValueError, match=r"^a drop's phase change at LSN 4096 without its drop$"
     ):  # exactly the dropped series' labels
         encode_entry(Audited(4096, change, labels=(_SERIES, _SERIES), drop=drop))
     # Its time is the drop's `at`: a sample's time, handed over too, is not read.
@@ -1773,9 +1773,13 @@ def test_an_alert_change_makes_the_same_entry_as_its_transition(
     assert isinstance(entry, TransitionEntry)
     assert entry == encode_entry(Audited(4096, delivered))
     assert encode_body(entry) == encode_body(encode_entry(Audited(4096, delivered)))
-    with pytest.raises(ValueError, match="at LSN 4096 without its sample and time"):
+    with pytest.raises(
+        ValueError, match=r"^an alert change at LSN 4096 without its sample and time$"
+    ):
         encode_entry(Audited(4096, recorded, timestamp=70_000))
-    with pytest.raises(ValueError, match="at LSN 4096 without its sample and time"):
+    with pytest.raises(
+        ValueError, match=r"^an alert change at LSN 4096 without its sample and time$"
+    ):
         encode_entry(Audited(4096, recorded, sample=sample))
 
 
