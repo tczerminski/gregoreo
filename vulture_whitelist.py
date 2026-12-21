@@ -46,6 +46,8 @@ failure_pending  # MemoryMedium.failure_pending: whether an armed failure has no
 pump_once  # Writer.pump_once: one batch on the calling thread, to step a writer
 followers  # LiveShard.followers: streams connected; the stream tests wait on it, never sleep
 hot_bytes  # SeriesCache.hot_bytes: the hot tail's memory (ADR 0045); tests observe its bound
+open_memory_store  # ingest: a store over a MemoryMedium, which the crash sweeps open
+open_series_log  # query: the shard's series read fresh, the oracle of the cache's tests
 
 # Codec halves fuzzed on their own: gregoreo reaches the same bytes through
 # another path, and the decoder fuzz and the codec tests call these.

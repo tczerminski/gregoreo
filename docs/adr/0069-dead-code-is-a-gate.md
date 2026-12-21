@@ -149,6 +149,25 @@ removed, 34 kept):
 - `drop_series` and `subscribe` kept until the ingest port over Unix
   domain sockets and checks as facts settle them.
 
+Behind `__all__`, which the first count did not look past, four names more
+(five findings): `Observer`, `open_memory_store`, `open_series_log` and
+`contrast`. Decided:
+
+- `Observer` wired: it is the glossary's term for the `observes` contract,
+  and `is_observer` now returns `TypeIs[Observer]`; the runtime check stays
+  `getattr`, without the per-call cost of `isinstance` against a protocol;
+- `open_memory_store` kept as a test seam: the crash sweeps and most store
+  tests open a store over a `MemoryMedium` with it;
+- `open_series_log` kept as a test seam: the shard's series read fresh, the
+  oracle the series cache's tests check it against; it computes from the
+  log and holds no expected value;
+- `contrast`, the WCAG ratio, removed: only tests computed with it, so it
+  was a test's expectation; the tests hold their own formula.
+
+A kept name that a package also exports in `__all__` keeps its entry: the
+gate's tests judge whether an entry is needed on the same copy, with every
+`__all__` blanked, as they judge the tree.
+
 ## Consequences
 
 - A new dead name fails the gates; the change that orphans a name removes

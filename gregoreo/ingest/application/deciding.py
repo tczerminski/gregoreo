@@ -20,6 +20,7 @@ from typing import Protocol, TypeIs
 
 from gregoreo.facts.domain import (
     Labels,
+    Observer,
     Projection,
     Recorded,
     SampleAppended,
@@ -188,8 +189,11 @@ def wants(projection: Projection, labels: Labels) -> bool:
     return observes is None or observes(labels)
 
 
-def is_observer(projection: Projection) -> bool:
+def is_observer(projection: Projection) -> TypeIs[Observer]:
     """Whether the projection declares the series it wants (an Observer)."""
+    # The check stays getattr, for the per-call cost `wants` explains; the
+    # return type says what it checks: the Observer contract (`observes`),
+    # so the type checker narrows a projection that passes to an Observer.
     return getattr(projection, "observes", None) is not None
 
 
