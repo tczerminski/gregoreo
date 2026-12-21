@@ -172,6 +172,39 @@ def test_a_handle_open_before_replace_reads_a_shortened_file_to_its_new_end() ->
     assert held.end == first[0] + HEADER_SIZE + len(first[2])
 
 
+_End = HEADER_SIZE + 3  # of each of `_written`'s two records
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [(0, 1, b"one"), (_End, 2, b"two"), (2 * _End, 3, b"three")],
+        [(0, 1, b"one")],
+        [],
+        [(0, 1, b"one"), (_End, 2, b"two"), TORN],
+        [(0, 1, b"one"), Torn()],
+    ],
+    ids=["longer", "shorter", "emptied", "torn tail", "last record torn"],
+)
+def test_a_handle_open_before_replace_appends_only_where_it_ends(
+    records: list[tuple[int, int, bytes] | Torn],
+) -> None:
+    # As a file changed on disk under a live log refuses its next append.
+    # Refused before the write: an armed failure still waits for one.
+    m = _written()
+    held = m.open(NAME)
+    list(held.recover())
+    m.replace(NAME, records)
+    m.fail_after(1)
+    with pytest.raises(OSError, match="the file does not end at the log's end"):
+        held.append(4, b"four")
+    assert m.content(NAME) == records
+    assert m.failure_pending
+    list(held.recover())
+    with pytest.raises(SimulatedCrash):
+        held.append(4, b"four")
+
+
 def test_replace_keeps_its_own_copy_of_the_entries() -> None:
     # The file holds what was passed at the call: a list changed afterwards
     # by its caller changes nothing, and entries given once (a generator)

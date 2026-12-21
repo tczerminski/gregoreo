@@ -636,6 +636,50 @@ def test_a_handle_reads_only_up_to_its_own_end(f_factory: _Harness) -> None:
     assert [p for _, _, p in b.recover()] == [b"a", b"b"]
 
 
+@pytest.mark.parametrize(
+    ("change", "left"),
+    [("longer", b"abc"), ("shorter", b"a"), ("emptied", b""), ("torn", b"ab")],
+)
+def test_an_append_where_the_file_does_not_end_at_the_handle_s_end_is_refused(
+    f_factory: _Harness, change: str, left: bytes
+) -> None:
+    # The record's LSN would name the handle's end while its bytes land at
+    # the file's: a record no reader finds where its LSN says. Refused,
+    # nothing written, until the handle recovers and knows the file's end.
+    held = f_factory.open()
+    list(held.recover())
+    first = held.append(1, b"a")
+    second = held.append(1, b"b")
+    if change == "torn":
+        f_factory.tear_tail()
+    else:
+        other = f_factory.open()
+        list(other.recover())
+        if change == "longer":
+            other.append(1, b"c")
+        else:
+            other.cut_tail(second if change == "shorter" else first)
+    size = f_factory.size()
+    with pytest.raises(OSError, match="the file does not end at the log's end"):
+        held.append(1, b"d")
+    assert f_factory.size() == size
+    assert b"".join(p for _, _, p in held.recover()) == left
+    held.append(1, b"d")
+    assert b"".join(p for _, _, p in held.read(f_factory.base)) == left + b"d"
+
+
+def test_an_append_after_damage_that_left_the_file_s_end_is_accepted(f_factory: _Harness) -> None:
+    # Only where the file ends is looked at, not what it holds: one check
+    # per append, not a read. The damage is the next recovery's to find.
+    f = f_factory.open()
+    list(f.recover())
+    f.append(1, b"a")
+    f.append(1, b"b")
+    f_factory.damage_first_record()
+    end = f.end
+    assert f.append(1, b"c") == end
+
+
 def test_a_closed_handle_refuses_everything_and_changes_nothing(f_factory: _Harness) -> None:
     # A closed handle refuses (docs/adr/0039). On disk a closed handle's fd
     # number is free for the next open, which may be the medium's lock or
