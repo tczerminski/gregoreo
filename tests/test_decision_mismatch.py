@@ -882,7 +882,7 @@ def test_the_ledger_keeps_its_own_lists_of_what_was_decided() -> None:
     ledger = DecisionLedger()
     sample = SampleAppended(SeriesId(1), Sample(10, 1.0))
     expected = _phase(1, OK, PENDING, 10, 1)
-    mine = [expected]
+    mine: list[Decision] = [expected]
     ledger.applied(10, sample, {f"{expected.check}@{expected.version}": mine})
     assert ledger.recorded(expected) is None
     assert mine == [expected]
