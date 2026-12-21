@@ -395,11 +395,14 @@ def test_no_any_is_left_in_gregoreo_unlisted() -> None:
 
 
 # Every narrowing left: each has evidence of the type it claims (an
-# isinstance of the class it names), never only a test of something else.
+# isinstance of the class it names, or for a protocol the member that makes
+# it one: an Observer is a projection whose `observes` is set), never only a
+# test of something else.
 NARROWINGS = [
     "gregoreo/facts/domain/events.py: holds -> TypeIs[Recorded[E]]",
     "gregoreo/ingest/application/config.py: _is_int -> TypeIs[int]",
     "gregoreo/ingest/application/deciding.py: is_decision -> TypeIs[Recorded[SeriesPhaseChanged] | Recorded[AlertChanged]]",
+    "gregoreo/ingest/application/deciding.py: is_observer -> TypeIs[Observer]",
 ]
 
 
