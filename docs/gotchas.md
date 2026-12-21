@@ -853,9 +853,10 @@ test here, and to the Rust port, which is tested against this version.
   underscore instead of entered (`_explain` in `send_error`): an entry
   `explain` would hide the `explain` functions.
 - **And:** vulture also keeps a name quietly by configuration, and the
-  gate's tests close those ways (its command alone does not). A `# noqa` on a definition's line, bare or with a
-  `V` code, is honoured: a `# noqa: F841` written for ruff also silences
-  vulture's "unused variable". A `[tool.vulture]` table in pyproject.toml
+  gate's tests close those ways (its command alone does not). A `# noqa`
+  on a definition's line, bare or with a `V` code, is honoured: a
+  `# noqa: F841` written for ruff also silences vulture's "unused
+  variable". A `[tool.vulture]` table in pyproject.toml
   (`ignore_names`, `exclude`) is read from the working directory. Every
   name in a module's `__all__` counts as used, so a dead function
   re-exported from a package passes. `from m import x as x` counts `x` as

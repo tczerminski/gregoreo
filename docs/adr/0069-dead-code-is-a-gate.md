@@ -126,8 +126,10 @@ vulture counts as used (the gate also runs clean on a copy with every
 `from m import x as x`, the PEP 484 re-export idiom, which vulture counts
 as a use of `x` whether or not the import is used. It can appear in good
 faith, so `tests/test_vulture_gate.py` refuses any import alias that
-repeats its name anywhere under `gregoreo/`, `__init__.py` included, over
-the modules' syntax trees and whatever ruff is configured to do. ruff's
+repeats its name anywhere under `gregoreo/`, and any alias at all in a
+package's `__init__.py` (where a renamed import is a re-export, and
+vulture counts the original name as used whatever the alias), over the
+modules' syntax trees and whatever ruff is configured to do. ruff's
 PLC0414 says the same in the editor, but not in an `__init__.py`, and a
 `# noqa` or a per-file ignore would silence it. These are the gate's
 tests' claims: the gate's command alone honours every one of these ways.
@@ -135,9 +137,9 @@ tests' claims: the gate's command alone honours every one of these ways.
 **The threat model.** The gate stops dead code written in good faith, and
 the configuration-level ways around an entry. It does not judge code that
 uses a name in a way vulture counts for every name of that spelling, and
-does not try to defeat code that pretends to use a name: a string holding "# noqa" on a
-definition's line (vulture matches the line by a regular expression, not
-by comment tokens), a `_`-prefixed variable holding the name (vulture never
+does not try to defeat code that pretends to use a name: a string
+holding "# noqa" on a definition's line (vulture matches the line by a
+regular expression, not by comment tokens), a `_`-prefixed variable holding the name (vulture never
 reports one, and a reference from it is a use), a `hasattr` or `getattr`
 with the name as a literal, a type comment naming it. Each further pin
 would be another rule chasing vulture's heuristics, the list does not end,
@@ -218,6 +220,10 @@ gate's tests judge whether an entry is needed on the same copy, with every
     projection that declares it as an optional attribute set per instance
     passes the runtime check while the type checker holds it can never be
     an Observer, and reports the branch unreachable (loudly, under
-    `warn_unreachable`). No projection in gregoreo is of that kind.
+    `warn_unreachable`). No projection in gregoreo is of that kind;
+  - any further way around the gate that needs code written on purpose to
+    get past it is a review matter, recorded here when found, not a new
+    pin: the tests hold the configuration-level ways and the forms that
+    appear in good faith, and stop there.
 - The Rust version is not bound by the whitelist: it is this reference's
   record of why a name exists without a caller.
