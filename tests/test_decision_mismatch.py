@@ -20,7 +20,7 @@ assertion is on the log or the audit read back, or on a restarted store.
 
 import shutil
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, override
 
@@ -29,6 +29,7 @@ import pytest
 from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
+    DropReason,
     ErrorValue,
     Labels,
     Projection,
@@ -36,13 +37,21 @@ from gregoreo.facts.domain import (
     Recorded,
     Sample,
     SampleAppended,
+    SeriesDefined,
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.facts.domain.audit import CheckQuarantinedEntry, PhaseEntry, TransitionEntry
+from gregoreo.facts.domain.audit import (
+    Audited,
+    CheckQuarantinedEntry,
+    DecidingSample,
+    PhaseEntry,
+    TransitionEntry,
+)
 from gregoreo.facts.domain.checks import (
     Alert,
     AlertChanged,
+    Cause,
     Check,
     Samples,
     SeriesPhase,
@@ -61,6 +70,7 @@ from gregoreo.ingest.application.deciding import (
     DecisionLedger,
     DecisionMismatch,
     Mismatch,
+    closings,
     inert,
     mismatched,
 )
@@ -788,9 +798,9 @@ def test_an_undo_without_a_decide_is_refused_and_changes_nothing() -> None:
 
 def test_the_fact_of_a_decision_of_no_open_sample_is_refused() -> None:
     ledger = DecisionLedger()
-    decision = Recorded(11, _phase(1, OK, PENDING, 10, 1), cause=10)
+    decision = _phase(1, OK, PENDING, 10, 1)
     with pytest.raises(ValueError, match="another sample than the open one"):
-        ledger.fact(decision, Labels.of(CPU))
+        ledger.fact(decision, Labels.of(CPU), cause=10)
     assert ledger.close() == []
 
 
@@ -801,9 +811,9 @@ def test_the_fact_of_another_samples_decision_is_refused_and_changes_nothing() -
     sample = Recorded(10, SampleAppended(SeriesId(1), Sample(10, 1.0)))
     expected = _phase(1, OK, PENDING, 10, 1)
     identity = f"{expected.check}@{expected.version}"
-    ledger.applied(sample, {identity: [expected]})
+    ledger.applied(sample.lsn, sample.event, {identity: [expected]})
     with pytest.raises(ValueError, match="another sample than the open one"):
-        ledger.fact(Recorded(21, expected, cause=20), Labels.of(CPU))
+        ledger.fact(expected, Labels.of(CPU), cause=20)
     # The open sample still expects its decision, unmatched.
     assert ledger.close() == [Mismatch(identity, sample, None, expected)]
 
@@ -817,15 +827,85 @@ def test_a_closed_sample_expects_nothing_more() -> None:
     sample = Recorded(10, SampleAppended(SeriesId(1), Sample(10, 1.0)))
     expected = _phase(1, OK, PENDING, 10, 1)
     identity = f"{expected.check}@{expected.version}"
-    ledger.applied(sample, {identity: [expected]})
+    ledger.applied(sample.lsn, sample.event, {identity: [expected]})
     assert ledger.close() == [Mismatch(identity, sample, None, expected)]
     assert ledger.close() == []
     other = _phase(1, OK, FIRING, 10, 1)
-    assert ledger.recorded(Recorded(11, other, cause=10)) is None
+    assert ledger.recorded(other) is None
 
 
 def test_a_recorded_decision_without_its_sample_is_refused_as_inert_or_not() -> None:
     # Whether a decision is inert depends on its sample's place against a
     # quarantine: without a cause there is no place to compare.
     with pytest.raises(ValueError, match="a recorded decision without its sample"):
-        inert(Recorded(11, _phase(1, OK, PENDING, 10, 1)), [])
+        inert(_phase(1, OK, PENDING, 10, 1), [], cause=None)
+
+
+def test_the_fact_of_the_open_samples_decision_is_at_its_lsn_with_it() -> None:
+    ledger = DecisionLedger()
+    sample = SampleAppended(SeriesId(1), Sample(12, 99.0))
+    expected = _phase(1, OK, PENDING, 12, 1)
+    labels = Labels.of(host("a"))
+    ledger.applied(10, sample, {f"{expected.check}@{expected.version}": [expected]})
+    assert ledger.recorded(expected) is None
+    assert ledger.fact(expected, labels, cause=10) == Audited(
+        10, expected, sample=DecidingSample(labels, 99.0), timestamp=12
+    )
+
+
+def test_fact_and_inert_take_the_cause_by_keyword_only() -> None:
+    # A call site holds two integers, an entry's LSN and its cause, which the
+    # type checker cannot tell apart: the keyword makes the one passed visible.
+    ledger = DecisionLedger()
+    sample = SampleAppended(SeriesId(1), Sample(10, 1.0))
+    expected = _phase(1, OK, PENDING, 10, 1)
+    ledger.applied(10, sample, {f"{expected.check}@{expected.version}": [expected]})
+    fact: Callable[..., object] = ledger.fact
+    with pytest.raises(TypeError):
+        fact(expected, Labels.of(CPU), 10)
+    inert_by_position: Callable[..., object] = inert
+    with pytest.raises(TypeError):
+        inert_by_position(expected, [], 10)
+
+
+@dataclass(frozen=True)
+class _Stopped:
+    """A projection out of dispatch from `lsn` on, as the store's quarantine."""
+
+    projection: Projection
+    lsn: int
+    error: ErrorValue
+
+
+def test_a_decision_is_inert_by_its_samples_place_against_its_checks_quarantine() -> None:
+    decision = _phase(1, OK, PENDING, 10, 1)
+    raised = ErrorValue("ZeroDivisionError", "only when applying")
+    own = ErrorValue(DecisionMismatch.__name__, "recorded nothing / recomputed something")
+    out_at_10 = [_Stopped(hot(), 10, raised)]
+    assert not inert(decision, out_at_10, cause=9)  # quarantined after its sample
+    assert inert(decision, out_at_10, cause=10)  # its check broke at that very sample
+    assert inert(decision, out_at_10, cause=11)  # quarantined before its sample
+    # At the sample of the check's own mismatch: what ran live, not inert.
+    assert not inert(decision, [_Stopped(hot(), 10, own)], cause=10)
+    assert inert(decision, [_Stopped(hot(), 10, own)], cause=11)
+    # Another check's quarantine is not this one's.
+    assert not inert(decision, [_Stopped(Check("other", CPU, 50.0), 5, raised)], cause=11)
+
+
+def test_a_drops_closings_are_audited_at_its_lsn_with_the_drop() -> None:
+    check, other = hot(), Check("other", CPU, 50.0)
+    labels = Labels.of(host("a"))
+    drop = SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "gone", 5_000)
+    for c in (check, other):
+        c.apply(Recorded(1, SeriesDefined(SeriesId(1), labels)))
+        c.apply(Recorded(2, SampleAppended(SeriesId(1), Sample(2, 99.0))))  # FIRING
+        c.decided()  # the sample's own decisions, not the drop's
+        c.apply(Recorded(9, drop))
+    closing = SeriesPhaseChanged(
+        "hot", check.version, SeriesId(1), FIRING, OK, None, Cause.SERIES_DROPPED
+    )
+    # Only the identities that applied it; `other` is drained all the same.
+    assert closings(9, drop, [check, other], [check.identity], {SeriesId(1): labels}) == [
+        Audited(9, closing, (labels,), drop=drop)
+    ]
+    assert other.decided() == []

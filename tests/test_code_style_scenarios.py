@@ -1177,6 +1177,11 @@ def test_the_guard_answers_generated_modules(shapes: list[str]) -> None:
 # before an early return is paid by the calls that return there too.
 _WRITE_PATH = {
     ("gregoreo/ingest/domain/registry.py", "RecordScratchpad.record"): (0, 0),
+    # Per sample in a check: the phase change and its window, by method.
+    ("gregoreo/facts/domain/checks/check.py", "Check.phase_change"): (0, 0),
+    ("gregoreo/facts/domain/checks/series_phase_machine.py", "SeriesPhaseMachine.window"): (0, 0),
+    # `_held`, built before the wait's first return.
+    ("gregoreo/facts/domain/checks/series_phase_machine.py", "SeriesPhaseMachine._wait"): (1, 1),
     # `_decides`, `_scratchpad` and the decisions' sort key.
     ("gregoreo/ingest/application/deciding.py", "Deciding.decide"): (3, 3),
     ("gregoreo/facts/domain/ha.py", "ScrapingScratchpad.decide"): (0, 0),

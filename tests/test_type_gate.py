@@ -112,6 +112,11 @@ IGNORES = [
     "tests/test_decisions.py: alert.to_state = OK  # type: ignore[misc]",
     'tests/test_event_log.py: error.message = "other"  # type: ignore[misc]  # frozen: refused at run time too',
     "tests/test_phases.py: window.count = 2  # type: ignore[misc]  # frozen: refused at run time too",
+    "tests/test_series_phase_machine.py: machine.threshold = 1.0  # type: ignore[misc]  # frozen: refused at run time too",
+    "tests/test_series_phase_machine.py: check.threshold = 1.0  # type: ignore[misc]  # read-only: refused at run time too",
+    "tests/test_series_phase_machine.py: check.debounce = None  # type: ignore[misc]  # read-only: refused at run time too",
+    "tests/test_series_phase_machine.py: check.resolve_debounce = None  # type: ignore[misc]  # read-only: refused at run time too",
+    "tests/test_series_phase_machine.py: check.max_gap = None  # type: ignore[misc]  # read-only: refused at run time too",
     "tests/test_second_look.py: after.look = F  # type: ignore[misc]  # frozen: refused at run time too",
     "tests/test_status.py: view.quarantined_alerts[check.identity] = 0  # type: ignore[index]  # read-only at run time too",
     # Hostile values: a `__name__` or `__str__` that is no plain str, which
@@ -142,11 +147,11 @@ def test_no_type_check_is_switched_off_unlisted() -> None:
 # test run by construction, and says why. A `case _` after exhaustive cases is not one:
 # mypy's exhaustive-match proves the cases, so the arm goes.
 PRAGMAS = [
-    "gregoreo/facts/domain/checks/check.py: ):  # pragma: no branch (the four variants are every state)",
-    "gregoreo/facts/domain/checks/check.py: ):  # pragma: no branch (the six edges are every edge)",
     "gregoreo/facts/domain/checks/check.py: case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)",
-    "gregoreo/facts/domain/checks/check.py: case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)",
-    "gregoreo/facts/domain/checks/check.py: case SeriesState.Resolving():  # pragma: no branch (the four variants are every state)",
+    "gregoreo/facts/domain/checks/series_phase_machine.py: ):  # pragma: no branch (the four variants are every state)",
+    "gregoreo/facts/domain/checks/series_phase_machine.py: ):  # pragma: no branch (the seven sample edges are every one)",
+    "gregoreo/facts/domain/checks/series_phase_machine.py: case Samples(n):  # pragma: no branch (the three debounce shapes are every debounce)",
+    "gregoreo/facts/domain/checks/series_phase_machine.py: case SeriesState.Resolving():  # pragma: no branch (the four variants are every state)",
     "gregoreo/facts/domain/checks/series_state.py: ):  # pragma: no branch (the four variants are every state)",
     "gregoreo/facts/domain/checks/series_state.py: case SeriesPhase.RESOLVING:  # pragma: no branch (the three phases are every phase)",
     "gregoreo/facts/domain/ha.py: case ():  # pragma: no branch (None, a pair and the empty pair are every undo)",
@@ -157,10 +162,7 @@ PRAGMAS = [
     "gregoreo/facts/infrastructure/tenant_log.py: if reader is None:  # pragma: no cover (`starts` holds the active segment at least)",
     "gregoreo/facts/infrastructure/wal.py: if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)",
     "gregoreo/ingest/application/store.py: ):  # pragma: no branch (the fourteen kinds are every event)",
-    "gregoreo/ingest/application/store.py: ):  # pragma: no cover (the case matched its event)",
     "gregoreo/ingest/application/store.py: case None:  # pragma: no branch (a fact of either kind, or none)",
-    "gregoreo/ingest/application/store.py: if not holds(entry, SeriesDropped):  # pragma: no cover (the case matched its event)",
-    "gregoreo/ingest/application/store.py: if not is_decision(entry):  # pragma: no cover (the case matched its event)",
     "gregoreo/ingest/domain/registry.py: case None:  # pragma: no branch (the two shapes and None are every case)",
     "gregoreo/ingest/infrastructure/compactor.py: def exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)",
     "gregoreo/ingest/infrastructure/writer.py: def exit_process() -> None:  # pragma: no cover (it would end the test run)",
@@ -403,7 +405,6 @@ def test_no_any_is_left_in_gregoreo_unlisted() -> None:
 NARROWINGS = [
     "gregoreo/facts/domain/events.py: holds -> TypeIs[Recorded[E]]",
     "gregoreo/ingest/application/config.py: _is_int -> TypeIs[int]",
-    "gregoreo/ingest/application/deciding.py: is_decision -> TypeIs[Recorded[SeriesPhaseChanged] | Recorded[AlertChanged]]",
     "gregoreo/ingest/application/deciding.py: is_observer -> TypeIs[Observer]",
 ]
 

@@ -10,7 +10,7 @@ from typing import override
 
 import pytest
 
-from gregoreo.facts.domain import CheckQuarantined, Sample
+from gregoreo.facts.domain import CheckQuarantined, Sample, checks
 from gregoreo.facts.domain.checks import Cause, Check, SeriesPhase, SeriesState, phases
 from gregoreo.facts.domain.checks.phases import PhaseEdge, Window
 from gregoreo.facts.infrastructure.medium import MemoryMedium
@@ -97,47 +97,30 @@ def test_the_named_illegal_moves_are_refused_for_a_sample(
         phases.edge_of(before, after)
 
 
-def test_edge_of_a_state_pair() -> None:
-    E = phases.PhaseEdge
-    edge = Check.edge
-    ok, firing = SeriesState.OK(10), SeriesState.Firing(10)
-    # No phase change and no window restarted: no fact.
-    assert edge(ok, SeriesState.OK(20)) is None
-    assert edge(firing, SeriesState.Firing(20)) is None
-    pending = SeriesState.Pending(Window(10, 1), 10)
-    assert edge(pending, SeriesState.Pending(Window(10, 2), 20)) is None
-    assert edge(pending, SeriesState.Pending(Window(90, 1), 90)) is E.WINDOW_RESTARTED
-    resolving = SeriesState.Resolving(Window(10, 2), 15)
-    assert edge(resolving, SeriesState.Resolving(Window(10, 3), 20)) is None
-    assert edge(resolving, SeriesState.Resolving(Window(90, 1), 90)) is E.WINDOW_RESTARTED
-    # A phase change is the table's.
-    assert edge(ok, pending) is E.PENDING_ENTERED
-    assert edge(pending, ok) is E.PENDING_CANCELLED
-    assert edge(pending, firing) is E.FIRED
-    assert edge(ok, firing) is E.FIRED
-    assert edge(firing, resolving) is E.RESOLVING_ENTERED
-    assert edge(resolving, firing) is E.RESOLVING_CANCELLED
-    assert edge(resolving, ok) is E.RESOLVED
-    assert edge(firing, ok) is E.RESOLVED
-    # And a pair the table lacks is refused, not ignored.
-    with pytest.raises(phases.IllegalTransition):
-        edge(ok, resolving)
-    with pytest.raises(phases.IllegalTransition):
-        edge(firing, pending)
+def _skipping(threshold: float) -> checks.SeriesPhaseMachine:
+    """A series phase machine whose step has a bug: a sample above moves OK
+    straight to RESOLVING, a move the table lacks. Made when asked, so this
+    module imports without the name."""
+
+    class SkippingMachine(checks.SeriesPhaseMachine):
+        @override
+        def _step(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+            if current.phase is P.OK and sample.value > self.threshold:
+                return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)
+            return super()._step(current, sample)
+
+    return SkippingMachine(threshold)
 
 
 class SkipsToResolving(Check):
-    """A check whose step has a bug: a sample above moves OK straight to
-    RESOLVING, a move the table lacks."""
+    """A check that evaluates with that machine."""
 
     def __init__(self) -> None:
         super().__init__("skips", {"__name__": "cpu"}, threshold=0.5)
 
     @override
-    def _step(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
-        if current.phase is P.OK and sample.value > self.threshold:
-            return SeriesState.Resolving(Window(sample.timestamp, 1), sample.timestamp)
-        return super()._step(current, sample)
+    def evaluate(self, current: SeriesState.Variant, sample: Sample) -> SeriesState.Variant:
+        return _skipping(self.threshold).evaluate(current, sample)
 
 
 def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks() -> None:

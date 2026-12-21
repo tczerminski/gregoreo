@@ -405,6 +405,7 @@ def test_every_module_of_the_package_is_scanned() -> None:
         "gregoreo",
         "gregoreo.__main__",
         "gregoreo.facts.domain.checks.check",
+        "gregoreo.facts.domain.checks.series_phase_machine",
         "gregoreo.ingest.adapters.remote_write.http_ingest",
         "gregoreo.query.application.live_shard",
         "gregoreo.query.domain.shard_view",

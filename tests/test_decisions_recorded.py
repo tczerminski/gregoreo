@@ -1406,12 +1406,12 @@ def test_the_ledger_matches_what_was_recomputed_in_order() -> None:
     from gregoreo.ingest.application.deciding import DecisionLedger
 
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {_HOT.identity: [_FIRED, _OPENED]})
-    assert ledger.recorded(_entry(_FIRED, 30, 7)) is None
+    ledger.applied(7, _sample(7).event, {_HOT.identity: [_FIRED, _OPENED]})
+    assert ledger.recorded(_FIRED) is None
     assert ledger.ended(_entry(_FIRED, 30, 7)) == []
-    assert ledger.recorded(_entry(_OPENED, 70, 7)) is None
+    assert ledger.recorded(_OPENED) is None
     assert ledger.ended(_sample(120)) == []
-    ledger.applied(_sample(120), {_HOT.identity: []})
+    ledger.applied(120, _sample(120).event, {_HOT.identity: []})
     assert ledger.close() == []
 
 
@@ -1423,10 +1423,10 @@ def test_opening_a_sample_reports_nothing_its_end_does() -> None:
 
     identity = _HOT.identity
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: [_FIRED]})
+    ledger.applied(7, _sample(7).event, {identity: [_FIRED]})
     assert ledger.ended(_entry(_OPENED, 30, 7)) == []  # one of its decisions: still open
     assert ledger.ended(_sample(120)) == [Mismatch(identity, _sample(7), None, _FIRED)]
-    ledger.applied(_sample(120), {identity: []})
+    ledger.applied(120, _sample(120).event, {identity: []})
     assert ledger.close() == []
 
 
@@ -1437,35 +1437,33 @@ def test_the_ledger_reports_each_way_to_differ() -> None:
     # Recomputed but not recorded: said once the sample's decisions end, at
     # the next entry that is not one of them, or at close.
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: [_FIRED]})
+    ledger.applied(7, _sample(7).event, {identity: [_FIRED]})
     assert ledger.ended(_sample(120)) == [Mismatch(identity, _sample(7), None, _FIRED)]
-    ledger.applied(_sample(120), {identity: []})
+    ledger.applied(120, _sample(120).event, {identity: []})
     assert ledger.ended(_sample(200)) == []
-    ledger.applied(_sample(200), {identity: [_FIRED]})
+    ledger.applied(200, _sample(200).event, {identity: [_FIRED]})
     assert ledger.close() == [Mismatch(identity, _sample(200), None, _FIRED)]
     # Recorded but not recomputed.
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: []})
-    assert ledger.recorded(_entry(_FIRED, 30, 7)) == Mismatch(identity, _sample(7), _FIRED, None)
+    ledger.applied(7, _sample(7).event, {identity: []})
+    assert ledger.recorded(_FIRED) == Mismatch(identity, _sample(7), _FIRED, None)
     # Both, unequal: a forged window, SINCE not the sample's time.
     forged = _phase(_HOT, 1, OK, FIRING, 6, 1)
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: [_FIRED]})
-    assert ledger.recorded(_entry(forged, 30, 7)) == Mismatch(identity, _sample(7), forged, _FIRED)
+    ledger.applied(7, _sample(7).event, {identity: [_FIRED]})
+    assert ledger.recorded(forged) == Mismatch(identity, _sample(7), forged, _FIRED)
     # In order, not as a set.
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {identity: [_FIRED, _OPENED]})
-    assert ledger.recorded(_entry(_OPENED, 30, 7)) == Mismatch(
-        identity, _sample(7), _OPENED, _FIRED
-    )
+    ledger.applied(7, _sample(7).event, {identity: [_FIRED, _OPENED]})
+    assert ledger.recorded(_OPENED) == Mismatch(identity, _sample(7), _OPENED, _FIRED)
 
 
 def test_the_ledger_ignores_an_identity_that_did_not_apply_the_sample() -> None:
     from gregoreo.ingest.application.deciding import DecisionLedger
 
     ledger = DecisionLedger()
-    ledger.applied(_sample(7), {})
-    assert ledger.recorded(_entry(_FIRED, 30, 7)) is None
+    ledger.applied(7, _sample(7).event, {})
+    assert ledger.recorded(_FIRED) is None
     assert ledger.close() == []
 
 

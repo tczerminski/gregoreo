@@ -22,7 +22,7 @@ before it, so a short history reaches RESOLVING only if firing needs no wait:
   and a `max_gap` of 5..40 or none.
 
 After every rule each check's phase and window equal its model's,
-`Check.edge(before, after)` names the edge the model took (None for
+`SeriesPhaseMachine.edge(before, after)` names the edge the model took (None for
 a sample that changes no phase and restarts no window), and `decided()` hands
 over exactly the model's decisions: the edge's event with its window, and the
 alert's change when the series crossed FIRING, or nothing.
@@ -52,6 +52,7 @@ from gregoreo.facts.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
+    checks,
 )
 from gregoreo.facts.domain.checks import (
     MAX_SAMPLES,
@@ -248,7 +249,7 @@ class PhaseMachine(RuleBasedStateMachine):
             assert after == m.state()
             assert before is not None
             assert after is not None
-            edge = Check.edge(before, after)
+            edge = checks.SeriesPhaseMachine.edge(before, after)
             assert (None if edge is None else edge.name) == expected
             assert decided == self._decisions(lane, was, taken, self.series)
             # By row, not by edge name: FIRED, RESOLVED and WINDOW_RESTARTED each
