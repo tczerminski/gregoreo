@@ -391,6 +391,40 @@ def test_undo_with_nothing_to_take_back_is_refused() -> None:
 # --- A new batch starts from the check -----------------------------------------
 
 
+def test_a_batch_after_a_restore_starts_from_what_was_restored() -> None:
+    # Also on a check that made a batch before: restore replaces its state.
+    t = _busy()
+    restored = _check(debounce=t.check.debounce, resolve_debounce=t.check.resolve_debounce)
+    restored.batch()
+    restored.restore(t.check.snapshot(), {SeriesId(n): _labels(n) for n in (1, 2, 3, 4)})
+    batch = restored.batch()
+    decided = []
+    for i, (n, value) in enumerate([(1, 1.0), (2, 0.0), (2, 0.0), (3, 0.0), (4, 1.0)]):
+        unit = (SeriesId(n), Sample(100 + i, value))
+        decided.append(batch.decide(*unit))
+        assert decided[-1] == t.twin_decides(SampleAppended(*unit))
+    assert any(decided)
+
+
+def test_a_batch_reads_the_check_as_it_is_now() -> None:
+    # Not as it was when the batch was made: a copy would cost every tracked
+    # series. Series 2 and 4 share a group, so its firing count is read too.
+    t = Twins()  # no wait: a sample above fires at once
+    batch = t.check.batch()
+    for n in (2, 4):
+        t.history(SeriesDefined(SeriesId(n), _labels(n)))
+    t.history(SampleAppended(SeriesId(2), Sample(10, 1.0)))
+    t.settle()
+    second = (SeriesId(4), Sample(20, 1.0))
+    decided = batch.decide(*second)
+    assert decided == t.twin_decides(SampleAppended(*second))
+    assert [type(d) for d in decided] == [SeriesPhaseChanged]  # the alert fires already
+    resolved = (SeriesId(2), Sample(20, 0.0))
+    decided = batch.decide(*resolved)
+    assert decided == t.twin_decides(SampleAppended(*resolved))
+    assert [type(d) for d in decided] == [SeriesPhaseChanged]  # series 4 still fires
+
+
 def test_a_second_batch_starts_from_the_check() -> None:
     t = _busy()
     first = t.check.batch()

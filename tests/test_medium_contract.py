@@ -660,8 +660,12 @@ def test_an_append_where_the_file_does_not_end_at_the_handle_s_end_is_refused(
         else:
             other.cut_tail(second if change == "shorter" else first)
     size = f_factory.size()
-    with pytest.raises(OSError, match="the file does not end at the log's end"):
-        held.append(1, b"d")
+    for _ in range(2):  # refused again too: a refusal does not learn the file's end
+        with pytest.raises(OSError, match="the file does not end at the log's end"):
+            held.append(1, b"d")
+    # A payload no record can hold is refused as that, wherever the file ends.
+    with pytest.raises(ValueError, match="payload too large"):
+        held.append(1, bytes(MAX_PAYLOAD_SIZE + 1))
     assert f_factory.size() == size
     assert b"".join(p for _, _, p in held.recover()) == left
     held.append(1, b"d")

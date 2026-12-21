@@ -139,6 +139,22 @@ def test_undo_of_a_new_series_forgets_its_sample() -> None:
         batch.record(labels, Sample(5, 1.0))
 
 
+def test_a_batch_reads_the_registry_as_it_is_now() -> None:
+    # Not as it was when the batch was made: a copy would cost every series,
+    # and what is applied while the batch is open would be decided twice.
+    registry = SeriesRegistry()
+    labels = Labels.of({"__name__": "cpu"})
+    batch = registry.batch()
+    registry.apply(SeriesDefined(SeriesId(1), labels), 0)
+    registry.apply(SampleAppended(SeriesId(1), Sample(5, 1.0)), 1)
+    with pytest.raises(OutOfOrderSample):
+        batch.record(labels, Sample(4, 1.0))
+    registry.apply(SampleAppended(SeriesId(1), Sample(7, 1.0)), 2)
+    with pytest.raises(OutOfOrderSample):
+        batch.record(labels, Sample(6, 1.0))
+    assert batch.record(labels, Sample(8, 1.0)) == [SampleAppended(SeriesId(1), Sample(8, 1.0))]
+
+
 def test_a_duplicate_leaves_nothing_to_undo() -> None:
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})

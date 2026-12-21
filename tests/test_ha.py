@@ -209,6 +209,16 @@ def test_a_batch_sees_its_own_earlier_decisions() -> None:
     assert batch.decide(_sample("b"), 20_000 + TIMEOUT) == (None, None)
 
 
+def test_a_batch_reads_the_leaders_as_they_are_now() -> None:
+    # Not as they were when the batch was made: a copy would cost every cluster.
+    leaders = HALeaders(CONFIG)
+    batch = leaders.batch()
+    _accept(leaders, _sample("a"), 1_000)
+    assert batch.decide(_sample("b"), 2_000) == (None, None)
+    _accept(leaders, _sample("a"), 20_000)
+    assert batch.decide(_sample("b"), 2_000 + TIMEOUT) == (None, None)
+
+
 def test_two_clusters_are_independent() -> None:
     leaders = HALeaders(CONFIG)
     _accept(leaders, _sample("a", cluster="eu"), 1_000)
