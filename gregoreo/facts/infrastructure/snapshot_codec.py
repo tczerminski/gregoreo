@@ -325,7 +325,7 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     # Any: the keys are of several kinds (IDs, names, tuples), compared
     # only with one another.
     def _strictly_ascending(keys: Sequence[Any], what: str) -> None:
-        if any(a >= b for a, b in zip(keys, keys[1:], strict=False)):
+        if any(a >= b for a, b in itertools.pairwise(keys)):
             raise WALCorrupted(f"snapshot {what} not sorted or not unique")
 
     def _decode_notification() -> Notification:

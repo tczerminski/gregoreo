@@ -43,6 +43,7 @@ guess between them) or the LSN (this); every mark's title has its times.
 Every segment and marker has a `<title>` with its LSN and its clock.
 """
 
+import itertools
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -558,7 +559,7 @@ def history_spans(
         edges |= {a, b}
     cuts = sorted(c for c in edges if lo <= c <= hi)
     spans: list[Span] = []
-    for a, b in zip(cuts, cuts[1:], strict=False):
+    for a, b in itertools.pairwise(cuts):
         held = [title for q0, q1, title in held_by if q0 <= a < q1]
         burning = [_group_text(group) for f0, f1, group in firing if f0 <= a < f1]
         if held:

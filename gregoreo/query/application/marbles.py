@@ -57,6 +57,7 @@ replay (static/chart.js) only reveals what is written here, step by step
 """
 
 import bisect
+import itertools
 import math
 from collections.abc import Mapping, Sequence
 from typing import NotRequired, TypedDict
@@ -359,10 +360,10 @@ def diagrams(
             f'<rect class="edge" x="{px(x_of[edge] - SLOT / 2)}" y="24" width="{SLOT}"'
             f' height="{HEIGHT - 24}" fill="{BACKGROUND}"/>',
         ]
-        for row in ("value", "count", "phase", "notify"):
-            parts.append(
-                f'<text class="row" x="4" y="{ROWS_Y[row] + 6}" fill="{MUTED}">{row}</text>'
-            )
+        parts += [
+            f'<text class="row" x="4" y="{ROWS_Y[row] + 6}" fill="{MUTED}">{row}</text>'
+            for row in ("value", "count", "phase", "notify")
+        ]
         parts += _stream(folded, shown, x_of, width)
         parts.append(
             f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{width - 16}"'
@@ -388,7 +389,7 @@ def diagrams(
         gap = check.max_gap
         breaks = [
             k
-            for k, (i, j) in enumerate(zip(shown, shown[1:], strict=False))
+            for k, (i, j) in enumerate(itertools.pairwise(shown))
             if gap is not None and j == i + 1 and folded[j]["t"] - folded[i]["t"] > gap
         ]
         starts = [LABELS] + [x_of[shown[k + 1]] - SLOT * 0.35 for k in breaks]

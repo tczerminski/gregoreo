@@ -958,7 +958,7 @@ class TenantLog:
         return next(
             (
                 s
-                for s, end in zip(starts[:-2], starts[1:-1], strict=True)
+                for s, end in itertools.pairwise(starts[:-1])
                 if s not in self._cols
                 and s not in self._facts
                 and end - s <= compacted.MAX_COL_SPAN
