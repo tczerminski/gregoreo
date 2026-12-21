@@ -38,7 +38,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import base_of
 from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.verify import verify_log
-from tests import test_snapshots as snap
+from tests import restart_tools
 from tests.stores import open_disk_store, whole_records
 
 FIXTURE = Path(__file__).parent / "fixtures" / "snapshot-v5"
@@ -101,16 +101,19 @@ def test_the_audit_header_carries_its_format_version() -> None:
     from gregoreo.facts.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
     assert AUDIT_FORMAT_VERSION >= 1
-    assert encode_audit_header(snap.LOG_A) == struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A
+    assert (
+        encode_audit_header(restart_tools.LOG_A)
+        == struct.pack("<B", AUDIT_FORMAT_VERSION) + restart_tools.LOG_A
+    )
     m = MemoryMedium()
-    with snap._open(m, []) as s:
+    with restart_tools.open_store(m, []) as s:
         s.append(CPU, 1, 1.0)
     first = whole_records(m, AUDIT)[0]
     assert first[1:] == (
         RecordType.AUDIT_HEADER,
-        struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A,
+        struct.pack("<B", AUDIT_FORMAT_VERSION) + restart_tools.LOG_A,
     )
-    assert decode_audit_header(first[1], first[2]) == snap.LOG_A
+    assert decode_audit_header(first[1], first[2]) == restart_tools.LOG_A
 
 
 def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
@@ -121,19 +124,21 @@ def test_an_audit_of_an_unknown_format_version_is_refused() -> None:
     unknown = (0, AUDIT_FORMAT_VERSION + 1, 255)
     for version in unknown:
         with pytest.raises(WALCorrupted, match=f"unknown audit format version {version}$"):
-            decode_audit_header(RecordType.AUDIT_HEADER, struct.pack("<B", version) + snap.LOG_A)
+            decode_audit_header(
+                RecordType.AUDIT_HEADER, struct.pack("<B", version) + restart_tools.LOG_A
+            )
     # An audit from before the number: its header is the log id alone.
     with pytest.raises(WALCorrupted, match="audit format version"):
-        decode_audit_header(RecordType.AUDIT_HEADER, snap.LOG_A)
+        decode_audit_header(RecordType.AUDIT_HEADER, restart_tools.LOG_A)
     # At a start, as found: refused, the medium byte for byte as it was.
     for version in unknown:
         m = MemoryMedium()
-        with snap._open(m, [_hot()]) as s:
+        with restart_tools.open_store(m, [_hot()]) as s:
             s.append({**CPU, "host": "a"}, 1, 99.0)
         m = m.crash()
         m._files[AUDIT].entries[0] = (
             0,
             RecordType.AUDIT_HEADER,
-            struct.pack("<B", version) + snap.LOG_A,
+            struct.pack("<B", version) + restart_tools.LOG_A,
         )
-        snap._refuses(m, f"unknown audit format version {version}", checks=[_hot()])
+        restart_tools.refuses(m, f"unknown audit format version {version}", checks=[_hot()])

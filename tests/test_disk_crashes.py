@@ -763,13 +763,13 @@ def _deciding_checks() -> list[Any]:
 
 
 def _deciding_store(m: DiskMedium, checks: list[Any] | None = None) -> TimeSeriesStore:
-    from tests.test_snapshots import _down
+    from tests import restart_tools
 
     checks = _deciding_checks() if checks is None else checks
     # One log ID for every run, so the references' `.col` hashes are the crashed runs'.
     log = TenantLog(m, _DECIDING_SIZE, new_log_id=lambda: bytes(16))
     try:
-        return TimeSeriesStore(log, checks, _down(), Clock(1_000))
+        return TimeSeriesStore(log, checks, restart_tools.down(), Clock(1_000))
     except BaseException:
         log.close()
         raise

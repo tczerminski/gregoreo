@@ -68,7 +68,7 @@ from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.ingest.application.delivery import Notifier
 from gregoreo.ingest.application.store import EventLog
 from gregoreo.verify import verify_log
-from tests import test_snapshots as snap
+from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
 from tests.stores import (
     KeepingLog,
@@ -84,7 +84,6 @@ from tests.stores import (
     whole_records,
 )
 from tests.test_retention import Clock, Recorder
-from tests.test_snapshots import _files
 
 CPU = {"__name__": "cpu"}
 LOG = bytes(16)
@@ -196,10 +195,10 @@ def test_begin_refuses_a_segment_that_is_not_the_compactable_one() -> None:
     m = MemoryMedium()
     store = _rolled(m, 4)
     first, second, *_ = [s.start for s in store._log.segments()]
-    files = _files(m)
+    files = medium_tools.files(m)
     assert store.compaction_begin(second) is False  # not the oldest
     assert store.compaction_begin(12345) is False  # no such segment
-    assert _files(m) == files  # nothing written
+    assert medium_tools.files(m) == files  # nothing written
     assert store.compaction_begin(first) is True
     # Another is open: compactable() says none, and a second begin is refused.
     assert store.compactable() is None
@@ -215,11 +214,11 @@ def test_write_and_commit_of_a_job_not_open_are_cancelled() -> None:
     start = store.compactable()
     assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
-    files = _files(m)
+    files = medium_tools.files(m)
     # Never begun, or begun for another segment: the caller drops the job.
     assert store.compaction_write(start, built.records) is False
     assert store.compaction_commit(start, built.physical_hash) is False
-    assert _files(m) == files
+    assert medium_tools.files(m) == files
     assert store.compaction_begin(start)
     other = store._log.segments()[1].start
     assert store.compaction_write(other, built.records) is False
@@ -235,11 +234,11 @@ def test_abort_deletes_the_col_and_keeps_the_seg() -> None:
     start = store.compactable()
     assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
-    files = _files(m)
+    files = medium_tools.files(m)
     assert store.compaction_begin(start)
     assert store.compaction_write(start, built.records[:2])
     store.compaction_abort(start)
-    assert _files(m) == files  # as before the begin
+    assert medium_tools.files(m) == files  # as before the begin
     assert store.compaction_write(start, built.records) is False
     # It may begin again, and then commit.
     assert compact_inline(store) == start
@@ -255,11 +254,11 @@ def test_commit_with_wrong_hash_aborts() -> None:
     start = store.compactable()
     assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
-    files, events = _files(m), list(store._log.replay(0))
+    files, events = medium_tools.files(m), list(store._log.replay(0))
     assert store.compaction_begin(start)
     assert store.compaction_write(start, built.records)
     assert store.compaction_commit(start, bytes(32)) is False
-    assert _files(m) == files
+    assert medium_tools.files(m) == files
     assert list(store._log.replay(0)) == events
     assert store.compactable() == start
     assert compact_inline(store) == start
@@ -274,11 +273,11 @@ def test_commit_of_a_col_that_does_not_seal_aborts() -> None:
     start = store.compactable()
     assert start is not None
     built = compacted.build(LOG, start, read_segment(m, start))
-    files = _files(m)
+    files = medium_tools.files(m)
     assert store.compaction_begin(start)
     assert store.compaction_write(start, built.records[:-1])
     assert store.compaction_commit(start, built.physical_hash) is False
-    assert _files(m) == files
+    assert medium_tools.files(m) == files
     assert store.compactable() == start
     store.close()
 
@@ -338,7 +337,7 @@ def test_retention_cancels_compaction(how: str) -> None:
     store.append_batch(_batch(101))
     later = store.compactable()
     assert later is not None and compact_inline(store) == later
-    files = _files(m)
+    files = medium_tools.files(m)
     events = list(store._log.replay(0))
     store.close()
     # Recovery is clean: it reads what the store had, and its repairs
@@ -351,7 +350,7 @@ def test_retention_cancels_compaction(how: str) -> None:
     list(log.recover()[1])
     log.finish_recovery()
     log.close()
-    assert _files(m) == files
+    assert medium_tools.files(m) == files
 
 
 def test_retention_of_an_older_segment_leaves_the_open_job_alone() -> None:
@@ -423,12 +422,12 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
         # A second recovery repairs nothing: byte for byte the same files.
         # The log's, not a store's: a store's start writes facts of its own
         # (it never rolls, but its delivery round is a record).
-        files = _files(m)
+        files = medium_tools.files(m)
         log = TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
         list(log.recover()[1])
         log.finish_recovery()
         log.close()
-        assert _files(m) == files
+        assert medium_tools.files(m) == files
 
     def scenario(m: MemoryMedium) -> None:
         returned.clear()
@@ -549,11 +548,11 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     # And a torn tail, as a kill mid-append leaves: a repair, cut only once
     # nothing refused the log.
     copy.tear(copy_active := max(n for n in copy.names() if n.endswith(".seg")))
-    before = _files(copy)
-    assert before[copy_active] != _files(m)[copy_active]
+    before = medium_tools.files(copy)
+    assert before[copy_active] != medium_tools.files(m)[copy_active]
     with pytest.raises(WALCorrupted):
         _store(copy, clock=Clock(0), retention=Retention(ttl_ms=10**12), log=full)
-    assert _files(copy) == before  # refused before any repair
+    assert medium_tools.files(copy) == before  # refused before any repair
     _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12)).close()
     assert compacted_name(oldest) not in m.names()
 
@@ -839,7 +838,10 @@ class TimeLapse:
         self.media = [MemoryMedium(), MemoryMedium()]
         # The same seed: both fail on the same calls, as long as both are
         # called alike, which the equal pending lists below check.
-        self.notifiers = [snap.Notifier(seed, rate=0.02), snap.Notifier(seed, rate=0.02)]
+        self.notifiers = [
+            restart_tools.Notifier(seed, rate=0.02),
+            restart_tools.Notifier(seed, rate=0.02),
+        ]
         self.checks: list[Callable[[], Check]] = [functools.partial(_hot, debounces)]
         self.model: dict[tuple[Any, ...], list[tuple[int, float]]] = {}
         # Every segment the subject ever had, by start, as last seen: what
@@ -1038,7 +1040,7 @@ class TimeLapse:
     def _observed(self, store: TimeSeriesStore) -> tuple[Any, ...]:
         window = (self.clock() - self.ttl // 2, self.clock() - self.ttl // 4)
         return (
-            [snap._plain(n) for n in store.pending],
+            [restart_tools.plain(n) for n in store.pending],
             list(store.audit()),
             store.status_view(),
             # Whole: what a restart answers, the live store answers too
@@ -1134,10 +1136,14 @@ class TimeLapse:
         # entries make the same bytes, and comparing bytes costs no decode
         # (the store's audit() reads the whole file; reopen() compares that).
         sent = [notifier.sent[self.compared :] for notifier in self.notifiers]
-        assert [snap._plain(n) for n in sent[0]] == [snap._plain(n) for n in sent[1]]
+        assert [restart_tools.plain(n) for n in sent[0]] == [
+            restart_tools.plain(n) for n in sent[1]
+        ]
         self.compared += len(sent[0])
-        assert [snap._plain(n) for n in subject.pending] == [snap._plain(n) for n in twin.pending]
-        assert _files(self.media[0])[AUDIT] == _files(self.media[1])[AUDIT]
+        assert [restart_tools.plain(n) for n in subject.pending] == [
+            restart_tools.plain(n) for n in twin.pending
+        ]
+        assert medium_tools.files(self.media[0])[AUDIT] == medium_tools.files(self.media[1])[AUDIT]
         assert subject.status_view() == twin.status_view()
         # The forms: the active and the newest closed segment are `.seg`,
         # every older one a `.col`, and no compaction is left open.
@@ -1185,7 +1191,7 @@ class TimeLapse:
         # owes quietly, to nobody.
         if self.checkpoints % self.reopen_every == 0:
             reopened = open_tenant_store(
-                _copy_medium(self.media[0]), self._config(), snap.Notifier(), Clock(now)
+                _copy_medium(self.media[0]), self._config(), restart_tools.Notifier(), Clock(now)
             )
             try:
                 assert subject.latest({}) == reopened.latest({})

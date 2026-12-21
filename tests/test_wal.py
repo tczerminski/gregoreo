@@ -264,8 +264,8 @@ class _Ops(FileOps):
     ) -> None:
         self.synced: list[str] = []
         self._fail_sync_directory = fail_sync_directory
-        self._write = write
-        self._fsync = fsync
+        self.on_write = write
+        self.on_fsync = fsync
 
     @override
     def sync_directory(self, path: str | os.PathLike[str]) -> None:
@@ -275,14 +275,14 @@ class _Ops(FileOps):
 
     @override
     def write(self, fd: int, data: bytes) -> int:
-        if self._write is not None:
-            return self._write(fd, data)
+        if self.on_write is not None:
+            return self.on_write(fd, data)
         return super().write(fd, data)
 
     @override
     def fsync(self, fd: int) -> None:
-        if self._fsync is not None:
-            self._fsync(fd)
+        if self.on_fsync is not None:
+            self.on_fsync(fd)
         super().fsync(fd)
 
 
@@ -337,10 +337,10 @@ def test_after_a_short_write_the_log_refuses_until_recovered(path: Path) -> None
     log = _wal_with(path, ops)
     first = log.append(0, b"first")
     end = log.end
-    ops._write = lambda fd, data: os.write(fd, data[:3])
+    ops.on_write = lambda fd, data: os.write(fd, data[:3])
     with pytest.raises(OSError, match="short write"):
         log.append(0, b"failed")
-    ops._write = None
+    ops.on_write = None
     assert log.end == end
     with pytest.raises(OSError, match="does not end"):
         log.append(0, b"after")
@@ -364,14 +364,14 @@ def test_after_a_failed_sync_the_handle_refuses_everything(path: Path, where: st
         with open(path, "ab") as raw:
             raw.write(b"\x07" * 5)  # a torn tail for recover() to cut, and sync
         recovering = log.recover()
-        ops._fsync = _fail
+        ops.on_fsync = _fail
         with pytest.raises(OSError, match="fsync failed"):
             list(recovering)
     else:
-        ops._fsync = _fail
+        ops.on_fsync = _fail
         with pytest.raises(OSError, match="fsync failed"):
             log.append(0, b"failed")
-    ops._fsync = None
+    ops.on_fsync = None
     for call in (
         lambda: log.append(0, b"after"),
         lambda: list(log.read()),
@@ -480,7 +480,7 @@ def test_a_sync_that_fails_in_recovery_poisons_the_handle(path: Path) -> None:
     log = WriteAheadLog(path, ops=ops)
     with pytest.raises(OSError, match="fsync failed"):
         list(log.recover())
-    ops._fsync = None
+    ops.on_fsync = None
     for call in (
         lambda: list(log.recover()),
         lambda: log.append(0, b"after"),

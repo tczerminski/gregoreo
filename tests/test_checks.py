@@ -40,16 +40,16 @@ class Log:
     def __init__(self) -> None:
         self._lsn = 0
 
-    def _entry(self, event: SeriesDefined | SampleAppended | SeriesDropped) -> Recorded:
+    def entry(self, event: SeriesDefined | SampleAppended | SeriesDropped) -> Recorded:
         entry = Recorded(self._lsn, event)
         self._lsn += 100
         return entry
 
     def define(self, series_id: int, **labels: str) -> Recorded:
-        return self._entry(SeriesDefined(SeriesId(series_id), Labels.of(labels)))
+        return self.entry(SeriesDefined(SeriesId(series_id), Labels.of(labels)))
 
     def sample(self, series_id: int, timestamp: int, value: float) -> Recorded:
-        return self._entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
+        return self.entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -785,9 +785,7 @@ def test_transition_is_built_from_the_alert_change() -> None:
         for series_id, shift in ((1, 0), (2, 1), (3, 3)):
             entries.append(log.sample(series_id, ts * 10, values[(ts + shift) % len(values)]))
     entries.append(
-        log._entry(
-            SeriesDropped((SeriesId(1), SeriesId(2), SeriesId(3)), DropReason.TTL, "", 9_000)
-        )
+        log.entry(SeriesDropped((SeriesId(1), SeriesId(2), SeriesId(3)), DropReason.TTL, "", 9_000))
     )
 
     from gregoreo.facts.domain.checks import AlertChanged

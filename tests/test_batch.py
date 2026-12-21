@@ -33,7 +33,7 @@ from gregoreo.facts.infrastructure.tenant_log import catalog_name, segment_name
 from gregoreo.facts.infrastructure.wal import WriteAheadLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
-from tests import test_snapshots as snap
+from tests import restart_tools
 from tests.stores import disk_events, fd_path, log_bytes, memory_events, open_disk_store
 
 FIRING = Alert.State.FIRING
@@ -103,7 +103,7 @@ def test_a_batch_with_decisions_is_one_record_and_one_sync(
     path = tmp_path / str(checks)
     # The notifier is down from the first decision on: its one DeliveryFailing
     # is written before the batch measured, and no round after it writes.
-    with open_disk_store(path, projections=hot, notifier=snap._down()) as store:
+    with open_disk_store(path, projections=hot, notifier=restart_tools.down()) as store:
         store.append(CPU_A, 0, 0.9)
         syncs.clear()
         store.append_batch([(CPU_A, 1, 0.9), (CPU_B, 1, 0.9), (CPU_A, 2, 0.1), (CPU_B, 2, 0.9)])

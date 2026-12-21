@@ -32,7 +32,7 @@ from tests.stores import open_disk_store
 FIXTURE = Path(__file__).parent / "fixtures" / "evidence-example.json"
 
 
-def _example(data: Path, threshold: float) -> EvidenceAnswer:
+def example(data: Path, threshold: float) -> EvidenceAnswer:
     """`hot` fired at 0.95; `ingest` restarted with `hot(threshold)` a minute of
     wall time later; 0.5 resolved it; the episode's evidence, read with the
     second config."""
@@ -55,11 +55,11 @@ def _example(data: Path, threshold: float) -> EvidenceAnswer:
 
 
 def resolved(data: Path) -> EvidenceAnswer:
-    return _example(data, 0.9)
+    return example(data, 0.9)
 
 
 def version_changed(data: Path) -> EvidenceAnswer:
-    return _example(data, 0.8)
+    return example(data, 0.8)
 
 
 def pretty(found: Mapping[str, Any]) -> str:

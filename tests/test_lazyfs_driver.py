@@ -1,4 +1,4 @@
-"""The LazyFS driver's mount wait, without FUSE (tests/lazyfs/driver.py, `_wait_mounted`).
+"""The LazyFS driver's mount wait, without FUSE (tests/lazyfs/driver.py, `wait_mounted`).
 
 The `-m lazyfs` tests run only where a container can mount FUSE (CI). What
 the driver reports when a mount fails is plain Python over a process and a
@@ -49,7 +49,7 @@ def test_a_lazyfs_that_exited_fails_at_once_with_its_code_and_stderr(
     with pytest.raises(AssertionError) as failed:
         # A deadline the wait must not reach: only the exit ends it, so a
         # wait that ignored the exit would fail with "still running".
-        driver._wait_mounted(process, tmp_path, stderr, deadline_s=30)
+        driver.wait_mounted(process, tmp_path, stderr, deadline_s=30)
     message = str(failed.value)
     assert "exited with 3 before mounting" in message
     assert "fuse: device not found" in message
@@ -68,7 +68,7 @@ def test_a_lazyfs_still_running_at_the_deadline_fails_with_its_output_so_far(
     assert process.stdin is not None  # piped
     try:
         with pytest.raises(AssertionError) as failed:
-            driver._wait_mounted(process, tmp_path, stderr, deadline_s=0.05)
+            driver.wait_mounted(process, tmp_path, stderr, deadline_s=0.05)
         assert process.poll() is None
     finally:
         process.stdin.close()
@@ -83,7 +83,7 @@ def test_a_mounted_point_returns_at_once(driver: ModuleType, tmp_path: Path) -> 
     # it looks at the process, which here has already exited.
     process = subprocess.Popen([sys.executable, "-c", "pass"])
     process.wait()
-    driver._wait_mounted(process, Path("/"), tmp_path / "none", deadline_s=600)
+    driver.wait_mounted(process, Path("/"), tmp_path / "none", deadline_s=600)
 
 
 # LazyFS (main.cpp, pinned commit 3edad01) finds its configuration file with

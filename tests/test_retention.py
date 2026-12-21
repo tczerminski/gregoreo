@@ -49,6 +49,7 @@ from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import SeriesRegistry
+from tests import medium_tools, restart_tools
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import FullReplay, KeepingLog, holds
@@ -156,14 +157,14 @@ def test_retention_does_not_change_any_decision(seed: int) -> None:
     sent, clocks, streams, lsns = [], [], [], []
     for m, retention in ((a, None), (b, Retention(ttl_ms=10))):
         clock = Clock()
-        notifier = snap.Notifier(seed, rate=0.1)
+        notifier = restart_tools.Notifier(seed, rate=0.1)
         recorder = _LSNRecorder()
-        projections = [*snap._per_host(), recorder]
+        projections = [*restart_tools.per_host(), recorder]
         with _store(m, clock, retention, projections, notifier, segment_size=512) as s:
-            for batch in snap._workload(seed):
+            for batch in restart_tools.workload(seed):
                 clock.now = batch[0][1]
                 s.append_batch(batch)
-        sent.append([snap._without_lsn(n) for n in notifier.sent])
+        sent.append([restart_tools.without_lsn(n) for n in notifier.sent])
         clocks.append(clock)
         # The log as the projections saw it, without the deletions' facts;
         # and each notification's LSN as its record's place in that log.
@@ -185,7 +186,7 @@ def test_retention_does_not_change_any_decision(seed: int) -> None:
     assert sent[0] == sent[1] and len(sent[0]) > 100
     assert streams[0] == streams[1]
     assert lsns[0] == lsns[1]
-    assert len(snap._segments(b)) * 5 < len(snap._segments(a))
+    assert len(medium_tools.segments(b)) * 5 < len(medium_tools.segments(a))
 
     assert _reopened(b, clocks[1], Retention(ttl_ms=10), lsns=False) == _reopened(
         a, clocks[0], None, lsns=False
@@ -196,9 +197,9 @@ def _reopened(
     m: MemoryMedium, clock: Clock, retention: Retention | None, *, lsns: bool = True
 ) -> tuple[Any, ...]:
     """The state a restart of the workload's store rebuilds (with a notifier that is down)."""
-    checks = snap._per_host()
-    with _store(m, clock, retention, checks, snap._down(), segment_size=512) as s:
-        return snap._state(s, checks, lsns=lsns)
+    checks = restart_tools.per_host()
+    with _store(m, clock, retention, checks, restart_tools.down(), segment_size=512) as s:
+        return restart_tools.state(s, checks, lsns=lsns)
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -212,17 +213,19 @@ def test_a_disk_limit_does_not_change_any_decision(seed: int) -> None:
     for m, r in ((a, None), (b, retention)):
         clock = Clock()
         clocks.append(clock)
-        notifier = snap.Notifier(seed, rate=0.1)
+        notifier = restart_tools.Notifier(seed, rate=0.1)
         recorder = Recorder()
-        with _store(m, clock, r, [*snap._per_host(), recorder], notifier, segment_size=512) as s:
-            for batch in snap._workload(seed):
+        with _store(
+            m, clock, r, [*restart_tools.per_host(), recorder], notifier, segment_size=512
+        ) as s:
+            for batch in restart_tools.workload(seed):
                 clock.now = batch[0][1]
                 s.append_batch(batch)
-        sent.append([snap._without_lsn(n) for n in notifier.sent])
+        sent.append([restart_tools.without_lsn(n) for n in notifier.sent])
         forced.append([e for e in recorder.events if isinstance(e, RetentionForced)])
     assert sent[0] == sent[1] and len(sent[0]) > 100
     assert not forced[0] and len(forced[1]) > 50
-    assert len(snap._segments(b)) * 5 < len(snap._segments(a))
+    assert len(medium_tools.segments(b)) * 5 < len(medium_tools.segments(a))
     # And the same state after a restart, LSNs aside for the same reason.
     assert _reopened(b, clocks[1], retention, lsns=False) == _reopened(
         a, clocks[0], None, lsns=False
@@ -599,7 +602,7 @@ def test_a_series_past_the_ttl_is_dropped_at_the_next_roll() -> None:
 
 
 def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns() -> None:
-    clock, notifier = Clock(1000), snap.Notifier()
+    clock, notifier = Clock(1000), restart_tools.Notifier()
     hot = [Check("hot", CPU, 50.0)]
     with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
         s.append(_host("a"), 1000, 99.0)
@@ -614,7 +617,7 @@ def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns()
 
 
 def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause() -> None:
-    clock, notifier, recorder = Clock(1000), snap.Notifier(), Recorder()
+    clock, notifier, recorder = Clock(1000), restart_tools.Notifier(), Recorder()
     hot: list[Projection] = [Check("hot", CPU, 50.0), recorder]
     with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
         s.append(_host("a"), 1000, 99.0)
@@ -718,7 +721,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
 
     def scenario(m: MemoryMedium) -> None:
         clock.now = 1000
-        notifier = snap.Notifier(fail_on=(2,))  # the closing waits a round
+        notifier = restart_tools.Notifier(fail_on=(2,))  # the closing waits a round
         with _store(m, clock, Retention(ttl_ms=100), hot(), notifier, segment_size=64) as s:
             s.append(_host("a"), 1000, 99.0)
             s.append(_host("b"), 1000, 1.0)
@@ -727,7 +730,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
             s.append(_host("b"), 1201, 1.0)
 
     def check(m: MemoryMedium) -> None:
-        with _store(m, Clock(1201), None, hot(), snap._down(), segment_size=64) as s:
+        with _store(m, Clock(1201), None, hot(), restart_tools.down(), segment_size=64) as s:
             records = list(s._log.replay(0))
             # No check is removed here: every notification owed is a transition.
             assert all(isinstance(n, AlertTransition) for n in s.pending)
@@ -758,7 +761,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing() 
     # The scenario does drop a, once, without any crash.
     whole = MemoryMedium()
     scenario(whole)
-    with _store(whole, Clock(1201), None, hot(), snap._down(), segment_size=64) as s:
+    with _store(whole, Clock(1201), None, hot(), restart_tools.down(), segment_size=64) as s:
         assert [r.event.reason for r in s._log.replay(0) if isinstance(r.event, SeriesDropped)] == [
             DropReason.TTL
         ]
@@ -775,7 +778,7 @@ def test_an_alert_resolves_after_its_series_history_is_gone() -> None:
     def hot() -> list[Check]:
         return [Check("hot", CPU, 50.0)]
 
-    notifier = snap.Notifier()
+    notifier = restart_tools.Notifier()
     with _store(m, clock, Retention(ttl_ms=100), hot(), notifier) as s:
         s.append(CPU, 1000, 99.0)  # FIRING, delivered
         s.append({**CPU, "host": "x"}, 1000, 1.0)
@@ -785,7 +788,7 @@ def test_an_alert_resolves_after_its_series_history_is_gone() -> None:
         s.append(CPU, 2001, 99.0)
         # The segment defining the firing series is gone; the catalog keeps it.
         assert _starts(s)[0] > 0
-    notifier = snap.Notifier()
+    notifier = restart_tools.Notifier()
     with _store(m.crash(), clock, Retention(ttl_ms=100), hot(), notifier) as s:
         s.append(CPU, 2002, 1.0)
     assert [(n.check, n.to_state) for n in notifier.sent] == [("hot", Alert.State.OK)]
@@ -807,7 +810,7 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone() -> Non
     ):
         m = MemoryMedium()
         clock = Clock(1000)
-        with _store(m, clock, Retention(ttl_ms=100), [], snap.Notifier()) as s:
+        with _store(m, clock, Retention(ttl_ms=100), [], restart_tools.Notifier()) as s:
             s.append(CPU, 999, 1.0)
             s.subscribe(sub())
             s.append(CPU, 1000, 99.0)  # the subscribed check's FIRING goes out
@@ -815,7 +818,7 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone() -> Non
             for t in (1950, 1951, 1952):
                 s.append(CPU, t, 99.0)
             assert _starts(s)[0] > 0
-        notifier = snap.Notifier()
+        notifier = restart_tools.Notifier()
         with _store(m.crash(), clock, Retention(ttl_ms=100), configured, notifier) as s:
             s.append(CPU, 2000, 1.0)
         states = [(type(n).__name__, getattr(n, "to_state", Alert.State.OK)) for n in notifier.sent]
@@ -871,7 +874,7 @@ def _values() -> list[float]:
 def _limit() -> int:
     """A disk limit that forces some deletions the TTL wouldn't make yet."""
     m = MemoryMedium()
-    with _store(m, Clock(1), Retention(ttl_ms=10**9), snap._checks()) as s:
+    with _store(m, Clock(1), Retention(ttl_ms=10**9), restart_tools.default_checks()) as s:
         for t in (1, 2, 3, 4):
             s.append(CPU, t, 99.0)
     return _size(m)
@@ -882,12 +885,12 @@ def _forced_run(
     returned: list[tuple[int, int]],
     clock: Clock,
     limit: int,
-    notifier: snap.Notifier,
+    notifier: restart_tools.Notifier,
     recorder: Recorder | None = None,
 ) -> TimeSeriesStore:
     returned.clear()
     clock.now = 1
-    checks = [*snap._checks(), *([recorder] if recorder else [])]
+    checks = [*restart_tools.default_checks(), *([recorder] if recorder else [])]
     store = _store(m, clock, Retention(_TTL, max_disk_bytes=limit), checks, notifier)
     for t, value in enumerate(_values(), 1):
         clock.now = t
@@ -899,10 +902,10 @@ def _forced_run(
 
 def test_every_failure_around_retention_recovers_without_losing_or_inventing() -> None:
     limit = _limit()
-    reference = snap.Notifier(fail_on=(2,))
+    reference = restart_tools.Notifier(fail_on=(2,))
     appended: list[tuple[int, int]] = []
     store = _forced_run(MemoryMedium(), appended, Clock(), limit, reference)
-    decided = {snap._key(n) for n in (*reference.sent, *store.pending)}
+    decided = {restart_tools.key(n) for n in (*reference.sent, *store.pending)}
     # The scenario exercises both: deletions the disk limit forced, and
     # deletions of segments past the TTL alone.
     forced = [f for f in _forced(store) if f.reason == "max_disk_bytes"]
@@ -918,13 +921,17 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing() -
 
     def scenario(m: MemoryMedium) -> None:
         recorder.events.clear()
-        _forced_run(m, returned, clock, limit, snap.Notifier(fail_on=(2,)), recorder).close()
+        _forced_run(
+            m, returned, clock, limit, restart_tools.Notifier(fail_on=(2,)), recorder
+        ).close()
 
     def check(m: MemoryMedium) -> None:
         now = Clock(clock.now)
         seen = Recorder()  # what this start replays and forces itself
         retention = Retention(_TTL, max_disk_bytes=limit)
-        with _store(m, now, retention, [*snap._checks(), seen], snap._down()) as s:
+        with _store(
+            m, now, retention, [*restart_tools.default_checks(), seen], restart_tools.down()
+        ) as s:
             first = _starts(s)[0]
             records = list(s._log.replay(0))
             samples = {
@@ -933,7 +940,7 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing() -
                 if isinstance(r.event, SampleAppended)
             }
             logged = [r.event for r in records if isinstance(r.event, RetentionForced)]
-            owed = {snap._key(n) for n in s.pending}
+            owed = {restart_tools.key(n) for n in s.pending}
             delivered = s._delivered
         forced = [e for e in (*recorder.events, *seen.events) if isinstance(e, RetentionForced)]
         assert set(logged) <= set(forced)
@@ -1042,7 +1049,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     they warmed up from the retained log: their state depends on the last
     three samples at most, so a TTL of 3 ms let them reach the reference's.
     They now warm up from the hot tail, which retention never deletes, and
-    the reference's checks are held to the same hot tail (snap._warming_from),
+    the reference's checks are held to the same hot tail (restart_tools.warming_from),
     so the TTL no longer bounds what a warm-up sees; the rules keep every
     host anyway, which keeps the drops below to the `quiet` rule's. No NaN
     had the same reason (a NaN run let a starting check's memory reach past
@@ -1074,13 +1081,13 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         super().__init__()
 
     @override
-    def _start(self) -> None:
+    def start(self) -> None:
         checks = self._checks()  # the reference's held to their start's hot tail
         logs: tuple[EventLog[Encoded], EventLog[Encoded]] = (
-            TenantLog(self.media[0], snap._SIZE, new_log_id=lambda: LOG),
+            TenantLog(self.media[0], snap.SIZE, new_log_id=lambda: LOG),
             KeepAll(
                 self.media[1],
-                snap._SIZE,
+                snap.SIZE,
                 new_log_id=lambda: LOG,
                 gone=self.gone,
             ),
@@ -1180,20 +1187,23 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     @invariant()
     def the_same(self) -> None:
         subject, reference = self.stores
-        sent = [[snap._plain(n) for n in notifier.sent] for notifier in self.notifiers]
+        sent = [[restart_tools.plain(n) for n in notifier.sent] for notifier in self.notifiers]
         assert sent[0] == sent[1]
-        assert [snap._plain(n) for n in subject.pending] == [
-            snap._plain(n) for n in reference.pending
+        assert [restart_tools.plain(n) for n in subject.pending] == [
+            restart_tools.plain(n) for n in reference.pending
         ]
-        assert snap._checked(subject) == snap._checked(reference)
-        assert snap._leaders(subject) == snap._leaders(reference)
+        assert restart_tools.checked(subject) == restart_tools.checked(reference)
+        assert restart_tools.leaders(subject) == restart_tools.leaders(reference)
         # The newest samples, exactly: the subject deleted segments and
         # restarts from snapshots, the reference replays all it keeps
         # (ADR 0029: both answer what a restart would, so the same).
-        assert snap._latest(subject) == snap._latest(reference)
-        # Each `.col` of the subject as the `.seg` it holds (snap._logical):
+        assert restart_tools.latest(subject) == restart_tools.latest(reference)
+        # Each `.col` of the subject as the `.seg` it holds (medium_tools.logical):
         # the reference keeps every segment as WAL under the same facts.
-        kept, full = snap._logical(self.media[0], self._open_job()), snap._files(self.media[1])
+        kept, full = (
+            medium_tools.logical(self.media[0], self._open_job()),
+            medium_tools.files(self.media[1]),
+        )
         # The audit outlives what retention deletes (docs/adr/0031): both
         # stores hold the same entries, in byte-identical files.
         assert list(subject.audit()) == list(reference.audit())
@@ -1207,14 +1217,17 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         # bytes until its first compaction, then the same entries but those
         # that may leave: drops below its first segment, with the
         # definitions of the series they named (docs/adr/0030).
-        [ours], [theirs] = snap._generations(self.media[0]), snap._generations(self.media[1])
+        [ours], [theirs] = (
+            medium_tools.generations(self.media[0]),
+            medium_tools.generations(self.media[1]),
+        )
         assert theirs == snap.CATALOG
         if ours == theirs:
             assert kept[ours] == full[theirs]
             return
-        first = min(snap._start(n) for n in segments)
-        mine = snap._catalog_entries(self.media[0], ours)
-        every = snap._catalog_entries(self.media[1], theirs)
+        first = min(medium_tools.segment_start(n) for n in segments)
+        mine = medium_tools.catalog_entries(self.media[0], ours)
+        every = medium_tools.catalog_entries(self.media[1], theirs)
         assert mine.items() <= every.items()
         left = {
             series_id
@@ -1251,7 +1264,10 @@ def test_the_retention_machine_deletes_segments() -> None:
     machine.the_same()
     machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
     machine.the_same()
-    assert len(snap._segments(machine.media[0])) < len(snap._segments(machine.media[1])) - 3
+    assert (
+        len(medium_tools.segments(machine.media[0]))
+        < len(medium_tools.segments(machine.media[1])) - 3
+    )
     machine.teardown()
 
 
@@ -1292,7 +1308,9 @@ def test_the_retention_machine_keeps_a_drop_closing_owed_past_its_segment() -> N
     machine.drop(1, "decommissioned")
     for _ in range(30):
         machine.append([10.0, 10.0, 10.0])
-    assert len(snap._segments(machine.media[0])) < len(snap._segments(machine.media[1]))
+    assert len(medium_tools.segments(machine.media[0])) < len(
+        medium_tools.segments(machine.media[1])
+    )
     machine.restart(1)
     machine.the_same()
     machine.teardown()
@@ -1307,13 +1325,13 @@ def test_the_retention_machine_compacts_the_catalog() -> None:
         machine.append([99.0, 10.0, 60.0])
     machine.quiet(99.0)
     for _ in range(20):
-        if snap._generations(machine.media[0]) != [snap.CATALOG]:
+        if medium_tools.generations(machine.media[0]) != [snap.CATALOG]:
             break
         machine.append([99.0, 10.0, 60.0])
         machine.the_same()
     else:
         pytest.fail("the subject never compacted its catalog")
-    assert snap._generations(machine.media[1]) == [snap.CATALOG]
+    assert medium_tools.generations(machine.media[1]) == [snap.CATALOG]
     machine.restart(2)
     machine.the_same()
     machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
@@ -1413,9 +1431,9 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl() -> None:
                 lsns[0] is not None and s._log.hot_tail_start() > lsns[0]
             )  # the 99 is before the hot tail
         restored, fresh = Check("hot", CPU, 50.0), Check("new", CPU, 50.0)
-        with _store(_copy(m), clock, retention, [restored], snap._down()):
+        with _store(_copy(m), clock, retention, [restored], restart_tools.down()):
             pass
-        with _store(m.crash(), clock, retention, [fresh], snap._down()):
+        with _store(m.crash(), clock, retention, [fresh], restart_tools.down()):
             pass
         states.append([[x.phase for x in c.states().values()] for c in (restored, fresh)])
     # No debounce either way, so FIRING and OK are the only phases reachable.
@@ -1442,7 +1460,7 @@ def test_the_retention_machine_deletes_an_older_col_under_an_open_job() -> None:
 
     def wide() -> None:
         machine.append([99.0, 10.0, 60.0])
-        batch = [({**snap.CPU, "host": f"w{i}"}, machine.t, 10.0) for i in range(12)]
+        batch = [({**restart_tools.CPU, "host": f"w{i}"}, machine.t, 10.0) for i in range(12)]
         for store in machine.stores:
             store.append_batch(batch)
 
@@ -1479,13 +1497,13 @@ def test_the_retention_machine_deletes_compacted_segments() -> None:
         machine.append([99.0, 10.0, 60.0])
         machine.compact()
         machine.the_same()
-    assert [n for n in snap._segments(machine.media[0]) if n.endswith(".col")]
+    assert [n for n in medium_tools.segments(machine.media[0]) if n.endswith(".col")]
     for _ in range(8):
         machine.append([99.0, 10.0, 60.0])
         machine.the_same()
     # Retention deleted the compacted ones; the next compaction takes the
     # subject's oldest, which the reference has under an older one it kept.
-    assert not [n for n in snap._segments(machine.media[0]) if n.endswith(".col")]
+    assert not [n for n in medium_tools.segments(machine.media[0]) if n.endswith(".col")]
     machine.compact()
     machine.the_same()
     machine.restart(2)

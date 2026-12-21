@@ -41,9 +41,9 @@ from gregoreo.facts.infrastructure.tenant_log import TenantLog
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import load_config
+from tests import medium_tools
 from tests.faults import for_each_failure
 from tests.stores import FullReplay, holds
-from tests.test_snapshots import _fork
 
 OK, FIRING = Alert.State.OK, Alert.State.FIRING
 API = {"job": "api"}
@@ -504,7 +504,7 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed() -> 
         down = Recorder()
         down.down = True
         # From the newest snapshot, and replaying the whole log: the same owed.
-        a, b = _fork(m)
+        a, b = medium_tools.fork(m)
         with (
             TimeSeriesStore(TenantLog(a, 256), [cpu_high()], down) as store,
             TimeSeriesStore(FullReplay(b, 256), [cpu_high()], down) as replayed,

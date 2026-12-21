@@ -71,7 +71,7 @@ def _rules() -> tuple[tuple[int, str, str], ...]:
     return tuple(out)
 
 
-def _subject(selector: str) -> str:
+def subject(selector: str) -> str:
     """The one key of the element a selector picks, by which its rule is
     filed: its `#id`, else its first `.class`, else its tag, else `*`. A
     rule the cascade refuses (`>`, `~`) is filed under `*`, so it is tried
@@ -86,10 +86,10 @@ def _subject(selector: str) -> str:
 
 @functools.cache
 def _filed() -> dict[str, tuple[tuple[int, int, str, str], ...]]:
-    """`_rules()`, each with its place in the stylesheet, filed by `_subject`."""
+    """`_rules()`, each with its place in the stylesheet, filed by `subject`."""
     filed: dict[str, list[Any]] = {}
     for order, (floor, selector, body) in enumerate(_rules()):
-        filed.setdefault(_subject(selector), []).append((order, floor, selector, body))
+        filed.setdefault(subject(selector), []).append((order, floor, selector, body))
     return {key: tuple(rules) for key, rules in filed.items()}
 
 

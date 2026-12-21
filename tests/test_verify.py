@@ -60,6 +60,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.verify import LogKeptMoving, VerifyReport, verify_log
+from tests import medium_tools, restart_tools
 from tests.stores import (
     compact_inline,
     copied,
@@ -71,7 +72,6 @@ from tests.stores import (
     whole_records,
 )
 from tests.test_local_recovery import Clock, _head_payloads, _rewrite_head
-from tests.test_snapshots import _down, _files
 
 SIZE = 256
 TTL = 1000
@@ -335,7 +335,7 @@ def _damaged(kind: str) -> tuple[MemoryMedium, int]:
 def _full_read(m: MemoryMedium) -> type[BaseException] | None:
     """What a full-read start of a copy of `m` raises, None if it starts."""
     try:
-        open_full_read_store(copied(m), _config(), _down(), Clock(10**6), LOG).close()
+        open_full_read_store(copied(m), _config(), restart_tools.down(), Clock(10**6), LOG).close()
     except Exception as error:  # the differential compares any type
         return type(error)
     return None
@@ -358,11 +358,11 @@ def _verified(m: MemoryMedium) -> type[BaseException] | None:
 @example(kind="section")
 def test_verify_accepts_what_a_full_read_accepts(kind: str | None) -> None:
     m = copied(_built().quiet) if kind is None else _damaged(kind)[0]
-    before = _files(m)
+    before = medium_tools.files(m)
     expected = _full_read(m)
     assert _verified(m) is expected
     assert (expected is None) == (kind is None)
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 @settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -374,21 +374,21 @@ def test_a_flip_anywhere_is_refused_as_a_full_read_refuses_it(data: st.DataObjec
     name = data.draw(st.sampled_from([n for n in m.names() if n != AUDIT]))
     entries = m._files[name].entries
     entries[data.draw(st.integers(0, len(entries) - 1))] = _TORN
-    before = _files(m)
+    before = medium_tools.files(m)
     assert _verified(m) is _full_read(m)
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 # --- one refusal per damage kind, naming the segment ------------------------------------
 
 
 def _refuses(m: MemoryMedium, segment: int, match: str) -> None:
-    before = _files(m)
+    before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=match) as refused:
         verify_log(m, _config())
     # By its start: "segment S", or where the segment before it ends.
     assert re.search(rf"\b{segment}\b", str(refused.value))
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_verify_accepts_the_built_log() -> None:
@@ -977,11 +977,11 @@ def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads
     m, store, clock = _serving()
     middle = tenant_log(store).segments()[3].name
     under = _Once(lambda name, medium: name == middle and medium.full, lambda: m._files.pop(middle))
-    before = {name: f for name, f in _files(m).items() if name != middle}
+    before = {name: f for name, f in medium_tools.files(m).items() if name != middle}
     with pytest.raises(WALCorrupted, match=f"{middle}: listed, then missing"):
         verify_log(_Shared(m._files, on_open=under), _config())
     assert under.fired == [middle]
-    assert _files(m) == before  # the operator's removal, and nothing else
+    assert medium_tools.files(m) == before  # the operator's removal, and nothing else
     store.close()
 
 
@@ -1209,7 +1209,7 @@ def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads
 
 def test_read_only_store_refuses_writes() -> None:
     m = copied(_built().quiet)
-    before = _files(m)
+    before = medium_tools.files(m)
     log = TenantLog(m, SIZE, full_read=True)
     store = TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True)
     try:
@@ -1227,10 +1227,10 @@ def test_read_only_store_refuses_writes() -> None:
         for name, write in writes.items():
             with pytest.raises(RuntimeError, match="read-only"):
                 write()
-            assert _files(m) == before, name
+            assert medium_tools.files(m) == before, name
     finally:
         store.close()
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_a_read_only_store_never_finishes_recovery() -> None:
@@ -1238,11 +1238,11 @@ def test_a_read_only_store_never_finishes_recovery() -> None:
     # finish_recovery, which a read-only store never calls.
     m = copied(_built().busy)
     m.tear(segment_name(_built().active))
-    before = _files(m)
+    before = medium_tools.files(m)
     log = TenantLog(m, SIZE, full_read=True)
     TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True).close()
     assert log._unrepaired is not None
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 class _Still(Check):
@@ -1266,14 +1266,14 @@ def test_verify_reports_a_mismatch_and_writes_nothing() -> None:
     error = ErrorValue("DecisionMismatch", f"recorded {first} / recomputed nothing")
     still = _Still("hot", CPU, 50.0)
     assert still.identity == _hot().identity
-    before = _files(m)
+    before = medium_tools.files(m)
     log = TenantLog(m, SIZE, full_read=True, read_only=True)
     with TimeSeriesStore(log, [still], None, clock=Clock(10**6), read_only=True) as store:
         assert [(q.projection, q.lsn, q.error) for q in store.quarantined] == [(still, k, error)]
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
     config = Config(Retention(ttl_ms=TTL), SIZE, (_Still("hot", CPU, 50.0),))
     assert verify_log(m, config).sections_restored  # no refusal: a check's problem, not damage
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_verify_refuses_an_audit_entry_past_the_log() -> None:
@@ -1337,10 +1337,10 @@ def _mid_creation() -> MemoryMedium:
 
 def test_verify_refuses_a_log_caught_mid_creation_and_writes_nothing() -> None:
     m = _mid_creation()
-    before = _files(m)
+    before = medium_tools.files(m)
     with pytest.raises(LogNotCreated, match="segment 0 has no complete snapshot"):
         verify_log(m, _config())
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_a_read_only_log_refuses_to_create_one() -> None:
@@ -1356,12 +1356,12 @@ def test_a_read_only_log_refuses_to_begin_a_first_segment() -> None:
     # Its catalog and audit whole, no segment: a start would write segment 0.
     m = _mid_creation()
     m.delete(segment_name(0))
-    before = _files(m)
+    before = medium_tools.files(m)
     log = TenantLog(m, SIZE, read_only=True)
     with pytest.raises(LogNotCreated, match="not created yet: no segment"):
         log.recover()
     log.close()
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_a_read_only_log_refuses_to_delete_a_partial_first_catalog() -> None:
@@ -1372,12 +1372,12 @@ def test_a_read_only_log_refuses_to_delete_a_partial_first_catalog() -> None:
     m._files[catalog_name(0)].entries[1:] = []
     for name in [n for n in m.names() if n != catalog_name(0)]:
         m.delete(name)
-    before = _files(m)
+    before = medium_tools.files(m)
     log = TenantLog(m, SIZE, read_only=True)
     with pytest.raises(LogNotCreated, match="no complete catalog generation"):
         log.recover()
     log.close()
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_a_medium_with_none_of_the_log_s_files_is_no_log() -> None:
@@ -1392,11 +1392,11 @@ def test_a_log_that_lost_every_segment_is_corrupted_not_no_log() -> None:
     m = copied(_built().quiet)
     for name in [n for n in m.names() if n.startswith("wal/")]:
         m.delete(name)
-    before = _files(m)
+    before = medium_tools.files(m)
     assert _full_read(m) is WALCorrupted
     with pytest.raises(WALCorrupted, match="catalog holds definitions the log doesn't"):
         verify_log(m, _config())
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation(
@@ -1420,4 +1420,4 @@ def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation(
     monkeypatch.setattr("gregoreo.verify.TenantLog", caught)
     with pytest.raises(LogNotCreated):
         verify_log(m, None)
-    assert _files(m) == _files(_mid_creation())
+    assert medium_tools.files(m) == medium_tools.files(_mid_creation())

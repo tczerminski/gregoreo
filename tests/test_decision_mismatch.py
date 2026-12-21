@@ -64,7 +64,7 @@ from gregoreo.ingest.application.deciding import (
     inert,
     mismatched,
 )
-from tests import test_snapshots as snap
+from tests import restart_tools
 from tests.stores import compact_inline, copied, memory_events, quarantined_check
 from tests.test_drop_series import _store
 from tests.test_quarantine import _files
@@ -461,11 +461,11 @@ def _a_quarantined_check_s_later_entries() -> _Case:
     from tests.explain_store import A, B, NanBuggy
 
     m = MemoryMedium()
-    with _open(m, [NanBuggy()], snap._down()) as s:
+    with _open(m, [NanBuggy()], restart_tools.down()) as s:
         s.append_batch([(A, 1, 0.1), (B, 1, 0.95)])
         a2, _ = s.append_batch([(A, 2, float("nan")), (B, 2, 0.1)]).lsns
     assert any(e.cause is not None and e.cause > a2 for e in _log(m))
-    return m, lambda: [NanBuggy()], [(NanBuggy().identity, a2)], {"notifier": snap._down()}
+    return m, lambda: [NanBuggy()], [(NanBuggy().identity, a2)], {"notifier": restart_tools.down()}
 
 
 def _a_removed_identity() -> _Case:
@@ -615,7 +615,7 @@ def test_a_check_quarantined_at_a_sample_has_not_applied_the_next() -> None:
     # state is the one after a, without b: as a fresh double fed the log up
     # to a and no further holds it.
     m = MemoryMedium()
-    with _open(m, [hot()], snap._down()) as s:
+    with _open(m, [hot()], restart_tools.down()) as s:
         a, b = s.append_batch([(host("a"), 1, 33.0), (host("b"), 1, 99.0)]).lsns
         assert a is not None and b is not None
     fresh = double(Eager33)
@@ -623,7 +623,7 @@ def test_a_check_quarantined_at_a_sample_has_not_applied_the_next() -> None:
         if entry.lsn <= a and entry.cause is None:
             fresh.apply(entry)
     replayed = double(Eager33)
-    with _open(m.crash(), [replayed], snap._down()) as s:
+    with _open(m.crash(), [replayed], restart_tools.down()) as s:
         assert [q.lsn for q in s.quarantined] == [a]
     assert replayed.snapshot() == fresh.snapshot()
     assert b > a
@@ -671,12 +671,12 @@ def test_a_clean_log_quarantines_nothing_random_batches(seed: int) -> None:
     from tests.test_decisions_recorded import _batches, _checks
 
     m = MemoryMedium()
-    with _open(m, _checks(), snap._down(), segment_size=2_000) as s:
+    with _open(m, _checks(), restart_tools.down(), segment_size=2_000) as s:
         for batch in _batches(seed, 12):
             s.append_batch(batch)
         while compact_inline(s) is not None:
             pass
-    _restarts_change_nothing(m, _checks, notifier=snap._down(), segment_size=2_000)
+    _restarts_change_nothing(m, _checks, notifier=restart_tools.down(), segment_size=2_000)
 
 
 def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
@@ -721,7 +721,7 @@ def test_a_clean_log_quarantines_nothing(tmp_path: Path) -> None:
     no_new_quarantine(board, lambda: list(board_config().checks), quarantined=nanny)
     for name, threshold in [("resolved", 0.9), ("version_changed", 0.8)]:
         data = tmp_path / name
-        evidence_examples._example(data, threshold)
+        evidence_examples.example(data, threshold)
         no_new_quarantine(data, lambda: [temp_hot(threshold)], Receipts())  # noqa: B023 (called at once)
     history = _built()
     for mark in ("before_ttl", "before_compaction", "quiet", "busy"):

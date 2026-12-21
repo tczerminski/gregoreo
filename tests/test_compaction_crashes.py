@@ -46,6 +46,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.ingest.application import TimeSeriesStore
+from tests import medium_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import forget
@@ -59,7 +60,6 @@ from tests.test_disk_crashes import (
     _tree,
     _Unsynced,
 )
-from tests.test_snapshots import _files
 from tests.test_tenant_log import _fact, _records
 
 # One batch of three series per segment: segment 0, the one compacted,
@@ -410,7 +410,7 @@ def _rolls_calls(tmp_path: Path) -> int:
 
 def _memory_check(state: State) -> Callable[[MemoryMedium], None]:
     def check(m: MemoryMedium) -> None:
-        _verify(lambda: m, lambda: _files(m), state)
+        _verify(lambda: m, lambda: medium_tools.files(m), state)
 
     return check
 

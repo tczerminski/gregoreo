@@ -46,7 +46,7 @@ from gregoreo.ingest.application import Notifier, TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import EventLog
 from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry
-from tests import test_snapshots as snap
+from tests import medium_tools, restart_tools
 from tests.faults import for_each_failure
 from tests.stores import FullReplay, copied, delete_oldest, holds
 from tests.test_retention import Clock, Recorder, Uncompacted
@@ -108,7 +108,7 @@ def _log_only(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
 
 
 def test_drop_series_closes_the_alert_and_says_so() -> None:
-    clock, notifier = Clock(1_000), snap.Notifier()
+    clock, notifier = Clock(1_000), restart_tools.Notifier()
     with _store(MemoryMedium(), clock, [Check("hot", CPU, 50.0)], notifier) as s:
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
@@ -130,21 +130,21 @@ def test_an_empty_matcher_is_refused_and_nothing_is_written() -> None:
     m = MemoryMedium()
     with _store(m, Clock()) as s:
         s.append(host("a"), 1, 1.0)
-        before = snap._files(m)
+        before = medium_tools.files(m)
         with pytest.raises(ValueError, match="empty matcher"):
             s.drop_series({}, "everything, by a typo")
-        assert snap._files(m) == before
+        assert medium_tools.files(m) == before
         assert _hosts(s) == {"a": SeriesId(1)}
 
 
 @pytest.mark.parametrize("matcher", [{"host": "z"}, {"host": "a", "dc": "x"}, {"__name__": "mem"}])
 def test_no_match_writes_nothing(matcher: dict[str, str]) -> None:
     m = MemoryMedium()
-    with _store(m, Clock(), [Check("hot", CPU, 50.0)], snap.Notifier()) as s:
+    with _store(m, Clock(), [Check("hot", CPU, 50.0)], restart_tools.Notifier()) as s:
         s.append(host("a"), 1, 99.0)
-        before = snap._files(m)
+        before = medium_tools.files(m)
         assert s.drop_series(matcher, "nothing there") == []
-        assert snap._files(m) == before
+        assert medium_tools.files(m) == before
         assert _hosts(s) == {"a": SeriesId(1)}
 
 
@@ -179,7 +179,7 @@ def test_the_same_labels_after_a_drop_are_a_new_series() -> None:
     # starts it from initial(), and its alert opens again after
     # debounce, as for any new series.
     hot = Check("hot", CPU, 50.0, debounce=Duration(2))
-    notifier = snap.Notifier()
+    notifier = restart_tools.Notifier()
     with _store(MemoryMedium(), Clock(), [hot], notifier) as s:
         s.append(host("a"), 1, 99.0)
         s.append(host("a"), 3, 99.0)  # FIRING
@@ -205,14 +205,14 @@ def test_an_undelivered_firing_then_a_drop_delivers_both_in_order() -> None:
         return [Check("hot", CPU, 50.0)]
 
     m = MemoryMedium()
-    with _store(m, Clock(), hot(), snap._down()) as s:
+    with _store(m, Clock(), hot(), restart_tools.down()) as s:
         s.append(host("a"), 1, 99.0)
         s.drop_series({"host": "a"}, "")
         assert all(isinstance(n, AlertTransition) for n in s.pending)  # no check removed
         owed = [(n.to_state, n.cause) for n in s.pending if isinstance(n, AlertTransition)]
         assert owed == [(FIRING, Cause.SAMPLE), (OK, Cause.SERIES_DROPPED)]
     for log in (TenantLog, FullReplay):
-        notifier = snap.Notifier()
+        notifier = restart_tools.Notifier()
         with _store(m.crash(), Clock(), hot(), notifier, log=log):
             pass
         assert [(n.to_state, n.cause) for n in notifier.sent] == owed
@@ -222,7 +222,7 @@ def test_one_drop_closing_two_groups_goes_out_by_group_not_by_id() -> None:
     # The check emits a drop's closings in series-ID order (b, defined
     # first, then a); the store delivers by (LSN, closings first, identity,
     # group), so a's group goes first, as it would on every recovery path.
-    notifier = snap.Notifier()
+    notifier = restart_tools.Notifier()
     hot = Check("hot", CPU, 50.0, independent_by=["host"])
     with _store(MemoryMedium(), Clock(), [hot], notifier) as s:
         s.append(host("b"), 1, 99.0)
@@ -239,7 +239,7 @@ def test_a_drop_for_a_warming_up_check_sends_nothing() -> None:
     # decisions about the past, whether the check is subscribed or new in
     # the config at a restart.
     m = MemoryMedium()
-    notifier = snap.Notifier()
+    notifier = restart_tools.Notifier()
     with _store(m, Clock(), [], notifier) as s:
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
@@ -259,7 +259,7 @@ def test_a_drop_split_into_records_survives_a_crash_between_them() -> None:
     # Whatever records of a split drop are durable, the recovered store
     # has dropped exactly their series; a second command drops the rest.
     def scenario(m: MemoryMedium) -> None:
-        with _store(m, Clock(), [], snap.Notifier()) as s:
+        with _store(m, Clock(), [], restart_tools.Notifier()) as s:
             for name in ("a", "b", "c"):
                 s.append(host(name), 1, 1.0)
             s.drop_series(CPU, _ONE_PER_RECORD)
@@ -297,7 +297,7 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path() -> None:
         clock.now = t
         m = m.crash()
         for log in (FullReplay, TenantLog):
-            m, other = snap._fork(m)
+            m, other = medium_tools.fork(m)
             with _store(other, clock, retention=ttl, segment_size=64, log=log) as s:
                 assert _hosts(s) == {"b": SeriesId(2)}
         # What this start's recovery reads: the oldest segment on the medium
@@ -305,7 +305,7 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path() -> None:
         # deletion fact whose delete it would complete (_delete_up_to), so
         # it deletes nothing and after would read the same; before is what
         # the recovery saw, whatever the start does.
-        first = min(snap._start(n) for n in snap._segments(m))
+        first = min(medium_tools.segment_start(n) for n in medium_tools.segments(m))
         seen.add((first > defined, first > drop))  # definition gone, drop gone
         with _store(m, clock, segment_size=64, retention=ttl) as s:
             s.append(host("b"), t, 1.0)
@@ -347,7 +347,7 @@ def test_an_aged_out_drop_reaches_nobody_as_an_event() -> None:
     # or a reader of the log.
     m, clock, _ = _aged_out_drop()
     for log in (TenantLog, FullReplay):
-        m, other = snap._fork(m)
+        m, other = medium_tools.fork(m)
         recorder = Recorder()
         hot = Check("hot", CPU, 50.0)
         with _store(other, clock, [hot, recorder], segment_size=32, retention=_TTL, log=log) as s:
@@ -379,7 +379,7 @@ def test_ids_are_not_reused_after_the_highest_aged_out_with_its_drop() -> None:
         assert s._log.segments()[0].start > drop
     m = m.crash()
     for log in (TenantLog, FullReplay):
-        m, other = snap._fork(m)
+        m, other = medium_tools.fork(m)
         with _store(other, clock, segment_size=32, retention=_TTL, log=log) as s:
             assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
             s.append(host("c"), 10, 1.0)
@@ -389,17 +389,17 @@ def test_ids_are_not_reused_after_the_highest_aged_out_with_its_drop() -> None:
 def test_an_aged_out_drop_of_a_series_dropped_again_is_refused() -> None:
     m, _, drop = _aged_out_drop()
     _catalog_append(m, encode_catalog_drops(drop + 1, (SeriesId(1),)))
-    snap._refuses(m, "series 1 dropped twice", checks=[])
+    restart_tools.refuses(m, "series 1 dropped twice", checks=[])
 
 
 def test_a_note_too_big_for_any_record_is_refused_before_anything_is_written() -> None:
     m = MemoryMedium()
     with _store(m, Clock()) as s:
         s.append(host("a"), 1, 1.0)
-        before = snap._files(m)
+        before = medium_tools.files(m)
         with pytest.raises(ValueError, match="note"):
             s.drop_series(CPU, _ONE_PER_RECORD + "n")
-        assert snap._files(m) == before
+        assert medium_tools.files(m) == before
         assert _hosts(s) == {"a": SeriesId(1)}
 
 
@@ -410,7 +410,7 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing() -> N
     # (a gone, the closing owed or delivered); never the catalog alone,
     # which recovery would refuse.
     def scenario(m: MemoryMedium) -> None:
-        notifier = snap.Notifier(fail_on=(2,))  # the closing waits a round
+        notifier = restart_tools.Notifier(fail_on=(2,))  # the closing waits a round
         with _store(m, Clock(5), [Check("hot", CPU, 50.0)], notifier, segment_size=64) as s:
             s.append(host("a"), 1, 99.0)
             s.append(host("b"), 1, 10.0)
@@ -418,7 +418,7 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing() -> N
             s.append(host("b"), 2, 10.0)
 
     def check(m: MemoryMedium) -> None:
-        with _store(m, Clock(5), [Check("hot", CPU, 50.0)], snap._down()) as s:
+        with _store(m, Clock(5), [Check("hot", CPU, 50.0)], restart_tools.down()) as s:
             records = list(s._log.replay(0))
             assert all(isinstance(n, AlertTransition) for n in s.pending)  # no check removed
             owed = {
@@ -594,7 +594,7 @@ def test_a_drop_of_a_series_never_defined_is_refused() -> None:
     log = _log_only(m)
     log.append(SeriesDropped((SeriesId(2),), DropReason.OPERATOR, "", 0))
     log.close()
-    snap._refuses(m.crash(), "drop of series 2, never defined", checks=[])
+    restart_tools.refuses(m.crash(), "drop of series 2, never defined", checks=[])
 
 
 def test_a_series_dropped_twice_is_refused() -> None:
@@ -602,12 +602,12 @@ def test_a_series_dropped_twice_is_refused() -> None:
     log = _log_only(m)
     log.append(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0))
     log.close()
-    snap._refuses(m.crash(), "series 1 dropped twice", checks=[])
+    restart_tools.refuses(m.crash(), "series 1 dropped twice", checks=[])
 
 
 def test_a_sample_of_a_series_after_its_drop_is_refused() -> None:
     m = _written(_dropped_a(), [SampleAppended(SeriesId(1), Sample(2, 1.0))])
-    snap._refuses(m, "sample of series 1, dropped or never defined", checks=[])
+    restart_tools.refuses(m, "sample of series 1, dropped or never defined", checks=[])
 
 
 def test_a_definition_repeating_the_labels_of_a_live_series_is_refused() -> None:
@@ -618,7 +618,7 @@ def test_a_definition_repeating_the_labels_of_a_live_series_is_refused() -> None
             SampleAppended(SeriesId(3), Sample(2, 1.0)),
         ],
     )
-    snap._refuses(m, "labels of series 2, not dropped", checks=[])
+    restart_tools.refuses(m, "labels of series 2, not dropped", checks=[])
 
 
 def test_a_definition_reusing_an_id_is_refused() -> None:
@@ -630,7 +630,7 @@ def test_a_definition_reusing_an_id_is_refused() -> None:
             SampleAppended(SeriesId(1), Sample(2, 1.0)),
         ],
     )
-    snap._refuses(m, "series 1 defined again", checks=[])
+    restart_tools.refuses(m, "series 1 defined again", checks=[])
 
 
 def test_the_registry_refuses_an_id_handed_out_before() -> None:
@@ -649,7 +649,7 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
     """A log whose snapshot after a's drop still holds a, in a check or in the newest times."""
     m = MemoryMedium()
     hot = Check("hot", CPU, 50.0)
-    with _store(m, Clock(), [hot], snap.Notifier(), segment_size=1 << 20) as s:
+    with _store(m, Clock(), [hot], restart_tools.Notifier(), segment_size=1 << 20) as s:
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
         held, last = hot.snapshot(), s._registry.last_timestamps()
@@ -666,7 +666,7 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
         log._segment_size = 1  # the next round rolls
         s.append(host("b"), 2, 10.0)
     m = m.crash()
-    assert len(snap._segments(m)) == 2
+    assert len(medium_tools.segments(m)) == 2
     return m
 
 
@@ -679,7 +679,7 @@ def test_a_snapshot_after_a_drop_that_still_holds_the_series_is_refused(
     def opener(m: MemoryMedium, checks: Iterable[Projection]) -> TimeSeriesStore:
         return open_memory_store(m, checks, segment_size=1 << 20)
 
-    snap._refuses(
+    restart_tools.refuses(
         _stale_snapshot(stale),
         f"snapshot: .*{match}",
         opener=opener,
@@ -707,7 +707,7 @@ def test_a_catalog_drop_naming_other_series_than_its_record_is_refused() -> None
         drop = _drops(s)[0].lsn
     m = m.crash()
     _rewrite_catalog_drop(m, drop, (SeriesId(2),))
-    snap._refuses(m, f"catalog and segment disagree at LSN {drop}", checks=[])
+    restart_tools.refuses(m, f"catalog and segment disagree at LSN {drop}", checks=[])
 
 
 def test_a_catalog_drop_with_no_record_at_its_lsn_is_refused() -> None:
@@ -716,7 +716,7 @@ def test_a_catalog_drop_with_no_record_at_its_lsn_is_refused() -> None:
         drop = _drops(s)[0].lsn
     m = m.crash()
     _rewrite_catalog_drop(m, drop + 1, (SeriesId(1),))
-    snap._refuses(m, "catalog holds a drop the log doesn't", checks=[])
+    restart_tools.refuses(m, "catalog holds a drop the log doesn't", checks=[])
 
 
 def test_a_catalog_drop_without_any_segment_is_refused() -> None:
@@ -724,9 +724,9 @@ def test_a_catalog_drop_without_any_segment_is_refused() -> None:
     log = _log_only(m)
     log.close()
     m = m.crash()
-    m.delete(snap._segments(m)[0])
+    m.delete(medium_tools.segments(m)[0])
     _catalog_append(m, encode_catalog_drops(1, (SeriesId(1),)))
-    snap._refuses(m, "catalog holds a drop the log doesn't", checks=[])
+    restart_tools.refuses(m, "catalog holds a drop the log doesn't", checks=[])
 
 
 def test_a_catalog_only_drop_of_a_series_never_defined_is_refused() -> None:
@@ -741,7 +741,7 @@ def test_a_catalog_only_drop_of_a_series_never_defined_is_refused() -> None:
         first = s._log.segments()[0].start
     m = m.crash()
     _catalog_append(m, encode_catalog_drops(first - 1, (SeriesId(7),)))
-    snap._refuses(m, "drop of series 7, never defined", checks=[])
+    restart_tools.refuses(m, "drop of series 7, never defined", checks=[])
 
 
 def test_a_restart_from_the_composition_root_reads_drops_too() -> None:
@@ -755,7 +755,7 @@ def test_a_restart_from_the_composition_root_reads_drops_too() -> None:
 
 def _entries(m: MemoryMedium, name: str) -> dict[int, SeriesDefined | CatalogDrop]:
     """A generation's entries, base and appended: WAL LSN -> definition or drop."""
-    return snap._catalog_entries(m, name)
+    return medium_tools.catalog_entries(m, name)
 
 
 def _highest_compacted() -> tuple[MemoryMedium, Clock]:
@@ -782,13 +782,13 @@ def test_a_dropped_definition_leaves_the_catalog_once_its_drop_segment_is_gone()
             if s._log.segments()[0].start > drop:
                 break
             # Kept while any retained segment may still hold a's records.
-            assert snap._generations(m) == [CATALOG]
+            assert medium_tools.generations(m) == [CATALOG]
             clock.now = t
             s.append(host("b"), t, 1.0)
         else:
             pytest.fail("retention never deleted the drop's segment")
         # In the same pass as the delete: a new generation, without a.
-        [current] = snap._generations(m)
+        [current] = medium_tools.generations(m)
         assert current != CATALOG
         assert list(_entries(m, current).values()) == [
             SeriesDefined(SeriesId(2), Labels.of(host("b")))
@@ -805,7 +805,7 @@ def test_ids_are_not_reused_after_the_highest_was_compacted_away() -> None:
     # 1..3 defined, 3 dropped and compacted away: no file holds ID 3 any
     # more but the generation's header, and a new series still gets 4.
     m, clock = _highest_compacted()
-    [current] = snap._generations(m)
+    [current] = medium_tools.generations(m)
     assert current != CATALOG
     # Definitions only: a drop left in the generation fails the comparison.
     entries = _entries(m, current).values()
@@ -814,7 +814,7 @@ def test_ids_are_not_reused_after_the_highest_was_compacted_away() -> None:
         SeriesId(2),
     ]
     for log in (TenantLog, FullReplay):
-        m, other = snap._fork(m)
+        m, other = medium_tools.fork(m)
         with _store(other, clock, segment_size=32, retention=_TTL, log=log) as s:
             assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
             s.append(host("c"), clock.now, 1.0)
@@ -828,18 +828,18 @@ def test_a_crash_while_writing_a_generation_keeps_the_previous_one() -> None:
     for n in (1, 2, 3):
         for torn in (False, True):
             m, clock, _ = _aged_out_drop()
-            before = snap._files(m)[CATALOG]
+            before = medium_tools.files(m)[CATALOG]
             log = _log_only(m)
             m.fail_after(n, torn=torn)
             with pytest.raises(SimulatedCrash):
                 log.compact_catalog(3)
             m = m.crash()
-            assert len(snap._generations(m)) == 2
+            assert len(medium_tools.generations(m)) == 2
             with _store(m, clock) as s:
                 assert _hosts(s) == {"b": SeriesId(2)}
             m = m.crash()
-            assert snap._generations(m) == [CATALOG]
-            assert snap._files(m)[CATALOG] == before
+            assert medium_tools.generations(m) == [CATALOG]
+            assert medium_tools.files(m)[CATALOG] == before
 
 
 def test_a_crash_after_the_new_generation_and_before_the_old_delete_keeps_the_new_one() -> None:
@@ -850,12 +850,12 @@ def test_a_crash_after_the_new_generation_and_before_the_old_delete_keeps_the_ne
         with pytest.raises(SimulatedCrash):
             log.compact_catalog(3)
         m = m.crash()
-        *old, new = snap._generations(m)
+        *old, new = medium_tools.generations(m)
         assert old == ([] if torn else [CATALOG])
         assert list(_entries(m, new).values()) == [SeriesDefined(SeriesId(2), Labels.of(host("b")))]
         with _store(m, clock) as s:
             assert _hosts(s) == {"b": SeriesId(2)}
-        assert snap._generations(m.crash()) == [new]
+        assert medium_tools.generations(m.crash()) == [new]
 
 
 def test_compaction_refuses_a_next_series_id_already_handed_out_before_writing() -> None:
@@ -863,10 +863,10 @@ def test_compaction_refuses_a_next_series_id_already_handed_out_before_writing()
     # series 2: a generation recovery would refuse, so none is written.
     m, _, _ = _aged_out_drop()
     log = _log_only(m)
-    before = snap._files(m)
+    before = medium_tools.files(m)
     with pytest.raises(ValueError, match="next series ID 2, yet series 2 exist"):
         log.compact_catalog(2)
-    assert snap._files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_compaction_refuses_a_generation_at_the_current_one_s_lsn() -> None:
@@ -878,10 +878,10 @@ def test_compaction_refuses_a_generation_at_the_current_one_s_lsn() -> None:
     log = _log_only(m)
     assert log.compact_catalog(3)
     log._drops[drop] = (SeriesId(1),)  # as if another drop could leave
-    before = snap._files(m)
+    before = medium_tools.files(m)
     with pytest.raises(RuntimeError, match="a generation at LSN"):
         log.compact_catalog(3)
-    assert snap._files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_every_failure_around_catalog_compaction_recovers() -> None:
@@ -903,7 +903,7 @@ def test_every_failure_around_catalog_compaction_recovers() -> None:
 
     def check(m: MemoryMedium) -> None:
         with _store(m, Clock(clock.now)) as s:  # no retention: it compacts nothing itself
-            [generation] = snap._generations(m)
+            [generation] = medium_tools.generations(m)
             records = [r.event for r in s._log.replay(0)]
             entries = _entries(m, generation).values()
             hosts = _hosts(s)
@@ -923,7 +923,7 @@ def test_every_failure_around_catalog_compaction_recovers() -> None:
 
     whole = MemoryMedium()
     scenario(whole)
-    assert snap._generations(whole) != [CATALOG]  # it does compact
+    assert medium_tools.generations(whole) != [CATALOG]  # it does compact
     assert for_each_failure(scenario, check, deletes=True) > 40
 
 
@@ -933,15 +933,15 @@ def test_restart_after_the_drop_segment_is_gone_but_before_compaction_keeps_the_
     # The catalog still holds a's definition and drop, and no segment
     # anything of a: a stays dropped, and the next roll compacts.
     m, clock, _ = _aged_out_drop()
-    assert snap._generations(m) == [CATALOG]
+    assert medium_tools.generations(m) == [CATALOG]
     for log in (TenantLog, FullReplay):
-        m, other = snap._fork(m)
+        m, other = medium_tools.fork(m)
         later = Clock(clock.now + 1)
         with _store(other, later, segment_size=32, retention=_TTL, log=log) as s:
             assert _hosts(s) == {"b": SeriesId(2)}
             s.append(host("b"), later.now, 1.0)  # its roll compacts
             assert _hosts(s) == {"b": SeriesId(2)}
-        [current] = snap._generations(other)
+        [current] = medium_tools.generations(other)
         assert current != CATALOG
         kept = _entries(other, current).values()
         assert all(isinstance(e, SeriesDefined) for e in kept)  # no drop left either
@@ -955,7 +955,7 @@ def test_restart_after_the_drop_segment_is_gone_but_before_compaction_keeps_the_
 
 def _generation(m: MemoryMedium) -> list[Any]:
     """The records of the medium's one generation, to damage in place."""
-    [name] = snap._generations(m)
+    [name] = medium_tools.generations(m)
     return m._files[name].entries
 
 
@@ -964,7 +964,7 @@ def test_catalog_files_without_a_complete_generation_are_refused() -> None:
     records = _generation(m)
     end = next(i for i, r in enumerate(records) if r[1] == RecordType.CATALOG_END)
     del records[end:]  # as a crash while writing it would leave it, with no older one
-    snap._refuses(m, "no complete catalog generation", checks=[])
+    restart_tools.refuses(m, "no complete catalog generation", checks=[])
 
 
 def test_a_catalog_end_counting_other_records_is_refused() -> None:
@@ -975,7 +975,7 @@ def test_a_catalog_end_counting_other_records_is_refused() -> None:
     )
     count, digest = decode_catalog_end(rtype, payload)
     records[i] = (lsn, rtype, encode_catalog_end(count + 1, digest))
-    snap._refuses(m, f"counts {count + 1} records, not {count}", checks=[])
+    restart_tools.refuses(m, f"counts {count + 1} records, not {count}", checks=[])
 
 
 def test_a_catalog_end_with_another_hash_is_refused() -> None:
@@ -986,7 +986,7 @@ def test_a_catalog_end_with_another_hash_is_refused() -> None:
     lsn, rtype, payload = records[1]
     assert rtype == RecordType.DEFINITIONS
     records[1] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
-    snap._refuses(m, "does not hash to its end", checks=[])
+    restart_tools.refuses(m, "does not hash to its end", checks=[])
 
 
 def test_a_catalog_header_with_a_next_series_id_too_low_is_refused() -> None:
@@ -996,7 +996,7 @@ def test_a_catalog_header_with_a_next_series_id_too_low_is_refused() -> None:
     header = decode_catalog_header(rtype, payload)
     assert header.next_series_id == 4
     records[0] = (lsn, rtype, encode_catalog_header(CatalogHeader(header.log_id, 2)))
-    snap._refuses(m, "next series ID 2, yet holds series 2", checks=[])
+    restart_tools.refuses(m, "next series ID 2, yet holds series 2", checks=[])
 
 
 def test_a_generation_of_another_log_is_refused() -> None:
@@ -1006,7 +1006,7 @@ def test_a_generation_of_another_log_is_refused() -> None:
     header = decode_catalog_header(rtype, payload)
     records[0] = (lsn, rtype, encode_catalog_header(CatalogHeader(bytes([7]) * 16, 4)))
     assert header.log_id == LOG
-    snap._refuses(m, "belongs to another log", checks=[])
+    restart_tools.refuses(m, "belongs to another log", checks=[])
 
 
 def test_a_definition_reusing_a_compacted_id_is_refused() -> None:
@@ -1020,7 +1020,7 @@ def test_a_definition_reusing_a_compacted_id_is_refused() -> None:
             SampleAppended(SeriesId(3), Sample(10, 1.0)),
         ],
     )
-    snap._refuses(m, "series 3 defined at LSN .* below 4", checks=[])
+    restart_tools.refuses(m, "series 3 defined at LSN .* below 4", checks=[])
 
 
 def test_a_generation_s_base_holds_only_definitions_and_drops() -> None:
@@ -1028,8 +1028,8 @@ def test_a_generation_s_base_holds_only_definitions_and_drops() -> None:
     # no record a generation has.
     for rtype in (RecordType.CATALOG_END, RecordType.CATALOG_HEADER):
         m, _ = _highest_compacted()
-        [name] = snap._generations(m)
+        [name] = medium_tools.generations(m)
         catalog = m.open(name)
         list(catalog.recover())
         catalog.append(rtype, b"x")
-        snap._refuses(m, "unknown catalog record type", checks=[])
+        restart_tools.refuses(m, "unknown catalog record type", checks=[])

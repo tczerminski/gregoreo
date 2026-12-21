@@ -93,7 +93,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WAL
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from tests import audit_entries as ae
-from tests import test_snapshots as snap
+from tests import restart_tools
 from tests.faults import for_each_failure
 from tests.stores import events_from, forget, whole_records
 from tests.test_drop_series import _store, host
@@ -237,7 +237,7 @@ def test_a_ttl_drop_closing_names_its_series() -> None:
 
 
 def test_config_check_removed_retention_forced_and_delivered_are_audited() -> None:
-    m, clock, notifier = MemoryMedium(), Clock(1_000), snap.Notifier()
+    m, clock, notifier = MemoryMedium(), Clock(1_000), restart_tools.Notifier()
     with _store(m, clock, [_hot()], notifier, segment_size=32) as s:
         s.append(host("a"), 1_000, 99.0)
         [first_config] = _of(s, ConfigEntry)
@@ -348,7 +348,7 @@ def _scenario(m: MemoryMedium) -> None:
     TTL deletes and a TTL drop, over two starts."""
     clock = Clock(1_000)
     retention = Retention(ttl_ms=50)
-    notifier = snap.Notifier(fail_on=(2,))
+    notifier = restart_tools.Notifier(fail_on=(2,))
     with _store(m, clock, _CONFIGS["both"](), notifier, segment_size=200, retention=retention) as s:
         s.append_batch([(host("a"), 1_000, 99.0), (host("b"), 1_000, 99.0)])
         s.append_batch([(host("a"), 1_001, 99.0), (host("b"), 1_001, 10.0)])
@@ -366,7 +366,7 @@ def _uncrashed() -> list[Any]:
     m = MemoryMedium()
     _scenario(m)
     m = m.crash()
-    with _store(m, Clock(1_000), _config_in_force(m)(), snap._down()) as s:
+    with _store(m, Clock(1_000), _config_in_force(m)(), restart_tools.down()) as s:
         return list(s.audit())
 
 
@@ -419,7 +419,7 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once() -> None:
         # (its notifier is down, something is owed); a DeliveryRestored if
         # the crash took back the run's Restored and nothing is pending.
         config, end = _config_in_force(m), _wal_end(m)
-        with _store(m, Clock(1_000), config(), snap._down()) as s:
+        with _store(m, Clock(1_000), config(), restart_tools.down()) as s:
             audit = list(s.audit())
             written = list(events_from(s._log, end))
         assert [e for e in audit if e.lsn < end] == [e for e in every if e.lsn < end]
@@ -446,7 +446,7 @@ def _owed_closing(m: MemoryMedium) -> None:
     Down from the start, so delivery's problem opens at the FIRING's round,
     before the drop: had it opened at the drop's round, its DeliveryFailing
     would be audited after the drop, and the audit would not end at it."""
-    clock, notifier = Clock(1), snap.Notifier()
+    clock, notifier = Clock(1), restart_tools.Notifier()
     notifier.down = True
     with _store(m, clock, [_hot()], notifier, segment_size=64, retention=_SHORT) as s:
         s.append(host("a"), 1, 99.0)  # FIRING, owed: DeliveryFailing
@@ -461,7 +461,9 @@ _SHORT = Retention(ttl_ms=5)
 
 
 def _restart_owed(m: MemoryMedium) -> list[Any]:
-    with _store(m, Clock(40), [_hot()], snap._down(), segment_size=64, retention=_SHORT) as s:
+    with _store(
+        m, Clock(40), [_hot()], restart_tools.down(), segment_size=64, retention=_SHORT
+    ) as s:
         return list(s.audit())
 
 
@@ -560,7 +562,7 @@ def test_a_crash_creating_the_log_leaves_one_audit_header() -> None:
 def _fragmented(checks: Iterable[Projection] | None = None) -> tuple[MemoryMedium, list[Any]]:
     """A drop whose note makes its audit write span records (docs/adr/0031)."""
     m, clock = MemoryMedium(), Clock(1_000)
-    with _store(m, clock, [_hot()] if checks is None else checks, snap._down()) as s:
+    with _store(m, clock, [_hot()] if checks is None else checks, restart_tools.down()) as s:
         s.append(host("a"), 1, 99.0)
         s.drop_series({"host": "a"}, _LONG_NOTE)
         return m, list(s.audit())
@@ -583,7 +585,7 @@ def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again() -> None:
     m = m.crash()
     *_, last = _audit_records(m)
     m._files[AUDIT].entries.remove(last)  # the crash came before the write's last record
-    with _store(m, Clock(1_000), [_hot()], snap._down()) as s:
+    with _store(m, Clock(1_000), [_hot()], restart_tools.down()) as s:
         assert list(s.audit()) == audit
     assert _audit_records(m)[-1] == last
 
@@ -597,10 +599,10 @@ def test_an_unfinished_write_whose_check_is_gone_is_cut_and_the_next_start_succe
     m, audit = _fragmented()
     m = m.crash()
     del m._files[AUDIT].entries[-1]
-    with _store(m, Clock(1_000), [], snap._down()) as s:
+    with _store(m, Clock(1_000), [], restart_tools.down()) as s:
         first = list(s.audit())
     m = m.crash()
-    with _store(m, Clock(1_000), [], snap._down()) as s:
+    with _store(m, Clock(1_000), [], restart_tools.down()) as s:
         assert list(s.audit()) == first
     drop = next(e for e in audit if isinstance(e, OperatorDropEntry))
     assert drop in first
@@ -642,7 +644,9 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record() -> None:
     m = MemoryMedium()
     retention = Retention(ttl_ms=100)
     hosts = [host(f"h{i:02d}") for i in range(50)]
-    with _store(m, clock, [per_host], snap._down(), segment_size=1 << 20, retention=retention) as s:
+    with _store(
+        m, clock, [per_host], restart_tools.down(), segment_size=1 << 20, retention=retention
+    ) as s:
         before = len(_audit_records(m))
         s.append_batch([(h, 1_000, 99.0) for h in hosts])
         # The write's, then its round's: the round is a write of its own, and
@@ -654,7 +658,7 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record() -> None:
         assert len(_audit_records(m)) == before + 1
     m = m.crash()
     before = len(_audit_records(m))
-    notifier = snap.Notifier()
+    notifier = restart_tools.Notifier()
     with _store(m, clock, [per_host], notifier, segment_size=1 << 20):
         pass  # the start delivers the 100 owed decisions in one round
     assert len(notifier.sent) == 100
@@ -670,7 +674,7 @@ def test_a_retention_pass_is_one_audit_write() -> None:
     m = MemoryMedium()
     checks = [Check("hot", CPU, 50.0, independent_by=["host"])]
     with _store(
-        m, clock, checks, snap._down(), segment_size=32, retention=Retention(ttl_ms=10)
+        m, clock, checks, restart_tools.down(), segment_size=32, retention=Retention(ttl_ms=10)
     ) as s:
         for name in ("a", "b", "c"):
             s.append(host(name), 1, 99.0)
@@ -694,7 +698,7 @@ def test_a_retention_pass_is_one_audit_write() -> None:
 
 def test_a_segment_the_audit_has_not_reached_is_not_deleted() -> None:
     m = MemoryMedium()
-    log = TenantLog(m, 32, new_log_id=lambda: snap.LOG_A)
+    log = TenantLog(m, 32, new_log_id=lambda: restart_tools.LOG_A)
     list(log.recover()[1])
     log.finish_recovery()
     log.audit([])
@@ -729,7 +733,7 @@ def _audited_medium() -> MemoryMedium:
     """A log of LOG_A with a decision, a drop and its closing in the audit, the
     drop's write last (nothing is delivered)."""
     m = MemoryMedium()
-    with snap._open(m, [_hot()], snap._down()) as s:
+    with restart_tools.open_store(m, [_hot()], restart_tools.down()) as s:
         s.append(host("a"), 1, 99.0)
         s.drop_series({"host": "a"}, "gone")
     return m.crash()
@@ -766,34 +770,38 @@ def _last_entry(
 
 def test_an_audit_header_of_another_log_is_refused() -> None:
     m = _audited_medium()
-    m._files[AUDIT].entries[0] = (0, RecordType.AUDIT_HEADER, encode_audit_header(snap.LOG_B))
-    snap._refuses(m, "audit log belongs to another log", checks=[_hot()])
+    m._files[AUDIT].entries[0] = (
+        0,
+        RecordType.AUDIT_HEADER,
+        encode_audit_header(restart_tools.LOG_B),
+    )
+    restart_tools.refuses(m, "audit log belongs to another log", checks=[_hot()])
 
 
 def test_an_audit_not_beginning_with_its_header_is_refused() -> None:
     m = _audited_medium()
     lsn, _, payload = whole_records(m, AUDIT)[0]
     m._files[AUDIT].entries[0] = (lsn, RecordType.AUDIT, payload)
-    snap._refuses(m, "audit log does not begin with a header", checks=[_hot()])
+    restart_tools.refuses(m, "audit log does not begin with a header", checks=[_hot()])
 
 
 def test_a_bad_audit_header_is_refused() -> None:
     m = _audited_medium()
     m._files[AUDIT].entries[0] = (0, RecordType.AUDIT_HEADER, b"short")
-    snap._refuses(m, "bad audit header", checks=[_hot()])
+    restart_tools.refuses(m, "bad audit header", checks=[_hot()])
 
 
 def test_a_record_of_another_type_in_the_audit_is_refused() -> None:
     m = _audited_medium()
     _append_audit(m, b"x", rtype=RecordType.EVENTS)
-    snap._refuses(m, "record of type", checks=[_hot()])
+    restart_tools.refuses(m, "record of type", checks=[_hot()])
 
 
 def test_source_lsns_going_back_are_refused() -> None:
     m = _audited_medium()
     entry = CheckRemovedEntry(1, "hot", "v")
     _append_audit(m, *write_records([entry]))
-    snap._refuses(m, "out of order", checks=[_hot()])
+    restart_tools.refuses(m, "out of order", checks=[_hot()])
 
 
 def test_a_second_fact_at_one_lsn_is_refused() -> None:
@@ -801,7 +809,7 @@ def test_a_second_fact_at_one_lsn_is_refused() -> None:
     source = _last_entry(m).lsn  # the drop's closing
     forced = RetentionEntry(source, _forced())
     _append_audit(m, *write_records([forced]))
-    snap._refuses(m, "out of order", checks=[_hot()])
+    restart_tools.refuses(m, "out of order", checks=[_hot()])
 
 
 def _forced() -> RetentionForced:
@@ -814,7 +822,7 @@ def test_a_repeated_decision_is_refused() -> None:
     m = _audited_medium()
     _, _, payload = _audit_records(m)[-1]
     _append_audit(m, payload)  # the drop's write, again
-    snap._refuses(m, "out of order", checks=[_hot()])
+    restart_tools.refuses(m, "out of order", checks=[_hot()])
 
 
 @pytest.mark.parametrize(
@@ -844,7 +852,7 @@ def test_a_decision_without_the_fact_that_caused_it_is_refused(
     m = _audited_medium()
     end = _wal_end_of_snap(m)
     _append_audit(m, *write_records([dataclasses.replace(decision, lsn=end - 1)]))
-    snap._refuses(m, "without the record that caused it", checks=[_hot()])
+    restart_tools.refuses(m, "without the record that caused it", checks=[_hot()])
 
 
 def test_a_drop_closing_whose_reason_is_not_its_drop_s_is_refused() -> None:
@@ -863,7 +871,7 @@ def test_a_drop_closing_whose_reason_is_not_its_drop_s_is_refused() -> None:
         DropCause(DropReason.OPERATOR, "another note", Labels(())),
     )
     _append_audit(m, *write_records([closing]))
-    snap._refuses(m, "without the record that caused it", checks=[_hot()])
+    restart_tools.refuses(m, "without the record that caused it", checks=[_hot()])
 
 
 def _wal_end_of_snap(m: MemoryMedium) -> int:
@@ -877,39 +885,39 @@ def test_an_audit_leading_the_wal_is_refused() -> None:
     m = _audited_medium()
     end = _wal_end_of_snap(m)
     _append_audit(m, *write_records([RetentionEntry(end, _forced())]))
-    snap._refuses(m, "audit leads the log", checks=[_hot()])
+    restart_tools.refuses(m, "audit leads the log", checks=[_hot()])
 
 
 def test_an_unknown_audit_kind_is_refused() -> None:
     m = _audited_medium()
     _append_audit(m, encode_audit_record(False, struct.pack("<QBI", 10**6, 0x7F, 1) + b"x"))
-    snap._refuses(m, "unknown audit kind", checks=[_hot()])
+    restart_tools.refuses(m, "unknown audit kind", checks=[_hot()])
 
 
 def test_a_damaged_audit_body_is_refused() -> None:
     m = _audited_medium()
     entry = struct.pack("<QBI", 10**6, AuditKind.CHECK_REMOVED, 1) + b"\x05"
     _append_audit(m, encode_audit_record(False, entry))
-    snap._refuses(m, "truncated", checks=[_hot()])
+    restart_tools.refuses(m, "truncated", checks=[_hot()])
 
 
 def test_a_truncated_audit_record_is_refused() -> None:
     m = _audited_medium()
     _append_audit(m, encode_audit_record(False, b"\x01\x02"))
-    snap._refuses(m, "truncated audit entry", checks=[_hot()])
+    restart_tools.refuses(m, "truncated audit entry", checks=[_hot()])
 
 
 def test_an_entry_longer_than_its_write_is_refused() -> None:
     m = _audited_medium()
     entry = struct.pack("<QBI", 10**6, AuditKind.CHECK_REMOVED, 5) + b"\x05"
     _append_audit(m, encode_audit_record(False, entry))
-    snap._refuses(m, "truncated audit entry", checks=[_hot()])
+    restart_tools.refuses(m, "truncated audit entry", checks=[_hot()])
 
 
 def test_an_audit_record_with_a_bad_flag_is_refused() -> None:
     m = _audited_medium()
     _append_audit(m, b"\x02" + bytes(20))
-    snap._refuses(m, "bad audit record flag", checks=[_hot()])
+    restart_tools.refuses(m, "bad audit record flag", checks=[_hot()])
 
 
 def test_an_entry_cut_where_the_encoder_never_cuts_is_refused() -> None:
@@ -917,13 +925,13 @@ def test_an_entry_cut_where_the_encoder_never_cuts_is_refused() -> None:
     end = _wal_end_of_snap(m)
     first, rest = write_records([_big_closing(end - 1)])
     _append_audit(m, first[:-1], rest)
-    snap._refuses(m, "cut where the encoder never cuts", checks=[_hot()])
+    restart_tools.refuses(m, "cut where the encoder never cuts", checks=[_hot()])
 
 
 def test_an_empty_audit_fragment_is_refused() -> None:
     m = _audited_medium()
     _append_audit(m, b"")
-    snap._refuses(m, "empty audit record", checks=[_hot()])
+    restart_tools.refuses(m, "empty audit record", checks=[_hot()])
 
 
 def _big_closing(lsn: int) -> TransitionEntry:
@@ -944,19 +952,19 @@ def _big_closing(lsn: int) -> TransitionEntry:
 def test_segments_without_an_audit_log_are_refused() -> None:
     m = _audited_medium()
     del m._files[AUDIT]
-    snap._refuses(m, "segments without an audit log", checks=[_hot()])
+    restart_tools.refuses(m, "segments without an audit log", checks=[_hot()])
 
 
 def test_an_audit_log_without_its_header_beside_segments_is_refused() -> None:
     m = _audited_medium()
     m._files[AUDIT].entries.clear()
-    snap._refuses(m, "audit log without its header", checks=[_hot()])
+    restart_tools.refuses(m, "audit log without its header", checks=[_hot()])
 
 
 def test_an_audit_log_without_a_catalog_is_refused() -> None:
     m = MemoryMedium()
-    _append_audit(m, encode_audit_header(snap.LOG_A), rtype=RecordType.AUDIT_HEADER)
-    snap._refuses(m, "audit log without a catalog", checks=[])
+    _append_audit(m, encode_audit_header(restart_tools.LOG_A), rtype=RecordType.AUDIT_HEADER)
+    restart_tools.refuses(m, "audit log without a catalog", checks=[])
 
 
 def _without_segments(m: MemoryMedium) -> MemoryMedium:
@@ -969,7 +977,7 @@ def _without_segments(m: MemoryMedium) -> MemoryMedium:
 def _configured() -> MemoryMedium:
     """A log of one segment, no samples: the audit holds the config only."""
     m = MemoryMedium()
-    with snap._open(m, [_hot()], snap._down()):
+    with restart_tools.open_store(m, [_hot()], restart_tools.down()):
         pass
     return m.crash()
 
@@ -978,7 +986,7 @@ def test_an_audit_with_entries_but_no_segments_is_refused() -> None:
     # Found in review: the log was created again (segment 0, the audit's
     # cut) before replay found the audit leading it.
     m = _without_segments(_configured())
-    snap._refuses(m, "an audit log with entries but no segments", checks=[_hot()])
+    restart_tools.refuses(m, "an audit log with entries but no segments", checks=[_hot()])
 
 
 def test_an_audit_with_entries_beside_a_segment_never_begun_is_refused() -> None:
@@ -990,16 +998,16 @@ def test_an_audit_with_entries_beside_a_segment_never_begun_is_refused() -> None
     for name in rest:
         m.delete(name)
     del m._files[first].entries[1:]  # the header only
-    snap._refuses(m, "an audit log with entries but no segments", checks=[_hot()])
+    restart_tools.refuses(m, "an audit log with entries but no segments", checks=[_hot()])
 
 
 def test_an_unfinished_audit_write_but_no_segments_is_refused() -> None:
     m = MemoryMedium()
-    with snap._open(m, [], snap._down()):
+    with restart_tools.open_store(m, [], restart_tools.down()):
         pass
     m = _without_segments(m.crash())
     _append_audit(m, encode_audit_record(True, bytes(CHUNK)))
-    snap._refuses(m, "an audit log with entries but no segments", checks=[])
+    restart_tools.refuses(m, "an audit log with entries but no segments", checks=[])
 
 
 def test_an_audit_beside_a_catalog_never_finished_is_refused() -> None:
@@ -1007,12 +1015,12 @@ def test_an_audit_beside_a_catalog_never_finished_is_refused() -> None:
     # with it there an unfinished one is damage, refused before the
     # generation is deleted as a crash creating the log would be.
     m = MemoryMedium()
-    with snap._open(m, [], snap._down()):
+    with restart_tools.open_store(m, [], restart_tools.down()):
         pass
     m = _without_segments(m.crash())
     [name] = [n for n in m.names() if n.endswith(".catalog")]
     del m._files[name].entries[1:]  # the header only, no CATALOG_END
-    snap._refuses(m, "no complete catalog generation", checks=[])
+    restart_tools.refuses(m, "no complete catalog generation", checks=[])
 
 
 def test_a_refused_log_keeps_its_torn_audit_tail() -> None:
@@ -1021,7 +1029,7 @@ def test_a_refused_log_keeps_its_torn_audit_tail() -> None:
     _append_audit_raw = m._files[AUDIT].entries
     assert _append_audit_raw[-1] is _TORN
     del m._files[AUDIT].entries[0]  # and a damage that refuses it
-    snap._refuses(m, "audit log does not begin with a header", checks=[_hot()])
+    restart_tools.refuses(m, "audit log does not begin with a header", checks=[_hot()])
 
 
 def test_a_torn_audit_tail_is_cut_and_caught_up() -> None:
@@ -1032,14 +1040,14 @@ def test_a_torn_audit_tail_is_cut_and_caught_up() -> None:
     # roll after the drop, the drop's phase closing would be the snapshot's
     # to know, and no crash leaves that state.
     m = MemoryMedium()
-    with snap._open(m, [_hot()], snap._down(), segment_size=1 << 20) as s:
+    with restart_tools.open_store(m, [_hot()], restart_tools.down(), segment_size=1 << 20) as s:
         s.append(host("a"), 1, 99.0)
         s.drop_series({"host": "a"}, "gone")
         audit = list(s.audit())
     m = m.crash()
     *_, last = _audit_records(m)
     m._files[AUDIT].entries[-1] = _TORN  # the last entry's write was torn
-    with snap._open(m, [_hot()], snap._down(), segment_size=1 << 20) as s:
+    with restart_tools.open_store(m, [_hot()], restart_tools.down(), segment_size=1 << 20) as s:
         assert list(s.audit()) == audit
     assert _audit_records(m)[-1] == last
 
@@ -1262,7 +1270,7 @@ def test_ha_leader_entry_without_its_sample_is_refused() -> None:
     old = encode_ha_leader_changed(change)
     entry = struct.pack("<QBI", 10**6, AuditKind.HA_LEADER_CHANGED, len(old)) + old
     _append_audit(m, encode_audit_record(False, entry))
-    snap._refuses(m, "truncated", checks=[_hot()])
+    restart_tools.refuses(m, "truncated", checks=[_hot()])
 
 
 def test_an_ha_change_handed_over_without_its_sample_is_not_encoded() -> None:
@@ -1380,7 +1388,7 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries() -> None
     # has an audit encoder (docs/adr/0038). The facts are appended through
     # the log API, as the store appends them.
     m = MemoryMedium()
-    log = TenantLog(m, 4096, new_log_id=lambda: snap.LOG_A)
+    log = TenantLog(m, 4096, new_log_id=lambda: restart_tools.LOG_A)
     list(log.recover()[1])
     log.finish_recovery()
     # A quarantine failed at LSN 0, below its own (refused otherwise).
@@ -1393,7 +1401,7 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries() -> None
     log.audit([Audited(r.lsn, r.event) for r in recorded])
     log.close()
 
-    again = TenantLog(m.crash(), 4096, new_log_id=lambda: snap.LOG_A)
+    again = TenantLog(m.crash(), 4096, new_log_id=lambda: restart_tools.LOG_A)
     try:
         _, events = again.recover()
         assert [r.event for r in events] == facts

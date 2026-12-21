@@ -73,6 +73,7 @@ from gregoreo.facts.infrastructure.medium import MemoryMedium
 from gregoreo.facts.infrastructure.tenant_log import TenantLog, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE
 from gregoreo.ingest.application import Notifier, TimeSeriesStore
+from tests import restart_tools
 from tests import test_snapshots as snap
 from tests.hypothesis_profiles import examples
 from tests.stores import (
@@ -667,7 +668,7 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert() -> None:
     from tests.explain_store import A, B, NanBuggy
 
     def run(m: MemoryMedium, seen: Projection) -> TimeSeriesStore:
-        return _open(m, [NanBuggy(), seen], snap._down())
+        return _open(m, [NanBuggy(), seen], restart_tools.down())
 
     live = Seen()
     m = MemoryMedium()
@@ -756,7 +757,7 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write() ->
     # next start. The write itself stands: its sample is durable. And the
     # quarantine comes before the write's delivery round: what the check
     # decided at that sample is not sent, and no Delivered precedes the fact.
-    m, notifier = MemoryMedium(), snap.Notifier()
+    m, notifier = MemoryMedium(), restart_tools.Notifier()
     with _open(m, [Forgetful("forgetful", CPU, 50.0)], notifier) as s:
         [a] = s.append_batch([(host("a"), 1, 99.0)]).lsns
         assert a is not None
@@ -1072,7 +1073,7 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
 
     live = check()
     m = MemoryMedium()
-    with _open(m, [live], snap._down()) as s:
+    with _open(m, [live], restart_tools.down()) as s:
         s.append(host("b"), 1, 10.0)  # DeliveryFailing from here on: the notifier is down
         s.append_batch([(host("a"), 2, 99.0), (host("a"), 3, 10.0), (host("a"), 4, 10.0)])
         audited = len(_records(m, AUDIT))
@@ -1113,12 +1114,12 @@ def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides()
     whole = _audit_stream(m)
     # A restart leaves the audit as it is; one that lost the drop's audit
     # write derives the same closings again.
-    with _open(m.crash(), [check()], snap._down()):
+    with _open(m.crash(), [check()], restart_tools.down()):
         pass
     assert _audit_stream(m) == whole
     m = m.crash()
     del m._files[AUDIT].entries[audited:]
-    with _open(m, [check()], snap._down()) as s:
+    with _open(m, [check()], restart_tools.down()) as s:
         assert [e for e in s.audit() if e.lsn <= drop.lsn] == [
             e for e in audit if e.lsn <= drop.lsn
         ]
@@ -1134,13 +1135,13 @@ def test_recovery_catches_up_by_the_cause_lsn() -> None:
     # start that compared the entries' own LSNs with it would audit them
     # twice.
     m = MemoryMedium()
-    with _open(m, [_per_host()], snap._down()) as s:
+    with _open(m, [_per_host()], restart_tools.down()) as s:
         s.append(host("a"), 1, 99.0)  # DeliveryFailing, from here on down
         s.append_batch([(host("b"), 2, 10.0), (host("b"), 3, 99.0)])
     stream = _audit_stream(m)
     assert _entries(stream)[-1][1] == 0  # the batch's last decision ends the audit
     m = m.crash()
-    with _open(m, [_per_host()], snap._down()):
+    with _open(m, [_per_host()], restart_tools.down()):
         pass
     assert _audit_stream(m) == stream
 
@@ -1150,7 +1151,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_whatever_the_config() -> No
     # start audits what the log RECORDED, also with the check gone from the
     # config: the recorded decisions are facts, not today's checks' opinion.
     m = MemoryMedium()
-    with _open(m, [_per_host()], snap._down()) as s:
+    with _open(m, [_per_host()], restart_tools.down()) as s:
         s.append(host("a"), 1, 10.0)
         s.append(host("b"), 1, 99.0)  # DeliveryFailing, from here on down
         audited = len(_records(m, AUDIT))
@@ -1158,7 +1159,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_whatever_the_config() -> No
     whole = _audit_stream(m)
     m = m.crash()
     del m._files[AUDIT].entries[audited:]  # the crash came before the batch's audit write
-    with _open(m, [], snap._down()):
+    with _open(m, [], restart_tools.down()):
         pass
     newest = lsns[-1]
     assert newest is not None
@@ -1206,7 +1207,7 @@ def _checks() -> list[Check]:
 def test_live_equals_restart(seed: int) -> None:
     m = MemoryMedium()
     live = _checks()
-    with _open(m, live, snap._down()) as s:
+    with _open(m, live, restart_tools.down()) as s:
         for batch in _batches(seed, 12):
             s.append_batch(batch)
         pending = s.pending
@@ -1214,7 +1215,7 @@ def test_live_equals_restart(seed: int) -> None:
     stream = _audit_stream(m)
     restarted = _checks()
     m = m.crash()
-    with _open(m, restarted, snap._down()) as s:
+    with _open(m, restarted, restart_tools.down()) as s:
         assert s.pending == pending
         assert [c.snapshot() for c in restarted] == [c.snapshot() for c in live]
     assert _audit_stream(m) == stream
@@ -1223,7 +1224,7 @@ def test_live_equals_restart(seed: int) -> None:
 @pytest.mark.parametrize("seed", range(4))
 def test_a_crash_before_the_audit_write_is_caught_up_to_the_same_bytes(seed: int) -> None:
     m = MemoryMedium()
-    with _open(m, _checks(), snap._down()) as s:
+    with _open(m, _checks(), restart_tools.down()) as s:
         for batch in _batches(seed, 6):
             s.append_batch(batch)
         audited = len(_records(m, AUDIT))
@@ -1231,7 +1232,7 @@ def test_a_crash_before_the_audit_write_is_caught_up_to_the_same_bytes(seed: int
     stream = _audit_stream(m)
     m = m.crash()
     del m._files[AUDIT].entries[audited:]
-    with _open(m, _checks(), snap._down()):
+    with _open(m, _checks(), restart_tools.down()):
         pass
     assert _audit_stream(m) == stream
 
@@ -1735,14 +1736,14 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
     a = 1
     group = Labels((("host", "a"),))
     m = MemoryMedium()
-    with _open(m, [v1], snap._down()) as s:
+    with _open(m, [v1], restart_tools.down()) as s:
         for t, value in [(10, 99.0), (20, 99.0), (30, 99.0), (40, 99.0), (50, 10.0)]:
             s.append_batch([(host("a"), t, value)])
         for t, value in [(60, 10.0), (70, 10.0), (80, 99.0), (90, 99.0)]:
             s.append_batch([(host("a"), t, value)])
     m = m.crash()
     live = [_timed(60.0)]
-    with _open(m, live, snap._down(), segment_size=600) as s:
+    with _open(m, live, restart_tools.down(), segment_size=600) as s:
         for t, value in [(100, 99.0), (110, 99.0), (120, 10.0), (130, 10.0), (140, 10.0)]:
             s.append_batch([(host("a"), t, value)])
         for t in range(150, 600, 10):  # b, below: rolls, and decides nothing
@@ -1776,7 +1777,7 @@ def test_time_lapse_windows_across_batches_a_version_change_and_compaction() -> 
     stream = _audit_stream(m)
     m = m.crash()
     restarted = [_timed(60.0)]
-    with _open(m, restarted, snap._down(), segment_size=600) as s:
+    with _open(m, restarted, restart_tools.down(), segment_size=600) as s:
         assert s.pending == pending
         assert s.quarantined == ()
     assert [c.snapshot() for c in restarted] == [c.snapshot() for c in live]
@@ -1791,14 +1792,14 @@ def _disk_checks() -> list[Check]:
 
 
 def _disk_open(path: Path) -> TimeSeriesStore:
-    return open_disk_store(path, _disk_checks(), snap._down(), Clock(1_000))
+    return open_disk_store(path, _disk_checks(), restart_tools.down(), Clock(1_000))
 
 
 def _state(path: Path) -> tuple[Any, ...]:
     """What a start of `path` makes of it: the events, the checks' states and the
     audit's entries; and `path`'s files as the start left them."""
     checks = _disk_checks()
-    with open_disk_store(path, checks, snap._down(), Clock(1_000)) as s:
+    with open_disk_store(path, checks, restart_tools.down(), Clock(1_000)) as s:
         audit = list(s.audit())
         pending = s.pending
     return disk_events(_copied(path)), [c.snapshot() for c in checks], audit, pending

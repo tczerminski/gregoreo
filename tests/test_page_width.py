@@ -195,7 +195,7 @@ def _fed(monkeypatch: pytest.MonkeyPatch, *rules: tuple[str, str]) -> None:
 
     filed: dict[str, list[Any]] = {}
     for order, (selector, body) in enumerate(rules):
-        filed.setdefault(test_page_layout._subject(selector), []).append((order, 0, selector, body))
+        filed.setdefault(test_page_layout.subject(selector), []).append((order, 0, selector, body))
     monkeypatch.setattr(test_page_layout, "_filed", lambda: filed)
 
 

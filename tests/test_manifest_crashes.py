@@ -51,6 +51,7 @@ from gregoreo.facts.infrastructure.tenant_log import (
 )
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
+from tests import restart_tools
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import bounds, compact_inline, copied, forge_snapshots
@@ -58,7 +59,6 @@ from tests.test_compaction_crashes import _opened
 from tests.test_disk_crashes import _Unsynced
 from tests.test_manifest import _agrees
 from tests.test_quarantine import _copy
-from tests.test_snapshots import _down
 
 _SEGMENT_SIZE = 64
 _LOG_ID = bytes(range(16))
@@ -289,7 +289,7 @@ def _open(
     tenant = (log or _local)(m)
     try:
         return (store or scenario.store)(
-            tenant, _checks(), _down(), clock=clock, retention=scenario.retention
+            tenant, _checks(), restart_tools.down(), clock=clock, retention=scenario.retention
         )
     except BaseException:
         tenant.close()

@@ -44,9 +44,9 @@ from gregoreo.facts.infrastructure.wal import WALCorrupted
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import Log
+from tests import medium_tools
 from tests.stores import compact_inline, events_from, forge_snapshots, holds, whole_records
 from tests.test_quarantine import _copy
-from tests.test_snapshots import _files
 from tests.test_tenant_log import _rolled
 
 CPU = {"__name__": "cpu"}
@@ -242,10 +242,10 @@ def test_delete_without_a_fact_is_refused() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     log = _recovered(m)
-    before = _files(m)
+    before = medium_tools.files(m)
     with pytest.raises(RuntimeError, match="manifest"):
         log.delete_segment(rolled.first)
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
     log.close()
 
 
@@ -253,7 +253,7 @@ def test_retention_forced_must_name_the_oldest() -> None:
     m = MemoryMedium()
     rolled = _rolled(m)
     log = _recovered(m)
-    before = _files(m)
+    before = medium_tools.files(m)
     for start, end in (
         (rolled.second, rolled.hot),  # the second segment
         (rolled.first, rolled.second + 1),  # off by one
@@ -261,17 +261,17 @@ def test_retention_forced_must_name_the_oldest() -> None:
     ):
         with pytest.raises(ValueError, match="oldest"):
             log.append(RetentionForced(start, end, "ttl", 0))
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
     log.close()
 
 
 def test_retention_forced_with_no_closed_segment_is_refused() -> None:
     m = MemoryMedium()
     log = _recovered(m)
-    before = _files(m)
+    before = medium_tools.files(m)
     with pytest.raises(ValueError, match="oldest"):
         log.append(RetentionForced(0, 10, "ttl", 0))
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
     log.close()
 
 
@@ -296,10 +296,10 @@ def test_segment_compacted_of_another_size_is_refused() -> None:
     from tests.test_tenant_log import _seal
 
     digest, size = _seal(log, m, rolled.first)
-    before = _files(m)
+    before = medium_tools.files(m)
     with pytest.raises(ValueError, match="size"):
         log.append(SegmentCompacted(rolled.first, rolled.second, digest, size + 1))
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
     log.close()
 
 
@@ -313,10 +313,10 @@ def test_segment_compacted_of_a_segment_retention_took_is_refused() -> None:
 
     digest, size = _seal(log, m, rolled.first)
     log.append(RetentionForced(rolled.first, rolled.second, "ttl", 0))
-    before = _files(m)
+    before = medium_tools.files(m)
     with pytest.raises(ValueError, match="manifest"):
         log.append(SegmentCompacted(rolled.first, rolled.second, digest, size))
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
     log.close()
 
 
@@ -324,10 +324,10 @@ def test_segment_compacted_of_a_segment_retention_took_is_refused() -> None:
 
 
 def _refused(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
-    before = _files(m)
+    before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=match):
         _recovered(m, full_read=full_read)
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_recovery_refuses_a_missing_segment() -> None:
@@ -506,7 +506,7 @@ def test_a_roll_whose_snapshot_encode_raises_writes_nothing() -> None:
     bad = {SeriesId(999): (Sample(0, 0.0), 0)}
     forge_snapshots(log, lambda taken: dataclasses.replace(taken, newest_samples=bad))
     s = TimeSeriesStore(log, (), None, clock=lambda: 0)
-    before = _files(m)
+    before = medium_tools.files(m)
     manifest = log.manifest()
     with pytest.raises(ValueError):
         s.append(CPU, 1, 1.0)  # durable, then the roll refuses

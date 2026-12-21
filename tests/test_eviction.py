@@ -39,9 +39,9 @@ from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
+from tests import medium_tools
 from tests.stores import forge_snapshots, tenant_log
 from tests.test_manifest import _head
-from tests.test_snapshots import _files
 
 LOG = bytes(16)
 CPU = {"__name__": "cpu"}
@@ -613,10 +613,10 @@ def test_a_newest_sample_of_an_undefined_series_is_corruption() -> None:
     with pytest.raises(MalformedState, match="newest samples: .*undefined series 99"):
         _store(m)
     # ...and opening a store reports it as a damaged log, changing nothing.
-    before = _files(m)
+    before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match="newest samples: .*undefined series 99"):
         open_memory_store(m, [], segment_size=32)
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 @pytest.mark.parametrize("full_read", [True, False])

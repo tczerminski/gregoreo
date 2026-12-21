@@ -59,7 +59,7 @@ from gregoreo.facts.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WAL
 from gregoreo.ingest import open_memory_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.verify import verify_log
-from tests import test_snapshots as snap
+from tests import medium_tools
 from tests.faults import for_each_failure
 from tests.stores import events_from, forget, tenant_log, whole_records
 from tests.test_compacted import _stream_records, _with_offsets
@@ -697,10 +697,10 @@ def _refused_as_found(m: MemoryMedium, match: str, *, full_read: bool = False) -
     """`full_read` for damage inside a segment older than the hot tail: a local
     start checks such a segment by name, form and size alone, so what is in
     it is the full read's (and `verify`'s) to refuse."""
-    before = snap._files(m)
+    before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=match):
         _recovered(m, full_read=full_read)
-    assert snap._files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def _served_unread(m: MemoryMedium, start: int) -> None:
@@ -722,21 +722,21 @@ def _refused_at_first_read(m: MemoryMedium, start: int, match: str) -> None:
     log = _recovered(m)
     try:
         assert start in log._unread
-        before = snap._files(m)
+        before = medium_tools.files(m)
         # A query's read, as production's first reader: by the `.col`'s index.
         with pytest.raises(WALCorrupted, match=match):
             list(log.read_series({1, 2}, -(2**62), 2**62))
-        assert snap._files(m) == before
+        assert medium_tools.files(m) == before
     finally:
         log.close()
 
 
 def _verify_refuses(m: MemoryMedium, match: str) -> None:
     """`verify` reads what a local start passed unread, and refuses it, changing nothing."""
-    before = snap._files(m)
+    before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=match):
         verify_log(m, None)
-    assert snap._files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def _patch(m: MemoryMedium, name: str, rtype: int, change: Callable[[bytes], bytes]) -> None:
@@ -809,11 +809,11 @@ def test_recovery_with_both_forms_by_fact_keeps_the_col() -> None:
     fact = _fact(log, 0, _seal(log, m, 0))
     m = m.crash()  # after the fact, before the `.seg` was deleted
     log = TenantLog(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
-    found = snap._files(m)
+    found = medium_tools.files(m)
     assert [r.event for r in log.recover()[1]] == [*(r.event for r in before), fact]
     # Read from the `.seg` (docs/adr/0040, "Recovery"); the `.seg` goes only in
     # finish_recovery.
-    assert snap._files(m) == found
+    assert medium_tools.files(m) == found
     log.finish_recovery()
     assert _segment(0) not in m.names()
     assert log.segments()[0] == replace(oldest, name=compacted_name(0), compacted=True)
@@ -830,9 +830,9 @@ def test_recovery_with_both_forms_without_a_fact_keeps_the_seg() -> None:
     _seal(log, m, 0)
     m = m.crash()  # sealed, but the fact never became durable
     log = TenantLog(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
-    found = snap._files(m)
+    found = medium_tools.files(m)
     assert list(log.recover()[1]) == before
-    assert snap._files(m) == found
+    assert medium_tools.files(m) == found
     log.finish_recovery()
     assert compacted_name(0) not in m.names()
     assert _segment(0) in m.names()
@@ -1258,10 +1258,10 @@ def test_begin_refuses_a_col_that_is_already_there() -> None:
     stray = m.open(compacted_name(0))
     list(stray.recover())
     stray.append(RecordType.COL_HEADER, b"left over")
-    before = snap._files(m)
+    before = medium_tools.files(m)
     with pytest.raises(RuntimeError, match="already holds"):
         log.begin_compaction(0)
-    assert snap._files(m) == before
+    assert medium_tools.files(m) == before
     assert log.compactable() == 0  # no job opened
 
 
@@ -1315,12 +1315,12 @@ def test_abort_deletes_the_col_and_is_a_no_op_without_one() -> None:
     _rolled(m)
     log = _recovered(m)
     log.abort_compaction()
-    found = snap._files(m)
+    found = medium_tools.files(m)
     built = compacted.build(log.log_id, 0, _records(m, 0))
     log.begin_compaction(0)
     log.write_compaction(built.records)
     log.abort_compaction()
-    assert snap._files(m) == found
+    assert medium_tools.files(m) == found
     assert log.compactable() == 0
 
 
@@ -1357,11 +1357,11 @@ def test_reading_the_audit_before_recovery_is_refused(read: str) -> None:
     # and the call says so instead of failing on a missing file object.
     m = MemoryMedium()
     _rolled(m)
-    before = snap._files(m)
+    before = medium_tools.files(m)
     log = TenantLog(m)
     with pytest.raises(RuntimeError, match="recover first"):
         getattr(log, read)()
-    assert snap._files(m) == before
+    assert medium_tools.files(m) == before
 
 
 # Every read documented "Once recover was called", found from the docstrings:
@@ -1392,13 +1392,13 @@ def test_every_read_documented_after_recover_refuses_before_it(read: str) -> Non
     # a segment start, 0 (the first segment's), for each the read takes.
     m = MemoryMedium()
     _rolled(m)
-    before = snap._files(m)
+    before = medium_tools.files(m)
     log = TenantLog(m)
     parameters = list(inspect.signature(getattr(log, read)).parameters.values())
     assert all(p.annotation in {int, "int"} for p in parameters), parameters
     with pytest.raises(RuntimeError, match="recover first"):
         getattr(log, read)(*[0 for _ in parameters])
-    assert snap._files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_begin_compaction_before_recovery_is_refused() -> None:
@@ -1410,14 +1410,14 @@ def test_write_seal_and_retire_need_an_open_compaction() -> None:
     m = MemoryMedium()
     _rolled(m)
     log = _recovered(m)
-    found = snap._files(m)
+    found = medium_tools.files(m)
     with pytest.raises(ValueError, match="no compaction"):
         log.write_compaction([(RecordType.COL_HEADER, b"")])
     with pytest.raises(ValueError, match="no compaction"):
         log.seal_compaction()
     with pytest.raises(ValueError, match="no sealed compaction"):
         log.retire_segment(0)
-    assert snap._files(m) == found
+    assert medium_tools.files(m) == found
 
 
 def test_nothing_is_written_after_the_end() -> None:
@@ -1427,10 +1427,10 @@ def test_nothing_is_written_after_the_end() -> None:
     built = compacted.build(log.log_id, 0, _records(m, 0))
     log.begin_compaction(0)
     log.write_compaction(built.records[:-1])
-    found = snap._files(m)
+    found = medium_tools.files(m)
     with pytest.raises(ValueError, match="after"):
         log.write_compaction([built.records[-1], built.records[-1]])
-    assert snap._files(m) == found
+    assert medium_tools.files(m) == found
     log.write_compaction(built.records[-1:])
     with pytest.raises(ValueError, match="after"):
         log.write_compaction([(RecordType.COL_INDEX, b"")])
@@ -1550,16 +1550,16 @@ def test_append_refuses_a_compacted_fact_recovery_would_refuse() -> None:
     m = MemoryMedium()
     seg = _rolled(m)
     log = _recovered(m)
-    found = snap._files(m)
+    found = medium_tools.files(m)
 
     def refused(fact: SegmentCompacted, match: str) -> None:
-        before = snap._files(m)
+        before = medium_tools.files(m)
         with pytest.raises(ValueError, match=match):
             log.append(fact)
-        assert snap._files(m) == before
+        assert medium_tools.files(m) == before
 
     refused(SegmentCompacted(0, seg.second, bytes(32), 1), "no sealed compaction")  # none open
-    assert snap._files(m) == found
+    assert medium_tools.files(m) == found
     built = compacted.build(log.log_id, 0, _records(m, 0))
     log.begin_compaction(0)
     log.write_compaction(built.records[:-1])
@@ -1586,10 +1586,10 @@ def test_abort_after_a_durable_fact_is_refused() -> None:
     _rolled(m)
     log = _recovered(m)
     _fact(log, 0, _seal(log, m, 0))
-    found = snap._files(m)
+    found = medium_tools.files(m)
     with pytest.raises(ValueError, match="committed"):
         log.abort_compaction()
-    assert snap._files(m) == found
+    assert medium_tools.files(m) == found
     log.retire_segment(0)  # still open: the commit finishes
     assert log.segments()[0].compacted
 

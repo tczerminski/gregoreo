@@ -380,7 +380,7 @@ class Gregoreo:
         self.drop_answers_until = 0.0
         # The request's BatchResult, handed from `after_write` to the request
         # log's `_reply`: both run on the request's own HTTP thread.
-        self._written = threading.local()
+        self.batch_result = threading.local()
         self.fatal = threading.Event()
         self.port = 0
         self._server: Any = None
@@ -404,7 +404,7 @@ class Gregoreo:
         self.unavailable_until = time.monotonic() + seconds
 
     def _after_write(self, result: BatchResult) -> None:
-        self._written.result = result
+        self.batch_result.result = result
         if time.monotonic() < self.drop_answers_until:
             raise Unavailable("written, but the answer is dropped by a test")
 
@@ -568,9 +568,9 @@ def _logging(Handler: type, gregoreo: Gregoreo) -> type:
             path, _, query = self.path.partition("?")
             encoding = self.headers.get("Content-Encoding")
             logged = LoggedRequest(path, query, encoding, status, len(self._body or b""))
-            result = getattr(gregoreo._written, "result", None)
+            result = getattr(gregoreo.batch_result, "result", None)
             if result is not None:
-                gregoreo._written.result = None
+                gregoreo.batch_result.result = None
                 logged.written, logged.duplicates = True, len(result.duplicates)
             if path == WRITE_PATH and status == 204 and self._body:
                 # Decoded once already, by gregoreo, or it would not be a 204.

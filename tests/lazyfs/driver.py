@@ -126,7 +126,7 @@ DEADLINE_S = 10.0
 # this one wait, where the slowness was seen. Decided: the latter, 60 s, six
 # times the deadline that was missed, still far inside the test's
 # RUN_TIMEOUT_S; a mount slower than that is reported with LazyFS's own
-# output (_wait_mounted), not just a timeout.
+# output (wait_mounted), not just a timeout.
 FIRST_MOUNT_DEADLINE_S = 60.0
 COL_DEADLINE_S = 30.0  # for a `.col` to appear: only ever reached when the run fails
 
@@ -244,7 +244,7 @@ def ingest_mutant(argv: list[str]) -> None:
 # --- LazyFS ----------------------------------------------------------------------
 
 
-def _wait_mounted(
+def wait_mounted(
     process: subprocess.Popen[Any], mount: Path, stderr: Path, deadline_s: float
 ) -> None:
     """Return once `mount` is mounted; else fail with what LazyFS said.
@@ -329,7 +329,7 @@ class LazyFS:
                 preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)),
             )
         first = not LazyFS._mounted_before
-        _wait_mounted(
+        wait_mounted(
             self._process, self.mount, stderr, FIRST_MOUNT_DEADLINE_S if first else DEADLINE_S
         )
         LazyFS._mounted_before = True

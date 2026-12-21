@@ -55,6 +55,7 @@ from gregoreo.ingest import open_tenant_store
 from gregoreo.ingest.application import TimeSeriesStore
 from gregoreo.ingest.application.config import Config, Retention
 from gregoreo.verify import verify_log
+from tests import medium_tools, restart_tools
 from tests.stores import (
     bounds,
     compact_inline,
@@ -67,7 +68,6 @@ from tests.stores import (
     tenant_log,
     whole_records,
 )
-from tests.test_snapshots import _down, _files
 
 SIZE = 128
 TTL = 1000
@@ -280,16 +280,16 @@ def test_start_reads_constant_in_the_ttl() -> None:
 
 
 def _refused(m: MemoryMedium, match: str) -> None:
-    before = _files(m)
+    before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=match):
-        open_tenant_store(m, _config(), _down(), Clock())
-    assert _files(m) == before
+        open_tenant_store(m, _config(), restart_tools.down(), Clock())
+    assert medium_tools.files(m) == before
 
 
 def test_the_base_log_starts() -> None:
     # Every refusal below is of one change to this log, which starts as it is.
     m = copied(_base().m)
-    open_tenant_store(m, _config(), _down(), Clock()).close()
+    open_tenant_store(m, _config(), restart_tools.down(), Clock()).close()
 
 
 def test_refuses_a_segment_missing_from_the_middle() -> None:
@@ -494,14 +494,14 @@ def test_an_older_segment_of_another_log_is_found_by_its_first_reader() -> None:
     m = copied(base.m)
     m._files[segment_name(start)] = copied(other.m)._files[segment_name(start)]
     assert m.size(segment_name(start)) == base.m.size(segment_name(start))
-    before = _files(m)
+    before = medium_tools.files(m)
     store = _store(m)
     try:
         with pytest.raises(WALCorrupted, match=f"segment {start} belongs to another log"):
             list(store.read_series({}, -(2**62), 2**62))
     finally:
         store.close()
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_an_older_segment_emptied_after_the_start_is_refused_by_its_first_reader() -> None:
@@ -515,10 +515,10 @@ def test_an_older_segment_emptied_after_the_start_is_refused_by_its_first_reader
     store = _store(m)
     try:
         m._files[segment_name(start)].entries.clear()
-        before = _files(m)
+        before = medium_tools.files(m)
         with pytest.raises(WALCorrupted, match="no record where the manifest has a segment"):
             list(store.read_series({}, -(2**62), 2**62))
-        assert _files(m) == before
+        assert medium_tools.files(m) == before
     finally:
         store.close()
 
@@ -555,11 +555,11 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone(
     name = segment_name(base.older[2])
     assert other.m.size(name) == m.size(name)
     m._files[name] = copied(other.m)._files[name]
-    open_tenant_store(copied(m), _config(), _down(), Clock()).close()
-    before = _files(m)
+    open_tenant_store(copied(m), _config(), restart_tools.down(), Clock()).close()
+    before = medium_tools.files(m)
     with pytest.raises(WALCorrupted, match=f"segment {base.older[2]} does not follow"):
         verify_log(m, None)
-    assert _files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_a_same_size_replacement_inside_the_hot_tail_is_refused() -> None:
@@ -861,7 +861,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         return Config(retention, MACHINE_SIZE, tuple(checks))
 
     def _open(self, m: MemoryMedium) -> TimeSeriesStore:
-        return open_tenant_store(m, self._config(), _down(), self.clock)
+        return open_tenant_store(m, self._config(), restart_tools.down(), self.clock)
 
     def _reopen(self) -> None:
         self.store.close()
@@ -997,7 +997,9 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         log_id = self.store._log.log_id
         local = self._open(copied(self.m))
         try:
-            full = open_full_read_store(copied(self.m), self._config(), _down(), self.clock, log_id)
+            full = open_full_read_store(
+                copied(self.m), self._config(), restart_tools.down(), self.clock, log_id
+            )
             try:
                 # What the run reached, for --hypothesis-show-statistics.
                 # (Not when run by hand, as an example: no test to record in.)

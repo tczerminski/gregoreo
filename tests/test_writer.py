@@ -60,8 +60,8 @@ from gregoreo.ingest.infrastructure.writer import (
     Unavailable,
     Writer,
 )
+from tests import medium_tools
 from tests.stores import disk_events, fd_path, open_disk_store, tenant_log
-from tests.test_snapshots import _files as snapshots_files
 
 
 def published(writer: Writer) -> StatusView | None:
@@ -825,7 +825,7 @@ def test_status_before_the_writer_starts_is_503_and_touches_nothing() -> None:
     # nothing of the store.
     m = MemoryMedium()
     store = open_memory_store(m)
-    before = snapshots_files(m)
+    before = medium_tools.files(m)
     server = _Server(("127.0.0.1", 0), handler(Writer(store), 1), 1)
     serving = threading.Thread(target=server.serve_forever, daemon=True)
     serving.start()
@@ -841,7 +841,7 @@ def test_status_before_the_writer_starts_is_503_and_touches_nothing() -> None:
         serving.join(WAIT)
         server.server_close()
         store.close()
-    assert snapshots_files(m) == before
+    assert medium_tools.files(m) == before
 
 
 def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(
