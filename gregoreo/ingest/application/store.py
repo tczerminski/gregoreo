@@ -1678,7 +1678,7 @@ class TimeSeriesStore:
         for transition in self._pending:
             try:
                 receipts = self._notifier.notify(transition)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 (ends the round, tried again)
                 failed = (transition, error)
                 break
             at = self._clock()
@@ -2231,7 +2231,7 @@ class TimeSeriesStore:
                             wanted.pop(series_id, None)
                     case _:
                         pass  # nothing else changes which series it wants
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 (quarantines the projection)
                 # Out of the loop first: the quarantine may append its fact,
                 # and the log is then no longer being read.
                 failed = (entry, error)
@@ -2272,7 +2272,7 @@ class TimeSeriesStore:
                 try:
                     projection.apply(entry)
                     _touch(projection)
-                except Exception as error:
+                except Exception as error:  # noqa: BLE001 (quarantines the projection)
                     self._quarantine(projection, entry, error)
 
         # Facts written before this entry go first: projections see the log
@@ -2320,7 +2320,7 @@ class TimeSeriesStore:
                             identity = check.identity
                             if compared(identity, entry.lsn, self._applied, self._left_out):
                                 decided[identity] = made
-                    except Exception as error:
+                    except Exception as error:  # noqa: BLE001 (quarantines the projection)
                         self._quarantine(projection, entry, error)
                 if not holds(
                     entry, SampleAppended
@@ -2349,7 +2349,7 @@ class TimeSeriesStore:
                         _touch(projection)
                         if wants(projection, labels):
                             route.append(projection)
-                    except Exception as error:
+                    except Exception as error:  # noqa: BLE001 (quarantines the projection)
                         self._quarantine(projection, entry, error)
                 # A projection that raised was quarantined before it could join.
                 self._routes[series_id] = tuple(route)

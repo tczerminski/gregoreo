@@ -331,11 +331,11 @@ class ErrorValue:
 
         try:
             name = _encodable(type(error).__name__)[:MAX_ERROR_TYPE]
-        except Exception:
+        except Exception:  # noqa: BLE001 (a fallback name)
             name = "<unnamed>"
         try:
             text = _encodable(str(error))
-        except Exception:
+        except Exception:  # noqa: BLE001 (a fallback text)
             text = f"<unprintable {name}>"
         return cls(name, text[:MAX_ERROR_MESSAGE])
 

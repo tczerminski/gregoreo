@@ -273,7 +273,7 @@ def serve_recorder(recording: Recording, port: int = 0) -> tuple[ThreadingHTTPSe
             except CorpusError as error:
                 recording.refused.append(str(error))
                 status = 400
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 (recorded, and `collect` aborts)
                 # Anything else (a bad Content-Length, a decoder fault) would kill
                 # this thread, and Prometheus would retry the same batch for ever
                 # while `collect` saw nothing. 500 is retried by Prometheus, so the

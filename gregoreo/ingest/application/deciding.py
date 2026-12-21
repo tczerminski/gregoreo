@@ -135,7 +135,7 @@ class Deciding:
                             if defined is not None:
                                 batch.define(series_id, labels)
                             decisions = batch.decide(series_id, sample)
-                        except Exception as error:
+                        except Exception as error:  # noqa: BLE001 (the store quarantines the check)
                             self._silent.add(id(check))
                             self._raised.setdefault(event, []).append((check, error))
                             continue

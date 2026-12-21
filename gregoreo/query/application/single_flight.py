@@ -55,7 +55,7 @@ class Flights[K: Hashable, T]:
                 # raised in many threads would share (and grow) one traceback.
                 try:
                     copy = type(flight.error)(*flight.error.args)
-                except Exception:
+                except Exception:  # noqa: BLE001 (raises it as LogRefused, by its text)
                     copy = LogRefused(str(flight.error))
                 raise copy from flight.error
             [value] = flight.value

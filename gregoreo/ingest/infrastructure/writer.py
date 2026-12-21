@@ -327,7 +327,7 @@ class Writer:
             try:
                 self._watch()
                 self._publish()
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 (refuses every request, closes the store)
                 self._refuse(Stopped, f"the writer could not start ({error!r})")
                 self._start_error = error
                 # Closed before start() hears of it: it must not return while
@@ -455,7 +455,7 @@ class Writer:
             try:
                 posted.work()
                 self._publish()
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)
                 _fail([], error)
 
         if isinstance(item, Writer.Posted):
@@ -513,7 +513,7 @@ class Writer:
                 start = end
             # After the answers: a compaction it starts holds up none of them.
             self._after_batch()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)
             _fail(batch, error)
             return
         if posted is not None:
