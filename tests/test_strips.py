@@ -335,6 +335,21 @@ def test_pending_and_resolving_draw_hatched_in_their_destinations_colour() -> No
     assert states[3]["text"] == "resolving"
 
 
+def test_the_same_state_again_extends_its_segment_titled_by_its_first_decision() -> None:
+    """FIRING announced again at 200 decides no new state: one segment from 100
+    to the resolve, and its title is the decision that began it."""
+    found = fixture_evidence(
+        ("ok", "firing", 100), ("firing", "firing", 200), ("firing", "ok", 300)
+    )
+    spans = state_spans(found, placed(found), 0, 500)
+    assert [(s.kind, s.start, s.end) for s in spans] == [
+        ("ok", 0, 100),
+        ("firing", 100, 300),
+        ("ok", 300, 500),
+    ]
+    assert spans[1].title.startswith("ok → firing (sample) · LSN 1 · "), spans[1].title
+
+
 def test_without_pending_facts_no_pending_segment_is_drawn(data: Path) -> None:
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -536,6 +551,30 @@ def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span() -> None:
     spans, _, _ = history_spans(found)
     # Closed and reopened at one LSN by the same group: one segment, not two.
     assert [(s.kind, s.start, s.end) for s in spans] == [("ok", 1, 5), ("firing", 5, 31)]
+
+
+def test_a_history_span_says_its_whole_range_and_the_groups_it_is_of() -> None:
+    """One config after another keeps the check live: one span, titled from the
+    first LSN to the last. Group b firing beside a is another span: its title
+    names both."""
+    found = _history(
+        30,
+        "live",
+        [{"from": 1, "to": 5}, {"from": 5, "to": None}],
+        [_episode({"host": "a"}, 10, None), _episode({"host": "b"}, 20, None, "1" * 16)],
+        [],
+    )
+    spans, _, _ = history_spans(found)
+    assert [(s.kind, s.start, s.end) for s in spans] == [
+        ("ok", 1, 10),
+        ("firing", 10, 20),
+        ("firing", 20, 31),
+    ]
+    assert [s.title.split(" · ")[:2] for s in spans] == [
+        ["ok: live, nothing firing", "LSN 1 to 9"],
+        ["firing: host=a", "LSN 10 to 19"],
+        ["firing: host=a, host=b", "LSN 20 to 30"],
+    ]
 
 
 def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail() -> None:

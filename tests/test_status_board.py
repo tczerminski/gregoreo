@@ -2163,6 +2163,26 @@ def test_a_gap_past_max_gap_breaks_the_input_line(board: Board) -> None:
     assert len(stream_lines(broken)) == 2
 
 
+def test_a_gap_right_after_the_first_column_breaks_the_input_line_there(board: Board) -> None:
+    """`patient`'s resolving on host e, the last sample above moved 75 s back:
+    the first gap a diagram can have, between its first two columns."""
+    from gregoreo.query.application.marbles import decisions_of, diagrams
+
+    alert = board.alert("patient", "e")
+    known = decisions_of(board.checks["patient"][0], alert["evidence"]["group_key"])
+    # The last above, the four below that resolve it; not the one after the gap.
+    (t, above), *below = alert["chart"]["points"][-6:-1]
+    found = tree(diagrams(alert["evidence"], [(t - 75_000, above), *below], known))
+    [resolve] = [
+        d
+        for d in found.tagged("svg")
+        if d.attrs.get("data-edge") == "resolve" and "data-phone" not in d.attrs
+    ]
+    first, second, *_ = map(column_x, marble_columns(resolve))
+    (_, end), (start, _) = stream_lines(resolve)
+    assert first <= end < start <= second
+
+
 def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board: Board) -> None:
     """The machine forgets its window only past max_gap (`>`, facts/domain/checks/
     check.py): with max_gap exactly host e's 75 s gap, `patient`'s
