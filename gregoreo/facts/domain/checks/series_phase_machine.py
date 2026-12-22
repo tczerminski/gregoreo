@@ -83,6 +83,9 @@ class SeriesPhaseMachine:
         # the table for every move (chosen): a move the table lacks raises
         # IllegalTransition, and the store quarantines the check instead of
         # recording a phase nobody drew. The cost is one dict lookup a sample.
+        # Check.phase_change asks the table again, for a check whose own
+        # `evaluate` does not come here; this lookup stays as the machine's
+        # invariant, for a machine stepped without a check.
         self.edge(current, after)
         return after
 

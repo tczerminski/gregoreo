@@ -216,10 +216,10 @@ class DecisionLedger:
 
     The store opens each sample with its LSN and what the identities that
     applied it decided (`applied`), then hands it each recorded decision
-    that follows the sample in the log (`recorded`), until the first entry that is not
-    one of them ends it (`ended`; `close` at the end of a batch or of the
-    log). Compared in order, by `==`: the canonical order is part of what
-    was recorded, so a set would let a reordered record through. An
+    that follows the sample in the log (`recorded`), until the first entry
+    that is not one of them ends it (`ended`; `close` at the end of a batch
+    or of the log). Compared in order, by `==`: the canonical order is part
+    of what was recorded, so a set would let a reordered record through. An
     identity not among those that applied the sample is not compared:
     before the hot tail, held until its snapshot, warming up, quarantined
     or removed, its check decided nothing to hold the record to.

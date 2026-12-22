@@ -268,11 +268,10 @@ class Check:
         # and the write path read it about 3K + 2R times per sample (K checks
         # configured, R routed). A check that could change after it is built
         # would need this computed again, or its old version kept; its guards
-        # are read-only properties, so it cannot. At the
-        # first read, not in __init__: a subclass's definition() may read
-        # attributes it sets after calling Check's __init__. Not
-        # functools.cached_property: checks import only pure modules, and an
-        # attribute does the same.
+        # are read-only properties, so it cannot. At the first read, not in
+        # __init__: a subclass's definition() may read attributes it sets
+        # after calling Check's __init__. Not functools.cached_property:
+        # checks import only pure modules, and an attribute does the same.
         if self._version is None:
             canonical = json.dumps(self.definition(), sort_keys=True, separators=(",", ":"))
             self._version = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
