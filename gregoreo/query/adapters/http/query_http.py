@@ -464,7 +464,7 @@ def handler(
     live: LiveShard, coalesce: float, keepalive: float, timeout: float
 ) -> type[BaseHTTPRequestHandler]:
     """The request handler, over `live`: read from this closure, as ingest's
-    handler reads its writer, not from the server (typed as socketserver's
+    handler reads its store, not from the server (typed as socketserver's
     base, it does not know a `live`)."""
 
     class Handler(BaseHTTPRequestHandler):

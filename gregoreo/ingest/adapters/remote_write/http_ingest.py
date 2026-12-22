@@ -22,8 +22,8 @@ written, as Prometheus does).
 Why one request at a time, and not requests merged into shared syncs by a
 thread of their own: the merge is faster with many senders, and costs a queue,
 a hand-over of every answer and a second path for `/status`. Python here is
-the reference, written to be followed (ADR 0022): one straight path from the
-socket to the answer. The price: a sync per request at least, more bytes in
+the reference, written to be followed (ADR 0022, ADR 0072): one straight path
+from the socket to the answer. The price: a sync per request at least, more bytes in
 the WAL with many small requests, and a slow request holds up every other one.
 
 Why the text format exists next to remote write: it is what every exporter

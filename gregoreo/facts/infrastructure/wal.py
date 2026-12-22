@@ -271,7 +271,7 @@ class WriteAheadLog:
         # cache) then holds bytes the disk may not: a recover() here would
         # read them back and treat them as durable, and append after them.
         # So a failed sync poisons the handle for good, and the process
-        # fail-stops (the Writer, exit 70): nothing more is built on what
+        # fail-stops (`ingest`, exit 70): nothing more is built on what
         # this handle has seen. A new process is no oracle either: it reads
         # the same page cache, so if the kernel kept the pages and marked
         # them clean, its recover() reads them, syncs (nothing to write) and

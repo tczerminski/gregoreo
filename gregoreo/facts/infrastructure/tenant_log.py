@@ -1187,7 +1187,7 @@ class TenantLog:
         #
         # A `.col` is skimmed, not expanded (compacted.skim): its definitions
         # and drops from RECORDS and FRAME, no block decoded. Retention runs on
-        # the writer thread, and deleting an 8 MiB segment's `.col` took 1.66 s
+        # `ingest`'s one thread, and deleting an 8 MiB segment's `.col` took 1.66 s
         # there expanded, 0.12 s skimmed, and 0.31 s as a `.seg`
         # (docs/adr/0040, "Measurements"). Options were expanding it (every
         # block checked, at that stall per deleted segment: a late alert, which
@@ -1197,7 +1197,7 @@ class TenantLog:
         #
         # A `.seg` is streamed, and only its events other than samples are
         # kept: a list of every decoded sample would take some 264 bytes
-        # each on the writer thread (hundreds of MB for a 64 MiB segment),
+        # each on `ingest`'s one thread (hundreds of MB for a 64 MiB segment),
         # only for the check to look past them.
         #
         # Not for a segment this process never read (`_unread`: a local start

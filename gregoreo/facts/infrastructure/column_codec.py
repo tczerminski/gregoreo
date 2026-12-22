@@ -289,7 +289,7 @@ def encode_block(timestamps: Sequence[int], values: Sequence[float]) -> bytes:
     """BLOCK: the count, both streams, one zstd frame.
 
     zstd at its default level (3): the child process builds blocks, never
-    the writer thread, but a higher level buys a few percent for several
+    `ingest`'s one thread, but a higher level buys a few percent for several
     times the time, and the level can change without changing the format.
     No zstd checksum: the record holding the block has its CRC.
     """

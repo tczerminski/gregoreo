@@ -109,7 +109,7 @@ MAX_BLOCK_SAMPLES = 4096
 # Three units, three sizes: the codec's block is the unit of encoding
 # (MAX_BLOCK_SAMPLES), the record the unit of integrity (its CRC) and of sync
 # (every append on a medium is synced, so a `.col` costs one fsync per
-# record, on the writer thread), the file the unit of the physical hash. One
+# record, on `ingest`'s one thread), the file the unit of the physical hash. One
 # block per record made fsyncs scale with the number of series (100k series,
 # 100k fsyncs); packed, they scale with the file's
 # size. Options were:
@@ -506,8 +506,7 @@ def build_from_path(path: str, log_id: bytes, start: int) -> Built:
 
     The child process of `ingest` (compactor.py) gets this function, the
     path of `wal/<start>.seg` and the log's id; it reads the file, builds,
-    and sends the `Built` back. Module-level and with plain arguments, so a
-    spawned child can unpickle it by name.
+    and sends the `Built` back as a frame (build_child.py).
 
     Read-only, by construction: one O_RDONLY descriptor, the whole file
     read, the records parsed strictly (`parse_records`): a closed segment is
@@ -516,7 +515,7 @@ def build_from_path(path: str, log_id: bytes, start: int) -> Built:
     opens the file read-write (and creates it if retention deleted it in
     the meantime), and whose non-strict recover syncs (docs/adr/0039): a
     second process that may write or sync a segment is a second writer on
-    the medium, which docs/adr/0040 rules out (only the writer thread
+    the medium, which docs/adr/0040 rules out (only `ingest`
     changes the medium). Or this.
 
     Read whole: a segment is at most `segment_size` (64 MiB by default), in
@@ -871,11 +870,11 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
 
     What retention needs of a segment it deletes: the log's catalog check
     looks at the definitions and drops. `expand` gave them before, at the cost of decoding every
-    block on the writer thread: 1.66 s for an 8 MiB segment (640 series,
+    block on `ingest`'s one thread: 1.66 s for an 8 MiB segment (640 series,
     334,720 samples), where deleting the same segment as a `.seg` takes
     0.31 s and skimming its `.col` 0.12 s (docs/adr/0040, "Measurements").
-    Retention runs between batches, so that was a writer stall per deleted
-    segment, and compaction must never stall the writer (docs/adr/0040).
+    Retention runs between batches, so that was a stall of `ingest` per deleted
+    segment, and compaction must never stall it (docs/adr/0040).
 
     Checked, as `expand` checks them: the file (complete, each record at its
     offset, the physical hash, the header against the segment's), its

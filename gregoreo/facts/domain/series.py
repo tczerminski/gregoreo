@@ -56,8 +56,8 @@ class Series:
 
     Why marks: the options for knowing which segment a held sample came from
     were the LSN of every sample (eight bytes per sample, the memory this
-    exists to bound), reading the segment that leaves the hot tail (I/O on the
-    writer thread at every roll, and a remote read once old segments move to
+    exists to bound), reading the segment that leaves the hot tail (I/O on
+    `ingest`'s one thread at every roll, and a remote read once old segments move to
     cold storage), or these four ints per series. Two marks alone (one per
     boundary) would not do; the two LSNs make the trim by a deletion fact exact
     ("every held sample with an LSN below its end"), live and on replay alike:
