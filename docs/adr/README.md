@@ -71,3 +71,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0068 | [Types are checked at the strictest level, and warnings are errors](0068-types-are-checked-at-the-strictest-level.md) | Accepted; the closure guard of 0066 reads its references from it; amended 2026-12-21 (the decision ledger takes an entry's parts), 2026-12-22 (drawn arguments are checked at run time) |
 | 0069 | [Dead code is a gate: vulture over gregoreo/, with a pinned whitelist](0069-dead-code-is-a-gate.md) | Accepted; amends 0061 |
 | 0070 | [Tests drive and observe public API only: ruff's SLF for members, a syntax check for imports and names given as strings](0070-tests-use-public-api-only.md) | Accepted; refines 0024, 0047 |
+| 0071 | [The lint rule families: what ruff holds, what it does not, and the per-line waiver](0071-lint-rule-families.md) | Accepted |
