@@ -33,6 +33,14 @@ what a refused sample decided; `Admitted` is what `append_batch` then
 makes durable.
 → [`ingest/application/admission.py`](../gregoreo/ingest/application/admission.py)
 
+**ADR (`docs/adr/NNNN-kebab-title.md`).** An architecture decision record:
+one decision, with its context, the options, what was decided, the
+consequences, its status and date. Self-contained, numbered in order and
+listed in `docs/adr/README.md`. A decision changed later is an amendment
+with its date, or a new ADR that marks the old one "Superseded by NNNN";
+none is deleted. The only design record gregoreo keeps.
+→ [ADR 0000](adr/0000-record-decisions.md)
+
 **Aggregating shard (planned).** A full shard whose input is facts that
 other shards report: each written to its own WAL with its *provenance*,
 duplicates dropped by it, and global checks (*`all_firing`*,
@@ -1543,6 +1551,15 @@ decision's `cause` key (`sample`, `config`, `series_dropped`,
 → `query/application/evidence.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+
+**Remote write (`remote_write.decode`, `WRITE_PATH`).** Prometheus' protocol
+for pushing samples: a protobuf `WriteRequest` in one snappy block (or, as
+vmagent may send it, one zstd frame) POSTed to `/api/v1/write`, version
+1.0. One of the two ways samples enter `ingest`, beside the Prometheus text
+format; Prometheus and vmagent send it unchanged. Decoded by hand, with the
+standard library only.
+→ [`ingest/adapters/remote_write/`](../gregoreo/ingest/adapters/remote_write/),
+[ADR 0033](adr/0033-remote-write-ingestion.md)
 
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
 button under a marble diagram that reveals its columns (`data-step`) one
