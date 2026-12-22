@@ -90,9 +90,17 @@ examples, not the whole list:
   `pytest.importorskip("m._p")`;
 - a test class that overrides a private method of a class of gregoreo. The
   override and its `super()._x()` belong to the subclass, so `SLF` accepts
-  them. The closure guard of
-  [0066](0066-names-in-the-code-are-the-glossarys-terms.md) counts the
-  methods overridden this way and pins the number (9), so a new one is seen.
+  them. The census of such overrides (`private_overrides`, in
+  `tests/test_code_style.py`) sees each one: every private method that a
+  class of `tests/` or `bench/` defines while a class of `gregoreo/` it
+  inherits from defines it too, followed through bases held in either
+  tree, one row per override, an exact list. A new row fails the test.
+  (Amended 2026-12-22: the earlier text said the closure guard of
+  [0066](0066-names-in-the-code-are-the-glossarys-terms.md) "pins the
+  number (9), so a new one is seen". It pinned how many single-caller
+  methods it exempted, not the overrides: a second override of a method
+  already overridden, and one reached through a base in `tests/stores.py`,
+  passed unseen.)
 
 ### What a test may use
 
@@ -167,3 +175,24 @@ imports inside one package, it replaces that half of `private_uses`; the
 strings stay with the check.
 
 Amended 2026-12-21: `CheckBatch` is `CheckScratchpad`, ADR 0066.
+
+## Amendment (2026-12-22): the private methods tests still override
+
+Thirteen overrides in the census, of nine private methods. Each ties a test
+to a name and a signature as a patched private would. The list only
+shrinks; what removes each row:
+
+| Private method | Overridden in | Why the test needs it | What removes it |
+|---|---|---|---|
+| `TenantLog._replay` | `tests/test_verify.py` | to act between a full read's open and its replay | the `TenantLog` split, which gives the read its own type with a public step |
+| `TenantLog._check_files` | `tests/test_verify.py`, `tests/test_retention.py` | to act, or to widen what is left over, when a start checks the files | the `TenantLog` split |
+| `TenantLog._resolve_compacted` | `tests/stores.py` | the tests' log keeps a compacted segment's `.seg`, and resolves it so | the `TenantLog` split (compaction as its own process) |
+| `TenantLog._expected_file` | `tests/stores.py` | the same: a compacted entry is still its `.seg` there | the `TenantLog` split |
+| `LogSeries._ended` | `tests/test_chart_reads.py` (twice) | retention deletes a segment between a read's listing and its reading | a documented seam at that moment, or a read that takes its segment list as an argument |
+| `Check._decide` | `tests/test_decisions_recorded.py` | a deterministic bug on one value, in `record` and `apply` alike | a double over the public `evaluate` that raises on that value |
+| `SeriesPhaseMachine._step` | `tests/test_phases.py` | a step to a phase the table lacks, which the machine's own lookup refuses | a public way to give the machine a step (the operator pipeline of ADR 0044) |
+| `Handler._read_body`, `Handler._reply` | `tests/containers/conftest.py` | the container tests log what each request carried and what was answered | a recording proxy between the senders and `ingest`, or a public hook on the handler |
+
+A refused move is also held through the public API: a `Check` whose own
+`evaluate` returns a state the table lacks is refused at `phase_change`
+and quarantined, `IllegalTransition` recorded, with no private override.
