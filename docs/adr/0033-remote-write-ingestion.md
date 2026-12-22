@@ -1,7 +1,8 @@
 # 33. Remote write ingestion: Prometheus remote write 1.0, decoded by hand
 
 - Status: Accepted; amended 2026-12-20: the decoder reads seven fields;
-  amended 2026-12-22: the writer is crash-only
+  amended 2026-12-22: the writer is crash-only; "Writer thread" and that
+  amendment superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md)
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
@@ -303,6 +304,9 @@ shared with the text endpoint since [0037](0037-labels-normalized-at-ingest.md))
 
 ## Writer thread
 
+> Superseded 2026-12-22 by [0072](0072-ingest-has-one-thread.md): `ingest` has one thread
+> and writes one request at a time. The section stays as history.
+
 `gregoreo.infrastructure.writer`. The server is a `ThreadingHTTPServer`: each
 request is read and decoded on a thread of its own, and its samples go to
 one writer thread through a bounded queue. The writer thread is the only
@@ -500,6 +504,9 @@ decoding it. The argument stands: a few fields out of every message's.
 
 ## Amended 2026-12-22: the writer is crash-only
 
+> Superseded the same day by [0072](0072-ingest-has-one-thread.md): there is no writer
+> thread.
+
 Two rules for the writer thread ("Writer thread", above):
 
 - **The first view comes before the thread.** `Writer.start()` computes
@@ -523,3 +530,23 @@ handlers, one of them on the thread, to report an error the caller could
 compute itself), and a thread that could die quietly while the server kept
 accepting requests nobody would write. No thread, timer or watchdog was
 added: the `finally` is on the thread that already exists.
+
+## Amended 2026-12-22: one request at a time
+
+ADR [0072](0072-ingest-has-one-thread.md) removes the writer thread. In this ADR that
+changes, besides the two sections marked above:
+
+- **No 503 for a write.** The row of the table and "A log failure answers
+  503" no longer hold. A busy `ingest` answers late. A log failure ends the
+  process with no answer, and the sender resends after the dropped
+  connection.
+- **A body shorter than its `Content-Length`** is a client gone: no answer,
+  nothing written, one log line.
+- **The limits are per request, and one request is in memory at a time**, not
+  one per HTTP thread and 64 more in a queue.
+- **`REQUEST_TIMEOUT` is 5 s**, not 30 s, as one silent client holds up all.
+- **Requests that arrive while a sync runs do not share the next one.** Each
+  has a record and a sync of its own.
+
+The status codes for what a request holds (204, 400, 413, 415), the
+decoders, the idempotent retries and what the real senders do are unchanged.

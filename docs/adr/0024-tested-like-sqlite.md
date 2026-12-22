@@ -4,7 +4,8 @@
   system-call power-cut sweep, `kill -9` of real processes, LazyFS); CI on
   Linux only, and no other platform's sync to exclude (0052); amended
   2026-12-20: an audit of the locked packages; mutation testing by mutmut
-  tried and dropped
+  tried and dropped; amended 2026-12-22 by
+  [0072](0072-ingest-has-one-thread.md): no test hooks in `ingest`
 - Date: 2026-12-10
 
 ## Context
@@ -235,3 +236,10 @@ decision rests on the three reasons above, not on these numbers.
 Hand-written mutants stay, by the test author and by reviewers. What would
 reopen this: a mutation tool that mutates nested classes and closures under
 their own names and runs the tests unmodified.
+
+## Amended 2026-12-22: the container tests' hooks are the test's own
+
+`before_submit` and `after_write` went with the writer thread (ADR
+[0072](0072-ingest-has-one-thread.md)). The container tests subclass the request handler
+instead, and answer 503 before or after the write from there. The senders
+meet the same two cases, and production code has no hook for them.

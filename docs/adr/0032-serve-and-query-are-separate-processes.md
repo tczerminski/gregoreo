@@ -192,7 +192,7 @@ next sample needs, and no samples:
 | pending notifications | delivery in LSN order | what is not delivered yet |
 | WAL position and the running hash of the active segment | append, and the hash chain | constant |
 | config and quarantines | the rules and their problems | per check |
-| HTTP requests in flight | merged into `append_batch` | bounded by the queue |
+| HTTP requests in flight | merged into `append_batch` (one at a time since 2026-12-22, ADR 0072) | bounded by the queue (by one request since) |
 
 That is O(series + checks), with no term for samples or time. `ingest`'s
 memory grows with cardinality. `query`'s grows with range and step. Two
