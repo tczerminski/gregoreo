@@ -190,4 +190,13 @@ whole (`holds` stays for those), but no pragma is pinned for it any more.
 The cost: a call site now holds two integers, the entry's LSN and its
 cause, which the type checker cannot tell apart once the entry is
 unpacked. `cause` is keyword-only so that the one passed is visible, and
-`fact` refuses a cause other than the open sample's LSN.
+`fact` refuses a cause other than the open sample's LSN. `inert` cannot
+refuse one: any integer is a place against a quarantine. Its two call
+sites, the store's `_dispatch` and the warm-up from the log in
+`subscribe`, are held by tests instead: in
+`tests/test_decision_mismatch.py`, the entry's LSN given in place of its
+cause fails
+`test_a_projection_subscribed_after_a_live_mismatch_gets_the_mismatchs_decisions`
+at either site, and
+`test_a_live_mismatch_s_recorded_decisions_survive_a_crash_before_the_audit`
+at `_dispatch`.
