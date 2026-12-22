@@ -41,6 +41,7 @@ import os
 import random
 import re
 import select
+import shutil
 import sys
 import time
 import weakref
@@ -53,22 +54,26 @@ from hypothesis import HealthCheck, event, example, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant
 
+from gregoreo.facts.domain import SampleAppended, SeriesDefined, SeriesId
 from gregoreo.facts.domain.checks import Debounce
 from gregoreo.facts.infrastructure import compacted
 from gregoreo.facts.infrastructure.compacted import Built, build_from_path
+from gregoreo.facts.infrastructure.disk_medium import DiskMedium
 from gregoreo.facts.infrastructure.medium import MemoryMedium
-from gregoreo.facts.infrastructure.tenant_log import compacted_name, segment_name
+from gregoreo.facts.infrastructure.tenant_log import base_of, compacted_name, segment_name
 from gregoreo.facts.infrastructure.wal import HEADER_SIZE, WALCorrupted
 from gregoreo.ingest.application.config import Retention
 from gregoreo.ingest.application.store import TimeSeriesStore
 from gregoreo.ingest.infrastructure import compactor
 from gregoreo.ingest.infrastructure.build_child import encode
+from gregoreo.verify import verify_log
 from tests.background import in_background
 from tests.drawn_types import rule
 from tests.ingest_process import ROOT, write
 from tests.serving import post_body, serving_store
 from tests.stores import (
     compact_inline,
+    disk_events,
     log_of,
     medium_of,
     open_disk_store,
@@ -855,6 +860,61 @@ def test_a_commit_whose_hash_is_not_the_builders_is_given_up(
     store.close()
 
 
+# --- a crash after each step ----------------------------------------------------------
+
+
+def test_a_crash_after_any_step_of_a_compaction_loses_nothing(tmp_path: Path) -> None:
+    # The directory as each step left it, recovered as the next start would:
+    # every sample written is there, `verify` accepts the log, and what was
+    # not compacted yet still can be. A slice holds one record, so there are as many
+    # places to stop as a `.col` has records. A crash inside a step is
+    # tests/test_compaction_crashes.py's sweep.
+    batches = [batch_at(t) for t in range(1, 7)]
+    written = [sample for batch in batches for sample in batch]
+
+    def samples(data: Path) -> list[tuple[dict[str, str], int, float]]:
+        labels: dict[SeriesId, dict[str, str]] = {}
+        found = []
+        for recorded in disk_events(data):
+            match recorded.event:
+                case SeriesDefined(series_id, defined):
+                    labels[series_id] = dict(defined.pairs)
+                case SampleAppended(series_id, sample):
+                    found.append((labels[series_id], sample.timestamp, sample.value))
+                case _:
+                    pass
+        return found
+
+    store = _disk(tmp_path)
+    for batch in batches:
+        store.append_batch(batch)
+    job, _ = _wired(store, slice_bytes=1)
+    copies: list[Path] = []
+    both_forms = 0  # copies with a `.col` begun beside its `.seg`
+
+    def compacted_to_the_end() -> bool:
+        nonlocal both_forms
+        copies.append(tmp_path / f"crash-{len(copies)}")
+        shutil.copytree(_data(tmp_path), _data(copies[-1]))
+        names = _wal(copies[-1])
+        both_forms += len({Path(name).stem for name in names}) < len(names)
+        return job.state.name == "IDLE" and store.compactable() is None
+
+    _steps_until(job, compacted_to_the_end, "the backlog compacted")
+    store.close()
+    assert both_forms > 2
+    for copy in copies:
+        _disk(copy).close()
+        with DiskMedium(_data(copy), base_of, read_only=True) as medium:
+            verify_log(medium, None)
+        assert samples(_data(copy)) == written, copy.name
+        again = _disk(copy)
+        _drain(again, _wired(again)[0])
+        again.close()
+        assert _compacted_fully(copy), copy.name
+        assert samples(_data(copy)) == written, copy.name
+
+
 # --- the machine against a model of its table ------------------------------------------
 
 
@@ -1184,6 +1244,16 @@ def test_the_warning_of_a_failed_child_says_its_reason(
     # Whatever bytes it wrote: a name on Linux need not be UTF-8.
     _child_that(tmp_path, monkeypatch, "printf 'no \\377.seg\\n' >&2\nexit 3")
     assert "exited with 3: no \ufffd.seg)" in _given_up(tmp_path, caplog)
+
+
+@pytest.mark.parametrize("written", [":", "printf '\\n \\n\\n'"], ids=["nothing", "blank lines"])
+def test_a_failed_child_that_gives_no_reason_is_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, written: str
+) -> None:
+    _child_that(tmp_path, monkeypatch, f"{written} >&2\nexit 3")
+    warning = _given_up(tmp_path, caplog)
+    assert "exited with 3" in warning
+    assert "\n" not in warning
 
 
 @pytest.mark.parametrize(
