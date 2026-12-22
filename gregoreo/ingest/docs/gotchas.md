@@ -16,8 +16,8 @@ recorded. A gotcha that spans packages stays in the root
   series' last one is refused (400 on remote write). vmagent does not retry a
   400, so those samples are lost.
 - **What to do:** run vmagent with `-remoteWrite.queues=1`. With several queues,
-  blocks held back by a 503 or a slow write are retried by several workers at
-  once, and a newer block can overtake an older one.
+  blocks held back by a dropped connection or a slow write are sent by several
+  workers at once, and a newer block can overtake an older one.
 - **Why:** checks replay deterministically only over ordered input. Late
   samples are planned through a watermark, a fact in the log saying how far
   a tenant's data time has reached, with its own ADR and benchmark (ADR

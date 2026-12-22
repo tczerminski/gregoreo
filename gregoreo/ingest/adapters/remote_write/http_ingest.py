@@ -510,7 +510,10 @@ def log_failure_exits(fail_stop: Callable[[], NoReturn]) -> Iterator[None]:
     except Exception as error:  # noqa: BLE001 (a failed log: exits)
         try:
             logger.critical("the log failed; exiting, recovery replays it", exc_info=error)
-        finally:  # an error whose own repr raises must not cost the exit
+        finally:
+            # The line may not get out: a log handler of someone's own may
+            # raise, or an interrupt come while it is written. Without the
+            # exit the loop would go on from half-applied memory.
             fail_stop()
 
 
@@ -652,10 +655,10 @@ class IngestServer(HTTPServer):
     # the backlog is dropped, and waits for its sender's SYN to be
     # retransmitted, a second or more later.
     request_queue_size = 128
-    # `handle_request` waits for a connection once more by itself, at most this
-    # long. The loop calls it when one waited, which may be gone by then; with
-    # socketserver's default, None, it would block there for good, deaf to a
-    # stop and to the compaction.
+    # How long `handle_request` waits for a connection by itself: not at all,
+    # the loop has waited already. It calls it every round, a connection there
+    # or not; with socketserver's default, None, it would block for good, deaf
+    # to a stop and to the compaction.
     timeout: float | None = 0
 
     stopping = False
@@ -723,7 +726,9 @@ def serve(
     with selectors.DefaultSelector() as selector:
         selector.register(server, selectors.EVENT_READ)
         while not server.stopping:
-            # A build's output is waited for beside the connections, and for
+            # A build's output is waited for beside the connections. Without
+            # it an idle `ingest` would read one pipe's worth (64 KiB) per idle
+            # wait, and a `.col` over some 75 MiB never beat its timeout. For
             # this one wait only: the next round may have another build, on a
             # descriptor of the same number, or none.
             output = None if compactor is None else compactor.waits_on()
@@ -731,11 +736,11 @@ def serve(
                 selector.register(output, selectors.EVENT_READ)
             # No wait with a `.col` to write, so an idle `ingest` finishes it.
             writing = compactor is not None and compactor.state is Compactor.State.WRITING
-            waiting = [key.fileobj for key, _ in selector.select(0 if writing else _IDLE_WAIT_S)]
+            selector.select(0 if writing else _IDLE_WAIT_S)
             if output is not None:
                 selector.unregister(output)
-            if server in waiting:
-                server.handle_request()
+            # Returns at once when nobody waits (`IngestServer.timeout`).
+            server.handle_request()
             # At most one step, so a request that waits goes before the next.
             if compactor is not None:
                 with log_failure_exits(fail_stop):
