@@ -177,15 +177,16 @@ def test_label_sets_past_the_cache_limit_are_parsed_each_time() -> None:
 
 
 def test_posting_to_another_path_is_not_found(
-    server: tuple[str, TimeSeriesStore, _Recorder],
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path
 ) -> None:
-    url, store, _ = server
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
     req = urllib.request.Request(url + "/api/v1/other", data=b"m 1", method="POST")
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req)
     e.value.close()
     assert e.value.code == 404
-    assert store.latest({"__name__": "m"}) == []
+    assert _wal_bytes(tmp_path) == before
 
 
 def test_serve_without_a_ready_callback_just_serves(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -243,9 +244,9 @@ def _series(
     return TimeSeries(tuple(labels.items()), tuple(samples), histograms)
 
 
-def _wal_bytes(tmp_path: Path) -> int:
-    """Everything on disk: a request that wrote nothing leaves it unchanged."""
-    return sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
+def _wal_bytes(tmp_path: Path) -> dict[Path, bytes]:
+    """Everything on disk: a request that wrote nothing leaves it byte for byte."""
+    return {f: f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()}
 
 
 def _stored(
@@ -377,9 +378,10 @@ def test_body_over_limit_is_413(
 
 @pytest.mark.parametrize("length", ["many", "-1"])
 def test_a_content_length_that_is_not_a_size_is_400(
-    server: tuple[str, TimeSeriesStore, _Recorder], length: str
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path, length: str
 ) -> None:
     url, _, _ = server
+    before = _wal_bytes(tmp_path)
     host, port = url.removeprefix("http://").split(":")
     conn = http.client.HTTPConnection(host, int(port), timeout=5)
     conn.putrequest("POST", WRITE_PATH)
@@ -389,6 +391,7 @@ def test_a_content_length_that_is_not_a_size_is_400(
     assert response.status == 400
     assert f"Content-Length {length!r} is not a size" in response.read().decode()
     conn.close()
+    assert _wal_bytes(tmp_path) == before
 
 
 def _raw_post(
@@ -425,12 +428,14 @@ def test_a_missing_content_length_is_400(
 
 @pytest.mark.parametrize("length", ["many", "-1"])
 def test_a_text_content_length_that_is_not_a_size_is_400(
-    server: tuple[str, TimeSeriesStore, _Recorder], length: str
+    server: tuple[str, TimeSeriesStore, _Recorder], tmp_path: Path, length: str
 ) -> None:
     url, _, _ = server
+    before = _wal_bytes(tmp_path)
     status, text = _raw_post(url, PATH, {"Content-Length": length})
     assert status == 400
     assert f"Content-Length {length!r} is not a size" in text
+    assert _wal_bytes(tmp_path) == before
 
 
 def test_a_text_body_over_limit_is_413_unread(

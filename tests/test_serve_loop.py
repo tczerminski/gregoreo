@@ -50,6 +50,7 @@ from gregoreo.ingest.application.admission import BatchResult
 from gregoreo.ingest.infrastructure import compactor
 from tests.background import in_background
 from tests.ingest_process import ROOT
+from tests.medium_tools import files
 from tests.rw_reference import encode_write_request
 from tests.serving import (
     WAIT,
@@ -361,6 +362,29 @@ def test_a_body_cut_short_is_a_client_gone_and_writes_nothing(
     assert (answer, written) == (b"", ["after"])
     assert len(gone) == 1
     assert "127.0.0.1" in gone[0]
+
+
+@pytest.mark.parametrize("how", ["silent", "stalled", "cut"])
+def test_a_request_never_whole_leaves_the_medium_as_it_was(how: str) -> None:
+    # Byte for byte, not only without its samples: of a series already
+    # known, so that a sample written would need no other record. /health is
+    # answered after all that the dropped request did.
+    medium = MemoryMedium()
+    store = open_memory_store(medium)
+    store.append_batch([(CPU, 1, 1.0)])
+    before = files(medium)
+    compaction, held, release = _held_loop()
+    with serving_store(store, timeout=0.2, compactor=compaction) as (url, server, _):
+        assert held.wait(WAIT)
+        whole_lines = request("cpu 2 2\ncpu 3 3\n", declared=100)
+        dropped = connect(server, b"" if how == "silent" else whole_lines)
+        if how == "cut":
+            dropped.shutdown(socket.SHUT_WR)
+        release.set()
+        assert answer_to(dropped) == b""
+        with urllib.request.urlopen(url + "/health", timeout=WAIT) as r:
+            assert r.read() == b"OK"
+        assert files(medium) == before
 
 
 def test_a_client_gone_during_its_write_leaves_durable_samples_and_a_resend_is_a_duplicate() -> (
