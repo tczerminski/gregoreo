@@ -10,10 +10,10 @@ part raises something that is not an `Exception` (`Dies`, below, as
 handler unchanged. A handler narrowed by a later cleanup fails the first;
 one widened to `BaseException` fails the second. Two handlers catch
 `BaseException` on purpose: a build's future (it holds what the child
-raised, never the writer's) and the writer's start (whatever ends the
-writer thread before its first view goes to start(), which raises it
-again). Each has a `BaseException` as its hostile part, and the outcome is
-the same.
+raised, never the writer's) and the writer's start (whatever the first
+view raised on the writer thread, start() refuses every request with it,
+closes the store and raises it again on its caller's thread). Each has a
+`BaseException` as its hostile part, and the outcome is the same.
 
 A waiver is known by its file, the function its handler sits in, and its
 reason, not by its line, so an edit above it moves no row.
@@ -113,8 +113,8 @@ WAIVERS: list[tuple[Waiver, tuple[str, ...]]] = [
     (
         (
             "gregoreo/ingest/infrastructure/writer.py",
-            "_run",
-            "refuses every request, closes the store",
+            "start",
+            "refuses every request, closes the store, raises it",
         ),
         (
             "tests/test_writer.py::test_a_first_view_that_fails_fails_start",

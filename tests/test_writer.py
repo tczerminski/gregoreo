@@ -576,6 +576,54 @@ def test_a_failed_start_closes_the_store_once_on_its_caller_and_keeps_a_failed_c
     assert closes == [caller]
 
 
+class _Unprintable(Exception):
+    """An error that cannot be put into words: its `repr` and `str` raise."""
+
+    @override
+    def __repr__(self) -> str:
+        raise RuntimeError("a __repr__ that raises")
+
+    @override
+    def __str__(self) -> str:
+        raise RuntimeError("a __str__ that raises")
+
+
+def test_start_raises_a_first_view_error_that_cannot_be_put_into_words() -> None:
+    # Whatever start() does with the first view's error to refuse the
+    # requests, the error itself reaches start()'s caller, the very object,
+    # and the store is closed once.
+    bug = _Unprintable()
+    closes: list[threading.Thread] = []
+
+    class Store(Writer.Store):
+        @override
+        def append_batch(
+            self, samples: Iterable[tuple[Mapping[str, str], int, float]]
+        ) -> BatchResult:
+            raise AssertionError("no batch before the writer started")
+
+        @override
+        def on_durable(self, callback: Callable[[int], None]) -> None:
+            pass
+
+        @override
+        def status_view(self) -> StatusView:
+            raise bug
+
+        @override
+        def close(self) -> None:
+            closes.append(threading.current_thread())
+
+    writer = Writer(Store())
+    heard, _ = _start_failed(writer)
+    assert len(heard) == 1
+    assert heard[0] is bug
+    assert len(closes) == 1
+    with pytest.raises(Stopped):
+        writer.submit([(CPU, 1, 1.0)])
+    writer.stop()
+
+
 def test_a_view_that_fails_after_a_batch_is_fail_stop() -> None:
     store = open_memory_store(MemoryMedium())
 

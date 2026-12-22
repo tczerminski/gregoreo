@@ -453,7 +453,7 @@ NOQAS = [
     "gregoreo/ingest/application/store.py: except Exception as error:  # noqa: BLE001 (quarantines the projection)",
     "gregoreo/ingest/infrastructure/compactor.py: except BaseException as error:  # noqa: BLE001 (gives up the build)",
     "gregoreo/ingest/infrastructure/compactor.py: except Exception as error:  # noqa: BLE001 (gives up the build)",
-    "gregoreo/ingest/infrastructure/writer.py: except BaseException as error:  # noqa: BLE001 (refuses every request, closes the store)",
+    "gregoreo/ingest/infrastructure/writer.py: except BaseException as error:  # noqa: BLE001 (refuses every request, closes the store, raises it)",
     "gregoreo/ingest/infrastructure/writer.py: except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)",
     "gregoreo/ingest/infrastructure/writer.py: except Exception as error:  # noqa: BLE001 (a failed log: refuses, and exits)",
     "gregoreo/query/application/single_flight.py: except Exception:  # noqa: BLE001 (raises it as LogRefused, by its text)",
