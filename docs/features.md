@@ -606,7 +606,7 @@ there is no authentication.
   time on a tick of its time axis (close times share one), dated where
   the day changes, a dot and a label at the point pointed at (or picked
   by the arrow keys) saying its series, value and moment, and at a
-  decision its transition, LSN and cause, a time strip of versions, states and events, the check's machine around each edge as a marble diagram, and
+  decision its transition, LSN and cause, a time strip of versions, states and events, the series phase machine around each edge as a marble diagram, and
   its episode timeline beside the definitions of the versions it ran
   under. An open alert's page shows "newer facts · reload" once a fact of
   its episode lands. Every page is headed by its path (`status › check ›

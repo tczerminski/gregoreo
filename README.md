@@ -250,7 +250,7 @@ from one that names it ("blocked … derived from the fact at LSN 398").
 browser, as a status board: the shard's problems first with how many
 alerts they left unnotified, each check's state and history, and per
 alert why it fired, who knows, a chart of the series that decided, and
-the check's machine sample by sample:
+the series phase machine sample by sample:
 
 ```sh
 uv run python -m gregoreo query --data data --config config   # http://127.0.0.1:9091

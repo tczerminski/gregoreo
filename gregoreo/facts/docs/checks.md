@@ -21,7 +21,7 @@ page:
 These are marble diagrams drawn by hand: time runs left to right, one
 column per scrape, one row per series. Every hand-drawn diagram on this
 page assumes a scrape every **10 s**. (The `marble` blocks under "The
-phase machine, drawn" are a different, executable format with its own
+series phase machine, drawn" are a different, executable format with its own
 default of 15 s a column; see there.)
 
 | Mark | Meaning |
@@ -63,7 +63,7 @@ changes: a count is a duration that depends on the scrape interval
 A NaN sample neither counts nor breaks a wait, and with `max_gap` a sample
 after a longer silence starts the wait again at 1.
 
-## The phase machine, drawn
+## The series phase machine, drawn
 
 Under the per-series state of the diagrams above, a `threshold` series is
 in one of four phases: `OK`, `PENDING` (above the threshold, waiting to

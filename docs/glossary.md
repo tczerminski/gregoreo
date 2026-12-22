@@ -321,7 +321,7 @@ compiles to the same tree. Specified by the *check language standard*.
 
 **Check language standard.** The normative specification of the check
 language, [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md): the canonical form,
-every operator, the phase machine, limits, diagnostics and floating-point
+every operator, the series phase machine, limits, diagnostics and floating-point
 rules. It binds the Python reference and the Rust port, and its diagrams,
 trees, refusals and step tables are the *conformance cases* both must
 pass. A draft: its open issues are its Appendix A.
@@ -1077,7 +1077,7 @@ until a reopen). Its events are `Journal.Event` (`SEALED`, `APPENDED`,
 
 **Key (of a stream, planned).** What tells the parts of a *stream* apart:
 a series (all its labels), or the values of a list of label names after
-an aggregation. The phase machine runs once per key of a check's final
+an aggregation. The series phase machine runs once per key of a check's final
 stream. → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.5
 
 **Label normalization (`normalize_labels`).** The one rule every ingest
@@ -1177,14 +1177,14 @@ the facts after it (`_advance`: `SegmentCompacted` changes a form,
 refused (`_manifest_refusal`). A local start checks the older segments'
 files against it. → [ADR 0042](adr/0042-local-recovery.md), "The manifest"
 
-**Marble diagram (`marble` block).** A picture of a check's phase machine
+**Marble diagram (`marble` block).** A picture of the series phase machine
 in a Markdown file: a fenced block with the language `marble`, one row per
 line (`check:`, `series:`, `t:`, `value:`, then the expected `count:`,
 `phase:`, `notify:`; `●` the alert fired, `○` it resolved), one column
 per sample. A test feeds the `value:` row
 to a real `Check` and fails, naming file, line and column, when
 the diagram claims something the check does not do. →
-[checks.md](../gregoreo/facts/docs/checks.md#the-phase-machine-drawn),
+[checks.md](../gregoreo/facts/docs/checks.md#the-series-phase-machine-drawn),
 [ADR 0043](adr/0043-one-check-type.md),
 [`tests/marble.py`](../tests/marble.py),
 [`tests/test_marble_docs.py`](../tests/test_marble_docs.py).

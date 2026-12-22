@@ -2,7 +2,7 @@
 answering "why did it happen, and who knows?" (docs/adr/0045, the status
 board). Its state as badges, its cards (alert_cards.py), a chart fitted to
 the episode (`fitted`) in a wide and a phone layout, its time strip, the
-check's machine around each edge as a marble diagram (marbles.py), and its
+series phase machine around each edge as a marble diagram (marbles.py), and its
 episode timeline beside its versions' definitions.
 
 Why a module of its own, apart from pages.py's check page: the two pages

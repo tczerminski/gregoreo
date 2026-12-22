@@ -112,7 +112,7 @@ that spans packages stays in the root [gotchas](../../../docs/gotchas.md).
 
 - **You might expect:** an alert page's marble diagram to replay the series
   from its first sample, as the docs' engine does.
-- **What happens:** it folds the check's machine from the last sample at
+- **What happens:** it folds the series phase machine from the last sample at
   or below the threshold before the opening (or the last above it before
   the resolving), whose state is known without the series' history: ok
   (firing) with no window. That sample's own notification is the decision

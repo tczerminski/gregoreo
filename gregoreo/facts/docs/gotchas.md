@@ -44,7 +44,7 @@ root [gotchas](../../../docs/gotchas.md).
   matters; a count when "this many observations" is the point, whatever
   their spacing.
 - **See it:** the marble diagrams of
-  [the phase machine](checks.md#the-phase-machine-drawn) show the dip, the
+  [the series phase machine](checks.md#the-series-phase-machine-drawn) show the dip, the
   NaN, the gap and `debounce 1`; a test runs each of them.
 - **Where:** `Samples` and `Duration` in
   [`checks/debounce.py`](../domain/checks/debounce.py),

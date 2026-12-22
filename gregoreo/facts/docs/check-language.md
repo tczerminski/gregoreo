@@ -6,11 +6,11 @@ This document is the standard of gregoreo's check language: the language in
 which an alerting check is written, validated, identified and evaluated.
 
 A check is a tree of operators over the events of one tenant's write-ahead
-log, ending in one condition and the `threshold` phase machine. The
+log, ending in one condition and the series phase machine. The
 document defines the data and time model the language rests on, the
 canonical JSON form of a check and how it is hashed into the check's
 identity, every operator (its semantics on arrival and on time advance, its
-state bound and its evidence), the condition and the phase machine, the
+state bound and its evidence), the condition and the series phase machine, the
 limits and the cost model, the diagnostics of validation, and the
 floating-point rules that make two implementations decide the same bits.
 
@@ -20,7 +20,7 @@ stable ids (Section 18).
 
 ## Status of This Memo
 
-**Draft.** Nothing here is implemented except the phase machine of Section
+**Draft.** Nothing here is implemented except the series phase machine of Section
 10 without `direction` (the `threshold` check type, `Check`). The
 registry of Section 17 says what is implemented and what is planned.
 
@@ -47,7 +47,7 @@ language; changing one changes the sections that appendix names.
 7. [The expression tree and its canonical form](#7-the-expression-tree-and-its-canonical-form)
 8. [Matchers](#8-matchers)
 9. [Operators](#9-operators)
-10. [The condition and the phase machine](#10-the-condition-and-the-phase-machine)
+10. [The condition and the series phase machine](#10-the-condition-and-the-series-phase-machine)
 11. [Identity and versioning](#11-identity-and-versioning)
 12. [Limits and the cost model](#12-limits-and-the-cost-model)
 13. [Errors and diagnostics](#13-errors-and-diagnostics)
@@ -84,7 +84,7 @@ property of the model:
   total order of events, and that order is what makes every join
   deterministic (Section 6.1).
 - There is **one check type**. A check is a tree of operators ending in one
-  condition and the `threshold` phase machine with its debounce (Section
+  condition and the series phase machine with its debounce (Section
   10). New expressiveness comes from operators, never from a new check
   type.
 - The **canonical form is a JSON expression tree** (Section 7). It is what
@@ -167,7 +167,7 @@ sense only.
 | watermark | planned | The fact that advances a tenant's data time. |
 | wall-clock tick | planned (`WallClockTicked`) | The fact, reported by `deliver`, that advances a tenant's wall time. |
 | condition | (`threshold`), `direction` planned | The comparison of the tree's value with the threshold. |
-| phase machine | `SeriesPhase`, `TRANSITIONS` | OK, PENDING, FIRING, RESOLVING per key (Section 10). |
+| series phase machine | `SeriesPhaseMachine`, `SeriesPhase`, `TRANSITIONS` | OK, PENDING, FIRING, RESOLVING per key (Section 10). |
 | debounce | `Debounce`, `Samples`, `Duration` | How long the condition must hold: a count or a duration. |
 | decision | `SeriesPhaseChanged`, `AlertChanged` | What a check decides at an event; a fact in the log. |
 | alert | `Alert` | What a check tells the world: one per check, or one per `independent_by` group. |
@@ -433,7 +433,7 @@ A `none` is not a point: it enters no window.
 
 ### 5.6. The time of a decision
 
-A decision is made by the phase machine of a check (Section 10), whose
+A decision is made by the series phase machine of a check (Section 10), whose
 stream runs on one clock. The decision's time is on that clock:
 
 - **Caused by an update of its stream** (a sample, a time advance, a
@@ -503,7 +503,7 @@ step:
   this step, or to the fact of this step when it is a leaf;
 - a node emits **at most one update per key**: when both rules produce
   one for the same key, the later replaces the earlier;
-- then the condition and the phase machine take the root's updates of
+- then the condition and the series phase machine take the root's updates of
   this step, in ascending order of key (Section 4.5).
 
 So a key can receive two updates at one event only in two steps, and
@@ -581,7 +581,7 @@ A key ends when nothing can ever update it again:
 - a key of any other operator ends when its input's key ends.
 
 An operator forgets a key's state when the key ends, and passes the end
-on. At the phase machine, the end of a key that is not OK is the DROPPED
+on. At the series phase machine, the end of a key that is not OK is the DROPPED
 edge (Section 10.5).
 
 The end of an input key that does not end the output key is an update,
@@ -1147,7 +1147,7 @@ fact, not a derived claim.
 
 **Errors.** GRG0206 (Section 8).
 
-**Example.** `tree-cpu-high` (Section 7.1) is a bare `select`; the phase
+**Example.** `tree-cpu-high` (Section 7.1) is a bare `select`; the series phase
 machine cases of Section 10 run over one.
 
 ### 9.3. The aggregations: `sum`, `count`, `min`, `max`, `avg`
@@ -1383,7 +1383,7 @@ at:      .   .   .   20    .     30
 | 5 | watermark 30: `a` is 15 s old, `b` 10 s | c[a]=6@15, c[b]=7.5@20, n=2, sum=13.5, t=20 | c[a]=6@15, c[b]=7.5@20, n=2, sum=13.5, t=20 | . |
 | 6 | `a` dropped: subtract 6; time `max(20, 30)` | c[a]=6@15, c[b]=7.5@20, n=2, sum=13.5, t=20 | c[b]=7.5@20, n=1, sum=7.5, t=30 | 7.5 |
 
-Had `b` been dropped too, the key would have ended, and the phase
+Had `b` been dropped too, the key would have ended, and the series phase
 machine would have closed it by the DROPPED edge (Section 10.5).
 
 ### 9.4. `increase` and `rate`
@@ -2392,7 +2392,7 @@ exactly `after` silent is not absent.
 
 `absent` knows only keys that reported at least once: a key that never
 existed cannot be told from one nobody expects (Appendix A.17). A key is
-forgotten when it ends (Section 6.6), and then the phase machine closes
+forgotten when it ends (Section 6.6), and then the series phase machine closes
 it by the DROPPED edge.
 
 A tenant whose every series is silent gets no watermark, so `absent`
@@ -2475,7 +2475,7 @@ delivered. They share these rules:
 - The output's key schema is the named check's `independent_by` (the
   empty list when it has none): a key is one of its alerts.
 - **A check is OK for a group from the first time it evaluates it.** A
-  check **evaluates** a group when its phase machine takes an update
+  check **evaluates** a group when its series phase machine takes an update
   with a value for a key of that group. Before a check has evaluated a
   group, a reader has no state for it. From the first evaluation the
   reader sees, the state is the alert's: OK, or FIRING. So "this check
@@ -3074,12 +3074,12 @@ hot_or_deep.notify:  .     ●     .     .     ○
 | 4 | `queue_deep` resolves at 20 | s=[1 1], t=15 | s=[1 0], t=20 | 1 |
 | 5 | `cpu_hot` resolves at 30 | s=[1 0], t=20 | s=[0 0], t=30 | 0 |
 
-## 10. The condition and the phase machine
+## 10. The condition and the series phase machine
 
 ### 10.1. One condition, one machine
 
 Every check ends the same way: the root stream of its tree is compared
-with a threshold, and the result drives the `threshold` phase machine, one
+with a threshold, and the result drives the series phase machine, one
 instance per key of the root stream. A check has exactly one condition.
 There is no `and`, `or` or second threshold in a definition: a second
 condition is a second check.
@@ -3418,7 +3418,7 @@ change visible:
 
 - `semantics`, at the top: the **evaluation-semantics number** of
   everything that is not one operator: the evaluation model (Section 6),
-  the time model (Section 5), the condition and the phase machine
+  the time model (Section 5), the condition and the series phase machine
   (Section 10).
 - `version`, in each node: the version of that operator's semantics
   (Section 9), numerics included (Section 14).
@@ -3518,7 +3518,7 @@ snapshot must hold, not an implementation's memory, so the number is the
 same in Python and in Rust.
 
 The **state bound of a check** is the sum, over the nodes of its tree, of
-every per-key part of the node's bound, plus 4 cells for the phase
+every per-key part of the node's bound, plus 4 cells for the series phase
 machine (phase, the window's start and count, the previous update's
 time):
 
@@ -5453,7 +5453,7 @@ given the same definitions and the same log, MUST find the same:
    is not compared;
 3. updates of every node: key, time and value, the value compared as 64
    bits (so `0.1 + 0.2` and `0.3` differ);
-4. state of every node and of the phase machine, as a snapshot holds it;
+4. state of every node and of the series phase machine, as a snapshot holds it;
 5. decisions: which, at which event, with which window and cause, in the
    same order;
 6. evidence: every value in it.
@@ -6042,10 +6042,10 @@ hours. The question can be asked two ways, and both are checks.
 flowchart TD
   S["select node_filesystem_avail_bytes<br/>key: series"] --> P["predict_linear<br/>window 6 h, horizon 4 h"]
   P --> C1["below 0"]
-  C1 --> M1["phase machine<br/>one alert per instance, mountpoint"]
+  C1 --> M1["series phase machine<br/>one alert per instance, mountpoint"]
   S2["select node_filesystem_avail_bytes<br/>key: series"] --> T["time_to<br/>window 6 h, target 0"]
   T --> C2["below 4 h"]
-  C2 --> M2["phase machine<br/>one alert per instance, mountpoint"]
+  C2 --> M2["series phase machine<br/>one alert per instance, mountpoint"]
 ```
 
 **How much will be left in 4 hours?** `predict_linear`, below zero:
@@ -6208,7 +6208,7 @@ flowchart TD
   ES -- numerator --> Q["ratio on service"]
   RS -- denominator --> Q
   Q --> C["above 0.01"]
-  C --> M["phase machine<br/>one alert per service"]
+  C --> M["series phase machine<br/>one alert per service"]
 ```
 
 `increase` is taken per series and then summed, never the other way: a
@@ -6333,7 +6333,7 @@ deviations above the exponentially weighted mean.
 flowchart TD
   S["select latency_ms<br/>key: series"] --> E["ewma_band<br/>alpha 0.5, from the 3rd value"]
   E --> C["above 2"]
-  C --> M["phase machine"]
+  C --> M["series phase machine"]
 ```
 
 Its first case is `ewma-band-update` (Section 9.8). This one shows that
@@ -6366,7 +6366,7 @@ flowchart TD
   H -- "notification" --> D(["deliver"])
   D -- "Delivered, ticks, acknowledgement<br/>(facts, through ingest)" --> U["delivery of cpu_hot<br/>clock: wall"]
   U --> C["above 900000 ms"]
-  C --> M["cpu_hot_unacked<br/>phase machine"]
+  C --> M["cpu_hot_unacked<br/>series phase machine"]
 ```
 
 <!-- case: tree-cpu-hot-unacked; requires: canonical-form, select, delivery -->
@@ -6525,7 +6525,7 @@ much of the language changes if the answer is different.
 
 - **Options for the number.** (a) One `semantics` number for the whole
   language: a change to one operator changes every check's identity. (b)
-  One at the top for the model and the phase machine, and a `version` in
+  One at the top for the model and the series phase machine, and a `version` in
   each node.
 - **Options for a reference.** (a) By name only: changing a check leaves
   the identities of the checks that read it unchanged, although what
@@ -6556,7 +6556,7 @@ much of the language changes if the answer is different.
 **Decided: (a), as written, 2026-12-16.** `none` never moves a phase.
 
 - **The proposal.** A missing side of a join gives `none`: not 0, and
-  not an alert. `none` does nothing at the phase machine. `absent` is
+  not an alert. `none` does nothing at the series phase machine. `absent` is
   its own operator.
 - **Options.** (a) As proposed. (b) `none` resolves a firing key after
   `resolve_debounce`. (c) A parameter per check.
@@ -6877,10 +6877,10 @@ a check means what its tree means.
 
 Each check type is a second copy of everything a check needs: a config
 grammar, a definition, a state codec, fuzzed decoders, equivalence
-machines, and a second semantics to explain on call. One phase machine,
+machines, and a second semantics to explain on call. One series phase machine,
 fed by a stream that operators compute, keeps "how an alert waits, fires
 and resolves" in one place, and makes "an alert is a view over the log"
-literal: the tree is the view, the condition the predicate, the phase
+literal: the tree is the view, the condition the predicate, the series phase
 machine the debounce.
 
 ### B.5. Why the standard is the test input
