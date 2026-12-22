@@ -128,8 +128,9 @@ select = [
     "S",    # flake8-bandit: bandit's checks
     # A private member stays with its owner, in tests and benchmarks too: a
     # test that reads one pins an implementation. No exemption: what a test
-    # needs is public. Names imported or patched by a string, which this rule
-    # does not see, are tests/test_code_style.py's.
+    # needs is public. What this rule does not see is tests/test_code_style.py's:
+    # a private name imported or given as a string (a patch target, `setattr`,
+    # `vars(x)["_x"]`), and a test class that overrides a private method.
     "SLF",  # flake8-self: private member access
     # `from m import x as x`: vulture counts both names as used, so a dead
     # name imported that way would pass the dead-code gate with no entry

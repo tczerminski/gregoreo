@@ -63,7 +63,9 @@ Why an AST scan over mypy's references and not a linter: no linter knows
 (the package's once per session), on a copy in a temporary directory.
 
 Also here: a private name stays in its module (`private_uses`), over
-`gregoreo/`, `bench/` and `tests/`.
+`gregoreo/`, `bench/` and `tests/`; and the census of the private methods of
+`gregoreo/` that a class of `tests/` or `bench/` overrides
+(`private_overrides`), an exact list.
 """
 
 import ast
@@ -416,6 +418,65 @@ def unresolved_bases(sources: dict[str, str], hooks: dict[str, str]) -> list[str
     return sorted(wrong)
 
 
+def private_overrides(sources: dict[str, str], hooks: dict[str, str]) -> list[str]:
+    """Each private method a class in `hooks` (tests/, bench/) defines while a
+    class of `sources` (gregoreo/) it inherits from defines it too: an override
+    of a private method, which ties a test to a name and a signature as a
+    patched private does, and which `SLF` accepts (the override and its
+    `super()._x()` belong to the subclass). Inheritance is followed through the
+    classes of both, by simple name, as the closure guard follows it
+    (`Reference(KeepingLog)`, `KeepingLog(TenantLog)`); the nearest class of
+    `sources` that defines the method is named. One row per override, a second
+    override of an already listed method a row of its own. Sorted, one line
+    each: `path Class._x (Base)`; no line number, so an edit above the class
+    moves no row."""
+
+    def classes(tree: dict[str, str]) -> Iterator[tuple[str, ast.ClassDef]]:
+        for path, source in tree.items():
+            for node in ast.walk(ast.parse(source, path)):
+                if isinstance(node, ast.ClassDef):
+                    yield path, node
+
+    def methods(node: ast.ClassDef) -> set[str]:
+        return {
+            child.name
+            for child in node.body
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef)
+        }
+
+    def bases(node: ast.ClassDef) -> list[str]:
+        return [b for b in map(_base_name, node.bases) if b is not None]
+
+    package: dict[str, list[ast.ClassDef]] = {}
+    for _, node in classes(sources):
+        package.setdefault(node.name, []).append(node)
+    tested: dict[str, list[ast.ClassDef]] = {}
+    for _, node in classes(hooks):
+        tested.setdefault(node.name, []).append(node)
+
+    def owner(node: ast.ClassDef, method: str) -> str | None:
+        """The nearest class of `sources` above `node` that defines `method`."""
+        seen: set[str] = set()
+        todo = bases(node)
+        while todo:
+            name, todo = todo[0], todo[1:]
+            if name in seen:
+                continue
+            seen.add(name)
+            if any(method in methods(found) for found in package.get(name, ())):
+                return name
+            for found in (*package.get(name, ()), *tested.get(name, ())):
+                todo += bases(found)
+        return None
+
+    return sorted(
+        f"{path} {node.name}.{method} ({base})"
+        for path, node in classes(hooks)
+        for method in sorted(methods(node))
+        if _is_candidate(method) and (base := owner(node, method)) is not None
+    )
+
+
 def _found(sources: dict[str, str]) -> dict[str, Any]:
     items = tuple(sorted(sources.items()))
     refs = _refs(items)
@@ -688,6 +749,28 @@ def test_every_test_class_with_a_private_method_names_its_bases() -> None:
     # held in a variable, so the guard sees what a test overrides.
     wrong = unresolved_bases(package(), package("tests"))
     assert wrong == [], "\n".join(wrong)
+
+
+def test_the_private_methods_tests_override_are_listed() -> None:
+    # The census of a blind spot ADR 0070 names: an override of a private
+    # method of gregoreo's, which `SLF` accepts. Each row is a test tied to a
+    # private name; the list only shrinks. A new row is a new tie: drive the
+    # public API instead, or record why not before adding the row. The
+    # `TenantLog` rows go with the `TenantLog` split.
+    found = private_overrides(package(), {**package("tests"), **package("bench")})
+    assert found == [
+        "tests/containers/conftest.py Logged._read_body (Handler)",
+        "tests/containers/conftest.py Logged._reply (Handler)",
+        "tests/stores.py KeepingLog._expected_file (TenantLog)",
+        "tests/stores.py KeepingLog._resolve_compacted (TenantLog)",
+        "tests/test_chart_reads.py Deleting._ended (LogSeries)",
+        "tests/test_chart_reads.py Removing._ended (LogSeries)",
+        "tests/test_decisions_recorded.py BuggyOn66._decide (Check)",
+        "tests/test_phases.py SkippingMachine._step (SeriesPhaseMachine)",
+        "tests/test_retention.py Log._check_files (TenantLog)",
+        "tests/test_verify.py Interleaved._check_files (TenantLog)",
+        "tests/test_verify.py Interleaved._replay (TenantLog)",
+    ], "\n".join(found)
 
 
 def test_the_scan_reaches_every_process() -> None:

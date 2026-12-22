@@ -1,10 +1,12 @@
 """What the check of private names (tests/test_code_style.py, `private_uses`)
 refuses and what it lets pass: each form of an import and of a name given as a
-string, alone in a module of its own."""
+string, alone in a module of its own. Then the census of private methods a
+test class overrides (`private_overrides`): what it lists and what it leaves
+out."""
 
 import pytest
 
-from tests.test_code_style import private_uses
+from tests.test_code_style import private_overrides, private_uses
 
 
 @pytest.mark.parametrize(
@@ -150,3 +152,67 @@ def test_each_name_of_each_module_is_listed_in_order() -> None:
         "b.py:1 m._x",
         "b.py:1 m._y",
     ]
+
+
+# --- the census of private overrides ----------------------------------------------
+
+_PACKAGE = {
+    "gregoreo/log.py": (
+        "class Root:\n    def _x(self):\n        return 0\n\n\n"
+        "class TenantLog(Root):\n"
+        "    def _replay(self):\n        return 1\n\n"
+        "    def _x(self):\n        return 2\n\n"
+        "    def read(self):\n        return self._replay()\n"
+    ),
+}
+
+
+def test_a_second_override_of_a_listed_method_is_a_row_of_its_own() -> None:
+    hooks = {
+        "tests/a.py": "class A(TenantLog):\n    def _replay(self):\n        return 3\n",
+        "tests/b.py": "class B(TenantLog):\n    def _replay(self):\n        return 4\n",
+        "tests/c.py": "class A(TenantLog):\n    def _replay(self):\n        return 5\n",
+    }
+    assert private_overrides(_PACKAGE, hooks) == [
+        "tests/a.py A._replay (TenantLog)",
+        "tests/b.py B._replay (TenantLog)",
+        "tests/c.py A._replay (TenantLog)",
+    ]
+
+
+def test_an_override_through_a_helper_class_of_another_module_is_listed() -> None:
+    hooks = {
+        "tests/stores.py": "class KeepingLog(TenantLog):\n    def keep(self):\n        return 1\n",
+        "tests/test_v.py": (
+            "from tests.stores import KeepingLog\n\n\n"
+            "def f():\n"
+            "    class Interleaved(KeepingLog):\n"
+            "        def _replay(self):\n            return 2\n"
+            "    return Interleaved\n"
+        ),
+    }
+    assert private_overrides(_PACKAGE, hooks) == ["tests/test_v.py Interleaved._replay (TenantLog)"]
+
+
+def test_the_nearest_class_that_defines_the_method_is_named() -> None:
+    hooks = {"tests/a.py": "class A(TenantLog):\n    def _x(self):\n        return 3\n"}
+    assert private_overrides(_PACKAGE, hooks) == ["tests/a.py A._x (TenantLog)"]
+    through_root = {"tests/a.py": "class A(Root):\n    def _x(self):\n        return 3\n"}
+    assert private_overrides(_PACKAGE, through_root) == ["tests/a.py A._x (Root)"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # a public method, a dunder: not private
+        "class A(TenantLog):\n    def read(self):\n        return 3\n",
+        "class A(TenantLog):\n    def __init__(self):\n        pass\n",
+        # a private method of the test class's own, no class of the package defines it
+        "class A(TenantLog):\n    def _mine(self):\n        return 3\n",
+        # the same name on a class that does not inherit from the package's
+        "class A(object):\n    def _replay(self):\n        return 3\n",
+        "class A:\n    def _replay(self):\n        return 3\n",
+    ],
+)
+def test_what_is_no_override_of_a_private_method_is_not_listed(source: str) -> None:
+    assert private_overrides(_PACKAGE, {"tests/a.py": source}) == []
