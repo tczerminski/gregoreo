@@ -99,17 +99,28 @@ class SimulatedCrash(Exception):
 
 
 class Torn:
-    """A record whose write did not complete: invalid bytes at the tail.
+    """Bytes that are not a valid record: a write that did not complete at the
+    tail, or a record damaged where it stands.
 
     Public for the damage seams (`MemoryMedium.content`, `replace`): a test
-    reads `TORN` in a file's records and writes it where damage should be.
+    reads `TORN` in a file's records and writes it, or a `Torn` of its own
+    size, where damage should be.
+
+    `size` is how many bytes it holds, counted in the file's size. A torn
+    write (`TORN`) has some bytes on disk but not a whole record; that count
+    is arbitrary, it only has to be positive and less than a header. A
+    record damaged in place (a flipped byte) keeps its whole size, and the
+    model must say so: a start checks a closed segment's size against its
+    manifest, so a model that could only shrink damage to a torn write's size
+    would refuse a start that the disk lets through (to refuse at the full
+    read).
     """
+
+    def __init__(self, size: int = HEADER_SIZE - 1) -> None:
+        self.size = size
 
 
 TORN = Torn()
-# A torn write has some bytes on disk but not a whole record; the exact count
-# is arbitrary, it only has to be positive and less than a header.
-_TORN_SIZE = HEADER_SIZE - 1
 
 
 class _File:
@@ -120,9 +131,7 @@ class _File:
         self.entries: list[tuple[int, int, bytes] | Torn] = []
 
     def size(self) -> int:
-        return sum(
-            _TORN_SIZE if isinstance(e, Torn) else HEADER_SIZE + len(e[2]) for e in self.entries
-        )
+        return sum(e.size if isinstance(e, Torn) else HEADER_SIZE + len(e[2]) for e in self.entries)
 
     def end(self) -> int | None:
         """Where the last record ends, as an LSN (the base with no record); None if it
@@ -380,7 +389,7 @@ class MemoryMedium:
     # layout.
 
     def content(self, name: str) -> list[tuple[int, int, bytes] | Torn]:
-        """A copy of the file's records as stored, a torn one as `TORN`.
+        """A copy of the file's records as stored, a torn or damaged one as a `Torn`.
 
         KeyError for a missing file, as `size`.
         """
