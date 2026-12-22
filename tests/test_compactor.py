@@ -1193,6 +1193,8 @@ def test_the_warning_of_a_failed_child_says_its_reason(
             "yes 'import noise' | head -c 200000; echo; echo the reason", "the reason", id="noise"
         ),
         pytest.param("yes | tr -d '\\n' | head -c 200000", "yyy", id="one long line"),
+        # An error that names a long path is one line of this length, quoted whole.
+        pytest.param("printf 'noise%0200000d\\nno %0300d.seg' 0 7", f"no {7:0300}.seg", id="path"),
     ],
 )
 def test_a_child_that_writes_more_errors_than_a_pipe_holds_fails_at_once(
@@ -1211,6 +1213,38 @@ def test_a_child_that_writes_more_errors_than_a_pipe_holds_fails_at_once(
     assert "exited with 1: " in warning
     assert reason in warning
     assert len(warning) < WARNING_LIMIT
+
+
+def test_what_a_child_says_after_its_output_ended_is_its_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Its standard output ends first here, and its reason comes later: standard
+    # error is whole only once the child ended.
+    held = tmp_path / "held"
+    os.mkfifo(held)
+    _child_that(
+        tmp_path, monkeypatch, f"exec 1>&-\nread line < '{held}'\necho the reason >&2\nexit 1"
+    )
+    build = compactor.child_build("unused", LOG, 0)
+    _ready(build)
+    assert build.poll() is None
+    held.write_text("go\n")
+    with pytest.raises(compactor.BuildFailed, match="exited with 1: the reason"):
+        _polled(build)
+    assert _no_children()
+
+
+def test_a_child_that_writes_errors_and_a_whole_frame_is_a_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A verbose interpreter's build is as good as a quiet one's: the exit
+    # status says whether it failed, not what is on its standard error.
+    segment = _segment(tmp_path)
+    monkeypatch.setenv("PYTHONVERBOSE", "1")
+    descriptors = os.listdir("/proc/self/fd")
+    assert _polled(compactor.child_build(*segment)) == build_from_path(*segment)
+    assert _no_children()
+    assert os.listdir("/proc/self/fd") == descriptors
 
 
 def test_a_child_that_cannot_start_is_a_warning(
