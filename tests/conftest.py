@@ -34,8 +34,10 @@ def pytest_configure() -> None:
 
 # A drawn argument's type is checked against its annotation on every example
 # (tests/drawn_types.py says why and what it checks). Each test function once:
-# parametrized items and inherited methods share one, and a second wrap would
-# check twice.
+# the items of a parametrized test share its function (`item.function`; each
+# has its own bound method, `item.obj`), and a second wrap would check twice.
+# An inherited @given method is not among them: Hypothesis' differing_executors
+# health check fails its second heir, with or without this hook.
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for test in {item.function for item in items if isinstance(item, pytest.Function)}:
         check_drawn_types(test)

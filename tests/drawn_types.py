@@ -13,8 +13,7 @@ parameter, the annotation and the drawn value's type.
 Two ways in:
 
 - `@given` tests: tests/conftest.py hands every collected test function to
-  `check_drawn_types`, once (parametrized items and inherited methods share
-  one). It wraps the test's `hypothesis.inner_test`, which Hypothesis reads on
+  `check_drawn_types`, once (the items of a parametrized test share one). It wraps the test's `hypothesis.inner_test`, which Hypothesis reads on
   every run, so explicit `@example`s are checked too. The `HypothesisHandle`
   docstring says "Downstream users can reassign its attributes to insert
   custom logic into the execution of each case"; the reference ("Custom

@@ -168,7 +168,7 @@ ignore = [
 allowed-confusables = ["–", "−", "×", "›", "’"]
 
 [tool.ruff.lint.per-file-ignores]
-# Tests hold tables (e.g. the automaton's edges) that read better unwrapped.
+# Tests hold tables (e.g. the series phase machine's edges) that read better unwrapped.
 #
 # bandit's rules (S) hold everywhere but for these, in tests/ and bench/ only:
 # - S101 `assert`: pytest and the benchmarks check with it; gregoreo/ has
