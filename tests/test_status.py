@@ -65,7 +65,6 @@ def _view(
 ) -> StatusView:
     return StatusView(
         durable_lsn=lsn,
-        as_of_lsn=lsn,
         problems=tuple(problems),
         quarantined_alerts=MappingProxyType(quarantined or {}),
         pending=pending,
@@ -96,18 +95,17 @@ def _rendered(view: StatusView) -> tuple[int, dict[str, Any]]:
 def test_no_problem_is_200_ok() -> None:
     assert render_status(_view()) == (
         200,
-        b'{"status": "ok", "durable_lsn": 918273, "as_of_lsn": 918273, "problems": []}\n',
+        b'{"status": "ok", "durable_lsn": 918273, "problems": []}\n',
     )
 
 
 def test_a_quarantine_is_503_with_the_adr_s_fields_in_the_adr_s_order() -> None:
     status, body = _rendered(_view([_quarantine()], {"high_latency@3f9a1c": 2}))
     assert status == 503
-    assert list(body) == ["status", "durable_lsn", "as_of_lsn", "problems"]
+    assert list(body) == ["status", "durable_lsn", "problems"]
     assert body == {
         "status": "degraded",
         "durable_lsn": 918273,
-        "as_of_lsn": 918273,
         "problems": [
             {
                 "id": 917005,
@@ -314,15 +312,15 @@ def test_an_empty_store_s_view() -> None:
     # No checks, so not even a ConfigApplied: the log holds its first
     # segment's snapshot only, at LSN 0, the newest durable thing it knows.
     view = _store(MemoryMedium(), [], Notifier()).status_view()
-    assert view == StatusView(0, 0, (), MappingProxyType({}), 0, None)
-    assert render_status(view)[0] == 200
+    assert view == StatusView(0, (), MappingProxyType({}), 0, None)
+    assert render_status(view) == (200, b'{"status": "ok", "durable_lsn": 0, "problems": []}\n')
 
 
 def test_a_new_store_with_checks_is_at_its_config() -> None:
     medium = MemoryMedium()
     view = _store(medium, [BuggyCheck()], Notifier()).status_view()
     [config] = [r.lsn for r in _events(medium)]
-    assert (view.durable_lsn, view.as_of_lsn) == (config, config)
+    assert view.durable_lsn == config
 
 
 def test_the_view_counts_quarantined_alerts_and_pending() -> None:
@@ -338,7 +336,7 @@ def test_the_view_counts_quarantined_alerts_and_pending() -> None:
     # a, b and c: a and b delivered, c pending; all three quarantined.
     assert dict(view.quarantined_alerts) == {check.identity: 3}
     assert (view.pending, view.oldest_pending_lsn) == (1, owed)
-    assert view.durable_lsn == view.as_of_lsn == view.problems[-1].since_lsn
+    assert view.durable_lsn == view.problems[-1].since_lsn
     with pytest.raises(TypeError):
         view.quarantined_alerts[check.identity] = 0  # type: ignore[index]  # read-only at run time too
 
@@ -348,9 +346,11 @@ def test_durable_lsn_is_the_newest_applied_and_never_moves_back() -> None:
     store = _store(medium, [BuggyCheck()], Notifier())
     [first] = store.append_batch([_sample("a", 1, 0.1)]).lsns
     assert store.status_view().durable_lsn == first
-    [second] = store.append_batch([_sample("a", 2, 0.2)]).lsns
+    # A batch of two: the newest of its LSNs, not its first.
+    [earlier, second] = store.append_batch([_sample("a", 2, 0.2), _sample("a", 3, 0.2)]).lsns
+    assert earlier is not None
     assert second is not None
-    assert store.status_view().durable_lsn == second > first
+    assert store.status_view().durable_lsn == second > earlier > first
     store.close()
     again = _store(medium.crash(), [BuggyCheck()], Notifier())
     assert again.status_view().durable_lsn == second
@@ -432,7 +432,7 @@ def test_a_server_with_no_problem_answers_200() -> None:
         status, content_type, body = _get(url)
     [sample] = [r.lsn for r in _events(medium) if isinstance(r.event, SampleAppended)]
     assert (status, content_type) == (200, "application/json")
-    assert body == {"status": "ok", "durable_lsn": sample, "as_of_lsn": sample, "problems": []}
+    assert body == {"status": "ok", "durable_lsn": sample, "problems": []}
 
 
 def test_a_server_with_both_kinds_answers_503_every_field_pinned() -> None:
@@ -452,7 +452,6 @@ def test_a_server_with_both_kinds_answers_503_every_field_pinned() -> None:
     assert body == {
         "status": "degraded",
         "durable_lsn": quarantined,
-        "as_of_lsn": quarantined,
         "problems": [
             {
                 "id": failing,
@@ -493,7 +492,7 @@ def test_head_is_get_without_a_body_and_a_query_is_ignored() -> None:
     medium = MemoryMedium()
     with _serving(_store(medium, [BuggyCheck()], Notifier())) as url:
         get = _get(url, path="/status?x=1")
-        length = len(render_status(_view(lsn=get[2]["as_of_lsn"]))[1])
+        length = len(render_status(_view(lsn=get[2]["durable_lsn"]))[1])
         status, headers, body = _head(url, "/status?x=1")
         assert (status, body) == (200, b"")
         assert headers["Content-Type"] == "application/json"
