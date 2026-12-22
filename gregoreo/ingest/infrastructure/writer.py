@@ -22,8 +22,8 @@ docs/adr/0033, "Writer thread"):
 Every store call is made on the writer thread, including `deliver()`,
 retention and the roll, which run inside `append_batch`, the view `/status`
 reads (`status`), the steps of a segment compaction (posted items, below),
-and the final `close()`. The one exception: when the first view fails, the
-thread ends without touching the store again, and `start()` closes it.
+and the final `close()`. The one exception: the first view, which `start()`
+computes on its caller's thread before the writer thread exists.
 
 Posted items (`post`; docs/adr/0040, "Work reaches the writer as posted items,
 never a timer"): a callable the writer thread runs in order with batches, from
@@ -93,7 +93,9 @@ nothing more is taken, and the process exits (`on_fatal`). The supervisor
 restarts it (ADR 0020), recovery replays the WAL, and senders resend, which
 is idempotent (a resent sample is a duplicate). The option of carrying on
 was rejected: a store that answers from half-applied memory can decide
-alerts on data the WAL doesn't have.
+alerts on data the WAL doesn't have. Whatever else ends the writer thread
+(a SystemExit, an error inside this failure path) ends the process too:
+the writer is crash-only (docs/adr/0033, amended 2026-12-22).
 """
 
 import logging
@@ -211,7 +213,9 @@ class Writer:
         after_batch: Callable[[], None] = nothing_after_a_batch,
     ) -> None:
         """`on_fatal` is called on the writer thread after a log failure, once every
-        waiting request has its LogFailed; tests inject one that doesn't exit.
+        waiting request has its LogFailed, and when the writer thread ends any
+        other way than by stop() (crash-only); tests inject one that doesn't
+        exit.
 
         `after_batch` is called on the writer thread after every batch, once
         its requests are answered (so it delays no answer); what it raises is
@@ -312,29 +316,24 @@ class Writer:
                 self._queue.put_nowait(Writer.Posted(work))
 
     def start(self) -> None:
-        """Start the writer thread; returns once it has published the first view.
+        """Publish the first view, then start the writer thread.
 
-        Waits for it so that a server started after this never meets a
-        writer with no view yet: `status` is set from here on. The first view
-        is computed on the writer thread like every other, which owns the
-        store from here on. If computing it raises anything (a bug, even a
-        SystemExit), the thread ends, and this call refuses every request,
-        closes the store and raises what it raised: a process that cannot say
-        its status does not start serving."""
-        first_view: Future[None] = Future()
+        The first view is computed here, on the caller's thread, before the
+        writer thread exists: a server started after this never meets a
+        writer with no view yet. What it raises propagates as it is, and no
+        thread is started; the caller's stop() closes the store. From the
+        thread's start on, the store is the writer thread's alone."""
+        self._watch()
+        self._publish()
 
         def _run() -> None:
-            try:
-                self._watch()
-                self._publish()
-            # Anything, a SystemExit too, goes to start() as it is: the thread
-            # does nothing more with it, so nothing here can fail on it (a
-            # hostile `__repr__`) and leave start() waiting. The thread gives
-            # the store up here; start() closes it on its own thread.
-            except BaseException as error:  # noqa: BLE001 (hands it to start, untouched)
-                first_view.set_exception(error)
-                return
-            first_view.set_result(None)
+            # Crash-only: the thread ending other than by stop() ends the
+            # process. A log failure calls on_fatal itself (`_fail`) and ends
+            # the loop as a stop does; anything that escapes the loop (a
+            # SystemExit, an error inside `_fail` itself) skips `ended`, and
+            # the `finally` calls it. Recovery from the WAL is the one way
+            # back, as after any crash.
+            ended = False
             try:
                 # Checked before each wait, so a stop() or a failure during a batch
                 # ends the loop after it; a stop() while waiting wakes it up.
@@ -344,31 +343,23 @@ class Writer:
                         break
                     # A request taken while stop() drains: written and answered as usual.
                     self._handle(item)
+                ended = True
             finally:
-                self._store.close()
+                try:
+                    if not ended:
+                        self._on_fatal()
+                finally:
+                    self._store.close()
 
         # Daemon: a process that exits without stop() (a crash in main) must not
         # hang on a writer waiting for work. Killed mid-write, the WAL recovers
         # as from any crash.
         self._thread = threading.Thread(target=_run, name="gregoreo-writer", daemon=True)
         self._thread.start()
-        try:
-            first_view.result()
-        # The same object raised on the caller's thread, so a SystemExit still
-        # ends the process. The reason names the error's type only, which
-        # calls nothing of the error's. A close that fails too is kept as the
-        # error's context, not raised instead.
-        except BaseException as error:  # noqa: BLE001 (refuses every request, closes the store, raises it)
-            self._refuse(Stopped, f"the writer could not start ({type(error).__name__})")
-            try:
-                self._store.close()
-            finally:
-                raise error
 
     def stop(self) -> None:
         """Answer 503 to whatever waits, let the batch being written finish, then
-        close the store (on the writer thread, if it was started; after a
-        failed start, start() has closed it already)."""
+        close the store (on the writer thread, if it was started)."""
         if self._stopped:
             return
         self._stopped = True
@@ -405,9 +396,9 @@ class Writer:
 
     def _watch(self) -> None:
         """Have the store tell `durable_lsn` (on_durable), once, from the thread that
-        writes: the writer thread, or a test's pumping one. Not in __init__,
-        which runs on the caller's thread: the store is the writer's only
-        from start() on."""
+        owns the store at that moment: start()'s caller, before the writer
+        thread exists, or a test's pumping one. Not in __init__: a Writer may
+        be made long before its store is used."""
         # The closure is made under the `if`: a pump calls this per item
         # taken, and only the first call hands one to the store.
         if not self._watching:

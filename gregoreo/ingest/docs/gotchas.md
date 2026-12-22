@@ -87,25 +87,20 @@ recorded. A gotcha that spans packages stays in the root
   [0026](../../../docs/adr/0026-config-from-the-repo-identity-and-config-applied.md)
   (amendment 2026-12-20).
 
-### A `SystemExit` while the writer starts is raised by `start()`
+### The writer thread ending ends the process
 
-- **You might expect:** `Writer.start()` raises only the errors of a bug,
-  and anything else that ends the writer thread stays on that thread.
-- **What happens:** whatever ends the writer thread before it publishes the
-  first view, a `SystemExit` or a `KeyboardInterrupt` included, is caught
-  there and handed to `start()` through a future, untouched. `start()`
-  then refuses every request, closes the store and raises the same object
-  on the caller's thread. The other broad handlers of gregoreo let such an
-  exception pass, but for a compaction's build, whose future holds what the
-  child raised (ADR [0071](../../../docs/adr/0071-lint-rule-families.md)).
-  The refusal names the error's type only: an error whose `repr` raises
-  must not stop `start()` from hearing of it.
-- **Why:** `start()` waits for the thread's first view. A death the thread
-  did not catch would leave it waiting for ever, and the exception would
-  go to `threading.excepthook`, a traceback on stderr that nobody answers.
-  Raised again by `start()`, a `SystemExit` still ends the process.
+- **You might expect:** a `SystemExit` or another `BaseException` raised on
+  the writer thread (in a batch, a posted item, or while it reports a log
+  failure) ends that thread only, and the server keeps answering.
+- **What happens:** the writer is crash-only. Ending any way but `stop()`
+  calls `on_fatal`, once, and the process exits (70). The first view is
+  computed by `start()` on its caller's thread before the thread exists, so
+  what it raises comes out of `start()` unchanged and no thread is started.
+- **Why:** a server whose writer is gone would queue requests nobody writes.
+  One way out (the process ends) and one way back (recovery from the WAL).
 - **Where:** `Writer.start` in `gregoreo/ingest/infrastructure/writer.py`;
-  `tests/test_writer.py`.
+  ADR [0033](../../../docs/adr/0033-remote-write-ingestion.md) (amendment
+  2026-12-22); `tests/test_writer.py`.
 
 ## Delivery
 
