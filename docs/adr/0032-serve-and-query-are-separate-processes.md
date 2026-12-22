@@ -432,5 +432,5 @@ the log.
 What it means under replication: each node runs its own `ingest`, which
 writes its own WAL; the nodes agree on what to write before it is written,
 and none writes another's log. ("Node", not "replica": in the glossary a
-replica is a member of a sender's HA cluster.) A tool that repairs damage reports
-it as a fact through the port, as the scrubber's findings will be.
+replica is a member of a sender's HA cluster.) A tool that repairs damage
+reports it as a fact through the port, as the scrubber's findings will be.

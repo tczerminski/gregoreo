@@ -96,6 +96,11 @@ recorded. A gotcha that spans packages stays in the root
   calls `on_fatal`, once, and the process exits (70). The first view is
   computed by `start()` on its caller's thread before the thread exists, so
   what it raises comes out of `start()` unchanged and no thread is started.
+  Through `serve`, the exit is not at once: `serve`'s `on_fatal` shuts the
+  server down and returns, the writer thread then closes the store, and the
+  process exits only after the handlers' `close_timeout`. The dying batch's
+  senders get no answer (no refusal is set, unlike after a log failure),
+  and a close that hangs holds the exit. A known limit of the writer thread.
 - **Why:** a server whose writer is gone would queue requests nobody writes.
   One way out (the process ends) and one way back (recovery from the WAL).
 - **Where:** `Writer.start` in `gregoreo/ingest/infrastructure/writer.py`;

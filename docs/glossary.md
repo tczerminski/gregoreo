@@ -547,6 +547,15 @@ decimals its exporter wrote, refused beyond 2 ulp, recorded in
 `meta.rounded`). → [ADR 0041](adr/0041-codec-corpus.md),
 [`bench/corpus/README.md`](../bench/corpus/README.md)
 
+**Crash-only.** The rule that whatever ends the writer thread other than
+`Writer.stop` ends `ingest`'s process too: `on_fatal` is called once and the
+process exits (70), and the way back is recovery from the WAL. **Fail-stop**
+is its orderly case, a log failure; crash-only also covers anything else
+that escapes the writer thread's loop.
+→ [ADR 0033](adr/0033-remote-write-ingestion.md),
+"Amended 2026-12-22: the writer is crash-only",
+[`writer.py`](../gregoreo/ingest/infrastructure/writer.py)
+
 **Crash sweep.** A test that cuts a scenario at every write (or every
 system call) it makes, one cut per run, and checks what recovery makes of
 each cut: that it starts, keeps everything acknowledged, and reaches only
@@ -921,8 +930,8 @@ config row is `EpisodeConfigRow` (evidence.py), which always has its `change`. B
 write or sync): it stops accepting, answers what waits with 503, and exits
 70, so a supervisor restarts it and recovery replays the log. Not retried
 in place: a failed fsync can't be trusted (fsyncgate). Not used for a
-failed compaction build, which loses nothing.
-→ [ADR 0039](adr/0039-the-disk-medium.md)
+failed compaction build, which loses nothing. The orderly case of the
+**Crash-only** rule. → [ADR 0039](adr/0039-the-disk-medium.md)
 
 **`finish_recovery`.** The step after every recovered event was read: the
 repairs (torn tails cut, superseded catalog generations and a settled
@@ -1254,6 +1263,11 @@ contribution, a window with too few points, a NaN result. Not zero and
 not an alert: it changes no phase. Not silence either, which emits
 nothing; `absent` is what turns silence into a value.
 → [gregoreo/facts/docs/check-language.md](../gregoreo/facts/docs/check-language.md), Section 4.6
+
+**Node.** One host of a replicated gregoreo: it runs its own `ingest`,
+which writes its own WAL, and never writes another node's log. Not a
+**Replica (HA)**, which is a member of a sender's HA cluster.
+→ [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-22-the-single-writer-is-a-permanent-invariant)
 
 **Notification (`Notification`).** What the store hands the notifier: an
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
@@ -2148,7 +2162,9 @@ decision codec do not import each other; every codec imports them from
 here.
 → [`facts/infrastructure/wire.py`](../gregoreo/facts/infrastructure/wire.py)
 
-**Writer thread.** The one thread that calls the store: it merges waiting
+**Writer thread.** The thread that owns the store once `Writer.start` has
+computed the first view on its caller's thread: from then on it alone calls
+the store. It merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between
 them. Only it changes the medium. It reads the store through `Writer.Store`,
 the port of the four members it calls (`append_batch`, `close`,

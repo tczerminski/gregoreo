@@ -1,6 +1,7 @@
 # 33. Remote write ingestion: Prometheus remote write 1.0, decoded by hand
 
-- Status: Accepted; amended 2026-12-20: the decoder reads seven fields
+- Status: Accepted; amended 2026-12-20: the decoder reads seven fields;
+  amended 2026-12-22: the writer is crash-only
 - Date: 2026-12-11
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies

@@ -169,7 +169,9 @@ def exit_process() -> None:  # pragma: no cover (it would end the test run)
 
     `os._exit`, not `sys.exit`: it is called on the writer thread, where
     SystemExit would only end that thread, and it runs no cleanup that could
-    touch the store, whose memory is no longer trusted."""
+    touch the store, whose memory is no longer trusted. Only a Writer made
+    without an `on_fatal` gets it; `serve` passes its own, which returns and
+    lets the writer thread close the store before the process exits."""
     os._exit(70)
 
 
@@ -345,11 +347,11 @@ class Writer:
                     self._handle(item)
                 ended = True
             finally:
-                # on_fatal before the close: in production it is os._exit, so a
-                # close that raises or hangs cannot keep a dead writer's process
-                # alive, and nothing touches a store whose memory is no longer
-                # trusted (exit_process). The close follows only an injected
-                # on_fatal that returns, as in tests.
+                # on_fatal before the close, so a close that raises cannot skip
+                # it. Through serve, on_fatal returns and the close then runs on
+                # the dead writer's store; a close that hangs holds stop()'s
+                # join, and so the exit, as after a log failure. A design
+                # without a writer thread removes that hazard.
                 try:
                     if not ended:
                         self._on_fatal()

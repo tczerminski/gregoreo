@@ -28,8 +28,9 @@ existing client speaks.
 What it isn't, yet: no auth, no TLS, no gzip, no OpenMetrics extras
 (exemplars, `# EOF`), no HELP/TYPE (comments are skipped), no remote write 2.0,
 no native histograms. Requests are served by a thread each
-(`ThreadingHTTPServer`), and only the writer thread calls the store (ADR 0033,
-"Writer thread").
+(`ThreadingHTTPServer`), and the store has one owner at a time: `serve`'s
+own thread for the first view, then the writer thread (ADR 0033, "Writer
+thread", amended 2026-12-22).
 
 A text sample without a timestamp gets the time of the request, in
 milliseconds, as VictoriaMetrics does. A parsed label set is cached by its
@@ -726,11 +727,15 @@ def serve(
 ) -> None:
     """Serve ingestion until shut down. Port 8428 is VictoriaMetrics' default, on purpose.
 
-    Takes the store over: from here on only the writer thread calls it, and
-    it is closed when this returns. After a log failure the server shuts
-    itself down, answers what waits with 503, waits for the handlers to send
+    Takes the store over: this thread computes the first view and, if that
+    fails, closes the store; from the writer thread's start on, only that
+    thread calls it, and it is closed when this returns. When the writer
+    thread ends other than by a stop (a log failure, or anything else that
+    ends it), the server shuts itself down, waits for the handlers to send
     their answers (at most `timeout`), and then calls `on_fatal` (by default
-    the process exits; tests inject one that doesn't). `before_submit` is
+    the process exits; tests inject one that doesn't). After a log failure
+    those answers are 503s; after any other end the dying batch's requests
+    get none, and their handlers give up at `timeout`. `before_submit` is
     the writer's test hook (see `Writer`): what it raises is answered 503.
 
     `after_write` is the other test hook: called on the request's own HTTP
@@ -756,8 +761,11 @@ def serve(
     failed = threading.Event()
 
     def fatal() -> None:
-        # On the writer thread: every waiting request has its LogFailed.
-        # Stop serving; the exit itself waits until the handlers answered.
+        # On the writer thread. After a log failure every waiting request
+        # has its LogFailed; when the thread's `finally` calls this instead,
+        # no refusal is set, and the dying batch's requests are answered by
+        # nobody until their handlers' deadline. Stop serving; the exit
+        # itself waits until the handlers answered or gave up.
         # The server is bound before the writer starts (below), so whatever
         # fails on the writer thread, a request or a posted item, finds it:
         # `server` is read from this scope when fatal() runs, never declared
