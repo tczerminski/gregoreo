@@ -501,7 +501,7 @@ _FIXED = {
     *("firing", "quarantine", "ended", "caught_up", "audit_problem", "series_problem"),
     *("poller_failure", "data", "sample", "check_quarantined", "quarantined", "x"),
     *("audit_doubt", "series_doubt"),
-    *("delivery_failing", "wall", "notification"),
+    *("delivery_failing", "wall", "notification", "position", "offset", "index"),
 }
 
 
@@ -514,13 +514,15 @@ def test_every_key_of_the_reader_fixture_is_a_fixed_text() -> None:
 
 
 def test_every_fixed_text_of_the_failing_fixture_is_a_fixed_text() -> None:
-    """The draw that once failed, pinned: `text="delivery_failing"` was the
+    """The draws that once failed, pinned: `text="delivery_failing"` was the
     fixture's own kind, so the fragment's shape changed with the text (a
     delivery_failing row is drawn as one, with its icon), not an escaping
-    fault. As with `audit_doubt`, an `@example` would bypass the filter, so
-    the pin is this: the failing fixture's kind, its clock and its key are
-    excluded from the texts."""
+    fault; `text="index"` renamed a key of its `position` in `_plain` (a
+    KeyError in the title). As with `audit_doubt`, an `@example` would
+    bypass the filter, so the pin is this: the failing fixture's kind, its
+    clock and its keys are excluded from the texts."""
     assert {"delivery_failing", "wall", "notification"} <= _FIXED
+    assert {"position", "offset", "index"} <= _FIXED
 
 
 @settings(deadline=None)
