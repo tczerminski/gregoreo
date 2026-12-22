@@ -80,9 +80,9 @@ What a bad sample in a batch does:
   part of a split one. A batch is atomic only up to 64 KiB.
 - Recovery and replay decode several events per record.
 - Measured on macOS before ADR 0052, kept as history (amended 2026-12-20;
-  run 20261209T122708Z, commit 4d7ab4f, `F_FULLFSYNC` on an M3 Pro,
-  steady, push, K=1), append wall time per sample. What transfers is the count:
-  one sync per batch instead of one per sample:
+  run 20261209T122708Z, commit 4d7ab4f, `F_FULLFSYNC` on an M3 Pro, steady,
+  push, K=1), append wall time per sample. What transfers is the count: one
+  sync per batch instead of one per sample:
 
   | | N=100 | N=1,000 | N=10,000 |
   |---|---|---|---|

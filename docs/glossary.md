@@ -1841,7 +1841,10 @@ becomes `cause.signature`. The page reads "closed by <signature>" from
 it either way.
 → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
-**Single writer.** `ingest` is the only process that writes the WAL. The
+**Single writer.** `ingest` is the only process that writes the WAL, a
+permanent invariant: no second writer is ever added, and under replication
+each node's `ingest` writes its own WAL
+([amendment of 2026-12-22](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-22-the-single-writer-is-a-permanent-invariant)). The
 others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
 what has already happened to them as events. `ingest` accepts each as a fact
 or refuses it, checked against the log, as it does with samples. Events

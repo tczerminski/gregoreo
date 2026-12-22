@@ -34,9 +34,10 @@ what an invalid record means.
 ## Consequences
 
 - The sync is most of an append. (Amended 2026-12-20, the Linux reading
-  added.) Measured first on macOS, before ADR 0052: ~96% (2.33 of 2.44 ms with `F_FULLFSYNC` on an M3 Pro,
-  benchmark of 2026-12-09), kept as history. The measurement that holds is
-  the published Linux run (`fdatasync`, `docs/bench/push-poll/SUMMARY.md`),
-  where the sync is still the larger part; Python timings stay internal
-  (ADR 0046). Group commit is the planned way out, as ONE
-  record per batch under one CRC (ADR 0013, not implemented).
+  added.) Measured first on macOS, before ADR 0052: ~96% (2.33 of 2.44 ms
+  with `F_FULLFSYNC` on an M3 Pro, benchmark of 2026-12-09), kept as
+  history. The measurement that holds is the published Linux run
+  (`fdatasync`, `docs/bench/push-poll/SUMMARY.md`), where the sync is still
+  the larger part; Python timings stay internal (ADR 0046). Group commit is
+  the planned way out, as ONE record per batch under one CRC (ADR 0013, not
+  implemented).

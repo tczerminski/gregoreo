@@ -178,7 +178,7 @@ Amended 2026-12-21: `CheckBatch` is `CheckScratchpad`, ADR 0066.
 
 ## Amendment (2026-12-22): the private methods tests still override
 
-Thirteen overrides in the census, of nine private methods. Each ties a test
+Eleven overrides in the census, of nine private methods. Each ties a test
 to a name and a signature as a patched private would. The list only
 shrinks; what removes each row:
 

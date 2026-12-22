@@ -429,7 +429,8 @@ and every reader would then have to trust that agreement as well as the
 log. With one writer the order is the WAL's own, and a reader trusts only
 the log.
 
-What it means under replication: each replica runs its own `ingest`, which
-writes its own WAL; the replicas agree on what to write before it is
-written, and none writes another's log. A tool that repairs damage reports
+What it means under replication: each node runs its own `ingest`, which
+writes its own WAL; the nodes agree on what to write before it is written,
+and none writes another's log. ("Node", not "replica": in the glossary a
+replica is a member of a sender's HA cluster.) A tool that repairs damage reports
 it as a fact through the port, as the scrubber's findings will be.

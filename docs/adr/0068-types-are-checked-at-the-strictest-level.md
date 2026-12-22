@@ -260,19 +260,19 @@ Limits, accepted: a `NewType` is checked by its supertype (at run time a
 generic class of the suite's own, or of any module but `builtins`,
 `collections.abc` and `collections`, is checked by its origin only, since
 its arguments need not be its elements; a `@given` test defined inside
-another test is not collected, so it is not checked; fixtures and `parametrize` arguments are
-not compared, since pytest, not a strategy, supplies them.
+another test is not collected, so it is not checked; fixtures and
+`parametrize` arguments are not compared, since pytest, not a strategy,
+supplies them.
 
 Measured at this amendment: the suite's 141 collected `@given` tests draw
 261 parameters and the ten machine files' rules 98, all annotated (the
 check's own scenarios and canaries aside), and all matched, so no strategy
 and no annotation changed. A call costs 7.6 to 7.8 µs for `get_type_hints`
-and under 20 µs for the whole check (dev container, Python 3.14.11,
-three annotated parameters, 200,000 calls, three runs; 16.4 to 16.6 µs in
-one session and 19.2 to 19.7 µs in another, so the bound is what
-reproduces); an example takes milliseconds. The cost is about 1 % on the ten machine files under `CI=1`
-(101.8 s against 100.8 s), and within noise on the fuzz-heavy
-`tests/test_fuzz_decoders.py` (10.70 s and 10.98 s on, 10.82 s and
-10.84 s off). What would change this: a type checker that compares
-strategies with annotations, which would make the run-time check
-redundant.
+and under 20 µs for the whole check (dev container, Python 3.14.11, three
+annotated parameters, 200,000 calls, three runs; 16.4 to 16.6 µs in one
+session and 19.2 to 19.7 µs in another, so the bound is what reproduces); an
+example takes milliseconds. The cost is about 1 % on the ten machine files
+under `CI=1` (101.8 s against 100.8 s), and within noise on the fuzz-heavy
+`tests/test_fuzz_decoders.py` (10.70 s and 10.98 s on, 10.82 s and 10.84 s
+off). What would change this: a type checker that compares strategies with
+annotations, which would make the run-time check redundant.
