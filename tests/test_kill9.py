@@ -22,14 +22,14 @@ mid-retention, and (the kills in STARTUP_KILLS, which land before ingest is
 bound) mid-recovery. Each phase sends to series of its own (`h{phase}-{h}`),
 so older ones age out and retention drops them.
 
-Segment compaction runs as in production: a spawned child builds each closed
-segment's `.col`, the writer appends it between batches and commits it
+Segment compaction runs as in production: a child builds each closed
+segment's `.col`, `ingest` appends it between requests and commits it
 (docs/adr/0040). With 1 KiB segments every few batches roll, so kills land
 mid-build, mid-slice, mid-commit and among `.col` files retention deletes;
 recovery must accept every one of those states. The kills in COL_KILLS wait
 until a `.col` is on disk that the previous kill did not find, so a compaction
 committed (or began) in this very run: a condition, not a sleep, since a
-spawned child's start takes as long as the machine makes it.
+child's start takes as long as the machine makes it.
 `kills_with_new_col` counts the kills that found such a `.col`; a `.col` left
 over from an earlier run proves nothing.
 
@@ -64,7 +64,7 @@ STARTUP_KILLS = {3, 8, 13, 18}
 # Kills that first wait for a `.col` new since the previous kill, after their
 # random sleep.
 # Not every kill: the others must still land before the first compaction of
-# a start (a spawned child takes a while), which waiting would rule out.
+# a start (a child takes a while), which waiting would rule out.
 COL_KILLS = {5, 11, 16}
 SEED = 20261212
 WAIT_S = 30.0  # for a `.col` to appear: only ever reached when the test fails
@@ -166,7 +166,20 @@ def test_kill9_at_random_points_recovers(tmp_path: Path) -> None:
             try:
                 time.sleep(rng.uniform(0.05, 0.6))
                 if kill in COL_KILLS:
+                    # The sender pauses for the wait: retention runs with a
+                    # write, so the oldest segment stays until its `.col` is
+                    # made. Against a sender at full speed on a loaded machine
+                    # a child may start slower than segments fill: the oldest
+                    # one, always the next to compact, is then always at its
+                    # TTL and gone before its child opens it (56 builds in a
+                    # row, in 30 s, on 6 CPUs under 12 busy loops).
+                    stop.set()
+                    sending.result(10)
                     _until_a_new_col(data, process, cols_before)
+                    stop.clear()
+                    sending = in_background(
+                        sent_batches, process, kill, len(out["sent"]), stop, out
+                    )
                 process.kill9()
             finally:
                 stop.set()
