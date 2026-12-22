@@ -32,12 +32,11 @@ from gregoreo.facts.domain.audit import (
     TTLDropEntry,
 )
 from gregoreo.facts.domain.checks.base import (
-    CAUSE_CODE,
-    CODE_CAUSE,
     CODE_STATE,
     STATE_CODE,
     Cause,
 )
+from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
 from gregoreo.facts.infrastructure.event_log import (
     CODE_REASON,
     REASON_CODE,

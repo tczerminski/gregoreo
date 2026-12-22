@@ -43,8 +43,6 @@ from gregoreo.facts.domain import (
     SeriesId,
 )
 from gregoreo.facts.domain.checks.base import (
-    CAUSE_CODE,
-    CODE_CAUSE,
     CODE_STATE,
     STATE_CODE,
     Alert,
@@ -53,6 +51,7 @@ from gregoreo.facts.domain.checks.base import (
     CheckRemoved,
     Notification,
 )
+from gregoreo.facts.domain.checks.kinds import CAUSE_CODE, CODE_CAUSE
 from gregoreo.facts.domain.open_alerts import OpenAlertsState
 from gregoreo.facts.domain.problems import Opening
 from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
